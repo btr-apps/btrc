@@ -1,0 +1,215 @@
+//! An activated effect or instrument inside the host worker. The control
+//! thread owns its lifetime. During rendering only the audio exchange may
+//! enter the processor. Close the exchange before closing the instance.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Media.Audio.AudioExchangePeer;
+import Library.Media.Realtime.AudioPipelineProtocol;
+
+/// Immutable for one activation. A stable wire key and a native numeric ID
+/// identify the same parameter independently of its display order.
+class HostedAudioParameter {
+	public uint id;
+	public string key;
+	public string name;
+	public string slug;
+	public string unit;
+	public double minimum;
+	public double maximum;
+	public double defaultValue;
+
+	public HostedAudioParameter(uint id, string key, string name, string slug, string unit, double minimum, double maximum, double defaultValue) {
+		self.id = id;
+		self.key = key;
+		self.name = name;
+		self.slug = slug;
+		self.unit = unit;
+		self.minimum = minimum;
+		self.maximum = maximum;
+		self.defaultValue = defaultValue;
+	}
+
+	// Preserve aliases from the original 128-byte host field. Only the
+	// unsigned numeric key identifies a parameter unambiguously.
+	private class string alias(string text, uint id) {
+		char result[128];
+		int written = 0;
+		bool separator = false;
+		for (int i = 0; i < text.length && written < 127; i++) {
+			int c = (int)text[i];
+			if (c >= 65 && c <= 90) { c += 32; }
+			if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+				if (separator) {
+					if (written == 126) { break; }
+					result[written++] = '_';
+				}
+				result[written++] = (char)c;
+				separator = false;
+			} else { separator = written != 0; }
+		}
+		result[written] = 0;
+		return written > 0 ? Strings.copy(result) : f"param_{id}";
+	}
+
+	/// Preserve the provider's full unsigned ID. Missing display names
+	/// fall back to the generated alias.
+	class HostedAudioParameter fromNative(uint id, string name, string unit, double minimum, double maximum, double defaultValue) {
+		if (id == 0xffffffffu || !isfinite(minimum) || !isfinite(maximum) || !isfinite(defaultValue) ||
+			defaultValue < minimum || defaultValue > maximum) { throw "Invalid native audio parameter metadata"; }
+		string slug = HostedAudioParameter.alias(name, id);
+		return HostedAudioParameter(id, f"{id}", name.isEmpty() ? slug : name, slug, unit, minimum, maximum, defaultValue);
+	}
+
+	/// Resolve on the control thread. Exact keys precede aliases and
+	/// display names, which can collide across controls. Unknown is -1.
+	class int indexOf(Vector<HostedAudioParameter> parameters, string key) {
+		if (key.isEmpty()) { return -1; }
+		for (int index = 0; index < parameters.length; index++) {
+			if (parameters.get(index).key == key) { return index; }
+		}
+		string folded = key.toLower();
+		for (int index = 0; index < parameters.length; index++) {
+			var parameter = parameters.get(index);
+			if (parameter.slug == folded || parameter.name.toLower() == folded) { return index; }
+		}
+		return -1;
+	}
+}
+
+/// Control calls require exclusive admission through the owning exchange.
+/// State bytes retain the format's envelope. A missing native state can
+/// be represented by the application's ordinary automation values.
+interface IHostedAudioPlugin extends IAudioExchangeProcessor {
+	void close();
+	int audioInputPorts();
+	int audioOutputPorts();
+	int noteInputPorts();
+	bool hasNativeStateExt();
+	HostedAudioParameter parameter(int index);
+	bool setParameter(string id, double value, int sampleOffset);
+	double getParameter(string id);
+	bool queueNote(int sampleOffset, bool isNoteOn, int channel, int key, double velocity);
+	bool queueMidiCC(int sampleOffset, int channel, int cc, int value);
+	Bytes? saveState();
+	bool loadState(Bytes data);
+	/// A command-thread hint. This read never calls the plug-in and can
+	/// overlap rendering. All other request handling requires admission.
+	bool requestsPending();
+	uint pollRequests();
+}
+
+/// The command owner creates a new instance of the same plug-in, with
+/// its saved native program restored. It must not stop the current one.
+interface IHostedAudioFactory {
+	IHostedAudioPlugin openReplacement(int sampleRate);
+}
+
+/// Own the detached candidate until the last old-rate packet drains or
+/// the host cancels. Service this from the isolated command thread only.
+class HostedAudioReplacement {
+	private IHostedAudioPlugin? _next = null;
+	private Vector<double> _values = [];
+
+	private bool compatible(IHostedAudioPlugin current, IHostedAudioPlugin next) {
+		if (current.audioInputPorts() != next.audioInputPorts() || current.audioOutputPorts() != next.audioOutputPorts() ||
+			current.noteInputPorts() != next.noteInputPorts() || current.latencySamples() != next.latencySamples() ||
+			current.parameterCount() != next.parameterCount()) { return false; }
+		for (int i = 0; i < current.parameterCount(); i++) {
+			var a = current.parameter(i);
+			var b = next.parameter(i);
+			if (a.id != b.id || a.minimum != b.minimum || a.maximum != b.maximum) { return false; }
+		}
+		return true;
+	}
+
+	// Never hold the rendering gate across library loading, state recall,
+	// native parameter setters, plug-in restarts or disposal.
+	private void prepare(IHostedAudioPlugin current, AudioExchangePeer peer, IHostedAudioFactory factory) {
+		int rate = peer.requestedRate();
+		if (rate <= 0) { peer.rejectRate(); return; }
+		var next = self._next;
+		if (next == null) {
+			next = factory.openReplacement(rate);
+			if (next == current) { throw "A replacement must be independent"; }
+			self._next = next;
+			self._values.clear();
+			self._values.reserve(next.parameterCount());
+		}
+		if (!peer.tryBeginControl(current)) { return; }
+		try {
+			if (!self.compatible(current, next)) { throw "Incompatible replacement layout"; }
+			self._values.clear();
+			for (int i = 0; i < current.parameterCount(); i++) { self._values.push(current.parameterValue(i)); }
+		} finally { peer.endControl(); }
+		for (int i = 0; i < self._values.length; i++) {
+			double value = self._values.get(i);
+			if (!isfinite(value) || (value != next.parameterValue(i) && !next.applyParameter(i, value, 0, true))) {
+				throw "Cannot prepare a hosted parameter";
+			}
+		}
+		next.pollRequests();
+		if (!peer.tryBeginControl(current)) { return; }
+		try {
+			if (!self.compatible(current, next)) { throw "Replacement layout changed"; }
+			// A user edit may have arrived while the replacement opened.
+			// Retry on the next command turn with the new values.
+			for (int i = 0; i < self._values.length; i++) {
+				if (current.parameterValue(i) != self._values.get(i)) { return; }
+			}
+			if (!peer.stageRate(next, rate)) { throw "Cannot install a hosted rate"; }
+		} finally { peer.endControl(); }
+	}
+
+	/// Return the processor to use for subsequent commands. A failed or
+	/// cancelled proposal leaves the old processor and its audio intact.
+	public IHostedAudioPlugin service(IHostedAudioPlugin current, AudioExchangePeer peer, IHostedAudioFactory factory) {
+		uint phase = peer.ratePhase();
+		if (phase == AUDIO_RATE_PREPARE) {
+			try { self.prepare(current, peer, factory); }
+			catch (string reason) {
+				peer.rejectRate();
+				self.close();
+			}
+			return current;
+		}
+		if (phase != AUDIO_RATE_COMMIT && phase != AUDIO_RATE_CANCEL) { return current; }
+		if (!peer.tryBeginControl(current)) { return current; }
+		bool commit = phase == AUDIO_RATE_COMMIT;
+		bool finished = false;
+		try { finished = peer.finishRate(commit); }
+		finally { peer.endControl(); }
+		if (!finished) { return current; }
+		var next = self._next;
+		self._next = null;
+		if (next == null) { return current; }
+		if (!commit) { next.close(); return current; }
+		current.close();
+		return next;
+	}
+
+	/// Call after closing the peer, including when it never consumed a
+	/// pending cancellation.
+	public void close() {
+		var next = self._next;
+		self._next = null;
+		if (next != null) { next.close(); }
+	}
+}
+
+/// Deliver one batch on the same command thread that loaded the plug-in.
+/// Call between commands and on idle turns of a timed input wait. This
+/// also handles a processor which has not yet attached an audio exchange.
+/// Requests made by the callback are deferred to the next turn.
+class HostedAudioRequests {
+	/// Return the consumed request mask or zero if idle or busy. A restart
+	/// failure requires closing the peer before unloading the processor.
+	class uint service(IHostedAudioPlugin? plugin, AudioExchangePeer? peer = null) {
+		if (plugin == null || !plugin.requestsPending()) { return 0u; }
+		if (peer == null) { return plugin.pollRequests(); }
+		if (!peer.tryBeginControl(plugin)) { return 0u; }
+		try { return plugin.pollRequests(); }
+		finally { peer.endControl(); }
+	}
+}

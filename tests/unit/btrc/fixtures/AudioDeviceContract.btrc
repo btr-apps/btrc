@@ -23,6 +23,12 @@ class FakeAudioSessionBackend implements IAudioSessionBackend {
 	private int _state;
 	private unsigned long long _epoch;
 	private AudioSessionObserver? _observer;
+	public bool rejectStart = false;
+	public bool busyDrain = false;
+	public RealtimeAudioProgram? finalBlock = null;
+	public bool lost = false;
+	public int suspendCalls = 0;
+	public int drainCalls = 0;
 
 	public FakeAudioSessionBackend(AudioSessionObserver? observer = null) {
 		self._state = 0;
@@ -33,21 +39,33 @@ class FakeAudioSessionBackend implements IAudioSessionBackend {
 
 	public AudioDeviceStatus start() {
 		if (self._state != 0) { return AUDIO_DEVICE_WRONG_STATE; }
+		if (self.rejectStart) { return AUDIO_DEVICE_UNAVAILABLE; }
 		self._state = 1;
 		self._epoch++;
 		return AUDIO_DEVICE_OK;
 	}
 
 	public AudioDeviceStatus suspend() {
+		self.suspendCalls++;
 		if (self._state != 1) { return AUDIO_DEVICE_WRONG_STATE; }
 		self._state = 2;
 		return AUDIO_DEVICE_OK;
 	}
 
 	public AudioDeviceStatus drain() {
+		self.drainCalls++;
 		if (self._state != 2) { return AUDIO_DEVICE_WRONG_STATE; }
+		if (self.busyDrain) { self.busyDrain = false; return AUDIO_DEVICE_BUSY; }
+		var program = self.finalBlock;
+		if (program != null) {
+			// Model the admitted callback returning inside the provider's
+			// drain, without a sleeping or spinning realtime test callback.
+			struct BtrcDuplexAudioRoute* route = (struct BtrcDuplexAudioRoute*)program.context();
+			uint flags = route->cells[0].fetchAnd(~BTRC_DUPLEX_RENDERING, MemoryOrder.RELEASE);
+			assert(flags == (route->slot | BTRC_DUPLEX_RENDERING | BTRC_DUPLEX_CLOSING));
+		}
 		self._state = 3;
-		return AUDIO_DEVICE_OK;
+		return self.lost ? AUDIO_DEVICE_NOT_FOUND : AUDIO_DEVICE_OK;
 	}
 
 	public AudioDeviceStatus close() {
@@ -78,6 +96,10 @@ class FakeAudioSessionBackend implements IAudioSessionBackend {
 class FakeAudioDeviceProvider implements IAudioDeviceProvider {
 	private bool _open;
 	private unsigned long long _generation;
+	private RealtimeAudioProgram? _program = null;
+	public bool rejectStart = false;
+	public bool busyDrain = false;
+	public bool finishDuringDrain = false;
 
 	public FakeAudioDeviceProvider() {
 		self._open = true;
@@ -102,7 +124,32 @@ class FakeAudioDeviceProvider implements IAudioDeviceProvider {
 		if (!request.hasInput() || request.inputDeviceId() != "input-device" || request.outputDeviceId() != "output-device" || request.inputChannels().length != 1 || request.outputChannels().length != 2) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_NOT_FOUND); }
 		if (request.stream().sampleRate() != 48000 || request.stream().bufferFrames() != 128) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_UNSUPPORTED_FORMAT); }
 		DuplexAudioNegotiatedFormat format = DuplexAudioNegotiatedFormat(self._generation, request.inputDeviceId(), RealtimeAudioFormat(48000, 1), request.outputDeviceId(), RealtimeAudioFormat(48000, 2), 128);
-		return DuplexAudioSessionOpenResult.Opened(DuplexAudioSession(format, program, FakeAudioSessionBackend()));
+		var backend = FakeAudioSessionBackend();
+		backend.rejectStart = self.rejectStart;
+		backend.busyDrain = self.busyDrain;
+		if (self.finishDuringDrain) { backend.finalBlock = program; }
+		self._program = program;
+		return DuplexAudioSessionOpenResult.Opened(DuplexAudioSession(format, program, backend));
+	}
+
+	public bool render(unsigned long long epoch = 1ULL) {
+		var program = self._program;
+		if (program == null) { throw "missing fake audio program"; }
+		RealtimeAudioProcess process = program.invokePointer();
+		struct AudioBlockView block = {1, 2, 1, 0ULL, 0ULL, epoch, 0ULL, 0u};
+		const float input[1] = {0.5f};
+		float output[2] = {-1.0f, -1.0f};
+		process(program.context(), block, Span(input), Span(output));
+		assert(output[0] == output[1] && (output[0] == 0.0f || output[0] == 0.5f));
+		return output[0] == 0.5f;
+	}
+
+	public void admitFinalBlock() {
+		var program = self._program;
+		if (program == null || !self.finishDuringDrain) { throw "missing final callback"; }
+		struct BtrcDuplexAudioRoute* route = (struct BtrcDuplexAudioRoute*)program.context();
+		uint expected = route->slot;
+		assert(route->cells[0].compareExchangeStrong(&expected, route->slot | BTRC_DUPLEX_RENDERING, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE));
 	}
 
 	public AudioDeviceStatus close() {
@@ -156,7 +203,217 @@ void verifyTerminalStatus() {
 	}
 }
 
+void verifyDeviceLatency() {
+	var microphone = RealtimeAudioFormat(48000, 1);
+	var speakers = RealtimeAudioFormat(48000, 2);
+	var duplex = DuplexAudioNegotiatedFormat(1ULL, "mic", microphone, "out", speakers, 128, 32, 48, 16);
+	var playback = DuplexAudioNegotiatedFormat(2ULL, "", null, "out", speakers, 128, 32, 48, 16);
+	assert(duplex.playbackLatencyFrames() == 192LL && duplex.roundTripLatencyFrames() == 352LL);
+	assert(playback.playbackLatencyFrames() == 192LL && playback.roundTripLatencyFrames() == 192LL);
+	assert(playback.roundTripLatencyMs() == 4.0 && duplex.roundTripLatencyMs() == 352000.0 / 48000.0);
+	int input = AudioLatency.inputFrames(128, 32);
+	int output = AudioLatency.outputFrames(128, 48, 16);
+	assert(input == 160 && output == 192 && AudioLatency.compensatedFrames(input, output) == 352);
+	assert(AudioLatency.compensatedFrames(input, output, -12) == 340 && AudioLatency.compensatedFrames(input, output, -512) == 0);
+	assert(AudioLatency.inputFrames(64, -1) == 64 && AudioLatency.outputFrames(64, -1, -1) == 64);
+	var wide = DuplexAudioNegotiatedFormat(3ULL, "mic", microphone, "out", speakers, 128, 2147483647, 2147483647, 2147483647);
+	assert(wide.playbackLatencyFrames() == 4294967422LL && wide.roundTripLatencyFrames() == 6442451197LL);
+	assert(AudioLatency.outputFrames(128, 2147483647, 1) == 2147483647);
+	assert(AudioLatency.compensatedFrames(2147483647, 32, -64) == 2147483615);
+	assert(AudioLatency.compensatedFrames(2147483647, 1, 0) == 2147483647);
+}
+
+void verifyStreamAlternatives() {
+	var mic = AudioStreamCapability.available([AudioSampleRateRange.exact(32000), AudioSampleRateRange(46000, 49000)], 32000, 32, 1024, 64);
+	var output = AudioStreamCapability.available([AudioSampleRateRange.exact(44100), AudioSampleRateRange(47000, 50000)], 44100, 64, 512, 256);
+	var attempts = AudioStreamRequest(44100, 16, true).alternatives(mic, output);
+	assert(attempts.length > 1 && attempts.get(0).sampleRate() == 47000 && attempts.get(0).bufferFrames() == 64);
+	for (int i = 0; i < attempts.length; i++) {
+		var candidate = attempts.get(i);
+		assert(!candidate.exclusive() && mic.supportsSampleRate(candidate.sampleRate()) && output.supportsSampleRate(candidate.sampleRate()));
+		assert(mic.supportsBufferFrames(candidate.bufferFrames()) && output.supportsBufferFrames(candidate.bufferFrames()));
+		for (int j = 0; j < i; j++) {
+			assert(candidate.sampleRate() != attempts.get(j).sampleRate() || candidate.bufferFrames() != attempts.get(j).bufferFrames());
+		}
+	}
+	var disjoint = AudioStreamCapability.available([AudioSampleRateRange.exact(96000)], 96000, 64, 512, 128);
+	assert(AudioStreamRequest.defaults().alternatives(mic, disjoint).isEmpty());
+	var large = AudioStreamCapability.available([AudioSampleRateRange.exact(48000)], 48000, 1024, 2048, 2048);
+	assert(AudioStreamRequest.defaults().alternatives(output, large).isEmpty());
+}
+
+class ProbeEndpoint implements IAudioEndpointConfiguration {
+	public int writes = 0;
+	public int restores = 0;
+	public bool busy = false;
+	public AudioDeviceStatus identity = AUDIO_DEVICE_OK;
+
+	public ProbeEndpoint() {}
+
+	public AudioDeviceStatus configure(int sampleRate, int bufferFrames, bool exclusive) {
+		assert(!exclusive && self.checkStream(sampleRate, bufferFrames) == AUDIO_DEVICE_OK);
+		self.writes++;
+		return AUDIO_DEVICE_OK;
+	}
+
+	public AudioDeviceStatus checkStream(int sampleRate, int bufferFrames) {
+		if (self.identity != AUDIO_DEVICE_OK) { return self.identity; }
+		return sampleRate == 48000 && bufferFrames == 128 ? AUDIO_DEVICE_OK : AUDIO_DEVICE_BUSY;
+	}
+
+	public AudioDeviceStatus close() {
+		if (self.busy) { self.busy = false; return AUDIO_DEVICE_BUSY; }
+		self.restores++;
+		return AUDIO_DEVICE_OK;
+	}
+}
+
+void verifyReplacement(AudioDeviceInventory inventory, DuplexAudioOpenRequest request) {
+	int context = 0;
+	var program = RealtimeAudioProgram(fakeAudioProcess, &context);
+	var format = DuplexAudioNegotiatedFormat(inventory.generation(), request.inputDeviceId(), RealtimeAudioFormat(48000, 1), request.outputDeviceId(), RealtimeAudioFormat(48000, 2), 128, 8, 16, 4);
+	var backend = FakeAudioSessionBackend();
+	var mic = ProbeEndpoint();
+	var speakers = ProbeEndpoint();
+	var settings = AudioRouteSettings();
+	assert(settings.prepare(request, true, mic) == AUDIO_DEVICE_OK && settings.prepare(request, false, speakers) == AUDIO_DEVICE_OK);
+	var active = DuplexAudioSession(format, program, backend, settings);
+	var replacement = request.replacing(active);
+	assert(replacement.validate(inventory) == AUDIO_DEVICE_WRONG_STATE && active.start() == AUDIO_DEVICE_OK);
+	assert(replacement.validate(inventory) == AUDIO_DEVICE_OK && replacement.sharesContext(program));
+	assert(!replacement.sharesContext(RealtimeAudioProgram(fakeAudioProcess, null)));
+	assert(format.usesDevice(request.inputDeviceId()) && format.usesDevice(request.outputDeviceId()) && !format.usesDevice(""));
+	var changed = DuplexAudioOpenRequest.outputOnly(inventory.generation(), request.outputDeviceId(), request.outputChannels(), AudioStreamRequest(44100, 64));
+	assert(changed.validate(inventory) == AUDIO_DEVICE_OK && changed.replacing(active).validate(inventory) == AUDIO_DEVICE_BUSY);
+	var protectedAttempts = changed.stream().alternatives(null, null, active.format());
+	assert(protectedAttempts.length == 1 && protectedAttempts.get(0).sampleRate() == 48000 && protectedAttempts.get(0).bufferFrames() == 128);
+	assert(request.stream().alternatives(null, null, format).isEmpty());
+	var unused = ProbeEndpoint();
+	var rejected = AudioRouteSettings();
+	assert(rejected.prepare(replacement, true, unused) == AUDIO_DEVICE_OK);
+	assert(rejected.prepare(replacement, false, unused) == AUDIO_DEVICE_OK && rejected.matches(request.stream()));
+	var failedBackend = FakeAudioSessionBackend();
+	failedBackend.rejectStart = true;
+	var failed = DuplexAudioSession(format, RealtimeAudioProgram(fakeAudioProcess, null), failedBackend);
+	assert(failed.start() == AUDIO_DEVICE_UNAVAILABLE && failed.retire() == AUDIO_DEVICE_OK);
+	assert(rejected.close() == AUDIO_DEVICE_OK && mic.restores == 0 && speakers.restores == 0);
+	assert(failedBackend.suspendCalls == 0 && failedBackend.drainCalls == 0);
+	assert(active.canReplace() && active.format().roundTripLatencyFrames() == 284LL && backend.suspendCalls == 0);
+	var next = AudioRouteSettings();
+	var reconnected = ProbeEndpoint();
+	mic.identity = AUDIO_DEVICE_UNAVAILABLE;
+	assert(next.prepare(replacement, true, reconnected) == AUDIO_DEVICE_UNAVAILABLE && reconnected.writes == 0);
+	mic.identity = AUDIO_DEVICE_NOT_FOUND;
+	assert(next.prepare(replacement, true, reconnected) == AUDIO_DEVICE_OK && reconnected.writes == 1);
+	assert(next.prepare(replacement, false, unused) == AUDIO_DEVICE_OK && unused.writes == 0);
+	backend.busyDrain = true;
+	backend.lost = true;
+	closeFailures = 1;
+	assert(active.retire() == AUDIO_DEVICE_BUSY && active.state() == DUPLEX_AUDIO_SESSION_SUSPENDED);
+	assert(replacement.validate(inventory) == AUDIO_DEVICE_WRONG_STATE);
+	assert(active.retire() == AUDIO_DEVICE_BUSY && active.state() == DUPLEX_AUDIO_SESSION_DRAINED);
+	assert(active.retire() == AUDIO_DEVICE_OK && active.retire() == AUDIO_DEVICE_OK);
+	assert(backend.suspendCalls == 1 && backend.drainCalls == 2);
+	mic.busy = true;
+	assert(settings.close() == AUDIO_DEVICE_BUSY && speakers.restores == 0);
+	assert(settings.close() == AUDIO_DEVICE_OK && mic.restores == 1 && speakers.restores == 0);
+	assert(next.close() == AUDIO_DEVICE_OK && next.close() == AUDIO_DEVICE_OK);
+	assert(speakers.restores == 1 && speakers.writes == 1 && mic.writes == 1 && reconnected.restores == 1);
+}
+
+struct HandoffProbe {
+	int calls;
+	uint flags;
+};
+
+@realtime void renderHandoffProbe(void* raw, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	struct HandoffProbe* probe = (struct HandoffProbe*)raw;
+	probe->calls++;
+	probe->flags = block.flags;
+	float sample = 0.0f;
+	inputs.tryGet((size_t)0, &sample);
+	outputs.trySet((size_t)0, sample);
+	outputs.trySet((size_t)1, sample);
+}
+
+void verifyHandoff(DuplexAudioOpenRequest request) {
+	struct HandoffProbe probe = {};
+	var handoff = DuplexAudioHandoff(RealtimeAudioProgram(renderHandoffProbe, &probe));
+	var a = FakeAudioDeviceProvider();
+	var b = FakeAudioDeviceProvider();
+	a.busyDrain = true;
+	uint discontinuity = (uint)(AUDIO_BLOCK_INPUT_DISCONTINUITY | AUDIO_BLOCK_OUTPUT_DISCONTINUITY);
+	assert(handoff.prepare(a, request) == AUDIO_DEVICE_OK);
+	assert(!a.render(0ULL) && !handoff.candidateReady());
+	assert(!a.render() && handoff.candidateReady() && probe.calls == 0);
+	assert(!a.render(0ULL) && !handoff.candidateReady());
+	assert(!a.render() && handoff.candidateReady());
+	assert(handoff.commit() == AUDIO_DEVICE_WRONG_STATE);
+	assert(handoff.tryPause() && handoff.commit() == AUDIO_DEVICE_OK);
+	assert(a.render() && probe.calls == 1 && probe.flags == discontinuity);
+	assert(a.render() && probe.calls == 2 && probe.flags == 0u);
+	assert(handoff.prepare(a, request) == AUDIO_DEVICE_BUSY);
+	var rate = DuplexAudioOpenRequest.outputOnly(7ULL, "output-device", AudioChannelSelection.leading(2), AudioStreamRequest(44100, 128));
+	var other = DuplexAudioOpenRequest.outputOnly(7ULL, "other", AudioChannelSelection.leading(2), AudioStreamRequest(44100, 128));
+	var exclusive = DuplexAudioOpenRequest.duplex(7ULL, "input-device", AudioChannelSelection.leading(1), "output-device", AudioChannelSelection.leading(2), AudioStreamRequest(48000, 128, true));
+	assert(handoff.requiresStop(rate) && handoff.requiresStop(exclusive) && !handoff.requiresStop(other));
+	assert(handoff.prepare(b, rate) == AUDIO_DEVICE_BUSY && handoff.candidate() == null);
+	b.rejectStart = true;
+	assert(handoff.prepare(b, request) == AUDIO_DEVICE_UNAVAILABLE && handoff.candidate() == null);
+	assert(a.render() && probe.flags == 0u);
+	closeFailures = 1;
+	assert(handoff.prepare(b, request) == AUDIO_DEVICE_BUSY && handoff.candidate() != null);
+	assert(!handoff.tryPause() && a.render() && handoff.discard() == AUDIO_DEVICE_OK);
+	b.rejectStart = false;
+	assert(handoff.prepare(b, request) == AUDIO_DEVICE_OK);
+	assert(!b.render() && a.render() && probe.flags == 0u);
+	assert(handoff.tryPause() && !a.render() && !b.render());
+	handoff.resume();
+	assert(a.render() && probe.flags == discontinuity && !b.render());
+	assert(handoff.tryPause() && handoff.commit() == AUDIO_DEVICE_OK);
+	assert(!a.render() && b.render() && probe.flags == discontinuity);
+	assert(handoff.collect() == AUDIO_DEVICE_BUSY);
+	assert(handoff.prepare(a, request) == AUDIO_DEVICE_BUSY && b.render() && probe.flags == 0u);
+	assert(handoff.collect() == AUDIO_DEVICE_OK);
+	assert(handoff.tryPause() && handoff.disconnect() == AUDIO_DEVICE_OK);
+	assert(handoff.current() == null && !b.render() && handoff.collect() == AUDIO_DEVICE_OK);
+	b.finishDuringDrain = true;
+	assert(handoff.prepare(b, exclusive) == AUDIO_DEVICE_OK);
+	assert(handoff.tryPause() && handoff.commit() == AUDIO_DEVICE_OK);
+	assert(handoff.requiresStop(request) && b.render() && probe.flags == discontinuity);
+	b.admitFinalBlock();
+	assert(!handoff.tryPause());
+	var last = handoff.current();
+	closeFailures = 1;
+	assert(handoff.retire() == AUDIO_DEVICE_BUSY && !handoff.tryPause());
+	assert(last != null && last.state() == DUPLEX_AUDIO_SESSION_DRAINED && handoff.current() == last);
+	assert(handoff.retire() == AUDIO_DEVICE_OK && handoff.retire() == AUDIO_DEVICE_OK);
+	assert(handoff.prepare(a, request) == AUDIO_DEVICE_WRONG_STATE);
+	assert(a.close() == AUDIO_DEVICE_OK && b.close() == AUDIO_DEVICE_OK);
+}
+
+void verifyHandoffShutdown(DuplexAudioOpenRequest request) {
+	struct HandoffProbe probe = {};
+	var handoff = DuplexAudioHandoff(RealtimeAudioProgram(renderHandoffProbe, &probe));
+	var active = FakeAudioDeviceProvider();
+	active.finishDuringDrain = true;
+	assert(handoff.prepare(active, request) == AUDIO_DEVICE_OK);
+	assert(handoff.tryPause() && handoff.commit() == AUDIO_DEVICE_OK);
+	var pending = FakeAudioDeviceProvider();
+	pending.busyDrain = true;
+	assert(handoff.prepare(pending, request) == AUDIO_DEVICE_OK);
+	assert(!pending.render() && handoff.candidateReady());
+	active.admitFinalBlock();
+	assert(handoff.retire() == AUDIO_DEVICE_BUSY);
+	var unfinished = handoff.candidate();
+	assert(handoff.current() == null && unfinished != null && unfinished.state() == DUPLEX_AUDIO_SESSION_SUSPENDED);
+	assert(!handoff.candidateReady() && !handoff.tryPause());
+	assert(handoff.retire() == AUDIO_DEVICE_OK && handoff.candidate() == null);
+	assert(active.close() == AUDIO_DEVICE_OK && pending.close() == AUDIO_DEVICE_OK);
+}
+
 int main() {
+	verifyDeviceLatency();
 	bool rejected = false;
 	try { AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_OK); } catch (string error) { rejected = error.contains("requires an error status"); }
 	assert(rejected);
@@ -210,6 +467,11 @@ int main() {
 	}
 	verifyBackendAliases(session.format(), program);
 	assert(destroyedBackends == 4);
+	verifyStreamAlternatives();
+	verifyReplacement(inventory, request);
+	verifyHandoff(request);
+	verifyHandoffShutdown(request);
+	assert(liveBackends == 0);
 	assert(provider.close() == AUDIO_DEVICE_OK && !provider.isOpen());
 	print("PASS AudioDeviceContract");
 	return 0;

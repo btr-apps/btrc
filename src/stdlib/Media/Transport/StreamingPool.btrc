@@ -1,0 +1,366 @@
+//! One coordinator owns the decoded-block index and LRU. Audio readers
+//! take one bounded lookup and one PCM pin. A missing block never waits.
+
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.PcmPageCache;
+import Library.Media.Transport.StreamState;
+
+class StreamPool {
+	@realtime
+	private class int bucket(struct StreamCache* cache, long long identity, long long index) {
+		unsigned long long key = (unsigned long long)identity * 0x9e3779b97f4a7c15ULL + (unsigned long long)index;
+		key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+		key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+		return (int)((key ^ (key >> 31)) & (unsigned long long)(cache->buckets - 1));
+	}
+
+	@realtime
+	private class int find(struct StreamCache* cache, long long identity, long long index) {
+		int head = StreamPool.bucket(cache, identity, index);
+		int slot = cache->heads[head].load(MemoryOrder.ACQUIRE);
+		for (int probe = 0; probe < STREAM_PROBES; probe++) {
+			if (slot < 0) { break; }
+			if (cache->identities[slot].load(MemoryOrder.RELAXED) == identity &&
+				cache->indices[slot].load(MemoryOrder.RELAXED) == index) { return slot; }
+			slot = cache->links[slot].load(MemoryOrder.ACQUIRE);
+		}
+		return -1;
+	}
+
+	class struct StreamLease* lookup(struct StreamSource* source, long long index) {
+		long long identity = source->state[STREAM_IDENTITY].load(MemoryOrder.RELAXED);
+		int slot = StreamPool.find(source->cache, identity, index);
+		return slot < 0 ? null : &source->cache->slots[slot].lease;
+	}
+
+	private class void unlink(struct StreamCache* cache, struct StreamBlock* block) {
+		if (block->older < 0) { cache->oldest = block->newer; }
+		else { cache->slots[block->older].newer = block->newer; }
+		if (block->newer < 0) { cache->newest = block->older; }
+		else { cache->slots[block->newer].older = block->older; }
+	}
+
+	private class void append(struct StreamCache* cache, int slot) {
+		struct StreamBlock* block = &cache->slots[slot];
+		block->older = cache->newest;
+		block->newer = -1;
+		if (cache->newest < 0) { cache->oldest = slot; }
+		else { cache->slots[cache->newest].newer = slot; }
+		cache->newest = slot;
+	}
+
+	class void touch(struct StreamSource* source, int slot) {
+		struct StreamCache* cache = source->cache;
+		if (slot < 0 || slot >= cache->allocated || cache->newest == slot || cache->slots[slot].lease.loading != 0) { return; }
+		StreamPool.unlink(cache, &cache->slots[slot]);
+		StreamPool.append(cache, slot);
+	}
+
+	// Removing a slot detaches its identity immediately. A previous reader
+	// may finish its copy. Only a later successful reservation can reuse it.
+	private class void unmap(struct StreamCache* cache, int slot) {
+		struct StreamBlock* block = &cache->slots[slot];
+		long long identity = cache->identities[slot].load(MemoryOrder.RELAXED);
+		int head = StreamPool.bucket(cache, identity, cache->indices[slot].load(MemoryOrder.RELAXED));
+		Atomic<int>* link = &cache->heads[head];
+		int previous = link[0].load(MemoryOrder.RELAXED);
+		while (previous != slot) {
+			link = &cache->links[previous];
+			previous = link[0].load(MemoryOrder.RELAXED);
+		}
+		link[0].store(cache->links[slot].load(MemoryOrder.RELAXED), MemoryOrder.RELEASE);
+		cache->identities[slot].store(0LL, MemoryOrder.RELEASE);
+		if (block->lease.loading != 0) {
+			block->lease.loading = 0;
+			PcmPagePins.publish(&cache->pins[slot]);
+		} else {
+			if (block->source->state[STREAM_IDENTITY].load(MemoryOrder.RELAXED) == identity) {
+				block->source->resident--;
+				cache->counters[STREAM_CURRENT].fetchSub(1, MemoryOrder.RELAXED);
+			} else {
+				block->source->stale--;
+				cache->stale--;
+			}
+			StreamPool.unlink(cache, block);
+			cache->resident--;
+		}
+		block->older = cache->freeHead;
+		cache->freeHead = slot;
+	}
+
+	class void sweep(struct StreamCache* cache) {
+		for (int i = 0; i < STREAM_CHUNK && cache->stale > 0; i++) {
+			int slot = cache->sweep++;
+			if (cache->sweep == cache->allocated) { cache->sweep = 0; }
+			struct StreamBlock* block = &cache->slots[slot];
+			long long id = cache->identities[slot].load(MemoryOrder.RELAXED);
+			if (block->lease.loading == 0 && id != 0LL && id != block->source->state[STREAM_IDENTITY].load(MemoryOrder.RELAXED)) {
+				StreamPool.unmap(cache, slot);
+			}
+		}
+	}
+
+	private class bool evict(struct StreamCache* cache, bool shrink) {
+		int fallback = -1;
+		for (int slot = cache->oldest; slot >= 0; slot = cache->slots[slot].newer) {
+			struct StreamLease* lease = &cache->slots[slot].lease;
+			if (lease->pinned == cache->plan.generation) {
+				if (shrink && fallback < 0) { fallback = slot; }
+			} else if (shrink || lease->wanted != cache->plan.generation) {
+				if (!shrink && lease->window == cache->plan.generation) {
+					if (fallback < 0) { fallback = slot; }
+					continue;
+				}
+				StreamPool.unmap(cache, slot);
+				return true;
+			}
+		}
+		if (fallback < 0) { return false; }
+		StreamPool.unmap(cache, fallback);
+		return true;
+	}
+
+	class int setBudget(struct StreamCache* cache, long long bytes) {
+		if (cache == null || bytes <= 0LL || bytes > cache->maximumBytes) { return 0; }
+		long long count = bytes / (2LL * (long long)sizeof(float) * cache->frames);
+		if (count < 1LL || count > cache->maximum) { return 0; }
+		while (cache->allocated < count) {
+			int n = cache->maximum - cache->allocated;
+			if (n > STREAM_CHUNK) { n = STREAM_CHUNK; }
+			size_t stride = (size_t)cache->frames * (size_t)2;
+			float* samples = (float*)StreamMemory.allocate(&cache->slots[cache->allocated].chunk, stride * (size_t)n, sizeof(float));
+			if (samples == null) { return 0; }
+			for (int i = 0; i < n; i++) {
+				int slot = cache->allocated++;
+				struct StreamBlock* block = &cache->slots[slot];
+				cache->identities[slot].init(0LL);
+				cache->indices[slot].init(0LL);
+				cache->pins[slot].init(0u);
+				cache->links[slot].init(-1);
+				block->left = samples + (size_t)i * stride;
+				block->right = block->left + cache->frames;
+				block->older = cache->freeHead;
+				cache->freeHead = slot;
+			}
+		}
+		while (cache->resident > count) { if (!StreamPool.evict(cache, true)) { return 0; } }
+		cache->counters[STREAM_BUDGET].store((int)count, MemoryOrder.RELEASE);
+		return 1;
+	}
+
+	class bool allocate(struct StreamCache* cache, long long bytes) {
+		size_t count = (size_t)cache->maximum;
+		cache->buckets = 2;
+		while (cache->buckets < 2 * cache->maximum) { cache->buckets *= 2; }
+		cache->oldest = -1; cache->newest = -1; cache->freeHead = -1;
+		cache->slots = (struct StreamBlock*)StreamMemory.allocate(&cache->blockStorage, count, sizeof(struct StreamBlock));
+		cache->jobs = (int*)StreamMemory.allocate(&cache->jobStorage, (size_t)STREAM_MAX_TASKS, sizeof(int));
+		cache->pins = (Atomic<uint>*)StreamMemory.allocate(&cache->pinStorage, count, sizeof(Atomic<uint>));
+		cache->identities = (Atomic<long long>*)StreamMemory.allocate(&cache->keyStorage, count * (size_t)2, sizeof(Atomic<long long>));
+		cache->counters = (Atomic<int>*)StreamMemory.allocate(&cache->linkStorage, count + (size_t)cache->buckets + (size_t)2, sizeof(Atomic<int>));
+		if (cache->slots == null || cache->jobs == null || cache->pins == null || cache->identities == null || cache->counters == null) { return false; }
+		cache->indices = cache->identities + count;
+		cache->heads = cache->counters + 2;
+		cache->links = cache->heads + cache->buckets;
+		cache->counters[STREAM_BUDGET].init(0);
+		cache->counters[STREAM_CURRENT].init(0);
+		for (int i = 0; i < cache->buckets; i++) { cache->heads[i].init(-1); }
+		return StreamPool.setBudget(cache, bytes) != 0;
+	}
+
+	class void release(struct StreamCache* cache) {
+		for (int i = 0; i < cache->allocated; i += STREAM_CHUNK) { OwnedBuffers.close(&cache->slots[i].chunk); }
+		OwnedBuffers.close(&cache->jobStorage);
+		OwnedBuffers.close(&cache->keyStorage);
+		OwnedBuffers.close(&cache->linkStorage);
+		OwnedBuffers.close(&cache->pinStorage);
+		OwnedBuffers.close(&cache->blockStorage);
+	}
+
+	class struct StreamLease* reserve(struct StreamGroup* group, struct StreamSource* source, long long index) {
+		struct StreamCache* cache = group->cache;
+		if (cache->plan.jobCount >= cache->plan.limit || index < 0LL || index > (source->frames - 1LL) / cache->frames) { return null; }
+		long long identity = source->state[STREAM_IDENTITY].load(MemoryOrder.RELAXED);
+		if (identity == 0LL) { return null; }
+		int head = StreamPool.bucket(cache, identity, index);
+		int probes = 0;
+		for (int s = cache->heads[head].load(MemoryOrder.RELAXED); s >= 0; s = cache->links[s].load(MemoryOrder.RELAXED)) {
+			if (++probes == STREAM_PROBES) { return null; }
+		}
+		int budget = cache->counters[STREAM_BUDGET].load(MemoryOrder.RELAXED);
+		if (cache->loading >= budget) { return null; }
+		if (cache->resident + cache->loading >= budget && !StreamPool.evict(cache, false)) { return null; }
+		if (cache->resident + cache->loading >= budget) { return null; }
+		int* link = &cache->freeHead;
+		while (*link >= 0) {
+			int slot = *link;
+			struct StreamBlock* block = &cache->slots[slot];
+			if (!PcmPagePins.reserve(&cache->pins[slot])) { link = &block->older; continue; }
+			*link = block->older;
+			block->source = source;
+			block->owner = group;
+			block->decoder = source->decoder;
+			block->start = index * cache->frames;
+			long long remaining = source->frames - block->start;
+			block->frames = remaining < cache->frames ? (int)remaining : cache->frames;
+			struct StreamLease lease = {slot, 1, 0LL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+			block->lease = lease;
+			cache->indices[slot].store(index, MemoryOrder.RELAXED);
+			cache->identities[slot].store(identity, MemoryOrder.RELEASE);
+			cache->links[slot].store(cache->heads[head].load(MemoryOrder.RELAXED), MemoryOrder.RELEASE);
+			cache->heads[head].store(slot, MemoryOrder.RELEASE);
+			source->loading++;
+			group->loading++;
+			cache->loading++;
+			cache->jobs[cache->plan.jobCount++] = slot;
+			return &block->lease;
+		}
+		return null;
+	}
+
+	private class bool current(struct StreamCache* cache, int slot) {
+		struct StreamBlock* block = &cache->slots[slot];
+		return block->lease.wanted == cache->plan.generation &&
+			cache->identities[slot].load(MemoryOrder.RELAXED) == block->source->state[STREAM_IDENTITY].load(MemoryOrder.RELAXED);
+	}
+
+	class bool complete(struct StreamCache* cache, int slot, int written) {
+		if (cache == null || slot < 0 || slot >= cache->allocated) { return false; }
+		struct StreamBlock* block = &cache->slots[slot];
+		if (block->lease.loading == 0) { return false; }
+		cache->loading--;
+		block->source->loading--;
+		block->owner->loading--;
+		if (written != block->frames || !StreamPool.current(cache, slot) ||
+			cache->resident >= cache->counters[STREAM_BUDGET].load(MemoryOrder.RELAXED)) {
+			if (written != 0 && written != block->frames) { block->owner->state[BTRC_STREAM_ERRORS].fetchAdd(1LL, MemoryOrder.RELAXED); }
+			StreamPool.unmap(cache, slot);
+			return false;
+		}
+		block->lease.loading = 0;
+		StreamPool.append(cache, slot);
+		block->source->resident++;
+		block->owner->state[BTRC_STREAM_DECODED].fetchAdd(1LL, MemoryOrder.RELAXED);
+		cache->counters[STREAM_CURRENT].fetchAdd(1, MemoryOrder.RELAXED);
+		cache->resident++;
+		PcmPagePins.publish(&cache->pins[slot]);
+		return true;
+	}
+
+	class int slot(struct StreamCache* cache, int index) {
+		return cache != null && index >= 0 && index < cache->plan.jobCount ? cache->jobs[index] : -1;
+	}
+
+	class long long deadline(struct StreamCache* cache, int slot) {
+		if (cache == null || slot < 0 || slot >= cache->allocated) { return -1LL; }
+		struct StreamBlock* block = &cache->slots[slot];
+		if (block->lease.loading == 0 || !StreamPool.current(cache, slot)) { return -1LL; }
+		return block->lease.deadline;
+	}
+
+	// Only the assigned worker may borrow a slot between dispatch and completion.
+	class int jobDecoder(struct StreamCache* cache, int slot) { return cache->slots[slot].decoder; }
+	class long long jobStart(struct StreamCache* cache, int slot) { return cache->slots[slot].start; }
+	class int jobFrames(struct StreamCache* cache, int slot) { return cache->slots[slot].frames; }
+	class float* jobChannel(struct StreamCache* cache, int slot, int channel) {
+		return channel == 0 ? cache->slots[slot].left : cache->slots[slot].right;
+	}
+
+	@realtime
+	class long long readerVersion(struct StreamReader* reader) {
+		if (reader == null || reader->closed[0].load(MemoryOrder.ACQUIRE) != 0) { return 0LL; }
+		return reader->source->state[STREAM_IDENTITY].load(MemoryOrder.ACQUIRE);
+	}
+
+	@realtime
+	private class bool copyRun(struct StreamCache* cache, long long identity, long long frame, Span<float> left, Span<float> right, int offset, int count) {
+		int width = cache->frames;
+		if (width <= 0) { return false; }
+		long long index = frame / width;
+		int slot = StreamPool.find(cache, identity, index);
+		if (slot < 0 || !PcmPagePins.enter(&cache->pins[slot])) { return false; }
+		bool same = cache->identities[slot].load(MemoryOrder.ACQUIRE) == identity &&
+			cache->indices[slot].load(MemoryOrder.RELAXED) == index;
+		if (same) {
+			int within = (int)(frame % width);
+			struct StreamBlock* block = &cache->slots[slot];
+			bool ok = false;
+			Span<float> l = left.trySlice((size_t)offset, (size_t)count, &ok);
+			Span<float> r = right.trySlice((size_t)offset, (size_t)count, &ok);
+			same = l.copyFrom(Span((const float*)(block->left + within), (size_t)count)) &&
+				r.copyFrom(Span((const float*)(block->right + within), (size_t)count));
+		}
+		PcmPagePins.leave(&cache->pins[slot]);
+		return same;
+	}
+
+	@realtime
+	private class void silence(Span<float> left, Span<float> right, int start, int count) {
+		if (count <= 0) { return; }
+		bool ok = false;
+		Span<float> l = left.trySlice((size_t)start, (size_t)count, &ok);
+		Span<float> r = right.trySlice((size_t)start, (size_t)count, &ok);
+		l.fill(0.0f);
+		r.fill(0.0f);
+	}
+
+	// One version covers both channels, even when an invalidation lands
+	// between pages. A sparse read counts only missing in-source samples.
+	@realtime
+	class int copyStereo(struct StreamReader* reader, long long frame, Span<float> left, Span<float> right, bool sparse) {
+		size_t length = left.length < right.length ? left.length : right.length;
+		if (!left.isValid() || !right.isValid() || length > (size_t)2147483647) { return sparse ? -1 : 0; }
+		int frames = (int)length;
+		if (frames == 0) { return 0; }
+		if (reader == null || (!sparse && reader->closed[0].load(MemoryOrder.ACQUIRE) != 0)) {
+			StreamPool.silence(left, right, 0, frames);
+			return sparse ? -1 : 0;
+		}
+		struct StreamSource* source = reader->source;
+		long long identity = StreamPool.readerVersion(reader);
+		int start = frame >= 0LL ? 0 : (!sparse || frame <= -(long long)frames ? frames : (int)(-frame));
+		frame += start;
+		int valid = frames - start;
+		if (frame >= source->frames) { valid = 0; }
+		else if (valid > 0 && source->frames - frame < valid) { valid = (int)(source->frames - frame); }
+		int copied = 0;
+		int at = 0;
+		int width = source->cache->frames;
+		if (width <= 0) {
+			StreamPool.silence(left, right, 0, frames);
+			return sparse ? -1 : 0;
+		}
+		// At most one partial first block and one pass per remaining block.
+		int passes = valid == 0 ? 0 : 1 + (int)(((frame % width) + valid - 1LL) / width);
+		for (int page = 0; page < passes; page++) {
+			if (identity == 0LL) { break; }
+			int run = width - (int)((frame + at) % width);
+			if (run > valid - at) { run = valid - at; }
+			if (StreamPool.copyRun(source->cache, identity, frame + at, left, right, start + at, run)) { copied += run; }
+			else if (sparse) { StreamPool.silence(left, right, start + at, run); }
+			else { break; }
+			at += run;
+		}
+		if (identity == 0LL || identity != StreamPool.readerVersion(reader)) {
+			StreamPool.silence(left, right, 0, frames);
+			copied = 0;
+		} else {
+			StreamPool.silence(left, right, 0, start);
+			StreamPool.silence(left, right, start + at, frames - start - at);
+		}
+		int requested = sparse ? valid : frames;
+		reader->group->state[BTRC_STREAM_READS].fetchAdd((long long)requested, MemoryOrder.RELAXED);
+		reader->group->state[BTRC_STREAM_MISSES].fetchAdd((long long)(requested - copied), MemoryOrder.RELAXED);
+		return sparse ? valid - copied : copied;
+	}
+
+	@realtime
+	class int read(struct StreamReader* reader, long long frame, Span<float> left, Span<float> right) {
+		return StreamPool.copyStereo(reader, frame, left, right, false);
+	}
+
+	@realtime
+	class int readRange(struct StreamReader* reader, long long frame, Span<float> left, Span<float> right) {
+		return StreamPool.copyStereo(reader, frame, left, right, true);
+	}
+}

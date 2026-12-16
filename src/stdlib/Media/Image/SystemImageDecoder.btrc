@@ -1,6 +1,6 @@
 //! Bounded image decoding with ImageIO on Apple platforms, WIC on Windows,
 //! Android's NDK decoder when available and portable codecs on Linux.
-//! `ImageDecodeQueue` runs requests on a fixed set of CPU workers. A request
+//! `ImageDecodeQueue` runs requests on the shared CPU lane. A request
 //! can supply an existing raster to reuse and a limit on the original image.
 //!
 //! @platform web unsupported WebAssembly browser builds have no OS image decoder provider in this package.
@@ -80,7 +80,17 @@ class SystemImageDecoder implements IEncodedImageDecoder {
 	/// @param preferEmbedded allow a matching JPEG preview where supported
 	/// @returns the smaller image, or a decode failure
 	@blocking(compute)
-	public EncodedImageDecodeResult decodeScaled(Bytes encoded, EncodedImageDecodeLimits limits, int maxEdge, bool preferEmbedded = false) { return SystemImageDecoderProvider.decodeTarget(encoded, limits, ImageDecodeTarget(maxEdge, null, preferEmbedded)); }
+	public EncodedImageDecodeResult decodeScaled(Bytes encoded, EncodedImageDecodeLimits limits, int maxEdge, bool preferEmbedded = false) {
+		return self.decodeTarget(encoded, limits, ImageDecodeTarget(maxEdge, null, preferEmbedded));
+	}
+
+	/// Decode into a caller's target. Its original dimensions are available
+	/// even when the provider streamed directly into a scaled destination.
+	@blocking(compute)
+	public EncodedImageDecodeResult decodeTarget(Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
+		return SystemImageDecoderProvider.decodeTarget(encoded, limits, target);
+	}
+
 
 	/// Decodes into an existing raster, stretching to fill it. Codecs can use
 	/// scratch buffers. A failed decode can leave partial pixels in the raster.
@@ -96,12 +106,12 @@ class SystemImageDecoder implements IEncodedImageDecoder {
 		if (rejected != null) { return rejected; }
 		if (destination == null || destination.isEmpty()) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_INVALID_ARGUMENT, encoded.length); }
 		if (!limits.allowsDimensions(destination.width, destination.height)) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, encoded.length); }
-		return SystemImageDecoderProvider.decodeTarget(encoded, limits, ImageDecodeTarget(0, destination, preferEmbedded));
+		return self.decodeTarget(encoded, limits, ImageDecodeTarget(0, destination, preferEmbedded));
 	}
 }
 
 /// One reusable request. From submission until `poll` returns it or `close`
-/// joins the workers, the queue owns the request and its destination. Keep
+/// drains its jobs, the queue owns the request and its destination. Keep
 /// the encoded bytes unchanged during that time.
 class ImageDecodeRequest {
 	/// Source bytes.
@@ -176,7 +186,6 @@ class ImageDecodeHandler implements ITaskHandler {
 /// never wait on an owner-side decode. Call `close` during teardown.
 class ImageDecodeQueue {
 	private TaskScheduler _scheduler;
-	private bool _ownsScheduler = true;
 	private ImageDecodeHandler _handler;
 	private int _client;
 	private Array<int> _free;
@@ -184,13 +193,9 @@ class ImageDecodeQueue {
 	private bool _closed = true;
 	private bool _joinPending = false;
 
-	/// Starts a worker pool or attaches as a client of an existing `TaskScheduler`.
+	/// Registers a bounded decode client on the process or supplied scheduler.
 	///
-	/// Pass `TaskScheduler.shared()` (or the application's scheduler) so image
-	/// decoding shares one prioritized worker pool with grids, asset residency
-	/// and audio streaming.
-	///
-	/// @param workers number of CPU workers when `scheduler` is null
+	/// @param workers maximum concurrent decodes, or zero to use all available workers
 	/// @param capacity maximum live requests, including uncollected results
 	/// @param scheduler optional shared scheduler; closing this queue detaches
 	/// its client without closing a borrowed scheduler
@@ -202,14 +207,8 @@ class ImageDecodeQueue {
 		self._free = Array(capacity);
 		for (int i = 0; i < capacity; i++) { self._free[i] = capacity - i - 1; }
 		self._available = capacity;
-		if (scheduler != null) {
-			self._scheduler = scheduler;
-			self._ownsScheduler = false;
-		} else {
-			self._scheduler = TaskScheduler(workers, 0, capacity, 1);
-			self._ownsScheduler = true;
-		}
-		self._client = self._scheduler.addClient(self._handler);
+		self._scheduler = scheduler ?? TaskScheduler.shared();
+		self._client = self._scheduler.addClient(self._handler, workers);
 		self._closed = false;
 	}
 
@@ -238,15 +237,22 @@ class ImageDecodeQueue {
 			}
 		}
 		int slot = self._free[self._available - 1];
+		/* Another client can pump a shared scheduler as soon as submit returns.
+		 * Publish the worker's inputs first and never clear a completed result. */
+		var previous = request.result;
+		request.result = null;
+		self._handler.requests[slot] = request;
 		int task = self._scheduler.submit(self._client, priority, score, request.subject, slot);
-		if (task < 0) { return false; }
+		if (task < 0) {
+			self._handler.requests[slot] = null;
+			request.result = previous;
+			return false;
+		}
 		self._available--;
 		request.cancelled = false;
-		request.result = null;
 		request.task = task;
 		request.queueSlot = slot;
 		request.generation = self._scheduler.taskGeneration(task);
-		self._handler.requests[slot] = request;
 		return true;
 	}
 
@@ -273,7 +279,7 @@ class ImageDecodeQueue {
 
 	/// Holds `TASK_IDLE` decode work back while the user interacts.
 	public void setInteracting(bool interacting) {
-		if (!self._closed) { self._scheduler.setInteracting(interacting); }
+		if (!self._closed) { self._scheduler.setClientInteracting(self._client, interacting); }
 	}
 
 	/// Collects worker completions and dispatches the most urgent pending work.
@@ -297,7 +303,8 @@ class ImageDecodeQueue {
 		if (request == null) { throw "Image decode completion lost its slot"; }
 		request.task = -1;
 		request.queueSlot = -1;
-		request.cancelled = !done.ran || request.generation != self._scheduler.generation(self._client);
+		request.generation = done.generation;
+		request.cancelled = !done.ran || done.generation != self._scheduler.generation(self._client);
 		if (request.cancelled) { request.result = null; }
 		else if (request.result == null) { request.result = EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_FAILED, request.encoded == null ? 0 : request.encoded.length); }
 		return request;
@@ -316,7 +323,7 @@ class ImageDecodeQueue {
 		if (!self._closed) { self._scheduler.waitForCompletion(milliseconds); }
 	}
 
-	/// Joins workers (or detaches from a shared scheduler) and releases all
+	/// Drains this client without stopping other queues and releases all
 	/// outstanding requests as cancelled. On join failure the queue keeps the
 	/// requests and destinations until a later close succeeds. No new requests
 	/// are accepted.
@@ -324,8 +331,7 @@ class ImageDecodeQueue {
 		if (self._closed && !self._joinPending) { return; }
 		self._closed = true;
 		self._joinPending = true;
-		if (self._ownsScheduler) { self._scheduler.close(); }
-		else { self._scheduler.removeClient(self._client); }
+		self._scheduler.removeClient(self._client);
 		self._joinPending = false;
 		for request in self._handler.requests {
 			if (request != null) {

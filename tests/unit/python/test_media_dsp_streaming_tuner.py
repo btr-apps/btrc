@@ -33,6 +33,7 @@ import Library.Core.Math;
 import Library.Core.Math.Float;
 import Library.Core.Memory.RuntimeCounters;
 import Library.Media.DSP.StreamingVocalTuner;
+import Library.Media.Realtime.RealtimeClock;
 
 @realtime
 void rtCallbackMono(struct StreamingVocalTunerView view, const float* input, float* output, int frames) {
@@ -331,6 +332,36 @@ int testExternalTargetCrossesUnison() {
 	double before = estimateSliceF0(output, 16000, 4096, sr, 210.0, 340.0);
 	double after = estimateSliceF0(output, 32000, 4096, sr, 210.0, 340.0);
 	if (Math.absDouble(before - 293.665) > 0.5 || Math.absDouble(after - 261.626) > 0.5) { return 200; }
+	return 0;
+}
+
+int testFixedShiftOnset() {
+	int sr = 48000;
+	int change = 6144;
+	int frames = change + sr / 4;
+	var tuner = StreamingVocalTuner(sr);
+	var view = tuner.view();
+	Array<float> wet = Array(frames);
+	// Engage each fixed shift on a sustained note. Start with a silent
+	// left channel on the second pass so the phase reference must be shared.
+	for (int pass = 0; pass < 2; pass++) {
+		tuner.setFixedShift(0.0f, 0.0f);
+		tuner.reset();
+		float shift = pass == 0 ? 2.0f : -5.0f;
+		float last = 0.0f;
+		for (int i = 0; i < frames; i++) {
+			if (i == change) { tuner.setFixedShift(shift, 0.0f); }
+			float x = (float)(0.35 * Math.sinDouble(Math.TAUDouble() * 250.0 * (double)i / (double)sr));
+			var frame = StreamingVocalTuners.processFrame(view, pass == 0 ? x : 0.0f, x);
+			if (pass == 1 && frame.left != 0.0f) { return 201; }
+			if (i >= change && !(Math.fabs(frame.right - last) <= 0.015f)) { return 202; }
+			wet.set(i, frame.right);
+			last = frame.right;
+		}
+		double target = 250.0 * Math.powDouble(2.0, (double)shift / 12.0);
+		double amp = measureToneAmp(wet, change + sr / 10, sr / 8, sr, target);
+		if (!(amp >= 0.34 && amp <= 0.36)) { return 203; }
+	}
 	return 0;
 }
 
@@ -677,9 +708,105 @@ int testSibilantBypassExternalTargetAndSoftVoicing() {
 	return 0;
 }
 
+int testPeriodicConsonants() {
+	// The upper partials repeat at 300 Hz. The pitch filter still sees
+	// a periodic waveform, but all its energy is in the consonant band.
+	for (int rate = 0; rate < 2; rate++) {
+		int sr = rate == 0 ? 44100 : 48000;
+		var tuner = StreamingVocalTuner(sr);
+		var params = StreamingVocalTuners.scaleParams(0, SVT_SCALE_MAJOR, 5.0f, 0.0f);
+		params.formantPreserve = 0.85f;
+		tuner.setParams(params);
+		var view = tuner.view();
+		int hop = tuner.hopSize();
+		int latency = tuner.latencySamples();
+		int span = sr / 8;
+		Array<float> dry = Array(4 * span);
+		for (int i = 0; i < 4 * span; i++) {
+			int part = i / span;
+			double t = Math.TAUDouble() * (double)i / (double)sr;
+			double hiss = 0.14 * Math.sinDouble(6300.0 * t) + 0.10 * Math.sinDouble(7200.0 * t) + 0.08 * Math.sinDouble(7800.0 * t);
+			double hz = part == 1 ? 224.0 : 448.0;
+			float x = (float)((part & 1) == 0 ? hiss : 0.35 * Math.sinDouble(hz * t));
+			dry.set(i, x);
+			var frame = StreamingVocalTuners.processFrame(view, x, x);
+			if (i - part * span < span / 2) { continue; }
+			if ((part & 1) == 0 && frame.left != dry.get(i - latency)) { return 204; }
+			if ((i + 1) % hop != 0) { continue; }
+			var pitch = tuner.telemetry();
+			if ((part & 1) == 0) {
+				if (pitch.voiced || pitch.detectedHz != 0.0f || pitch.sibilanceConfidence < 0.9f) { return 205; }
+			} else {
+				if (!pitch.voiced || Math.absDouble((double)pitch.detectedHz - hz) > 2.0) { return 206; }
+				if (Math.absDouble((double)pitch.targetMidi - (part == 1 ? 57.0 : 69.0)) > 0.05) { return 207; }
+			}
+		}
+	}
+
+	// A raised vowel must not synthesize a second copy of its upper
+	// partials over the unshifted consonant band.
+	int sampleRate = 48000;
+	var voice = synthFormantVocal(14400, sampleRate, 250.0, 0.20);
+	var raised = StreamingVocalTuner(sampleRate);
+	raised.setFixedShift(2.0f, 0.0f);
+	var output = runDelayCompensated(raised, voice, 127);
+	double ratio = Math.powDouble(2.0, 2.0 / 12.0);
+	double source = measureToneAmp(voice, 4800, 8192, sampleRate, 4500.0);
+	double shifted = measureToneAmp(output, 4800, 8192, sampleRate, 4500.0 * ratio);
+	if (!(shifted < 0.02 * source)) { return 212; }
+	double dryAir = measureToneAmp(voice, 4800, 8192, sampleRate, 6000.0);
+	double wetAir = measureToneAmp(output, 4800, 8192, sampleRate, 6000.0);
+	if (!(Math.absDouble(20.0 * Math.log10Double(wetAir / dryAir)) < 0.15)) { return 213; }
+	double center = measureToneAmp(output, 4800, 8192, sampleRate, 250.0 * ratio);
+	if (!(center > measureToneAmp(output, 4800, 8192, sampleRate, 250.0))) { return 214; }
+	return 0;
+}
+
+int testPitchRangeOutsideAnalysisWindow() {
+	// At 192 kHz even the shortest period in this range exceeds the
+	// correlation window. Keep the delayed signal and retry after a rate change.
+	var tuner = StreamingVocalTuner(192000);
+	var params = StreamingVocalTuners.fixedShiftParams(2.0f, 0.0f);
+	params.minHz = 55.0f;
+	params.maxHz = 135.0f;
+	tuner.setParams(params);
+	params.minHz = Float.fromBits(0x7FC00000u);
+	params.maxHz = params.minHz;
+	params.referenceA4Hz = params.minHz;
+	params.fixedShiftSemitones = params.minHz;
+	params.mix = 0.75f;
+	tuner.setParams(params);
+	var accepted = tuner.params();
+	if (accepted.minHz != 55.0f || accepted.maxHz != 135.0f) { return 208; }
+	if (accepted.referenceA4Hz != 440.0f || accepted.fixedShiftSemitones != 2.0f || accepted.mix != 0.75f) { return 215; }
+	var view = tuner.view();
+	int latency = tuner.latencySamples();
+	Array<float> dry = Array(8 * latency);
+	for (int i = 0; i < dry.length; i++) {
+		float x = (float)(0.3 * Math.sinDouble(Math.TAUDouble() * 120.0 * (double)i / 192000.0));
+		dry.set(i, x);
+		var frame = StreamingVocalTuners.processFrame(view, x, x);
+		if (frame.left != (i < latency ? 0.0f : dry.get(i - latency))) { return 209; }
+	}
+	if (tuner.telemetry().voiced || !tuner.prepareSampleRate(48000)) { return 210; }
+	for (int i = 0; i < dry.length; i++) {
+		float x = (float)(0.3 * Math.sinDouble(Math.TAUDouble() * 120.0 * (double)i / 48000.0));
+		StreamingVocalTuners.processFrame(view, x, x);
+	}
+	if (!(Math.fabs(tuner.telemetry().detectedHz - 120.0f) <= 1.0f)) { return 211; }
+	return 0;
+}
+
 int testHumanizeBand() {
 	int sr = 48000;
 	var tuner = StreamingVocalTuner(sr);
+	var manual = StreamingVocalTuner(sr);
+	manual.setParams(StreamingVocalTuners.chromaticParams(0.0f));
+	var manualView = manual.view();
+	var notes = StreamingVocalScore(sr);
+	notes.add(0LL, (long long)sr, 59.0f, 100.0f);
+	notes.seal();
+	var score = notes.view();
 	var params = StreamingVocalTuners.chromaticParams(18.0f);
 	params.humanize = 0.65f;
 	params.formantPreserve = 0.90f;
@@ -689,6 +816,7 @@ int testHumanizeBand() {
 	int points = (sr - sr / 5) / hop;
 	Array<float> source = Array(points);
 	Array<float> target = Array(points);
+	Array<float> expression = Array(points);
 	double phase = 0.0;
 	int n = 0;
 	for (int i = 0; i < sr; i++) {
@@ -699,11 +827,13 @@ int testHumanizeBand() {
 		phase += Math.TAUDouble() * hz / (double)sr;
 		float x = (float)(0.40 * Math.sinDouble(phase) + 0.25 * Math.sinDouble(2.0 * phase));
 		StreamingVocalTuners.processFrame(view, x, x);
+		StreamingVocalTuners.processScoredFrame(manualView, x, x, score, (long long)i);
 		if (i >= sr / 5 && (i + 1) % hop == 0) {
 			var frame = tuner.telemetry();
 			if (!frame.voiced) { return 186; }
 			source.set(n, frame.detectedMidi - 57.28f);
 			target.set(n, frame.targetMidi - 57.0f);
+			expression.set(n, manual.telemetry().targetMidi - 59.0f);
 			n++;
 		}
 	}
@@ -715,6 +845,9 @@ int testHumanizeBand() {
 	double jitter = measureToneAmp(target, 0, n, rate, 25.0) / fast;
 	if (vibrato < 0.40 || vibrato > 0.75) { return 187; }
 	if (jitter > 0.35) { return 188; }
+	double retained = measureToneAmp(expression, 0, n, rate, 5.0) / slow;
+	if (retained < 0.65 || retained > 1.0) { return 234; }
+	if (measureToneAmp(expression, 0, n, rate, 25.0) / fast > 0.5) { return 235; }
 	return 0;
 }
 
@@ -797,6 +930,17 @@ int testVocalContinuity() {
 	}
 	if (voiced * hop < sr / 10) { return 183; }
 	if (Math.absDouble((double)tuner.telemetry().detectedHz - 448.0) > 5.0) { return 184; }
+
+	// Descend without a pause. Once the lower period is confirmed, the
+	// previous octave must not reappear even for a single analysis hop.
+	for (int i = 0; i < sr / 8; i++) {
+		float x = (float)(0.4 * Math.sinDouble(w * (double)(n + i)));
+		StreamingVocalTuners.processFrame(view, x, x);
+		if (i >= sr / 16 && (i + 1) % hop == 0) {
+			var pitch = tuner.telemetry();
+			if (!pitch.voiced || !(Math.fabs(pitch.detectedHz - 224.0f) < 5.0f)) { return 216; }
+		}
+	}
 
 	tuner.setParams(StreamingVocalTuners.bypassParams());
 	int latency = tuner.latencySamples();
@@ -919,6 +1063,269 @@ int testBlockInvarianceStereoAndZeroAllocations() {
 	return 0;
 }
 
+int testVocalScoreIntervals() {
+	long long origin = 4294967296LL;
+	var manual = StreamingVocalScore(0);
+	try { manual.add(3LL, 3LL, 60.0f); return 216; } catch (string ignored) {}
+	try { manual.add(0LL, 3LL, Float.fromBits(0x7FC00000u)); return 217; } catch (string ignored) {}
+	// Earlier edits win both halves of a nested overlap, even out of order.
+	manual.add(origin + 1800LL, origin + 2400LL, 70.0f);
+	manual.add(origin + 1200LL, origin + 3000LL, 66.0f);
+	manual.add(origin, origin + 3600LL, 62.0f);
+	if (manual.seal() != 5 || manual.seal() != 5) { return 218; }
+	try { manual.add(0LL, 3LL, 60.0f); return 219; } catch (string ignored) {}
+	var v = manual.view();
+	if (StreamingVocalScores.at(v, origin - 1LL).active || StreamingVocalScores.at(v, origin + 3600LL).active) { return 220; }
+	if (StreamingVocalScores.at(v, origin + 1800LL, 96000).targetMidi != 70.0f ||
+		StreamingVocalScores.at(v, origin + 2400LL).targetMidi != 66.0f ||
+		StreamingVocalScores.at(v, origin + 3000LL).targetMidi != 62.0f ||
+		StreamingVocalScores.at(v, origin + 1799LL).targetMidi != 66.0f) { return 221; }
+	var notes = StreamingVocalScore(48000);
+	notes.add(0LL, 4800LL, 60.0f, 50.0f, -2.0f);
+	notes.add(4800LL, 9600LL, 64.0f, 150.0f, 2.0f, 20.0f, 0.5f, 75.0f, 63.0f);
+	notes.add(9700LL, 10000LL, 64.0f, 0.0f, 0.0f, 20.0f);
+	notes.seal();
+	var glide = notes.view();
+	var mid = StreamingVocalScores.at(glide, 9600LL, 96000);
+	if (Math.fabs(mid.targetMidi - 62.0f) > 0.001f || Math.fabs(mid.formantSemitones) > 0.001f ||
+		Math.fabs(mid.vibratoPercent - 100.0f) > 0.001f || Math.fabs(mid.driftPercent - 37.5f) > 0.001f) { return 222; }
+	if (StreamingVocalScores.at(glide, 4320LL).targetMidi != 60.0f ||
+		StreamingVocalScores.at(glide, 5280LL).targetMidi != 64.0f || StreamingVocalScores.at(glide, 9650LL).active) { return 223; }
+	// Offline note edits and the live score must use the same skewed envelope.
+	float early = StreamingVocalScores.glideWeight(0.5f, 1.0f);
+	float late = StreamingVocalScores.glideWeight(0.5f, 0.0f);
+	if (Math.fabs(early - 0.8535534f) > 0.00001f || Math.fabs(late - 0.1464466f) > 0.00001f ||
+		Math.fabs(StreamingVocalScores.glideWeight(0.5f) - 0.5f) > 0.00001f ||
+		StreamingVocalScores.glideWeight(0.0f, 1.0f) != 0.0f ||
+		StreamingVocalScores.glideWeight(1.0f, 0.0f) != 1.0f) { return 244; }
+	var skewed = StreamingVocalScore(48000);
+	skewed.add(0LL, 4800LL, 60.0f);
+	skewed.add(4800LL, 9600LL, 64.0f, 0.0f, 0.0f, 20.0f, 1.0f);
+	skewed.seal();
+	var boundary = StreamingVocalScores.at(skewed.view(), 4800LL);
+	if (Math.fabs(boundary.targetMidi - (60.0f + 4.0f * early)) > 0.00001f) { return 245; }
+	// Preserve the low bits of absolute score positions past double precision.
+	if (RealtimeFrameRate.convert(9007199254740993LL, 3, 2) != 6004799503160662LL ||
+		RealtimeFrameRate.convert(9223372036854775807LL, 2147483647, 2147483646) != 9223372032559808509LL ||
+		RealtimeFrameRate.convert(1LL, 48000, 24000) != 1LL ||
+		RealtimeFrameRate.convert(9223372036854775807LL, 1, 2) != -1LL) { return 224; }
+	var bank = StreamingVocalCandidates();
+	bank.add(null);
+	bank.add(notes);
+	var candidates = bank.view();
+	if (bank.count() != 2 || bank.at(-1) != null || bank.at(9) == null ||
+		StreamingVocalScores.select(candidates, -1).count != 0 ||
+		StreamingVocalScores.select(candidates, 9).count != 3) { return 225; }
+	return 0;
+}
+
+int testChordLookahead() {
+	var timeline = StreamingChordTimeline(48000);
+	timeline.add(12LL, 0, 145, 2741, 0, false, false);
+	timeline.add(128LL, 7, 2180, 2773, 0, false, true);
+	timeline.add(128LL, 2, 548, 1717, 2, true, false);
+	for (int i = 1; i <= 4; i++) {
+		timeline.add(4096LL * (long long)i, i, 1 << i, 4095, 0, false, false);
+	}
+	try { timeline.add(0LL, 0, 1, 1, 0, false, false); return 236; } catch (string ignored) {}
+	var chords = timeline.view();
+	if (chords.count != 6 || timeline.view().count != 6) { return 237; }
+	try { timeline.add(32768LL, 0, 1, 1, 0, false, false); return 238; } catch (string ignored) {}
+	struct StreamingChordView empty = {};
+	if (StreamingVocalScores.chordAt(chords, -1LL, 48000).chordMask != 0 ||
+		StreamingVocalScores.chordAt(empty, 10LL, 48000).chordMask != 0 ||
+		StreamingVocalScores.chordAt(chords, 0LL, 48000).chordMask != 145 ||
+		StreamingVocalScores.chordAt(chords, 254LL, 96000).chordMask != 145 ||
+		StreamingVocalScores.chordAt(chords, 4294967296LL, 48000).root != 4) { return 239; }
+	var d = StreamingVocalScores.chordAt(chords, 255LL, 96000);
+	if (d.ordinal != 2 || d.root != 2 || d.chordMask != 548 || d.diatonicMask != 1717 || d.leadingMask != 2 ||
+		!d.minor || d.dominant) { return 240; }
+	var tuner = StreamingVocalTuner(48000);
+	var voice = tuner.view();
+	int rates[4] = {32000, 48000, 96000, 192000};
+	for (int i = 0; i < 4; i++) {
+		if (!tuner.prepareSampleRate(rates[i])) { return 241; }
+		int hop = tuner.hopSize();
+		int delay = tuner.latencySamples() / hop - 1;
+		// Wrap the input without clearing held chords. A missing hop
+		// after reset must not replay an old change at the same timestamp.
+		for (int pass = 0; pass < 2; pass++) {
+			tuner.reset();
+			unsigned long long before = RuntimeCounters.allocations();
+			for (int k = 0; k < 16 + delay; k++) {
+				if (pass == 0 || k != 0) {
+					var input = chords;
+					if (k == 5) { input = empty; }
+					var chord = StreamingVocalTuners.chordAtHop(voice, input, (long long)((k & 7) * hop));
+					int heard = k - delay;
+					int mask = 0;
+					if (heard >= 0 && heard != 5 && (pass == 0 || heard != 0)) {
+						long long position = (long long)((heard & 7) * hop);
+						mask = StreamingVocalScores.chordAt(chords, position, rates[i]).chordMask;
+					}
+					if (chord.chordMask != mask) { return 242; }
+				}
+				for (int j = 0; j < hop; j++) { StreamingVocalTuners.processFrame(voice, 0.0f, 0.0f); }
+			}
+			if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 243; }
+		}
+	}
+	return 0;
+}
+
+// Interrupt a full ring and a partially consumed synthesis hop, then
+// compare the first samples after a discontinuity to a new processor.
+int testSeekIntoShortCallbacks() {
+	int rates[4] = {32000, 48000, 96000, 192000};
+	int sizes[5] = {1, 13, 2, 31, 7};
+	float block[63];
+	float expected[62];
+	Span<float> samples = Span(block);
+	for (int mode = 0; mode < 2; mode++) {
+		var processor = StreamingVocalTuner(48000);
+		var live = processor.view();
+		var params = StreamingVocalTuners.chromaticParams(0.0f);
+		if (mode == 1) { params = StreamingVocalTuners.fixedShiftParams(4.0f, -1.0f); }
+		StreamingVocalTuners.setParams(live, params);
+		for (int r = 0; r < 4; r++) {
+			int sr = rates[r];
+			var clean = StreamingVocalTuner(sr);
+			var reference = clean.view();
+			StreamingVocalTuners.setParams(reference, params);
+			StreamingVocalTuners.reset(reference);
+			int latency = clean.latencySamples();
+			int hop = clean.hopSize();
+			double step = Math.TAUDouble() * 267.0 / (double)sr;
+			unsigned long long before = RuntimeCounters.allocations();
+			// Dirty every input history with stereo and stop one frame
+			// short of a hop. A changed rate must invalidate it by itself.
+			for (int i = 0; i < 8191; i++) {
+				float x = 0.45f * (float)Math.cosDouble(step * (double)i);
+				StreamingVocalTuners.processFrame(live, x, -0.5f * x);
+			}
+			if (!StreamingVocalTuners.prepareSampleRate(live, sr)) { return 246; }
+			if (StreamingVocalTuners.telemetry(live).voiced || StreamingVocalTuners.latencySamples(live) != latency) { return 247; }
+			for (int pass = 0; pass < 2; pass++) {
+				if (pass == 1) {
+					StreamingVocalTuners.reset(live);
+					StreamingVocalTuners.reset(reference);
+					// A second seek interrupts the first latency window.
+					for (int i = 0; i < latency - 1; i++) {
+						StreamingVocalTuners.processFrame(live, 1.0f, -0.8f);
+					}
+					StreamingVocalTuners.reset(live);
+				}
+				int pos = 0;
+				int part = 0;
+				int stop = latency + 32 * hop + 3;
+				bool audible = false;
+				while (pos < stop) {
+					int n = Math.min(sizes[part], stop - pos);
+					part = (part + 1) % 5;
+					for (int j = 0; j < n; j++) {
+						int t = pos + j;
+						float x = 0.3f * (float)Math.cosDouble(step * (double)t);
+						block[2 * j] = x;
+						block[2 * j + 1] = t < latency + 9 * hop ? x : 0.6f * x;
+						var frame = StreamingVocalTuners.processFrame(reference, block[2 * j], block[2 * j + 1]);
+						expected[2 * j] = frame.left;
+						expected[2 * j + 1] = frame.right;
+						if (frame.left != 0.0f || frame.right != 0.0f) {
+							if (t < latency) { return 250; }
+							audible = true;
+						}
+					}
+					block[2 * n] = 7.0f;
+					if (StreamingVocalTuners.processInterleaved(live, samples, n) != n || block[2 * n] != 7.0f) { return 248; }
+					for (int j = 0; j < 2 * n; j++) {
+						if (block[j] != expected[j]) { return 249; }
+					}
+					pos += n;
+				}
+				if (!audible) { return 251; }
+			}
+			if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 252; }
+		}
+	}
+	return 0;
+}
+
+int testScoredStreaming() {
+	var a = StreamingVocalScore(48000);
+	a.add(0LL, 8192LL, 60.0f);
+	a.add(8192LL, 16384LL, 62.0f);
+	a.seal();
+	var b = StreamingVocalScore(48000);
+	b.add(0LL, 16384LL, 62.0f);
+	b.seal();
+	var bank = StreamingVocalCandidates();
+	bank.add(a);
+	bank.add(b);
+	var candidates = bank.view();
+	var tuner = StreamingVocalTuner(48000);
+	var bounce = StreamingVocalTuner(48000);
+	tuner.setParams(StreamingVocalTuners.chromaticParams(0.0f));
+	bounce.setParams(StreamingVocalTuners.chromaticParams(0.0f));
+	var live = tuner.view();
+	var offline = bounce.view();
+	int latency = tuner.latencySamples();
+	int hop = tuner.hopSize();
+	double step = Math.TAUDouble() * 268.0 / 48000.0;
+	float block[235];
+	float expected[234];
+	Span<float> samples = Span(block);
+	int sizes[5] = {1, 7, 31, 95, 117};
+	int boundaries[5] = {16384, 18432, 18688, 20480, 24576};
+	int pos = 0;
+	int slice = 0;
+	float interrupted = 0.0f;
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int part = 0; part < 5; part++) {
+		var score = StreamingVocalScores.select(candidates, part == 2 || part == 4 ? 1 : 0);
+		while (pos < boundaries[part]) {
+			int n = Math.min(sizes[slice], boundaries[part] - pos);
+			slice = (slice + 1) % 5;
+			long long source = (long long)(pos & 16383);
+			for (int j = 0; j < n; j++) {
+				int i = pos + j;
+				float x = 0.35f * (float)Math.sinDouble(step * (double)i);
+				block[2 * j] = x;
+				block[2 * j + 1] = 0.8f * x;
+				var frame = StreamingVocalTuners.processScoredFrame(live, x, 0.8f * x, score, source + (long long)j);
+				expected[2 * j] = frame.left;
+				expected[2 * j + 1] = frame.right;
+				int audible = i + 1 - latency;
+				float target = StreamingVocalTuners.telemetry(live).targetMidi;
+				if ((audible == 8191 || audible == 16384 || audible == 18432) && Math.fabs(target - 60.0f) > 0.001f) { return 226; }
+				if ((audible == 8192 || audible == 16383 || audible == 21504) && Math.fabs(target - 62.0f) > 0.001f) { return 227; }
+				if (audible == 18432 + 3 * hop) {
+					if (!(target > 60.0f && target < 62.0f)) { return 228; }
+					interrupted = target;
+				}
+				if (audible == 18688 && Math.fabs(interrupted - target) > 0.001f) { return 229; }
+			}
+			block[2 * n] = 9.0f;
+			if (StreamingVocalTuners.processScoredInterleaved(offline, samples, n, score, source) != n || block[2 * n] != 9.0f) { return 230; }
+			for (int j = 0; j < 2 * n; j++) {
+				if (block[j] != expected[j]) { return 231; }
+			}
+			pos += n;
+		}
+	}
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 232; }
+	// Seeking discards queued targets. Bypass still returns delayed dry samples.
+	tuner.reset();
+	tuner.setParams(StreamingVocalTuners.bypassParams());
+	var score = StreamingVocalScores.select(candidates, 1);
+	for (int i = 0; i < 2 * latency; i++) {
+		float x = (float)i * 0.001f;
+		var frame = StreamingVocalTuners.processScoredFrame(live, x, x, score, 9000LL + (long long)i);
+		float dry = i < latency ? 0.0f : (float)(i - latency) * 0.001f;
+		if (frame.left != dry || frame.right != dry) { return 233; }
+	}
+	return 0;
+}
+
 int main() {
 	int rc = testLatencyAndZeroStTransparency();
 	if (rc != 0) { print(f"FAIL testLatencyAndZeroStTransparency rc={rc}"); return rc; }
@@ -926,6 +1333,16 @@ int main() {
 	if (rc != 0) { print(f"FAIL testScaleSineLevels rc={rc}"); return rc; }
 	rc = testExternalTargetCrossesUnison();
 	if (rc != 0) { print(f"FAIL testExternalTargetCrossesUnison rc={rc}"); return rc; }
+	rc = testVocalScoreIntervals();
+	if (rc != 0) { print(f"FAIL testVocalScoreIntervals rc={rc}"); return rc; }
+	rc = testChordLookahead();
+	if (rc != 0) { print(f"FAIL testChordLookahead rc={rc}"); return rc; }
+	rc = testSeekIntoShortCallbacks();
+	if (rc != 0) { print(f"FAIL testSeekIntoShortCallbacks rc={rc}"); return rc; }
+	rc = testScoredStreaming();
+	if (rc != 0) { print(f"FAIL testScoredStreaming rc={rc}"); return rc; }
+	rc = testFixedShiftOnset();
+	if (rc != 0) { print(f"FAIL testFixedShiftOnset rc={rc}"); return rc; }
 	rc = testPureSinePrecisionThdAndFlatAmplitude();
 	if (rc != 0) { print(f"FAIL testPureSinePrecisionThdAndFlatAmplitude rc={rc}"); return rc; }
 	rc = testFormantPreservationAndFormantShift();
@@ -934,6 +1351,10 @@ int main() {
 	if (rc != 0) { print(f"FAIL testScaleQuantizationHysteresisAndVibrato rc={rc}"); return rc; }
 	rc = testSibilantBypassExternalTargetAndSoftVoicing();
 	if (rc != 0) { print(f"FAIL testSibilantBypassExternalTargetAndSoftVoicing rc={rc}"); return rc; }
+	rc = testPeriodicConsonants();
+	if (rc != 0) { print(f"FAIL testPeriodicConsonants rc={rc}"); return rc; }
+	rc = testPitchRangeOutsideAnalysisWindow();
+	if (rc != 0) { print(f"FAIL testPitchRangeOutsideAnalysisWindow rc={rc}"); return rc; }
 	rc = testHumanizeBand();
 	if (rc != 0) { print(f"FAIL testHumanizeBand rc={rc}"); return rc; }
 	rc = testZeroCrossingsAndDryTransitions();
@@ -956,7 +1377,7 @@ def _plain_environment() -> dict[str, str]:
 
 
 def test_streaming_vocal_tuner_has_zero_raw_c_memory_or_includes() -> None:
-    """StreamingVocalTuner.btrc must use pure BTRC stdlib (Arena/RealFft), zero raw C includes or libc allocators."""
+    """StreamingVocalTuner.btrc uses only stdlib storage and FFTs, with no C includes or libc allocators."""
     src = (DSP_DIR / "StreamingVocalTuner.btrc").read_text(encoding="utf-8")
     forbidden = [
         re.compile(r"^\s*#include\b", re.MULTILINE),

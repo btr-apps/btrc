@@ -40,12 +40,14 @@ from .models import (
     NativeInitializer,
     NativeOutputOffset,
     NativeOwnedOutput,
+    NativePropertyField,
     NativeRealtimeOperation,
     NativeRealtimeRegistration,
     NativeRecordInput,
     NativeRecordInputField,
     NativeRecordOutput,
     NativeRecordPath,
+    NativeRecordProperty,
     NativeRecordSnapshot,
     NativeSizedResourceOutput,
     NativeSpanProjection,
@@ -975,6 +977,7 @@ class CNativeImporter:
                 type_spelling=record_spelling,
                 resource=resource,
             )
+            self._objc.register_resource(resource, pointer)
 
     def prepare_resource_conversions(self, binding, header):
         exports = {declaration.name: declaration for declaration in header.exports}
@@ -1662,8 +1665,8 @@ class CNativeImporter:
         ):
             raise NativeImportError("owned-outputs requires a mutable resource pointer output slot")
         resource = self._types.resource_name(pointer.pointee)
-        if not resource or self._state.resources[resource].ownership not in ("unique", "com"):
-            raise NativeImportError("owned-outputs requires a declared unique resource")
+        if not resource or self._state.resources[resource].ownership not in ("unique", "com", "reference-counted"):
+            raise NativeImportError("owned-outputs requires a declared resource")
         if self._state.resources[resource].storage:
             raise NativeImportError("inline resources require checked initializers, not owned pointer outputs")
         if not self._types.resource_pointer_accepts(
@@ -1702,6 +1705,8 @@ class CNativeImporter:
             )
         status_type = self._types.type(declaration.signature.return_type)
         offset = self._project_output_offset(declaration, parameter_names, index)
+        if offset and self._state.resources[resource].ownership != "unique":
+            raise NativeImportError("output-offsets requires a unique resource output")
         self._types.owned_output_class(result_name, status_type, resource, offset)
         self._state.owned_outputs.pop(key)
         return NativeOwnedOutput(index, result_name, resource, status_type, offset)
@@ -1867,6 +1872,102 @@ class CNativeImporter:
         self._state.copied_inputs.pop(key)
         return NativeCopiedInput(owner_index, input_index, length_index, resource)
 
+    def _property_integer(self, native):
+        value = self._types.unqualified_native(native)
+        if isinstance(value, NativeEnumType):
+            value = self._types.unqualified_native(value.underlying)
+        return isinstance(value, NativeBuiltin) and value.signedness in ("signed", "unsigned")
+
+    def _property_constant(self, native, name, mask=False):
+        constant = self._state.callback_exports.get(name)
+        if (
+            native is None
+            or not self._property_integer(native)
+            or not isinstance(constant, NativeConstant)
+            or not self._property_integer(constant.value_type)
+            or (mask and int(constant.decimal_value) == 0)
+        ):
+            raise NativeImportError("record-properties requires integer selectors and guards with SDK constants")
+
+    def _property_record(self, declaration, row):
+        exports = self._state.callback_exports
+        typedef = exports.get(row.record)
+        record = self._types.unqualified_native(typedef.underlying) if isinstance(typedef, NativeTypedef) else None
+        layout = self._state.layouts.get(record.identity) if isinstance(record, NativeRecordType) else None
+        if not layout or layout.record_kind != "struct" or not layout.fields:
+            raise NativeImportError("record-properties requires a complete selected struct typedef")
+        names = self._types.parameter_names(declaration.parameter_semantics)
+        parameter, selector = row.selector.split(".")
+        if parameter not in names:
+            raise NativeImportError("record-properties names an unknown selector parameter")
+        position = names.index(parameter)
+        self._property_constant(declaration.signature.parameters[position], selector)
+        members = {field.name: field.field_type for field in layout.fields}
+        owner, flag = row.owned_flag.split(".")
+        self._property_constant(members.get(owner), flag, True)
+        guards = {}
+        for masked, rules in ((True, row.present_flags), (False, row.present_values)):
+            for rule in rules:
+                name, guard, constant = rule.split(".")
+                self._property_constant(members.get(guard), constant, masked)
+                guards[name] = (guard, constant, masked)
+        fields = []
+        for field in layout.fields:
+            name = field.name
+            if field.is_anonymous or field.is_bitfield or not name or name in {"status", "size", "sizeValid"}:
+                raise NativeImportError("record-properties requires distinct named SDK fields")
+            native = self._types.unqualified_native(field.field_type)
+            if isinstance(native, NativePointer):
+                resource = self._types.resource_name(field.field_type)
+                if not resource or self._state.resources[resource].ownership != "reference-counted" or name not in guards:
+                    raise NativeImportError("record-properties requires one guard for every reference-counted pointer")
+                expected = self._state.resource_types[resource]
+                if not self._types.resource_pointer_accepts(expected, native) or not self._types.resource_pointer_accepts(
+                    native, expected
+                ):
+                    raise NativeImportError("record-properties has incompatible resource pointer qualifiers")
+                value = ast.TypeExpr(base=resource, is_nullable=True, pointer_depth=1)
+                fields.append(NativePropertyField(name, value, *guards.pop(name)))
+            elif isinstance(native, NativeArrayType):
+                element = self._types.unqualified_native(native.element)
+                if (
+                    not isinstance(element, NativeBuiltin)
+                    or element.name != "char"
+                    or not native.count
+                    or not 0 < int(native.count) <= 2147483647
+                ):
+                    raise NativeImportError("record-properties text requires a bounded char array")
+                fields.append(NativePropertyField(name, ast.TypeExpr(base="string"), text=True))
+            elif isinstance(native, (NativeBuiltin, NativeEnumType)):
+                fields.append(NativePropertyField(name, self._types.type(field.field_type)))
+            else:
+                raise NativeImportError("record-properties supports scalars, fixed text and guarded resources")
+        if guards or len(members) != len(fields):
+            raise NativeImportError("record-properties guard names an unknown or non-resource field")
+        return NativeRecordProperty(row.record, position, selector, owner, flag, tuple(fields))
+
+    def project_record_properties(self, binding):
+        for row in binding.record_properties:
+            function = row.output.split(".")[0]
+            declaration = self._state.callback_exports.get(function)
+            imported = self._state.declarations.get((str(self._state.origin), function))
+            if not isinstance(declaration, NativeFunction) or not isinstance(imported, ast.FunctionDecl):
+                raise NativeImportError("record-properties requires a selected C function")
+            contract = imported.source_file.call_contract
+            if (
+                declaration.signature.variadic
+                or contract is None
+                or contract.copied_input
+                or contract.copied_result
+                or contract.span_parameters
+                or contract.native_callee
+                or any(contract.transparent_parameters)
+                or len(imported.params) != len(declaration.signature.parameters)
+            ):
+                raise NativeImportError("record-properties requires a direct fixed C signature")
+            record = self._property_record(declaration, row)
+            self._sized_output(declaration, imported, row.output, row, row.result, record)
+
     def _import_resource_output(self, declaration, imported):
         selected = [
             (key, value)
@@ -1876,6 +1977,10 @@ class CNativeImporter:
         if not selected:
             return
         key, projection = selected[0]
+        self._sized_output(declaration, imported, key, projection, self._state.owned_outputs.pop(key))
+        self._state.owned_output_resources.pop(key)
+
+    def _sized_output(self, declaration, imported, key, projection, result_name, record=None):
         names = self._types.parameter_names(declaration.parameter_semantics)
         output_name = key.split(".", 1)[1]
         if output_name not in names or projection.size_parameter not in names:
@@ -1931,16 +2036,22 @@ class CNativeImporter:
             raise NativeImportError(
                 "erased owned-outputs cannot combine callbacks, realtime, record outputs or output-offsets"
             )
-        resource = projection.resource
-        if resource not in self._state.resources or self._state.resources[resource].ownership != "reference-counted":
+        resource = "" if record else projection.resource
+        if not record and (
+            resource not in self._state.resources or self._state.resources[resource].ownership != "reference-counted"
+        ):
             raise NativeImportError("erased owned-outputs requires a declared reference-counted resource")
-        result_name = self._state.owned_outputs[key]
+        if record and size_value.bits < 32:
+            raise NativeImportError("record-properties requires a size parameter of at least 32 bits")
         if any(name in {result_name, projection.alias} for _, name in self._state.declarations) or any(
             value.name in {result_name, projection.alias} for value in self._state.input_classes
         ):
             raise NativeImportError("conflicting erased owned-output alias or result class")
         size_type = self._types.type(size_pointer.pointee)
         result_type = ast.TypeExpr(base=result_name)
+        fields = record.fields if record else (
+            NativePropertyField("value", ast.TypeExpr(base=resource, is_nullable=True, pointer_depth=1)),
+        )
         self._state.input_classes.append(
             ast.ClassDecl(
                 name=result_name,
@@ -1948,11 +2059,7 @@ class CNativeImporter:
                     ast.FieldDecl(access="public", name="status", type=imported.return_type),
                     ast.FieldDecl(access="public", name="size", type=size_type),
                     ast.FieldDecl(access="public", name="sizeValid", type=ast.TypeExpr(base="bool")),
-                    ast.FieldDecl(
-                        access="public",
-                        name="value",
-                        type=ast.TypeExpr(base=resource, is_nullable=True, pointer_depth=1),
-                    ),
+                    *(ast.FieldDecl(access="public", name=field.name, type=field.value_type) for field in fields),
                 ],
                 source_file=NativeGeneratedSource(self._state.origin),
             )
@@ -1962,7 +2069,7 @@ class CNativeImporter:
             result_name,
             resource,
             imported.return_type,
-            sized_resource=NativeSizedResourceOutput(size_index, size_type, declaration.name),
+            sized_resource=NativeSizedResourceOutput(size_index, size_type, declaration.name, record),
         )
         visible = [position for position in range(len(names)) if not output.hides(position)]
         alias_contract = replace(
@@ -1984,8 +2091,6 @@ class CNativeImporter:
             ("sized-resource-output", declaration.name, key, projection),
             call_contract=alias_contract,
         )
-        self._state.owned_outputs.pop(key)
-        self._state.owned_output_resources.pop(key)
 
     def _project_variadic(self, declaration, parameter_names):
         selected = [
@@ -2074,15 +2179,14 @@ class CNativeImporter:
             return
         if declaration.name in self._state.enum_symbols:
             return
-        if (
-            self._state.origin.language == "objective-c"
-            and isinstance(declaration, NativeFunction)
-            and any(
+        if self._state.origin.language == "objective-c" and isinstance(declaration, NativeFunction):
+            if any(
                 key.startswith(declaration.name + ".") and binding.lifetime == "instantiated"
                 for key, binding in self._state.callbacks.items()
-            )
-        ):
-            self._objc.import_instantiated_entry(declaration)
+            ):
+                self._objc.import_instantiated_entry(declaration)
+            else:
+                self._objc.import_factory(declaration)
             return
         if self._state.origin.language == "objective-c" and not isinstance(
             declaration, (NativeObjectiveCMethod, NativeConstant, NativeStringConstant, NativeGlobal)
@@ -2509,8 +2613,15 @@ class CNativeImporter:
                 self._state.main_thread_globals.remove(declaration.name)
             if object_global and not declaration.read_only and contract is None:
                 raise NativeImportError("Mutable Objective-C object globals require managed storage lowering")
+            bridge = self._state.resource_results.pop(declaration.name, "") if object_global else ""
+            if bridge:
+                if not declaration.read_only:
+                    raise NativeImportError("Objective-C resource results require read-only object globals")
+                contract = replace(contract or NativeCallContract(), resource_result=bridge)
             projected = (
-                self._types.resource_call_type(declaration.value_type)
+                self._objc.resource_type(declaration.value_type, bridge, global_value=True)
+                if bridge
+                else self._types.resource_call_type(declaration.value_type)
                 if resource_global
                 else self._types.objective_c_type(declaration.value_type, read_only_slot=True)
                 if object_global

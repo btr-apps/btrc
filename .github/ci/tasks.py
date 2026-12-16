@@ -92,7 +92,7 @@ BTRCC_INPUT_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/compiler/btrc", (".btrc",)),
     ("src/stdlib", (".btrc", ".toml", ".h")),
     ("src/language", (".ebnf", ".asdl", ".toml")),
-    ("src/runtime/core", (".c", ".h", ".toml")),
+    ("src/runtime/core", (".btrc", ".c", ".h", ".toml")),
     ("src/runtime/windows-win32", (".c", ".h", ".toml")),
     ("src/runtime/windows-posix", (".c", ".h")),
     ("src/compiler/codegen", (".py",)),

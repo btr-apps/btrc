@@ -4,8 +4,9 @@
 //!
 //! The dispatcher (`Commands`) is the only writer: it records a step for
 //! each edit command, merges coalesced repeats into the last step, and
-//! moves steps between the undo and redo stacks as it undoes and redoes
-//! them. Applications read the history (titles for the Edit menu, the step
+//! moves a cursor through a ring of retained steps. Dropping the oldest
+//! step preserves its position as the earliest reachable document state.
+//! Applications read the history (titles for the Edit menu, the step
 //! list for a history panel, `isDirty` for the title bar) and call `seal`,
 //! `markSaved` and the limits.
 //!
@@ -113,8 +114,8 @@ class HistoryStep {
 	public string key = "";
 	/// Where the command came from, as `CommandSources.name` spells it.
 	public string source = "";
-	/// The edits, oldest first.
-	public Vector<IEdit> edits = [];
+	private Vector<IEdit> _edits = [];
+	private long long _bytes = 0LL;
 	/// The document revision the step produced.
 	public long long revision = 0LL;
 	/// The selection to show when the step is undone or redone, or null.
@@ -137,21 +138,33 @@ class HistoryStep {
 		self.command = command;
 	}
 
-	/// The bytes the step's edits hold.
-	///
-	/// @returns their sum
-	public long long sizeBytes() {
-		long long total = 0LL;
-		for edit in self.edits { total += edit.sizeBytes(); }
-		return total;
+	/// Number of edits in application order.
+	public int editCount { get { return self._edits.length; } }
+
+	/// Reads an edit without exposing the mutable vector.
+	public IEdit editAt(int index) { return self._edits.get(index); }
+
+	/// Bytes held by the retained edits.
+	public long long sizeBytes() { return self._bytes; }
+
+	/// Appends a distinct edit, including each member of a transaction.
+	public void append(IEdit edit) {
+		long long cost = edit.sizeBytes();
+		self._edits.push(edit);
+		self._bytes += cost;
 	}
 
-	/// Adds an edit, folding it into the last one when that edit merges it.
-	///
-	/// @param edit the later edit
+	/// Only the last edit can change when a repeat joins this step.
 	public void absorb(IEdit edit) {
-		if (self.edits.length > 0 && self.edits.get(self.edits.length - 1).merge(edit)) { return; }
-		self.edits.push(edit);
+		if (self.editCount > 0) {
+			var last = self.editAt(self.editCount - 1);
+			long long before = last.sizeBytes();
+			if (last.merge(edit)) {
+				self._bytes += last.sizeBytes() - before;
+				return;
+			}
+		}
+		self.append(edit);
 	}
 
 	/// The step as JSON for `history.list`.
@@ -172,8 +185,15 @@ class HistoryStep {
 
 /// The undo and redo stacks of one document.
 class UndoHistory {
-	private Vector<HistoryStep> _undo = [];
-	private Vector<HistoryStep> _redo = [];
+	/* [0, cursor) has been applied. [cursor, count) can be replayed.
+	 * Moving the cursor never moves an edit. A branch releases only its
+	 * discarded suffix and the next append reuses those slots. */
+	private Vector<HistoryStep?> _steps = [];
+	private int _first = 0;
+	private int _cursor = 0;
+	private int _count = 0;
+	private long long _basePosition = 0LL;
+	private long long _bytes = 0LL;
 	private long long _nextPosition = 1LL;
 	private long long _savedPosition = 0LL;
 	private bool _sealed = true;
@@ -199,49 +219,61 @@ class UndoHistory {
 		return (double)(MonotonicClock.nanoseconds() - self._origin) / 1000000000.0;
 	}
 
+	private int slot(int index) {
+		int tail = self._steps.length - self._first;
+		return index < tail ? self._first + index : index - tail;
+	}
+
+	private HistoryStep at(int index) {
+		if (index < 0 || index >= self._count) { throw "History step outside the retained range"; }
+		var step = self._steps.get(self.slot(index));
+		if (step == null) { throw "Missing history step"; }
+		return step;
+	}
+
 	/// Whether there is a step to undo; a barrier on top stops undo.
 	public bool canUndo {
-		get { return self._undo.length > 0 && !self._undo.get(self._undo.length - 1).barrier; }
+		get { return self._cursor > 0 && !self.at(self._cursor - 1).barrier; }
 	}
 
 	/// Whether there is a step to redo.
 	public bool canRedo {
-		get { return self._redo.length > 0; }
+		get { return self._cursor < self._count; }
 	}
 
 	/// The step `undo` would undo, or null.
 	public HistoryStep? nextUndo {
-		get { return self._undo.length > 0 ? self._undo.get(self._undo.length - 1) : null; }
+		get { return self._cursor > 0 ? self.at(self._cursor - 1) : null; }
 	}
 
 	/// The step `redo` would redo, or null.
 	public HistoryStep? nextRedo {
-		get { return self._redo.length > 0 ? self._redo.get(self._redo.length - 1) : null; }
+		get { return self._cursor < self._count ? self.at(self._cursor) : null; }
 	}
 
 	/// The name of the step `undo` would undo, or "".
 	public string undoTitle {
-		get { return self.canUndo ? self._undo.get(self._undo.length - 1).title : ""; }
+		get { return self.canUndo ? self.at(self._cursor - 1).title : ""; }
 	}
 
 	/// The name of the step `redo` would redo, or "".
 	public string redoTitle {
-		get { return self.canRedo ? self._redo.get(self._redo.length - 1).title : ""; }
+		get { return self.canRedo ? self.at(self._cursor).title : ""; }
 	}
 
 	/// How many steps can be undone, counting a barrier.
 	public int undoCount {
-		get { return self._undo.length; }
+		get { return self._cursor; }
 	}
 
 	/// How many steps can be redone.
 	public int redoCount {
-		get { return self._redo.length; }
+		get { return self._count - self._cursor; }
 	}
 
-	/// The position of the step on top of the undo stack, or 0 when it is empty.
+	/// Current document position, including edits too old to undo.
 	public long long position {
-		get { return self._undo.length > 0 ? self._undo.get(self._undo.length - 1).position : 0LL; }
+		get { return self._cursor > 0 ? self.at(self._cursor - 1).position : self._basePosition; }
 	}
 
 	/// The position `markSaved` stored.
@@ -254,15 +286,8 @@ class UndoHistory {
 		get { return self.position != self._savedPosition; }
 	}
 
-	/// The bytes all steps hold.
-	public long long sizeBytes {
-		get {
-			long long total = 0LL;
-			for step in self._undo { total += step.sizeBytes(); }
-			for step in self._redo { total += step.sizeBytes(); }
-			return total;
-		}
-	}
+	/// Estimated bytes of retained edits, including the redo suffix.
+	public long long sizeBytes { get { return self._bytes; } }
 
 	/// Ends coalescing: the next edit starts a new step even with the same
 	/// key, as after a focus change or a caret move.
@@ -295,8 +320,8 @@ class UndoHistory {
 	/// @param key the coalescing key
 	/// @returns the step to join, or null
 	public HistoryStep? joinable(string command, string key) {
-		if (self._sealed || key.isEmpty() || self._undo.length == 0 || self._redo.length > 0) { return null; }
-		var last = self._undo.get(self._undo.length - 1);
+		if (self._sealed || key.isEmpty() || self._cursor == 0 || self._cursor < self._count) { return null; }
+		var last = self.at(self._cursor - 1);
 		if (last.barrier || last.command != command || last.key != key) { return null; }
 		return self.now() - last.time <= self.coalesceSeconds ? last : null;
 	}
@@ -306,52 +331,89 @@ class UndoHistory {
 	///
 	/// @param step the step
 	public void record(HistoryStep step) {
-		self._redo.clear();
-		self._undo.push(step);
+		if (self.limit <= 0) {
+			self.resetTo(step.position);
+			return;
+		}
+		while (self._count > self._cursor) {
+			int index = self._count - 1;
+			self._bytes -= self.at(index).sizeBytes();
+			self._steps.set(self.slot(index), null);
+			self._count--;
+		}
+		while (self._count >= self.limit) { self.evictFirst(); }
+		if (self._count == self._steps.length) {
+			/* Grow only when increasing the retained high-water mark. */
+			if (self._first != 0) {
+				Vector<HistoryStep?> ordered = [];
+				ordered.reserve(self._count + 1);
+				for (int i = 0; i < self._count; i++) { ordered.push(self.at(i)); }
+				self._steps = ordered;
+				self._first = 0;
+			}
+			self._steps.push(step);
+		} else { self._steps.set(self.slot(self._count), step); }
+		self._count++;
+		self._cursor = self._count;
 		self._sealed = step.key.isEmpty();
+		self._bytes += step.sizeBytes();
 		self.trim();
 	}
 
-	/// Notes that `step`, the last step, took another edit. The dispatcher calls this.
-	///
-	/// @param step the joined step
-	public void joined(HistoryStep step) {
+	/// Joins a repeat and charges only the difference in retained bytes.
+	public void join(HistoryStep step, IEdit edit) {
+		long long before = step.sizeBytes();
+		step.absorb(edit);
 		step.time = self.now();
+		self._bytes += step.sizeBytes() - before;
 		self.trim();
+	}
+
+	private void evictFirst() {
+		var step = self.at(0);
+		self._basePosition = step.position;
+		self._bytes -= step.sizeBytes();
+		self._steps.set(self._first, null);
+		self._first++;
+		if (self._first == self._steps.length) { self._first = 0; }
+		self._count--;
+		self._cursor--;
 	}
 
 	private void trim() {
-		while (self._undo.length > self.limit) { self._undo.remove(0); }
-		while (self._undo.length > 1 && self.sizeBytes > self.byteBudget) { self._undo.remove(0); }
+		while (self._count > 0 && self._count > self.limit) { self.evictFirst(); }
+		while (self._count > 1 && self._bytes > self.byteBudget) { self.evictFirst(); }
 	}
 
-	/// Moves the top undo step to the redo stack. The dispatcher calls this
-	/// after undoing its edits.
-	///
-	/// @returns the step
+	/// Advance only after the caller has successfully undone the whole step.
 	public HistoryStep moveToRedo() {
-		var step = self._undo.pop();
-		self._redo.push(step);
+		var step = self.at(self._cursor - 1);
+		self._cursor--;
 		self._sealed = true;
 		return step;
 	}
 
-	/// Moves the top redo step back to the undo stack. The dispatcher calls
-	/// this after redoing its edits.
-	///
-	/// @returns the step
+	/// Advance only after the caller has successfully replayed the whole step.
 	public HistoryStep moveToUndo() {
-		var step = self._redo.pop();
-		self._undo.push(step);
+		var step = self.at(self._cursor);
+		self._cursor++;
 		self._sealed = true;
 		return step;
 	}
 
 	/// Forgets every step, as when the document closes; the document counts as saved.
 	public void clear() {
-		self._undo.clear();
-		self._redo.clear();
+		self.resetTo(0LL);
 		self._savedPosition = 0LL;
+	}
+
+	private void resetTo(long long position) {
+		self._steps.clear();
+		self._count = 0;
+		self._cursor = 0;
+		self._first = 0;
+		self._bytes = 0LL;
+		self._basePosition = position;
 		self._sealed = true;
 	}
 
@@ -360,9 +422,9 @@ class UndoHistory {
 	/// @returns the undo steps oldest first, the redo steps next to be redone first, the position and whether the document is dirty
 	public JSONValue toJSON() {
 		var undo = JSONValue.makeArray();
-		for step in self._undo { undo.push(step.toJSON()); }
+		for (int index = 0; index < self._cursor; index++) { undo.push(self.at(index).toJSON()); }
 		var redo = JSONValue.makeArray();
-		for (int index = self._redo.length - 1; index >= 0; index--) { redo.push(self._redo.get(index).toJSON()); }
+		for (int index = self._cursor; index < self._count; index++) { redo.push(self.at(index).toJSON()); }
 		var history = JSONValue.makeObject();
 		history.set("undo", undo);
 		history.set("redo", redo);

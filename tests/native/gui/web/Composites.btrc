@@ -179,6 +179,7 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 			print(f"toolbar pressed {event.itemId}");
 			if (event.itemId == "finish") { GUI.postAfter(0.0, Finish(self)); }
 		} else if (event.kind == TOOLBAR_TOGGLE_CHANGED) {
+			self.toolbar.focusSearch("find");
 			print(f"toolbar toggled {event.itemId} {event.checked}");
 		} else {
 			print(f"toolbar searched {event.itemId} {event.text}");

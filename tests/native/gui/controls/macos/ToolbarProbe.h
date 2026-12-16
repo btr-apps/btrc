@@ -2,8 +2,12 @@
 
 @interface ToolbarProbe : NSObject
 + (BOOL)verifySetup;
-+ (BOOL)verifyOverflow;
-+ (BOOL)sendActions;
++ (BOOL)searchOverflowed;
++ (BOOL)searchFocused;
++ (BOOL)chooseFind;
++ (BOOL)searchDisabled;
++ (BOOL)queueDraft;
++ (BOOL)verifySort:(int)step;
 + (BOOL)press;
 + (BOOL)verifyCancelled;
 @end

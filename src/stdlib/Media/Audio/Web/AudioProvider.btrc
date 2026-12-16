@@ -51,15 +51,17 @@ class WebAudioReceiver implements IWebAudioRender {
 		int outs = self._outs;
 		int frames = period->frames;
 		if (frames <= 0 || frames > self._frames) { return 0; }
+		uint flags = period->flags;
 		size_t selectedInputSamples = (size_t)frames * (size_t)ins;
 		size_t selectedOutputSamples = (size_t)frames * (size_t)outs;
 		if (ins > 0) {
 			if (period->input == null || period->inputChannels <= 0 || btrcAudioCopyFrames(period->input, (size_t)frames * (size_t)period->inputChannels, self._inputData, selectedInputSamples, period->inputChannels, self._inputMapData, ins, frames, 1) != frames) {
 				btrcAudioClear(self._inputData, selectedInputSamples * sizeof(float));
+				flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
 			}
 		}
 		btrcAudioClear(self._outputData, selectedOutputSamples * sizeof(float));
-		struct AudioBlockView block = {ins, outs, frames, ins > 0 ? period->inputFrame : 0ULL, period->outputFrame, invocation.epoch(), period->hostNanoseconds, period->flags};
+		struct AudioBlockView block = {ins, outs, frames, ins > 0 ? period->inputFrame : 0ULL, period->outputFrame, invocation.epoch(), period->hostNanoseconds, flags};
 		self._process(self._context, block, Span(ins > 0 ? (const float*)self._inputData : (const float*)null, selectedInputSamples), Span(self._outputData, selectedOutputSamples));
 		if (period->output != null && period->outputChannels > 0) {
 			size_t physicalOutputSamples = (size_t)frames * (size_t)period->outputChannels;

@@ -13,10 +13,13 @@ import ../frontend/Resolver.btrc;
 import ../frontend/Visibility.btrc;
 import ../parser/SourceMacros.btrc;
 import ../ir/gpu/Shaders.btrc;
+import ../ir/Bootstrap.btrc;
+import ../ir/AbiHeader.btrc;
 import ../ir/Stage.btrc;
 import ./Models.btrc;
 import ./ModularAnalysis.btrc;
 import ./ModuleUnits.btrc;
+import ./OptimizerWorkers.btrc;
 import ./GroupSummaries.btrc;
 import ./ParsedImports.btrc;
 import ../frontend/SourceIo.btrc;
@@ -24,6 +27,241 @@ import ../frontend/Timing.btrc;
 import ../analyzer/Exports.btrc;
 import ../analyzer/Declarations.btrc;
 import ../analyzer/Reachability.btrc;
+
+/// Scan only the text selected by the owner. No paths, target selection or
+/// provider policy move to the worker.
+class PreludeSourceWorker implements IWorkerRequestHandler {
+	private FeFrontendResolver resolver;
+
+	public PreludeSourceWorker(FeFrontendResolver resolver) { self.resolver = resolver; }
+
+	public string handle(string text) {
+		var facts = self.resolver.scanForPrelude(text);
+		var writer = ModularTextWriter();
+		writer.writeStrings(facts.typeNames.keys());
+		writer.writeInt(facts.directives.length);
+		for directive in facts.directives {
+			writer.writeBool(directive.kind == "import");
+			writer.writeStr(directive.payload);
+			writer.writeInt(directive.start);
+			writer.writeInt(directive.end);
+		}
+		return writer.finish();
+	}
+
+	class FeScannedSource decode(string data) {
+		var reader = ModularTextReader(data);
+		Vector<string> names = [];
+		if (!reader.readStrings(names)) { throw "invalid source names"; }
+		Map<string, bool> defined = {};
+		for name in names { defined.put(name, true); }
+		Vector<FeDirective> directives = [];
+		int count = reader.readInt();
+		int previous = 0;
+		for (int i = 0; i < count; i++) {
+			string kind = reader.readBool() ? "import" : "btrc_include";
+			string payload = reader.readStr();
+			int start = reader.readInt();
+			int end = reader.readInt();
+			if (!reader.ok || start <= previous || end < start) { throw "invalid source directive"; }
+			directives.push(FeDirective(kind, payload, start, end));
+			previous = end;
+		}
+		if (count < 0 || !reader.atEnd()) { throw "invalid source scan"; }
+		return FeScannedSource(directives, defined);
+	}
+}
+
+/// A single pool serves successive import levels. A failed wave replays
+/// serially, so a later scan cannot precede the first failing import.
+class ParallelSourceScans implements IFeSourceScans {
+	private IWorkerPoolFactory factory;
+	private int jobs;
+	private IWorkerPool? workers = null;
+	private bool disabled = false;
+
+	public ParallelSourceScans(IWorkerPoolFactory factory, int jobs) {
+		self.factory = factory;
+		self.jobs = jobs > 0 ? jobs : factory.suggestedWorkers();
+	}
+
+	public Vector<FeScannedSource>? scan(FeFrontendResolver resolver, Vector<string> texts) {
+		if (self.disabled || texts.length < 2) { return null; }
+		IWorkerPool? workers = self.workers;
+		if (workers == null) {
+			workers = ModuleUnitDispatch.interfacePool(self.factory, self.jobs, texts.length, PreludeSourceWorker(resolver), "resolve-source");
+			if (workers == null) { self.disabled = true; return null; }
+			self.workers = workers;
+		}
+		Vector<FeScannedSource> results = [];
+		try {
+			var wave = ModuleUnitDispatch(workers);
+			wave.submitGroups(texts);
+			for (int i = 0; i < texts.length; i++) {
+				results.push(PreludeSourceWorker.decode(wave.nextReply().payload));
+			}
+		} catch (string error) {
+			workers.terminate();
+			self.workers = null;
+			self.disabled = true;
+			return null;
+		}
+		return results;
+	}
+
+	public void finish() {
+		IWorkerPool? workers = self.workers;
+		self.workers = null;
+		if (workers != null && !workers.close()) { throw "error: a source scan worker exited abnormally"; }
+	}
+}
+
+/// Several ranges per worker absorb differences in declaration and body sizes.
+class CompilerRanges {
+	public Vector<string> starts = [];
+	public int width;
+	private int count;
+
+	public CompilerRanges(int count, int jobs) {
+		self.count = count;
+		self.width = 1 + (count - 1) / (jobs * 4);
+		for (int first = 0; first < count; first += self.width) { self.starts.push(Strings.fromInt(first)); }
+	}
+
+	public int end(int first) { return first + self.width < self.count ? first + self.width : self.count; }
+}
+
+/// Resolve concrete type demands on an inherited semantic snapshot. Return
+/// only flags, so no worker-owned AST object escapes into the owner's IR.
+class TupleShapeWorker implements IWorkerRequestHandler {
+	private DeclarationLowerer lowerer;
+	private TupleShapeInputs inputs;
+	private CompilerRanges ranges;
+
+	public TupleShapeWorker(DeclarationLowerer lowerer, TupleShapeInputs inputs, CompilerRanges ranges) {
+		self.lowerer = lowerer;
+		self.inputs = inputs;
+		self.ranges = ranges;
+	}
+
+	public string handle(string request) {
+		int first = Strings.toInt(request);
+		var flags = self.lowerer.discoverShapeOwners(self.inputs, first, self.ranges.end(first));
+		var writer = ModularTextWriter();
+		for flag in flags { writer.writeBool(flag); }
+		return writer.finish();
+	}
+}
+
+class ParallelTupleShapes implements ITupleShapeSelector {
+	private IWorkerPoolFactory factory;
+	private int jobs;
+
+	public ParallelTupleShapes(IWorkerPoolFactory factory, int jobs) {
+		self.factory = factory;
+		self.jobs = jobs > 0 ? jobs : factory.suggestedWorkers();
+	}
+
+	public Vector<int>? select(DeclarationLowerer lowerer, TupleShapeInputs inputs) {
+		int count = inputs.count();
+		if (count < 2 || self.jobs < 2) { return null; }
+		var ranges = CompilerRanges(count, self.jobs);
+		var handler = TupleShapeWorker(lowerer, inputs, ranges);
+		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.factory, self.jobs, ranges.starts.length, handler, "lower-layout");
+		if (workers == null) { return null; }
+		Vector<int> selected = [];
+		try {
+			var wave = ModuleUnitDispatch(workers);
+			wave.submitGroups(ranges.starts);
+			for (int first = 0; first < count; first += ranges.width) {
+				var reader = ModularTextReader(wave.nextReply().payload);
+				int end = ranges.end(first);
+				for (int i = first; i < end; i++) {
+					if (reader.readBool()) { selected.push(i); }
+				}
+				if (!reader.atEnd()) { workers.terminate(); return null; }
+			}
+		} catch (string error) {
+			/* Discovery is speculative. An earlier positive owner could
+			 * diagnose first during registration, so replay the original scan. */
+			workers.terminate();
+			return null;
+		}
+		if (!workers.close()) { return null; }
+		return selected;
+	}
+}
+
+/// Format independent ranges of the final, optimized C function list.
+class CFunctionWorker implements IWorkerRequestHandler {
+	private IRModule module;
+	private bool sharedLinkage;
+	private Map<string, bool> exported;
+	private CompilerRanges ranges;
+
+	public CFunctionWorker(IRModule module, bool sharedLinkage, Map<string, bool> exported, CompilerRanges ranges) {
+		self.module = module;
+		self.sharedLinkage = sharedLinkage;
+		self.exported = exported;
+		self.ranges = ranges;
+	}
+
+	public string handle(string request) {
+		int first = Strings.toInt(request);
+		int end = self.ranges.end(first);
+		var batch = CEmitter.renderFunctions(self.module, self.sharedLinkage, self.exported, first, end);
+		var writer = ModularTextWriter();
+		for (int i = 0; i < batch.sizes.length; i++) {
+			writer.writeInt(batch.sizes.get(i));
+			writer.writeStr(batch.definitions.get(i));
+		}
+		return writer.finish();
+	}
+}
+
+/// Run only after lowering and optimization have released their workers.
+class ParallelCFunctions implements ICFunctionRenderer {
+	private IWorkerPoolFactory factory;
+	private int jobs;
+
+	public ParallelCFunctions(IWorkerPoolFactory factory, int jobs) {
+		self.factory = factory;
+		self.jobs = jobs > 0 ? jobs : factory.suggestedWorkers();
+	}
+
+	public CFunctionBatch? render(IRModule module, bool sharedLinkage, Map<string, bool> exported) {
+		int count = module.functions.length;
+		if (count < 2 || self.jobs < 2) { return null; }
+		/* The ordered dispatcher bounds outstanding results and raises the
+		 * first diagnostic in the same order as a serial emitter. */
+		var ranges = CompilerRanges(count, self.jobs);
+		var handler = CFunctionWorker(module, sharedLinkage, exported, ranges);
+		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.factory, self.jobs, ranges.starts.length, handler, "emit-function");
+		if (workers == null) { return null; }
+		var result = CFunctionBatch();
+		try {
+			var wave = ModuleUnitDispatch(workers);
+			wave.submitGroups(ranges.starts);
+			for (int first = 0; first < count; first += ranges.width) {
+				var reader = ModularTextReader(wave.nextReply().payload);
+				int end = ranges.end(first);
+				for (int i = first; i < end; i++) {
+					int size = reader.readInt();
+					string text = reader.readStr();
+					if (size <= 0 || text.isEmpty()) { throw "error: missing C function worker output"; }
+					result.sizes.push(size);
+					result.definitions.push(text);
+				}
+				if (!reader.atEnd()) { throw "error: malformed C function worker output"; }
+			}
+		} catch (string error) {
+			workers.terminate();
+			throw error;
+		}
+		if (!workers.close()) { throw "error: C function worker exited abnormally"; }
+		return result;
+	}
+}
 
 /* Shape compiler IR into and out of plain persisted archive values
  * (mirrors StdlibArchiveAdapter in application/pipeline.py). */
@@ -53,7 +291,7 @@ class StdlibArchiveAdapter {
 		if (group == "error_state") { return ["__btrc_tls_state"]; }
 		if (group == "arc_runtime") { return ["__btrc_arc_lock_state", "__btrc_arc_shutdown_state", "__btrc_arc_snapshot_state", "__btrc_arc_snapshot_gate_state", "__btrc_arc_topology_state", "__btrc_suspect_state", "__btrc_suspect_capacity", "__btrc_arc_reverse_state", "__btrc_cycle_collector_state", "__btrc_weak_state", "__btrc_ui_destroy_state"]; }
 		if (group == "allocation_counter") { return ["__btrc_allocation_state"]; }
-		return ["__btrc_string_registry", "__btrc_string_registry_lock_state", "__btrc_string_registry_lock", "__btrc_string_registry_hash", "__btrc_string_registry_slot", "__btrc_string_registry_count", "__btrc_string_registry_resize", "__btrc_string_live_count"];
+		return ["__btrc_string_registry", "__btrc_string_registry_lock_state", "__btrc_string_registry_lock", "__btrc_string_registry_hash", "__btrc_string_registry_slot", "__btrc_string_batch_state", "__btrc_string_registry_resize", "__btrc_string_live_count"];
 	}
 
 	/* The entry points consumers reach that state through. */
@@ -1062,18 +1300,62 @@ class CompilerPipeline {
 		/* Canonical paths are memoized for one compile: a process that compiles
 		 * repeatedly must not answer from a tree that has changed since. */
 		FeCanonicalPath.reset();
-		FeResolvedPackages packages = FePackageGraphResolver(self.sourceFiles).resolveFor(sourcePath, options.target);
+		FeResolvedPackages packages = FePackageGraphResolver(self.sourceFiles).resolveFor(sourcePath, options.target, !options.isolatedProfile().isEmpty());
 		BtrccPhaseTimer.mark("packages");
 		return packages;
 	}
 
+	/* The resolved lines already carry target conditioning and import ownership.
+	 * Never reopen the module between compiling the worker and describing its ABI. */
+	private void projectHeaders(FeNativeLinkPlan plan, FeResolvedSource resolved) {
+		for item in plan.declarations {
+			if (item.kind != "abi-header" || !item.selectedFor(plan.target)) { continue; }
+			if (!resolved.strictImports) { FePackageFailure.fail("native.abi-headers requires strict imports"); }
+			string relative = item.detail.replace(".", Platform.pathSeparator()) + ".btrc";
+			string path = "";
+			if (item.detail.startsWith("Library.")) {
+				path = PathTools.join(self.stdlib.directory(), relative.substring(8, relative.length - 8));
+			} else {
+				for owner in plan.packages {
+					if (owner.name != item.packageName) { continue; }
+					path = PathTools.join(PathTools.join(owner.root, "src"), relative);
+					if (!FileSystem.isFile(path)) { path = PathTools.join(owner.root, relative); }
+				}
+			}
+			string canonical = FeCanonicalPath.absolute(path);
+			StringBuilder text = StringBuilder();
+			bool found = false;
+			for line in resolved.userLines {
+				if (line.sourceFile != canonical) { continue; }
+				text.append(line.text);
+				text.append("\n");
+				found = true;
+			}
+			if (!found) { FePackageFailure.fail(f"native ABI module '{item.detail}' must be imported"); }
+			Lexer lexer = Lexer(text.toString(), self.grammar);
+			var tokens = lexer.tokenize();
+			if (lexer.failed) { FePackageFailure.fail(f"invalid native ABI module '{item.detail}'"); }
+			Parser parser = Parser(tokens, self.grammar);
+			var program = parser.parseProgram();
+			if (parser.failed) { FePackageFailure.fail(f"invalid native ABI module '{item.detail}'"); }
+			try {
+				item.abiSource = AbiHeader().emit(program.declarations(), item.abiAtomics, item.abiAliases);
+			} catch (string error) { FePackageFailure.fail(f"invalid native ABI module '{item.detail}': {error}"); }
+		}
+	}
+
 	private FeResolvedSource resolveSources(string source, string sourcePath, BtrccOptions options, FeResolvedPackages packages) {
-		FeFrontendResolver resolver = FeFrontendResolver(self.grammar, self.stdlib, options.includeStdlib, options.strictImports, packages, options.useCache ? self.directiveCache : null, self.conditionalEnvironment(packages));
+		IWorkerPoolFactory? factory = self.workerPools;
+		IFeSourceScans? scans = null;
+		if (factory != null && options.moduleJobs != 1) { scans = ParallelSourceScans(factory, options.moduleJobs); }
+		FeFrontendResolver resolver = FeFrontendResolver(self.grammar, self.stdlib, options.includeStdlib, options.strictImports, packages, options.useCache ? self.directiveCache : null, self.conditionalEnvironment(packages), scans);
+		if (!options.isolatedProfile().isEmpty()) { return resolver.bootstrap(source, sourcePath, options.isolatedProfile()); }
 		FeResolvedSource resolved = resolver.resolve(source, sourcePath);
 		BtrccPhaseTimer.mark("resolve");
 		Vector<string> sources = resolved.dependencies.sourceIdentities();
 		packages.linkPlan.restrictToSources(sources);
 		packages.linkPlan.includeStdlib(self.stdlib.directory(), sources, self.sourceFiles);
+		self.projectHeaders(packages.linkPlan, resolved);
 		return resolved;
 	}
 
@@ -1082,15 +1364,24 @@ class CompilerPipeline {
 		var packages = self.resolvePackages(sourcePath, options);
 		var resolved = self.resolveSources(source, sourcePath, options, packages);
 		FeDiagnosticSources.configure(resolved, sourcePath);
-		var prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory());
+		var prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), false, null, self.workerPools, options.moduleJobs);
 		var compiler = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments());
 		prebuilt.seedInterfaces(store, resolved, packages, compiler, self.hostedAbi, self.stdlib.directory());
 	}
 
 	/// Resolves imports, packages, native headers, and cache identities for `source`.
 	public BtrccResolvedCompilation resolve(string source, string sourcePath, BtrccOptions options) {
+		if (!options.isolatedProfile().isEmpty()) { options.configureIsolated(); }
 		var packages = self.resolvePackages(sourcePath, options);
 		var resolved = self.resolveSources(source, sourcePath, options, packages);
+		if (!options.isolatedProfile().isEmpty()) {
+			/* A provider may never cause a native implementation to be read,
+			 * even before the dependency check rejects its selected manifest. */
+			self.pendingNatives = null;
+			var paths = self.sourceFiles.inputPaths();
+			paths.push(sourcePath);
+			return BtrccResolvedCompilation(resolved, packages, sourcePath, self.sourceFiles.contentIdentity(), "", paths);
+		}
 		var nativeImporter = FeNativeDeclarationImporter(self.grammar, self.nativeHeaderReader, self.sourceFiles);
 		if (options.stdlibArchiveGiven) { nativeImporter.setFallbackCacheDirectory(PathTools.join(options.stdlibArchive, "cache/native-headers-v1")); }
 		nativeImporter.prepare(packages.linkPlan, options.useCache);
@@ -1104,19 +1395,39 @@ class CompilerPipeline {
 		return BtrccResolvedCompilation(resolved, packages, sourcePath, self.sourceFiles.contentIdentity(), nativeImporter.cacheIdentity(), inputs);
 	}
 
-	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes, Map<string, bool>? verified = null, bool reachableOnly = false) {
+	private BtrccCompilationResult retryStdlib(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, Vector<FeNativeImportedDeclaration> originalNatives, Vector<Node> nativeNodes, Map<string, bool>? verified = null, bool reachableOnly = false, Map<string, string>? retryReceipts = null) {
 		for (int i = 0; i < originalNatives.length; i++) { originalNatives.get(i).declaration = nativeNodes.get(i); }
 		input.source.nativeDeclarations = originalNatives;
-		return self.compileResolved(input, options, summaryIdentity, false, verified, reachableOnly);
+		return self.compileResolved(input, options, summaryIdentity, false, verified, reachableOnly, retryReceipts);
 	}
 
 	/// Runs parsing, analysis, lowering, optimization, and emission on a resolved compilation.
-	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true, Map<string, bool>? retryGroups = null, bool sourceReachability = false) {
+	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "", bool allowPrebuilt = true, Map<string, bool>? retryGroups = null, bool sourceReachability = false, Map<string, string>? retryReceipts = null) {
+		/* Workers and inline lowering return the same rendered diagnostic.
+		 * Only the command owner writes it, after all retries have settled. */
+		try {
+			return self.compileAttempt(input, options, summaryIdentity, allowPrebuilt, retryGroups, sourceReachability, retryReceipts);
+		} catch (string diagnostic) {
+			if (diagnostic.startsWith("error: ") || diagnostic.startsWith("internal compiler error: ")) { return self.failure(diagnostic); }
+			throw diagnostic;
+		}
+	}
+
+	private BtrccCompilationResult compileAttempt(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity, bool allowPrebuilt, Map<string, bool>? retryGroups, bool sourceReachability, Map<string, string>? retryReceipts) {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
 		self.pendingNatives = null;
 		var packages = input.packages;
 		string sourcePath = input.sourcePath;
+		string invalidProfile = options.configureIsolated();
+		if (!invalidProfile.isEmpty()) { return self.failure("error: " + invalidProfile); }
+		if (!options.isolatedProfile().isEmpty()) {
+			bool imported = resolved.dependencies.sourceIdentities().length > 1 || packages.linkPlan.bindingImports().length > 0;
+			for item in packages.linkPlan.declarations {
+				if (item.selectedFor(packages.linkPlan.target)) { imported = true; break; }
+			}
+			if (imported) { return self.failure("error: " + options.isolatedProfile() + " requires one source without imports or native providers"); }
+		}
 		BtrccPackageBuild? packageBuild = self.pendingPackage;
 		self.pendingPackage = null;
 		BtrccStdlibBuild? stdlibBuild = self.pendingStdlib;
@@ -1138,7 +1449,7 @@ class CompilerPipeline {
 		GpuTargetSelection gpuPayloads = GpuTargetSelection(noTargets, noRuntimeTargets);
 		string gpuFailure = "";
 		try {
-			gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, packages.linkPlan.target.operatingSystem, options.gpuMetallib);
+			gpuPayloads = GpuShaderEmitters.selection(options.gpuTarget, !options.isolatedProfile().isEmpty() ? "" : packages.linkPlan.target.operatingSystem, options.gpuMetallib);
 		} catch (string error) {
 			gpuFailure = error;
 		}
@@ -1158,7 +1469,7 @@ class CompilerPipeline {
 		/* After a summary cache miss, reuse the group indexes below and
 		 * publish the generation receipt. Incremental C hits lack that receipt. */
 		if (moduleUnitsActive && options.summariesDir.isEmpty() && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
-			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler);
+			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler, self.workerPools);
 			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "", requireReachability);
 			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);
 			if (attempt.handled && attempt.result != null) {
@@ -1171,15 +1482,17 @@ class CompilerPipeline {
 		}
 		PrebuiltStdlib? prebuilt = null;
 		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
-			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability);
+			ModularGroupScan? scan = modular != null ? modular.wholeProgramScan(resolved) : null;
+			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability, scan, self.workerPools, options.moduleJobs);
 			if (modular != null && store != null) {
 				string seedContext = modularContext;
-				var dspRoots = packages.dspOnlyRootMap();
-				if (dspRoots.length > 0 && !prebuilt.coveredByDspRoot(dspRoots)) {
-					seedContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), {}, "", requireReachability);
+				/* Source reachability disables checked owners but does not change
+				 * complete SDK syntax. Keep every DSP root covering stdlib code. */
+				if (requireReachability || packages.dspOnlyRootMap().length > 0) {
+					seedContext = prebuilt.syntaxContext(packages, options);
 				}
-				prebuilt.indexPackages(resolved, packages.exportedModuleFiles(), modularContext);
-				prebuilt.prepare(store, seedContext, allowPrebuilt, retryGroups);
+				prebuilt.indexPackages(resolved, packages.exportedModuleFiles(), modularContext, packages.linkPlan.bindingImports().length > 0, input.nativeIdentity);
+				prebuilt.prepare(store, seedContext, allowPrebuilt, retryGroups, retryReceipts);
 			}
 		}
 		bool restoredSyntax = prebuilt != null && (prebuilt.records.length > 0 || prebuilt.completeInterfaces.length > 0);
@@ -1223,8 +1536,9 @@ class CompilerPipeline {
 			if (restoredSyntax && prebuilt != null && modular != null && !prebuilt.restore(program, resolved, modular)) {
 				return self.compileResolved(input, options, summaryIdentity, false);
 			}
-			bool reusedStdlib = prebuilt != null && prebuilt.records.length > 0;
-			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory());
+			bool reusedOwners = prebuilt != null && prebuilt.records.length > 0;
+			Map<string, bool> stdlibOwners = {};
+			self.hostedAbi.stampProgramSources(program, resolved.stdlibLineCount, resolved.userLines, sourcePath, self.stdlib.directory(), stdlibOwners);
 			Vector<Node> sourceDeclarations = program.declarations();
 			Vector<Node> declarations = [];
 			for imported in resolved.nativeDeclarations { declarations.push(imported.declaration); }
@@ -1259,7 +1573,7 @@ class CompilerPipeline {
 			for imported in resolved.nativeDeclarations {
 				if (imported.coalesced) { continue; }
 				declarations.push(imported.declaration);
-				if (self.hostedAbi.resolvedStdlibImport(imported.module, sourcePath, self.stdlib.directory())) {
+				if (self.hostedAbi.resolvedStdlibImport(imported.module, sourcePath, self.stdlib.directory(), stdlibOwners)) {
 					stdlibNativeNodes.put(imported.declaration, true);
 					if (!imported.generatedInput) { stdlibNativeHeaders.put(imported.declaration, true); }
 				}
@@ -1273,16 +1587,16 @@ class CompilerPipeline {
 			Map<Node, Vector<string>>? independent = null;
 			if (prebuilt != null) {
 				bool selected = prebuilt.select(sourceDeclarations, resolved, self.hostedAbi);
-				if (reusedStdlib && (!selected || !resolved.qualifiedNames.isEmpty())) {
+				if (reusedOwners && (!selected || !resolved.qualifiedNames.isEmpty())) {
 					return self.compileResolved(input, options, summaryIdentity, false);
 				}
 				independent = prebuilt.independent;
 			}
-			bool canRetryBodies = options.runDce && !options.stdlibStrict && !requireReachability && independent != null && independent.length > 0;
+			bool canRetryBodies = options.runDce && !options.stdlibStrict && !requireReachability && prebuilt != null && prebuilt.hasCompleteStdlib;
 			/* Analysis can rewrite native AST nodes. Preserve every import,
 			 * including generated inputs, for a source retry or a late unit miss. */
 			Vector<Node> nativeNodes = [];
-			if (reusedStdlib || canRetryBodies) {
+			if (reusedOwners || canRetryBodies) {
 				for imported in originalNatives { nativeNodes.push(AspectWeaver.cloneNode(imported.declaration)); }
 			}
 			GeneratedRuntimeCatalogData runtimeData = GeneratedRuntimeCatalogData();
@@ -1298,7 +1612,8 @@ class CompilerPipeline {
 				/* Generated record classes belong to the binding's interface.
 				 * Keep their module identities until the snapshot has been taken.
 				 * Analysis and lowering treat them as ordinary classes. */
-				interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
+				ModuleSourceInputs? sources = prebuilt != null ? prebuilt.scan.unitInputs(resolved) : null;
+				interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty(), self.workerPools, sources);
 			}
 			resolved.nativeDeclarations = nativeDeclarations;
 			IWorkerPoolFactory? bodyPools = self.workerPools;
@@ -1323,12 +1638,12 @@ class CompilerPipeline {
 			analyzer.configureSummaries(!options.summariesDir.isEmpty() || modular != null, hints);
 			analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 			analyzer.configureWarnNullable(options.warnNullable);
-			if (prebuilt != null && reusedStdlib) { prebuilt.configure(analyzer); }
+			if (prebuilt != null && reusedOwners) { prebuilt.configure(analyzer); }
 			Analyzed analyzed;
 			/* A speculative pass must hand failures back to the pipeline
 			 * before the diagnostic renderer prints them and exits. */
 			bool previousThrow = FeDiagnosticSources.throwOnFail;
-			if (canRetryBodies || reusedStdlib) { FeDiagnosticSources.throwOnFail = true; }
+			if (canRetryBodies || reusedOwners) { FeDiagnosticSources.throwOnFail = true; }
 			try {
 				analyzed = analyzer.analyze(program, self.hostedAbi);
 			} catch (string error) {
@@ -1338,19 +1653,26 @@ class CompilerPipeline {
 				if (canRetryBodies) {
 					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, null, true);
 				}
-				if (reusedStdlib) { return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes); }
+				if (reusedOwners) { return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes); }
 				throw error;
 			}
 			FeDiagnosticSources.throwOnFail = previousThrow;
 			BtrccPhaseTimer.mark("analyze");
-			if (prebuilt != null && reusedStdlib && !prebuilt.verify(analyzed)) {
+			if (options.abiHeader) {
+				string header = AbiHeader().emit(sourceDeclarations, options.abiAtomics, options.abiAliases);
+				var headerResult = BtrccCompilationResult(true, header, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
+				headerResult.inputPaths = input.inputPaths;
+				return headerResult;
+			}
+			if (prebuilt != null && reusedOwners && !prebuilt.verify(analyzed, resolved, self.hostedAbi)) {
 				BtrccPhaseTimer.note("prebuilt-stdlib-miss=dependency");
 				/* At most one selective retry. Any further miss starts clean. */
-				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups(prebuilt.staleGroups) : null);
+				return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes,
+					allowPrebuilt ? prebuilt.retryGroups(prebuilt.staleGroups) : null, false, allowPrebuilt ? prebuilt.retryReceipts : null);
 			}
-			packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
+			packages.linkPlan.exports = ExportSymbols.programSymbols(program.declarations());
 			if (moduleUnitsActive) {
-				if (!resolved.strictImports) { return self.failure("error: module units require strict imports"); }
+				if (!resolved.strictImports || interfaces == null) { return self.failure("error: module units require strict imports"); }
 				StdlibArchivePartition? stdlibPartition = null;
 				if (options.stdlibArchiveGiven) {
 					Vector<string> declaredNames = [];
@@ -1372,19 +1694,25 @@ class CompilerPipeline {
 					}
 				}
 				StdlibClassification? stdlibKeys = (options.runDce && !options.stdlibArchiveGiven) ? StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders, independent) : null;
-				ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label());
+				ModuleUnitProgram unitProgram = ModuleUnitProgram(program, analyzed, analyzer, self.hostedAbi, runtimeHelpers, resolved, sourcePath, stdlibKeys, packages.linkPlan.target.label(), interfaces.sources);
 				if (prebuilt != null) { unitProgram.prebuiltShards = prebuilt.shards; }
 				unitProgram.nativeDefines = packages.linkPlan.preprocessorDefinitions();
 				unitProgram.gpuPayloads = gpuPayloads;
 				unitProgram.gpuMetallib = options.gpuMetallib;
 				unitProgram.gpuMetallibCompiler = self.gpuMetallibCompiler;
 				unitProgram.stdlibArchive = stdlibPartition;
-				if (interfaces != null) { interfaces.configureInput(unitProgram); }
-				ModuleUnitBuild build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
-				if (reusedStdlib && prebuilt != null && build.missingPrebuilt.length > 0) {
+				interfaces.configureInput(unitProgram);
+				ModuleUnitBuild build;
+				try {
+					build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
+				} catch (string diagnostic) {
+					if (reusedOwners && ModuleUnitCompiler.sourceDiagnostic(diagnostic)) { return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes); }
+					throw diagnostic;
+				}
+				if (reusedOwners && prebuilt != null && build.missingPrebuilt.length > 0) {
 					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes, allowPrebuilt ? prebuilt.retryGroups(build.missingPrebuilt) : null);
 				}
-				if (reusedStdlib && !build.failure.isEmpty()) {
+				if (reusedOwners && !build.failure.isEmpty()) {
 					return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes);
 				}
 				if (!build.failure.isEmpty()) {
@@ -1439,7 +1767,13 @@ class CompilerPipeline {
 				if (modular != null && store != null && interfaces != null) {
 					modular.publishWholeProgram(store, modularContext, resolved, program, sourceDeclarations, analyzed, analyzer, build, packages, options, input.nativeIdentity, interfaces, prebuilt);
 				}
-				if (prebuilt != null && reusedStdlib) { BtrccPhaseTimer.note(f"prebuilt-stdlib={prebuilt.records.length}"); }
+				if (prebuilt != null && reusedOwners) {
+					int packageOwners = 0;
+					for group in prebuilt.records.keys() { if (prebuilt.hasPackage(group)) { packageOwners++; } }
+					int stdlibOwners = prebuilt.records.length - packageOwners;
+					if (stdlibOwners > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib={stdlibOwners}"); }
+					if (packageOwners > 0) { BtrccPhaseTimer.note(f"prebuilt-package={packageOwners}"); }
+				}
 				if (prebuilt != null && prebuilt.completeInterfaces.length > 0) {
 					int stdlibHits = prebuilt.completeInterfaces.length - prebuilt.packageHits;
 					if (stdlibHits > 0) { BtrccPhaseTimer.note(f"prebuilt-stdlib-interfaces={stdlibHits}"); }
@@ -1449,12 +1783,18 @@ class CompilerPipeline {
 				return moduleResult;
 			}
 
-			IRLowerer lowerer = IRLowerer(analyzed, self.hostedAbi, analyzer.declarationRegistry(), analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), runtimeHelpers, sourcePath, resolved.stdlibLineCount, resolved.userLines);
+			DeclarationRegistry registry = analyzer.declarationRegistry();
+			registry.bootstrapRuntime = options.bootstrapRuntime;
+			IRLowerer lowerer = IRLowerer(analyzed, self.hostedAbi, registry, analyzer.operatorSemantics(), analyzer.expressionTypes(), analyzer.gpuProgram(), analyzer.managedValueSemantics(), analyzer.cycleSemantics(), runtimeHelpers, sourcePath, resolved.stdlibLineCount, resolved.userLines);
 			if (options.runDce && !usesArchive) { lowerer.setStdlibKeys(StdlibReachability.classify(program.declarations(), self.hostedAbi, stdlibNativeNodes, stdlibNativeHeaders)); }
 			lowerer.setNativeDefines(packages.linkPlan.preprocessorDefinitions());
 			lowerer.setDebug(options.debug);
 			lowerer.setGpuUnchecked(options.gpuUnchecked);
 			lowerer.setGpuPayloads(gpuPayloads.targets, gpuPayloads.runtimeTargets, options.gpuMetallib);
+			var layoutPools = self.workerPools;
+			if (layoutPools != null && options.moduleJobs != 1) {
+				lowerer.setShapeSelector(ParallelTupleShapes(layoutPools, options.moduleJobs));
+			}
 			IRModule module = lowerer.lower(program);
 			module.debug = options.debug;
 			module.batchRuntime = options.batchRuntime;
@@ -1516,6 +1856,7 @@ class CompilerPipeline {
 
 	private BtrccCompilationResult optimizeAndEmit(IRModule module, RuntimeHelperCatalog runtimeHelpers, BtrccResolvedCompilation input, FeResolvedPackages packages, BtrccOptions options, bool usesArchive, FeResolvedSource? resolved, Analyzed? analyzed, Vector<Node>? sourceDeclarations, BtrccStdlibBuild? stdlibBuild, BtrccPackageBuild? packageBuild, string renderedWarnings) {
 		IROptimizer optimizer = IROptimizer(runtimeHelpers, ErrorEffectAnalysis(self.hostedAbi, runtimeHelpers));
+		OptimizerWorkers.configure(optimizer, self.workerPools, options.moduleJobs);
 		bool optForArchive = packageBuild != null || stdlibBuild != null;
 		optimizer.forArchive = optForArchive;
 		Stage5TranslationValidator? optValidator = options.verifyOpt ? Stage5TranslationValidator() : null;
@@ -1529,6 +1870,10 @@ class CompilerPipeline {
 				keep module;
 				return self.failure("error: " + optFailure);
 			}
+		}
+		if (options.bootstrapRuntime) {
+			string failure = BootstrapProvider.prepare(module, options.runtimeImports);
+			if (!failure.isEmpty()) { return self.failure("error: " + failure); }
 		}
 		/* The surviving code may name only hosted names its row declares. An
 		 * archive consumer is checked after the partition instead, and a stdlib
@@ -1583,6 +1928,8 @@ class CompilerPipeline {
 		}
 		Vector<string> units = [];
 		string emitted = "";
+		var pools = self.workerPools;
+		if (pools != null && options.moduleJobs != 1) { emitter.useFunctionRenderer(ParallelCFunctions(pools, options.moduleJobs)); }
 		if (options.unitsPrefix.isEmpty()) { emitted = emitter.emit(module); }
 		else {
 			char* configuredUnitLines = getenv("BTRC_UNIT_LINES");

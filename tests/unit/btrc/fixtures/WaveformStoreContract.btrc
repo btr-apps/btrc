@@ -1,0 +1,118 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Time.Timer;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.DSP.PeakPyramid;
+import Library.Media.Transport.StreamingCache;
+import Library.Media.Transport.WaveformStore;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+
+// A short-readable recording with only its final extent available. Any
+// request for an earlier bucket fails, including a full-page decode.
+class SparseRecording implements IWaveformSource {
+	private long long _first;
+	private float _value;
+	private string _key;
+	public bool valid = true;
+	public int decoded = 0;
+
+	public SparseRecording(long long first, float value, string key) {
+		self._first = first;
+		self._value = value;
+		self._key = key;
+	}
+
+	public string key() { return self._key; }
+	public long long frames() { return self._first + 79LL; }
+	public RealtimeAudioFormat format() { return RealtimeAudioFormat(48000, 2); }
+	public bool isCurrent() { return self.valid; }
+	public int decodeInto(long long first, Span<float> left, Span<float> right, Bytes? scratch = null) {
+		if (first < self._first || first >= self.frames() || left.length != right.length) { return -1; }
+		int n = left.length > (size_t)11 ? 11 : (int)left.length;
+		if (self.frames() - first < (long long)n) { n = (int)(self.frames() - first); }
+		for (int i = 0; i < n; i++) {
+			long long offset = first + (long long)i - self._first;
+			left[i] = offset == 63LL ? -1.0f : self._value;
+			right[i] = offset == 78LL ? 1.0f : 0.0f;
+		}
+		self.decoded += n;
+		return n;
+	}
+}
+
+bool drainWaveform(WaveformStore store, TaskScheduler scheduler) {
+	long long deadline = MonotonicClock.deadlineAfter(3000LL);
+	while (store.service()) {
+		if (!MonotonicClock.before(deadline)) { return false; }
+		scheduler.waitForCompletion(1);
+	}
+	return true;
+}
+
+int exercise(WaveformStore store, TaskScheduler scheduler) {
+	long long tile = 4294967297LL;
+	long long first = tile * 65536LL + 192LL;
+	var old = SparseRecording(first, -0.25f, "old");
+	int asset = store.add("recording", old, "", false);
+	if (asset < 0 || store.tileCount(asset, 1) != tile + 1LL) { return 1; }
+	store.setViewportHint(64.0, 1.0);
+	store.requestRange(asset, first, old.frames(), 64.0);
+	store.setViewportHint(64.0, -1.0);
+	var current = SparseRecording(first, 0.5f, "new");
+	if (store.replace(asset, current, "", false) != 2) { return 2; }
+	var window = store.requestRange(asset, first + 1LL, current.frames() + 10LL, 64.0);
+	if (window.level != 1 || window.firstTile != tile || window.endTile != tile + 1LL) { return 3; }
+	if (!drainWaveform(store, scheduler) || current.decoded != 79) { return 4; }
+	var ready = store.pollReady();
+	if (ready.asset != asset || ready.tile != tile || ready.firstBucket != 3 || ready.buckets != 2 || ready.generation != 2) { return 5; }
+	if (store.pollReady().asset != -1 || store.residentBytes() != store.pageBudgetBytes()) { return 6; }
+	Array<short> result = Array(10);
+	result.fill(42);
+	if (store.copyRange(asset, 1, first, first + 64LL, result, 1) != 1 || result[5] != 42) { return 7; }
+	if (store.copyRange(asset, 1, first, current.frames(), result, 1) != 2) { return 8; }
+	if (result[0] != 42 || result[1] != -32767 || result[2] != 16384 || result[3] != 0 || result[4] != 0) { return 9; }
+	if (result[5] != 16384 || result[6] != 16384 || result[7] != 0 || result[8] != 32767 || result[9] != 42) { return 10; }
+	if (store.tileState(asset, 1, tile) == 2 || store.copyTile(asset, 1, tile, result) != 0) { return 11; }
+	var stale = SparseRecording(first, 0.75f, "gone");
+	stale.valid = false;
+	store.replace(asset, stale, "", false);
+	store.requestRange(asset, first, stale.frames(), 64.0);
+	if (!drainWaveform(store, scheduler) || store.assetGeneration(asset) != 0 || store.residentCount() != 0) { return 12; }
+	return 0;
+}
+
+int sidecarFolders(TaskScheduler scheduler) {
+	var created = FileSystem.createTemporaryDirectory("waveform-sidecars");
+	if (!created.ok()) { return 13; }
+	var root = created.value();
+	var store = WaveformStore(1, scheduler);
+	try {
+		string peaks = PathTools.join(root.path(), "peaks");
+		string path = PathTools.join(peaks, "revision");
+		int id = store.add("written", SparseRecording(0LL, 0.5f, "revision"), path);
+		if (!store.waitBuilt(id, 3000) || store.stat(2) != 1LL || !FileSystem.isFile(path)) { return 14; }
+		var reopened = SparseRecording(0LL, 0.5f, "revision");
+		id = store.add("mapped", reopened, path);
+		if (!store.waitBuilt(id, 3000) || store.stat(1) != 1LL || reopened.decoded != 0) { return 15; }
+		string missing = PathTools.join(root.path(), "missing-project");
+		string fallback = PathTools.join(PathTools.join(missing, "peaks"), "partial");
+		id = store.add("memory", SparseRecording(0LL, 0.25f, "partial"), fallback);
+		if (!store.waitBuilt(id, 3000) || FileSystem.exists(missing) || store.stat(2) != 1LL) { return 16; }
+	} finally {
+		store.close();
+		root.close();
+	}
+	return 0;
+}
+
+int main() {
+	var scheduler = TaskScheduler(1, 1, 8);
+	var store = WaveformStore(1, scheduler);
+	int result = exercise(store, scheduler);
+	store.close();
+	if (result == 0) { result = sidecarFolders(scheduler); }
+	scheduler.close();
+	return result;
+}

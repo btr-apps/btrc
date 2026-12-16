@@ -1,0 +1,324 @@
+//! Sine-driven pedals. Tremolo and phaser use no sample memory. Vibrato
+//! and rotary borrow one plane per channel from the prepared chain.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.RealtimeModulation;
+
+enum PedalMotionKind {
+	PEDAL_TREMOLO,
+	PEDAL_PHASER,
+	PEDAL_VIBRATO,
+	PEDAL_ROTARY
+};
+
+struct PedalMotionParams {
+	PedalMotionKind kind;
+	double dc;
+	double ds;
+	float level;
+	float amount;
+	float mix;
+	float phaserMinimum;
+	float phaserRange;
+	int planeFrames;
+	float baseFrames;
+	float depthFrames;
+	float vibratoWet;
+	float lowAlpha;
+	double drumDc;
+	double drumDs;
+	float hornDepth;
+	float drumDepth;
+};
+
+struct PedalMotionState {
+	struct PedalMotionParams params;
+	struct PedalMotionParams target;
+	double fromDc;
+	double fromDs;
+	double fromDrumDc;
+	double fromDrumDs;
+	struct EffectRamp rate;
+	struct EffectRamp level;
+	struct EffectRamp amount;
+	struct EffectRamp depth;
+	struct EffectRamp phaserRange;
+	int remaining;
+	struct StereoDelayLine line;
+	double cosine;
+	double sine;
+	int turns;
+	double drumCosine;
+	double drumSine;
+	int drumTurns;
+	float lowLeft;
+	float lowRight;
+	float left[4];
+	float right[4];
+};
+
+class PedalMotion {
+	class bool supports(string model) {
+		return model == EffectModels.pedalTremolo() || model == EffectModels.pedalPhaser() || model == EffectModels.pedalVibrato() || model == EffectModels.pedalRotary();
+	}
+
+	class EffectPreset preset(string model) {
+		if (!PedalMotion.supports(model)) { throw f"Unknown modulation pedal {model}"; }
+		Vector<EffectControl> controls = [RealtimeModulation.pedalChorusControl(0), RealtimeModulation.pedalFlangerControl(1)];
+		if (model == EffectModels.pedalPhaser()) {
+			controls.push(RealtimeModulation.pedalFlangerControl(3));
+		} else {
+			controls.push(EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 1000.0f, 0.0f, false, 1.0f));
+			controls.push(EffectControl("level_permille", "Level", "‰", 0.0f, 2000.0f, 1000.0f, 0.0f, false, 1.0f));
+		}
+		return EffectPreset(model, controls);
+	}
+
+	@realtime
+	private class float duration(int rate, float ms) {
+		return (float)Math.max(2, (int)(ms * (float)rate * 0.001f + 0.5f));
+	}
+
+	class PedalMotionKind kind(string model) {
+		if (model == EffectModels.pedalPhaser()) { return PEDAL_PHASER; }
+		if (model == EffectModels.pedalVibrato()) { return PEDAL_VIBRATO; }
+		if (model == EffectModels.pedalTremolo()) { return PEDAL_TREMOLO; }
+		if (model == EffectModels.pedalRotary()) { return PEDAL_ROTARY; }
+		throw "Invalid modulation pedal";
+	}
+
+	class struct PedalMotionParams fromPreset(int sampleRate, EffectPreset preset) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid modulation pedal"; }
+		PedalMotionKind kind = PedalMotion.kind(preset.model());
+		int level = kind == PEDAL_PHASER ? 0 : preset.integer("level_permille");
+		return PedalMotion.pedalRealtime(sampleRate, kind, preset.integer("rate_millihz"), preset.integer("depth_permille"), preset.integer("mix_permille"), level);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct PedalMotionParams pedalRealtime(int sampleRate, PedalMotionKind kind, int rateMilliHz, int depthPermille, int mixPermille, int levelPermille) {
+		struct PedalMotionParams p = {};
+		p.kind = kind;
+		double angle = Math.TAUDouble() * (double)rateMilliHz * 0.001 / (double)sampleRate;
+		p.dc = cos(angle);
+		p.ds = sin(angle);
+		float depth = (float)depthPermille / 1000.0f;
+		p.mix = (float)mixPermille / 1000.0f;
+		if (kind == PEDAL_PHASER) {
+			float low = Math.tan(Math.PI() * 300.0f / (float)sampleRate);
+			float high = Math.tan(Math.PI() * (300.0f + 2700.0f * depth) / (float)sampleRate);
+			p.phaserMinimum = (1.0f - high) / (1.0f + high);
+			p.phaserRange = (1.0f - low) / (1.0f + low) - p.phaserMinimum;
+			return p;
+		}
+		p.level = (float)levelPermille * 0.001f;
+		p.amount = depth * p.mix;
+		if (kind == PEDAL_VIBRATO) {
+			float center = PedalMotion.duration(sampleRate, 4.0f);
+			p.baseFrames = center + 2.0f;
+			p.depthFrames = Math.fmin(center, (float)(0.03 / angle)) * depth * p.mix;
+			p.vibratoWet = p.depthFrames > 0.0f ? 1.0f : 0.0f;
+		} else if (kind == PEDAL_ROTARY) {
+			p.baseFrames = PedalMotion.duration(sampleRate, 1.0f) + 1.0f;
+			p.depthFrames = PedalMotion.duration(sampleRate, 0.6f) * depth;
+			p.lowAlpha = 1.0f - expf(-2.0f * Math.PI() * 800.0f / (float)sampleRate);
+			p.drumDc = cos(angle * 0.3);
+			p.drumDs = sin(angle * 0.3);
+			PedalMotion.rotaryDepth(&p);
+		}
+		if (p.kind == PEDAL_ROTARY || p.kind == PEDAL_VIBRATO) { p.planeFrames = (int)(p.baseFrames + p.depthFrames) + 3; }
+		return p;
+	}
+
+	@realtime
+	private class void rotaryDepth(struct PedalMotionParams* p) {
+		p->hornDepth = p->amount * 0.9f;
+		p->drumDepth = p->amount * 0.5f;
+	}
+
+	// The phaser sweeps a pair of filter coefficients. Delay pedals move
+	// their read tap independently of level and oscillator speed.
+	@realtime
+	private class void gains(struct PedalMotionState* s, struct PedalMotionParams* p, int frames) {
+		EffectControls.setTarget(&s->level, p->level, frames);
+		if (p->kind == PEDAL_PHASER) {
+			EffectControls.setTarget(&s->amount, p->mix, frames);
+			EffectControls.setTarget(&s->depth, p->phaserMinimum, frames);
+			EffectControls.setTarget(&s->phaserRange, p->phaserRange, frames);
+		} else {
+			EffectControls.setTarget(&s->amount, p->kind == PEDAL_VIBRATO ? p->vibratoWet : p->amount, frames);
+			EffectControls.setTarget(&s->depth, p->depthFrames, frames);
+		}
+		s->remaining = Math.max(s->rate.remaining, Math.max(s->level.remaining, s->amount.remaining));
+		s->remaining = Math.max(s->remaining, s->depth.remaining);
+		if (p->kind == PEDAL_PHASER) { s->remaining = Math.max(s->remaining, s->phaserRange.remaining); }
+	}
+
+	@realtime
+	class void prepare(struct PedalMotionState* s, struct PedalMotionParams params) {
+		s->params = params;
+		s->target = params;
+		EffectControls.reset(&s->rate, 1.0f);
+		PedalMotion.gains(s, &params, 0);
+	}
+
+	/// Keep both oscillators and the delay history running across edits.
+	/// The chain checks the mode and prepared plane capacity first.
+	@realtime
+	class void setParams(struct PedalMotionState* s, struct PedalMotionParams params, int frames) {
+		if (frames <= 0) { PedalMotion.prepare(s, params); return; }
+		if (params.ds != s->target.ds) {
+			s->fromDc = s->params.dc;
+			s->fromDs = s->params.ds;
+			s->fromDrumDc = s->params.drumDc;
+			s->fromDrumDs = s->params.drumDs;
+			EffectControls.reset(&s->rate, 0.0f);
+			EffectControls.setTarget(&s->rate, 1.0f, frames);
+		}
+		PedalMotion.gains(s, &params, frames);
+		s->target = params;
+		if (s->remaining == 0) { s->params = params; }
+	}
+
+	@realtime
+	private class void advance(struct PedalMotionState* s) {
+		struct PedalMotionParams* p = &s->params;
+		struct PedalMotionParams* b = &s->target;
+		if (s->rate.remaining > 0) {
+			float t = EffectControls.next(&s->rate);
+			RealtimeEffectMath.interpolateRotation(&p->dc, &p->ds, s->fromDc, s->fromDs, b->dc, b->ds, t);
+			if (p->kind == PEDAL_ROTARY) {
+				RealtimeEffectMath.interpolateRotation(&p->drumDc, &p->drumDs, s->fromDrumDc, s->fromDrumDs, b->drumDc, b->drumDs, t);
+			}
+		}
+		p->level = EffectControls.next(&s->level);
+		float amount = EffectControls.next(&s->amount);
+		float depth = EffectControls.next(&s->depth);
+		if (p->kind == PEDAL_PHASER) {
+			p->mix = amount;
+			p->phaserMinimum = depth;
+			p->phaserRange = EffectControls.next(&s->phaserRange);
+		} else {
+			p->depthFrames = depth;
+			if (p->kind == PEDAL_VIBRATO) { p->vibratoWet = amount; }
+			else { p->amount = amount; }
+			if (p->kind == PEDAL_ROTARY) { PedalMotion.rotaryDepth(p); }
+		}
+		s->remaining--;
+		if (s->remaining == 0) { s->params = s->target; }
+	}
+
+	@realtime
+	class void reset(struct PedalMotionState* s) {
+		PedalMotion.prepare(s, s->target);
+		StereoDelayLines.reset(&s->line);
+		s->cosine = 1.0;
+		s->sine = 0.0;
+		s->turns = 0;
+		s->drumCosine = 1.0;
+		s->drumSine = 0.0;
+		s->drumTurns = 0;
+		PedalMotion.resetDry(s);
+	}
+
+	/// Clear the phaser and rotary crossover without disturbing phase or taps.
+	@realtime
+	class void resetDry(struct PedalMotionState* s) {
+		s->lowLeft = 0.0f;
+		s->lowRight = 0.0f;
+		for (int i = 0; i < 4; i++) { s->left[i] = 0.0f; s->right[i] = 0.0f; }
+	}
+
+	@realtime
+	private class float phase(float* history, float coefficient, float sample, float mix) {
+		float x = sample;
+		for (int i = 0; i < 4; i++) {
+			float y = -coefficient * x + history[i];
+			history[i] = x + coefficient * y;
+			x = y;
+		}
+		return sample * (1.0f - mix) + RealtimeEffectMath.pedalSample(x) * mix;
+	}
+
+	// A four-point Lagrange curve preserves the vibrato pedal's pitch sweep.
+	@realtime
+	private class float lagrange(float a, float b, float c, float d, float t) {
+		float sixth = 0.1666666666666667f;
+		return -a * t * (t - 1.0f) * (t - 2.0f) * sixth + b * (t + 1.0f) * (t - 1.0f) * (t - 2.0f) * 0.5f - c * (t + 1.0f) * t * (t - 2.0f) * 0.5f + d * (t + 1.0f) * t * (t - 1.0f) * sixth;
+	}
+
+	@realtime
+	private class struct EffectStereoFrame vibrato(struct PedalMotionState* s, float wave, float left, float right) {
+		float level = s->params.level;
+		struct EffectStereoFrame out = {left * level, right * level};
+		// Keep the tap warm at zero depth. Crossing zero changes the pedal
+		// from direct to delayed output, so fade that path as well as depth.
+		float wet = s->params.vibratoWet;
+		if (wet == 0.0f) {
+			StereoDelayLines.writeFinite(&s->line, left, right);
+			return out;
+		}
+		float delay = s->params.baseFrames + wave * s->params.depthFrames;
+		int i = (int)delay;
+		float t = delay - (float)i;
+		var a = StereoDelayLines.read(&s->line, i - 1);
+		var b = StereoDelayLines.read(&s->line, i);
+		var c = StereoDelayLines.read(&s->line, i + 1);
+		var d = StereoDelayLines.read(&s->line, i + 2);
+		out.left = PedalMotion.lagrange(a.left, b.left, c.left, d.left, t) * level;
+		out.right = PedalMotion.lagrange(a.right, b.right, c.right, d.right, t) * level;
+		if (wet != 1.0f) {
+			out.left = RealtimeEffectMath.interpolate(left * level, out.left, wet);
+			out.right = RealtimeEffectMath.interpolate(right * level, out.right, wet);
+		}
+		StereoDelayLines.writeFinite(&s->line, left, right);
+		return out;
+	}
+
+	@realtime
+	private class struct EffectStereoFrame rotary(struct PedalMotionState* s, float wave, float horn, float left, float right) {
+		struct PedalMotionParams* p = &s->params;
+		float drum = Math.fclamp((float)s->drumCosine, -1.0f, 1.0f);
+		RealtimeEffectMath.rotate(&s->drumCosine, &s->drumSine, &s->drumTurns, p->drumDc, p->drumDs);
+		s->lowLeft += p->lowAlpha * (left - s->lowLeft);
+		s->lowRight += p->lowAlpha * (right - s->lowRight);
+		float dl = p->baseFrames + (1.0f + wave) * 0.5f * p->depthFrames;
+		float dr = p->baseFrames + (1.0f - wave) * 0.5f * p->depthFrames;
+		var tap = StereoDelayLines.linear(&s->line, dl, dr);
+		StereoDelayLines.writeFinite(&s->line, left - s->lowLeft, right - s->lowRight);
+		float hornL = 1.0f - p->hornDepth * (1.0f - horn) * 0.5f;
+		float hornR = 1.0f - p->hornDepth * (1.0f + horn) * 0.5f;
+		float drumL = 1.0f - p->drumDepth * (1.0f - drum) * 0.5f;
+		float drumR = 1.0f - p->drumDepth * (1.0f + drum) * 0.5f;
+		struct EffectStereoFrame out = {(s->lowLeft * drumL + tap.left * hornL) * p->level, (s->lowRight * drumR + tap.right * hornR) * p->level};
+		return out;
+	}
+
+	/// The chain prepares the oscillator and binds any required delay planes.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct PedalMotionState* s, float left, float right) {
+		if (s->remaining > 0) { PedalMotion.advance(s); }
+		struct PedalMotionParams* p = &s->params;
+		float cosine = Math.fclamp((float)s->cosine, -1.0f, 1.0f);
+		float wave = Math.fclamp((float)s->sine, -1.0f, 1.0f);
+		RealtimeEffectMath.rotate(&s->cosine, &s->sine, &s->turns, p->dc, p->ds);
+		if (p->kind == PEDAL_VIBRATO) { return PedalMotion.vibrato(s, wave, left, right); }
+		if (p->kind == PEDAL_ROTARY) { return PedalMotion.rotary(s, wave, cosine, left, right); }
+		struct EffectStereoFrame out = {};
+		if (p->kind == PEDAL_PHASER) {
+			float a = p->phaserMinimum + (1.0f + wave) * 0.5f * p->phaserRange;
+			float b = p->phaserMinimum + (1.0f - wave) * 0.5f * p->phaserRange;
+			out.left = PedalMotion.phase(s->left, a, left, p->mix);
+			out.right = PedalMotion.phase(s->right, b, right, p->mix);
+		} else {
+			float gain = (1.0f - p->amount * (1.0f - cosine) * 0.5f) * p->level;
+			out.left = left * gain;
+			out.right = right * gain;
+		}
+		return out;
+	}
+}

@@ -1,0 +1,11 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_game_render"
+exports = ["SceneGeometry", "SceneLayer", "SceneRenderer", "SceneText"]
+
+[dependencies]
+core = { path = "../../Core" }
+gpu = { path = "../../GPU" }
+media_image = { path = "../../Media/Image" }
+game_scene = { path = "../Scene" }

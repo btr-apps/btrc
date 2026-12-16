@@ -1,0 +1,182 @@
+//! Bounded coverage and tint caches for text in backing pixels. All calls
+//! belong to one renderer. Treat returned images as immutable, including
+//! when a white tint reuses the mask. No window or native handle is needed.
+
+import Library.Core.Collections.Array;
+import Library.Media.Image;
+import Library.UI.Fonts.TextRun;
+import Library.UI.Fonts.TextRunIndex;
+
+/// One resident image. A renderer can keep platform resources in a parallel
+/// array, checking image identity before reusing the resource in this slot.
+class TextRunImage {
+	private Image _image;
+	private int _slot;
+
+	/// The slot can be reused when the line leaves the cache.
+	public TextRunImage(Image image, int slot) { self._image = image; self._slot = slot; }
+
+	/// Read-only coverage or tinted raster.
+	public Image image() { return self._image; }
+
+	/// Index in the mask or tint pool.
+	public int slot() { return self._slot; }
+}
+
+/// Shared bounded storage for one class of text resources.
+class TextRunImages {
+	private TextRunIndex _index;
+	private Array<TextRunImage?> _entries;
+
+	/// Preallocate the key index and image references.
+	public TextRunImages(int capacity) {
+		self._index = TextRunIndex(capacity);
+		self._entries = Array(capacity);
+	}
+
+	/// Number of resident lines.
+	public int length() { return self._index.length(); }
+
+	/// Release retained images and keys.
+	public void clear() {
+		self._index.clear();
+		self._entries.fill(null);
+	}
+
+	/// Promote a resident image to the front.
+	public TextRunImage? lookup(string text, struct TextRunKey key) {
+		int slot = self._index.lookup(text, key);
+		if (slot < 0) { return null; }
+		return self._entries.get(slot);
+	}
+
+	/// Install only a completed image. A failed rasterization cannot evict a good line.
+	public TextRunImage insert(string text, struct TextRunKey key, Image image) {
+		int slot = self._index.insert(text, key);
+		var entry = TextRunImage(image, slot);
+		self._entries.set(slot, entry);
+		return entry;
+	}
+}
+
+/// Rasterize a line once per exact size, line height and weight, independently of colour.
+class TextRunCache {
+	private TextRunImages _masks;
+	private TextRunImages _tints;
+	private TextRunRasterizer _rasterizer;
+	private bool _crop;
+	private TextFont _font;
+	private ITextFontState? _fontState = null;
+	private int _calls = 0;
+	private int _hits = 0;
+	private int _misses = 0;
+
+	/// The two independent pools each hold at most capacity entries.
+	/// Keep extra provider rows only when the caller lays out the full platform line.
+	public TextRunCache(int capacity, TextRunRasterizer rasterizer, bool cropToLine = true, TextFont? font = null) {
+		if (rasterizer == (TextRunRasterizer)null) { throw "Text rasterizer is missing"; }
+		self._rasterizer = rasterizer;
+		self._crop = cropToLine;
+		self._font = font == null ? TextFont.system() : font;
+		self._masks = TextRunImages(capacity);
+		self._tints = TextRunImages(capacity);
+	}
+
+	/// The provider only. A worker must own its cache and font state.
+	public TextRunRasterizer rasterizer() { return self._rasterizer; }
+
+	/// Discard old images before a new font provider can answer the same key.
+	public void setRasterizer(TextRunRasterizer rasterizer) {
+		if (rasterizer == (TextRunRasterizer)null) { throw "Text rasterizer is missing"; }
+		self.clear();
+		self._fontState = null;
+		self._rasterizer = rasterizer;
+	}
+
+	/// Successful provider requests, including completed empty masks.
+	public int rasterizations() { return self._calls; }
+
+	/// Resident white coverage masks.
+	public int maskCount() { return self._masks.length(); }
+
+	/// Resident tinted images.
+	public int length() { return self._tints.length(); }
+
+	/// Successful lookups, excluding internal mask checks for tinted requests.
+	public int hits() { return self._hits; }
+
+	/// Requests that needed a new entry.
+	public int misses() { return self._misses; }
+
+	/// Release masks and tints while retaining the counters.
+	public void clear() {
+		self._masks.clear();
+		self._tints.clear();
+	}
+
+	private class unsigned int pack(RGBA color) {
+		unsigned int r = (unsigned int)RGBA.channel(color.red);
+		unsigned int g = (unsigned int)RGBA.channel(color.green);
+		unsigned int b = (unsigned int)RGBA.channel(color.blue);
+		unsigned int a = (unsigned int)RGBA.channel(color.alpha);
+		return (r << 24) | (g << 16) | (b << 8) | a;
+	}
+
+	private TextRunImage coverage(string text, struct TextRunKey key, bool count) {
+		var found = self._masks.lookup(text, key);
+		if (found != null) {
+			if (count) { self._hits++; }
+			return found;
+		}
+		if (count) { self._misses++; }
+		if (text.isEmpty()) { return self._masks.insert(text, key, Image.empty()); }
+		var run = TextRun(text, key.size, key.height, key.weight, self._font);
+		run.fontState = self._fontState;
+		var request = TextRasterization(run);
+		self._rasterizer(request);
+		var image = request.image();
+		self._fontState = run.fontState;
+		self._calls++;
+		if (self._crop && image.height > key.height) {
+			image = image.crop(0, (image.height - key.height) / 2, image.width, key.height);
+		}
+		return self._masks.insert(text, key, image);
+	}
+
+	/// Coverage and slot identity for an attached renderer.
+	public TextRunImage maskEntry(string text, int fontSize, int lineHeight, int fontWeight) {
+		if (text == null) { throw "Text is missing"; }
+		return self.coverage(text, TextRunIndex.key(text, fontSize, lineHeight, fontWeight), true);
+	}
+
+	/// Tinted image and slot identity for an attached renderer.
+	public TextRunImage rasterEntry(string text, int fontSize, int lineHeight, int fontWeight, RGBA color) {
+		if (text == null || color == null) { throw "Text and colour are required"; }
+		var maskKey = TextRunIndex.key(text, fontSize, lineHeight, fontWeight);
+		struct TextRunKey key = maskKey;
+		key.rgba = TextRunCache.pack(color);
+		var found = self._tints.lookup(text, key);
+		if (found != null) {
+			self._hits++;
+			self._masks.lookup(text, maskKey);
+			return found;
+		}
+		self._misses++;
+		var image = self.coverage(text, maskKey, false).image();
+		if (!image.isEmpty() && key.rgba != 4294967295u) {
+			image = image.crop(0, 0, image.width, image.height);
+			image.tintCoverage(RGBA(RGBA.channel(color.red), RGBA.channel(color.green), RGBA.channel(color.blue), RGBA.channel(color.alpha)));
+		}
+		return self._tints.insert(text, key, image);
+	}
+
+	/// Return white straight-alpha coverage for this line.
+	public Image mask(string text, int fontSize, int lineHeight, int fontWeight) {
+		return self.maskEntry(text, fontSize, lineHeight, fontWeight).image();
+	}
+
+	/// Return the line tinted without modifying its mask or any earlier colour.
+	public Image raster(string text, int fontSize, int lineHeight, int fontWeight, RGBA color) {
+		return self.rasterEntry(text, fontSize, lineHeight, fontWeight, color).image();
+	}
+}

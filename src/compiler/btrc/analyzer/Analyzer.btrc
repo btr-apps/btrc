@@ -27,31 +27,23 @@ class PostAnalysisCheckTask implements IParallelCheckTask {
 	private VerifiabilityAnalyzer verifiability;
 	private Map<string, bool> exportedPackageFiles;
 	private Map<string, string> externalBlockingEffects;
-	private int mustCloseSlices;
 	private bool includeUi;
 
-	public PostAnalysisCheckTask(UiEffectAnalyzer uiEffects, VerifiabilityAnalyzer verifiability, Map<string, bool> exportedPackageFiles, Map<string, string> externalBlockingEffects, int mustCloseSlices, bool includeUi = true) {
+	public PostAnalysisCheckTask(UiEffectAnalyzer uiEffects, VerifiabilityAnalyzer verifiability, Map<string, bool> exportedPackageFiles, Map<string, string> externalBlockingEffects, bool includeUi) {
 		self.uiEffects = uiEffects;
 		self.verifiability = verifiability;
 		self.exportedPackageFiles = exportedPackageFiles;
 		self.externalBlockingEffects = externalBlockingEffects;
-		self.mustCloseSlices = mustCloseSlices;
 		self.includeUi = includeUi;
 	}
 
-	public void runCheck(int index) {
-		int adjusted = self.includeUi ? index : index + 1;
-		if (adjusted == 0) {
-			self.uiEffects.validate(false, false, false, self.exportedPackageFiles, false, self.externalBlockingEffects);
-		} else if (adjusted == 1) {
-			self.verifiability.checkNothrowOnly();
-		} else if (adjusted == 2) {
-			self.verifiability.checkNoallocOnly();
-		} else if (adjusted == 3) {
-			self.verifiability.checkAllocArenaOnly();
+	public string runCheck(int index) {
+		if (self.includeUi && index == 0) {
+			self.uiEffects.validateRoots(self.exportedPackageFiles, self.externalBlockingEffects);
 		} else {
-			self.verifiability.checkMustCloseSlice(adjusted - 4, self.mustCloseSlices);
+			self.verifiability.runCheck(self.includeUi ? index - 1 : index);
 		}
+		return "";
 	}
 }
 
@@ -89,6 +81,8 @@ class SemanticAnalyzer {
 	public SemanticAnalyzer(SourceRuntimeSymbols sourceRuntimeSymbols, SourceMacroRules macroRules, GeneratedTargetRow target) {
 		self.analysis = Analyzed();
 		self.analysis.longBits = target.sizeofLong * 8;
+		self.analysis.pointerBits = target.sizeofPointer * 8;
+		self.analysis.charSigned = target.charSigned;
 		self.sourceRuntimeSymbols = sourceRuntimeSymbols;
 		self.macroRules = macroRules;
 		self.gpu = GpuProgram();
@@ -152,28 +146,22 @@ class SemanticAnalyzer {
 		realtime.useRecords(self.validationRecords);
 		realtime.configureExternalBlockingEffects(self.externalBlockingEffects);
 		realtime.configureSummaries(self.summarize);
-		realtime.validate();
+		realtime.validate(self.parallelBodyRunner);
 		UiEffectAnalyzer uiEffects = UiEffectAnalyzer(program, self.analysis, self.expressions);
 		VerifiabilityAnalyzer verifiability = VerifiabilityAnalyzer(program, self.analysis, self.expressions);
 		IParallelBodyRunner? checkRunner = self.parallelBodyRunner;
 		bool uiInParent = self.reportUiEscapes || self.warnUnmarkedBlocking || self.errorUnmarkedBlocking || self.collectBlockingEffects;
 		if (uiInParent) {
-			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
+			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize, checkRunner);
 			BtrccPhaseTimer.mark("a-ui");
 		}
-		bool ranParallelChecks = false;
-		if (checkRunner != null) {
-			verifiability.prepare();
-			int mcSlices = 4;
-			bool includeUi = !uiInParent;
-			PostAnalysisCheckTask checkTask = PostAnalysisCheckTask(uiEffects, verifiability, self.exportedPackageFiles, self.externalBlockingEffects, mcSlices, includeUi);
-			ranParallelChecks = checkRunner.runChecks((includeUi ? 4 : 3) + mcSlices, checkTask);
-		}
-		if (!ranParallelChecks) {
-			if (!uiInParent) {
-				uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
+		int capacity = checkRunner != null ? checkRunner.capacity() : 1;
+		int checks = verifiability.prepareChecks(capacity) + (uiInParent ? 0 : 1);
+		if (checks > 0) {
+			PostAnalysisCheckTask checkTask = PostAnalysisCheckTask(uiEffects, verifiability, self.exportedPackageFiles, self.externalBlockingEffects, !uiInParent);
+			if (checks == 1 || checkRunner == null || !checkRunner.runChecks(checks, checkTask, "semantic-check", null)) {
+				for (int i = 0; i < checks; i++) { checkTask.runCheck(i); }
 			}
-			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();
 		if (self.summarize) {
@@ -197,7 +185,7 @@ class SemanticAnalyzer {
 
 	@TimedPhase("a-register")
 	private void registerAndWeave(Node program) {
-		self.declarations.registerProgram(program);
+		self.declarations.registerProgram(program, self.parallelBodyRunner);
 		AspectWeaver(self.analysis).weaveProgram(program);
 		StateAndLambdaLowerer(self.analysis, self.declarations).lowerProgram(program);
 		DspLowerer dspLow = DspLowerer(self.analysis, self.declarations);

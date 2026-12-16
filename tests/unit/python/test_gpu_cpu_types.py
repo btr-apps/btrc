@@ -35,6 +35,44 @@ def errors(source: str) -> list[str]:
 # (id, program, first error as "<message> at <line>:<col>")
 INVALID = (
     (
+        "float8-shuffle-selector",
+        "void probe(Float8 a) {\n\tshuffleFloat8(a, a, 1, 3, 5, 7, 9, 11, 13, 16);\n}\n" + MAIN,
+        "'shuffleFloat8()' expects two Float8 values and eight integer literal lanes from 0 to 15 at 2:2",
+    ),
+    (
+        "float8-cross-width-store",
+        "void probe(float* p) {\n\tstoreFloat8(p, loadFloat4(p));\n}\n" + MAIN,
+        "'storeFloat8()' expects (float*, Float8) at 2:2",
+    ),
+    (
+        "float8-wrong-arity-probe",
+        "int main() {\n\tsimdFloatWidth(4);\n\treturn 0;\n}\n",
+        "'simdFloatWidth()' expects () at 2:2",
+    ),
+    (
+        "float4-wrong-lane-type",
+        "void probe(double* p) {\n\tloadFloat4(p);\n}\n" + MAIN,
+        "'loadFloat4()' expects (const float*) at 2:2",
+    ),
+    (
+        "float4-const-write",
+        "void probe(const float* p) {\n\tstoreFloat4(p, Float4(0.0f));\n}\n" + MAIN,
+        "'storeFloat4()' expects (float*, Float4) at 2:2",
+    ),
+    (
+        "float4-wrong-width",
+        "void probe(float* p) {\n\tstoreFloat4(p, Float3(0.0f));\n}\n" + MAIN,
+        "'storeFloat4()' expects (float*, Float4) at 2:2",
+    ),
+    *(
+        (
+            "float4-shuffle-" + selector,
+            "void probe(Float4 a, int lane) {\n\tshuffleFloat4(a, a, 0, 1, 2, " + selector + ");\n}\n" + MAIN,
+            "'shuffleFloat4()' expects two Float4 values and four integer literal lanes from 0 to 7 at 2:2",
+        )
+        for selector in ("lane", "8", "-1", "4294967296ULL")
+    ),
+    (
         "specialization-resource",
         "@gpu(compute) void f(ElementIndex e, @specialize ReadBuffer<int> values) {}\n" + MAIN,
         "@gpu function 'f': '@specialize' parameter 'values' must have scalar or enum type at 1:38",
@@ -208,6 +246,17 @@ def test_value_types_are_ordinary_value_types() -> None:
     assert errors(source) == []
 
 
+def test_cpu_lane_names_do_not_override_source_functions() -> None:
+    source = (
+        "int loadFloat4(int x) { return x; }\n"
+        "int storeFloat4(int x) { return x; }\n"
+        "int shuffleFloat4(int x) { return x; }\n"
+        "int main() { return shuffleFloat4(storeFloat4(loadFloat4(0))); }\n"
+    )
+    analyzed = SemanticAnalyzer().analyze(Parser(Lexer(source, "<t>").tokenize()).parse())
+    assert not analyzed.errors and not analyzed.gpu_value_call_ids
+
+
 def test_builtin_resolution_keeps_hosted_scalar_calls() -> None:
     """A hosted C declaration wins for the arguments it accepts; a vector argument takes the built-in."""
     source = (
@@ -242,6 +291,26 @@ def test_programs_without_value_types_select_no_value_helper(tmp_path: Path) -> 
     c_source = _transpile('int main() {\n\tfloat x = 2.0f;\n\tprint(f"{x}");\n\treturn 0;\n}\n', tmp_path)
     assert "btrc_Float" not in c_source
     assert "__btrc_gpu_" not in c_source
+    assert "__BTRC_SIMD4" not in c_source
+
+
+def test_float4_backend_preserves_unaligned_and_fused_operations(tmp_path: Path) -> None:
+    c_source = _transpile(
+        "@realtime void step4(const float* src, float* dst) {\n"
+        "    Float4 a = loadFloat4(src);\n"
+        "    Float4 b = loadFloat4(src + 4);\n"
+        "    Float4 pairs = shuffleFloat4(a, b, 0, 2, 4, 6);\n"
+        "    storeFloat4(dst, fma(a, b, pairs));\n"
+        "}\n"
+        "int main() { float data[9] = {0.0f}; step4(&data[1], &data[2]); return (int)data[2]; }\n",
+        tmp_path,
+    )
+    assert "__builtin_memcpy(&value, data, sizeof(value))" in c_source
+    assert "__builtin_memcpy(data, &lanes, sizeof(lanes))" in c_source
+    assert "__builtin_shufflevector" in c_source
+    assert "__builtin_elementwise_fma" in c_source and "fmaf(a.x, b.x, c.x)" in c_source
+    assert "(btrc_Float4*)" not in c_source
+    assert "__builtin_cpu_supports" not in c_source
 
 
 def test_value_types_lower_to_their_c_twins(tmp_path: Path) -> None:

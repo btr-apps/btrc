@@ -130,6 +130,48 @@ class Log implements IAudioDeviceListener {
 	}
 }
 
+class CountWake implements IAudioDeviceWatcherWake {
+	public int calls = 0;
+	public void wake() { self.calls++; }
+}
+
+// Drive the single-thread host entry points so registration, change,
+// and shutdown order are deterministic.
+void snapshotsOnly() {
+	var bench = Bench();
+	var reports = BenchReports();
+	var provider = PlatformAudioDeviceProvider.open(bench, reports).provider();
+	var first = CountWake();
+	var loop = AudioDeviceWatchLoop(provider.watchSource(), false, first);
+	loop.begin();
+	check(first.calls == 1 && loop.takeEvent() == null, "snapshot registration precedes the first listing");
+	bench.phase.store(1, MemoryOrder.RELEASE);
+	reports.raise();
+	loop.stepImmediate();
+	bench.phase.store(2, MemoryOrder.RELEASE);
+	reports.raise();
+	loop.stepImmediate();
+	check(first.calls == 3 && loop.takeEvent() == null && !loop.takeOverflow(), "snapshot mode skips diff events");
+	var late = CountWake();
+	loop.offerWake(late);
+	loop.stepImmediate();
+	check(late.calls == 1, "a pending inventory wakes a later subscriber");
+	var current = loop.takeSnapshot(AudioDeviceInventory.empty());
+	check(current.generation() == 3ULL && current.find("speakers") == null, "only the newest pending generation remains");
+	check(loop.takeSnapshot(AudioDeviceInventory.empty()).generation() == 0ULL, "the snapshot slot was consumed");
+	loop.offerWake(first);
+	reports.raise();
+	loop.stepImmediate();
+	check(first.calls == 3, "neither an empty slot nor an unchanged generation wakes the owner");
+	loop.stop();
+	bench.phase.store(3, MemoryOrder.RELEASE);
+	reports.raise();
+	loop.stepImmediate();
+	loop.finish();
+	check(first.calls == 3 && reports.watching.load(MemoryOrder.ACQUIRE) == 2, "shutdown suppresses pending listings");
+	check(provider.close() == AUDIO_DEVICE_OK && provider.inventory().status() == AUDIO_DEVICE_WRONG_STATE, "a closed provider refuses inventory");
+}
+
 void check(bool condition, string what) {
 	if (!condition) { throw "FAIL " + what; }
 }
@@ -236,6 +278,7 @@ void unreported() {
 
 int main() {
 	try {
+		snapshotsOnly();
 		reported();
 		unreported();
 		IAudioDeviceProvider closed = PlatformAudioDeviceProvider.open(Bench()).provider();

@@ -6,17 +6,11 @@ import Library.UI.Native.ControlEvents;
 import Library.UI.Native.ISlider;
 import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.AppKitColor;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewInput;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.SliderInteraction;
-
-class MacOSSliderFocus implements IAppKitNotificationObserver {
-	private MacOSSlider _slider;
-	public MacOSSliderFocus(MacOSSlider slider) { self._slider = slider; }
-
-	public void invoke(NSNotification notification) { self._slider.focusLost(notification); }
-}
 
 /* The instantiated native adapter can outlive the public control. Its scoped
  * receiver drops the owner after admitted accessibility calls have returned. */
@@ -74,15 +68,21 @@ class MacOSSliderAccessibilityFactory implements IAppKitSliderAccessibilityFacto
 
 /* AppKit draws the native control; the shared model owns value and tracking.
  * Consuming slider presses prevents NSSliderCell from entering a nested loop. */
-class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKitEventMonitor, IMacOSNativeSettlement {
+class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKitEventMonitor, IMacOSNativeSettlement, IMacOSControlTracking, IMacOSInputFocus {
 	private NSSlider? _slider;
+	private NSColor? _accent;
+	private NSColor? _track;
 	private MacOSView _view;
 	private SliderInteraction _interaction;
+	private SliderRange? _projectedRange;
 	private CallbackScope _native = CallbackScope();
 	private bool _closing = false;
 	private MacOSNativeSettlementRegistration? _settlement;
 	private NSWindow? _trackingWindow;
+	private unsigned short _trackingKey = 0;
 	private long long _trackingSerial = 0LL;
+	private double _pointerX = 0.0;
+	private double _pointerValue = 0.0;
 	private long long _pendingTerminal = 0LL;
 	private bool _pendingCommit = false;
 	private double _pendingValue = 0.0;
@@ -100,17 +100,11 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		self._view.bindEligibility(self);
 		slider.setAllowsTickMarkValuesOnly(false);
 		slider.setContinuous(false);
-		self.project();
+		self.project(true);
 		try {
 			self._native.track(accessibility); accessibility.bind(self);
-			NSEvent.addLocalMonitorForEventsMatchingMask(NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown, self, self._native);
-			var focus = MacOSSliderFocus(self);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidResignKeyNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSApplicationDidResignActiveNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowWillEnterFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidEnterFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowWillExitFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidExitFullScreenNotification, null, null, focus, self._native);
+			NSEvent.addLocalMonitorForEventsMatchingMask(NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown | NSEventMaskKeyUp, self, self._native);
+			MacOSViewFocus.watch(self, self._native);
 		} catch (string error) {
 			try { self._native.cancel(); } catch (string ignored) {}
 			try { self._view.close(); } catch (string ignored) {}
@@ -190,13 +184,27 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 
 	public SliderRange range() { self.control(); return self._interaction.range(); }
 
+	public void setAdjustmentStep(double amount) {
+		self.stateNode().requireMutation(); self.control();
+		self._interaction.setAdjustmentStep(amount);
+	}
+
 	public double value() { self.control(); return self._interaction.value(); }
 
-	private void project() {
-		var slider = self._slider; if (slider == null) { return; } var range = self._interaction.range();
-		slider.setMinValue(range.minimum); slider.setMaxValue(range.maximum);
-		double ticks = range.step > 0.0 ? (range.maximum - range.minimum) / range.step : 0.0;
-		slider.setNumberOfTickMarks(ticks >= 1.0 && ticks <= 64.0 ? (int)Math.floorDouble(ticks) + 1 : 0);
+	private void project(bool rangeChanged = false) {
+		var slider = self._slider; if (slider == null) { return; }
+		if (self._trackingWindow != null && !self._interaction.active()) {
+			var context = self.stateNode().context();
+			if (context != null && context.trackingControl == self) { context.trackingControl = null; }
+			self._trackingWindow = null;
+		}
+		if (rangeChanged) {
+			var range = self._interaction.range();
+			self._projectedRange = range;
+			slider.setMinValue(range.minimum); slider.setMaxValue(range.maximum);
+			double ticks = range.step > 0.0 ? (range.maximum - range.minimum) / range.step : 0.0;
+			slider.setNumberOfTickMarks(ticks >= 1.0 && ticks <= 64.0 ? (int)Math.floorDouble(ticks) + 1 : 0);
+		}
 		slider.setDoubleValue(self._interaction.value());
 		self.syncPresentation(slider);
 	}
@@ -224,23 +232,80 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		double fraction = Math.maxDouble(0.0, Math.minDouble(1.0, (old.doubleValue() - minValue) / span));
 		double expectedX = bar.origin.x + fraction * travel;
 		if (Math.absDouble(knob.origin.x - expectedX) <= 2.0) { return; }
-		slider.btrcReplaceStaleCell();
+		self.updateCell(slider, old, self._accent, self._track, true);
+	}
+
+	/* AppKit owns the knob, metrics and tracking. Only an explicit tint
+	 * needs the cell subclass that draws a different bar. Returning both
+	 * colors to the system restores a standard cell. */
+	private void updateCell(NSSlider slider, NSSliderCell old, NSColor? accent, NSColor? track, bool stale) {
+		var tinted = (BtrcAccentSliderCell?)old;
+		bool custom = accent != null || track != null;
+		NSSliderCell? replacement = null;
+		if (stale || custom != (tinted != null)) {
+			if (custom) {
+				tinted = BtrcAccentSliderCell.new();
+				replacement = tinted;
+			} else {
+				tinted = null;
+				replacement = NSSliderCell.new();
+			}
+			if (replacement == null) { throw "Cannot replace native slider cell"; }
+			replacement.setSliderType(old.sliderType());
+			replacement.setControlSize(old.controlSize());
+			replacement.setMinValue(old.minValue());
+			replacement.setMaxValue(old.maxValue());
+			replacement.setNumberOfTickMarks(old.numberOfTickMarks());
+			replacement.setTickMarkPosition(old.tickMarkPosition());
+			replacement.setAllowsTickMarkValuesOnly(old.allowsTickMarkValuesOnly());
+			replacement.setContinuous(old.isContinuous());
+			replacement.setEnabled(old.isEnabled());
+			replacement.setDoubleValue(old.doubleValue());
+		}
+		if (tinted != null) {
+			tinted.setHasAccent(accent != null);
+			tinted.setAccentColor(accent);
+			tinted.setHasTrack(track != null);
+			tinted.setTrackColor(track);
+		}
+		if (replacement != null) { slider.setCell(replacement); }
+		NSView view = slider;
+		view.setNeedsDisplay(true);
 	}
 
 	public void setRange(double minimum, double maximum, double step) {
 		self.stateNode().requireMutation(); self.control(); self.settleNative();
-		if (self._interaction.setRange(minimum, maximum, step)) { self.project(); }
+		if (self._interaction.setRange(minimum, maximum, step)) { self.project(true); }
 	}
 
 	public void setRangeValue(SliderRange range, double value) {
 		self.stateNode().requireMutation(); self.control();
 		if (range == null) { throw "Slider range is missing"; } self.settleNative();
-		if (self._interaction.setRangeValue(range.minimum, range.maximum, range.step, value)) { self.project(); }
+		if (self._interaction.setRangeValue(range.minimum, range.maximum, range.step, value)) { self.project(true); }
+	}
+
+	public bool isCurrent(SliderControlEvent event) {
+		return self.isOpen() && self._interaction.isCurrent(event, self.stateNode().generation());
+	}
+
+	public bool restoreInteraction(SliderControlEvent event) {
+		if (!self.isOpen()) { return false; }
+		self.stateNode().requireMutation();
+		if (!self._interaction.restoreInteraction(event, self.stateNode().generation())) { return false; }
+		self._pendingTerminal = 0LL;
+		self.project();
+		return true;
 	}
 
 	public void setValue(double value) {
 		self.stateNode().requireMutation(); self.control(); self.settleNative();
 		if (self._interaction.setValue(value)) { self.project(); }
+	}
+
+	public void bindValue(double value) {
+		self.stateNode().requireMutation(); self.control(); self.settleNative();
+		self._interaction.bindValue(value);
+		self.project();
 	}
 
 	public void setDefaultValue(double value) {
@@ -285,15 +350,22 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		return context != null && !context.treeMutationActive() && !context.nativeFailed();
 	}
 
+	public bool commitValue(double value) {
+		if (!self.isOpen() || self._closing || !self.nativeInputAllowed()) { return false; }
+		self.settleNative();
+		var state = self.stateNode();
+		if (!state.effectiveEligible() || self._interaction.inert()) { return false; }
+		var range = self._interaction.range();
+		if (!(value >= range.minimum && value <= range.maximum)) { return false; }
+		self.reserveSettlement();
+		if (!self._interaction.assistiveValue(state.generation(), value)) { throw "Native slider capture capacity exceeded"; }
+		self.project();
+		return true;
+	}
+
 	public void setAccessibilityValue(double value) {
-		try {
-			if (self.nativeInputAllowed()) { self.settleNative(); }
-			var state = self.stateNode(); var context = state.context();
-			if (!self._closing && state.effectiveEligible() && context != null && self.nativeInputAllowed() && !self._interaction.inert()) {
-				var range = self._interaction.range();
-				if (value >= range.minimum && value <= range.maximum) { self.reserveSettlement(); if (!self._interaction.assistiveValue(state.generation(), value)) { throw "Native slider capture capacity exceeded"; } self.project(); }
-			}
-		} catch (string error) { var context = self.stateNode().context(); if (context != null) { context.recordNativeFailure(error); } }
+		try { self.commitValue(value); }
+		catch (string error) { var context = self.stateNode().context(); if (context != null) { context.recordNativeFailure(error); } }
 	}
 
 	public bool adjustAccessibility(UIRangeAdjustment adjustment) {
@@ -328,6 +400,30 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		catch (string error) { var context = self.stateNode().context(); if (context != null) { context.recordNativeFailure(error); } }
 	}
 
+	private void track(NSWindow window, unsigned short key) {
+		if (self._trackingSerial == 9223372036854775807LL) { throw "Slider tracking identities exhausted"; }
+		self._trackingSerial++;
+		self._trackingWindow = window;
+		self._trackingKey = key;
+		var context = self.stateNode().context();
+		if (context != null) {
+			var previous = context.trackingControl;
+			if (previous != null && previous != self) { previous.cancelIfUnfocused(true); }
+			context.trackingControl = self;
+		}
+	}
+
+	public bool tracksWindow(NSWindow window) { return self._trackingWindow == window && self._interaction.active(); }
+
+	public void cancelIfUnfocused(bool displaced) {
+		if (!self._interaction.active() || (!displaced && !self._interaction.adjusting()) || !self.nativeInputAllowed()) { return; }
+		var window = self._trackingWindow;
+		NSResponder responder = self.control();
+		if (displaced || window == null || window.firstResponder() != responder) {
+			self.cancelTracking(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_CAPTURE_LOSS);
+		}
+	}
+
 	private void cancelTracking(ControlOrigin origin, ControlCancelReason reason) {
 		self.settleNative();
 		try { self._interaction.cancel(origin, reason); } finally { self.project(); }
@@ -351,17 +447,39 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		}
 	}
 
-	private double valueAt(NSEvent event) {
+	// Pressing the thumb preserves its grab offset. Track clicks still jump.
+	// Integrate movement before discrete snapping so slow drags accumulate
+	// and pressing or releasing Shift never reprojects the absolute pointer.
+	private double valueAt(NSEvent event, bool begin = false) {
 		var slider = self.control(); var cell = (NSSliderCell?)slider.cell();
-		if (cell == null) { throw "Native slider cell is unavailable"; }
-		NSView view = slider; var bar = cell.barRectFlipped(view.isFlipped());
-		double radius = cell.knobThickness() * 0.5;
-		double width = Math.maxDouble(1.0, bar.size.width - radius * 2.0);
-		double x = view.convertPoint(event.locationInWindow(), null).x;
-		double fraction = Math.maxDouble(0.0, Math.minDouble(1.0, (x - bar.origin.x - radius) / width));
-		var range = self._interaction.range();
-		double value = fraction == 0.0 ? range.minimum : fraction == 1.0 ? range.maximum : range.minimum + fraction * (range.maximum - range.minimum);
-		return value;
+		var range = self._projectedRange;
+		if (cell == null || range == null) { throw "Native slider cell is unavailable"; }
+		NSView view = slider;
+		var bar = cell.barRectFlipped(view.isFlipped());
+		var knob = cell.knobRectFlipped(view.isFlipped());
+		double width = Math.maxDouble(1.0, bar.size.width - knob.size.width);
+		var point = view.convertPoint(event.locationInWindow(), null);
+		double minimum = range.minimum;
+		double maximum = range.maximum;
+		bool fine = (event.modifierFlags() & NSEventModifierFlagShift) != 0UL;
+		if (begin) {
+			if (fine || (point.x >= knob.origin.x && point.x <= knob.origin.x + knob.size.width)) {
+				self._pointerValue = self._interaction.value();
+			} else {
+				double fraction = (point.x - bar.origin.x - knob.size.width * 0.5) / width;
+				self._pointerValue = fraction <= 0.0 ? minimum : fraction >= 1.0 ? maximum : minimum + fraction * (maximum - minimum);
+			}
+		} else {
+			double rate = (maximum - minimum) / width;
+			if (fine) {
+				double amount = self._interaction.adjustmentStep();
+				rate *= 0.1;
+				if (amount > 0.0) { rate = Math.minDouble(rate, amount); }
+			}
+			self._pointerValue = Math.clampDouble(self._pointerValue + (point.x - self._pointerX) * rate, minimum, maximum);
+		}
+		self._pointerX = point.x;
+		return self._pointerValue;
 	}
 
 	public NSEvent? invoke(NSEvent event) {
@@ -374,13 +492,30 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 		return result;
 	}
 
+	/// The window reserves exactly the keys the range control can handle.
+	class UIRangeAdjustment keyAdjustment(unsigned short key) {
+		if (key == kVK_LeftArrow || key == kVK_DownArrow) { return UI_RANGE_ADJUST_SMALL_DECREMENT; }
+		if (key == kVK_RightArrow || key == kVK_UpArrow) { return UI_RANGE_ADJUST_SMALL_INCREMENT; }
+		if (key == kVK_PageUp) { return UI_RANGE_ADJUST_LARGE_INCREMENT; }
+		if (key == kVK_PageDown) { return UI_RANGE_ADJUST_LARGE_DECREMENT; }
+		if (key == kVK_Home) { return UI_RANGE_ADJUST_MINIMUM; }
+		if (key == kVK_End) { return UI_RANGE_ADJUST_MAXIMUM; }
+		return UI_RANGE_ADJUST_NONE;
+	}
+
 	private NSEvent? input(NSEvent event) {
-		if (self.nativeInputAllowed()) { self.settleNative(); }
+		if (self.nativeInputAllowed()) { self.settleNative(); self.cancelIfUnfocused(false); }
 		var slider = self._slider;
 		if (self._closing || slider == null || !self.stateNode().effectiveEligible()) { return event; }
 		NSView view = slider; var window = view.window();
 		if (window == null || event.window() != window) { return event; }
 		var type = event.type();
+		if (type == NSEventTypeKeyUp) {
+			if (!self._interaction.adjusting() || event.keyCode() != self._trackingKey) { return event; }
+			if (self.nativeInputAllowed()) { self._interaction.commit(); self.project(); }
+			else { self.deferTerminal(true, self._interaction.value(), CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE); }
+			return null;
+		}
 		if (type == NSEventTypeKeyDown) {
 			NSResponder responder = slider;
 			if (window.firstResponder() != responder && !self._interaction.active()) { return event; }
@@ -392,18 +527,34 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 					else { self.cancelTracking(CONTROL_ORIGIN_USER, CONTROL_CANCEL_ESCAPE); }
 				} return null;
 			}
-			UIRangeAdjustment adjustment = UI_RANGE_ADJUST_NONE;
-			if (key == kVK_LeftArrow || key == kVK_DownArrow) { adjustment = UI_RANGE_ADJUST_SMALL_DECREMENT; }
-			else if (key == kVK_RightArrow || key == kVK_UpArrow) { adjustment = UI_RANGE_ADJUST_SMALL_INCREMENT; }
-			else if (key == kVK_PageUp) { adjustment = UI_RANGE_ADJUST_LARGE_INCREMENT; }
-			else if (key == kVK_PageDown) { adjustment = UI_RANGE_ADJUST_LARGE_DECREMENT; }
-			else if (key == kVK_Home) { adjustment = UI_RANGE_ADJUST_MINIMUM; }
-			else if (key == kVK_End) { adjustment = UI_RANGE_ADJUST_MAXIMUM; }
+			if (key == kVK_Tab && self._interaction.adjusting() && self.nativeInputAllowed()) {
+				self.cancelTracking(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_CAPTURE_LOSS);
+			}
+			if (!AppKitControlKeys.plain(key, event.modifierFlags())) { return event; }
+			var adjustment = MacOSSlider.keyAdjustment(key);
 			if (adjustment != UI_RANGE_ADJUST_NONE) {
 				if (!self.nativeInputAllowed() || self._interaction.inert()) { return null; }
-				self.reserveSettlement(); if (!self._interaction.adjust(self.stateNode().generation(), adjustment, 1)) { throw "Native slider capture capacity exceeded"; } self.project(); return null;
+				self.reserveSettlement();
+				if (self._interaction.previewsAdjustments()) {
+					bool repeated = event.isARepeat();
+					if (repeated && (!self._interaction.adjusting() || key != self._trackingKey)) { return null; }
+					if (!repeated) {
+						if (self._interaction.active() && !self._interaction.adjusting()) { return null; }
+						if (self._interaction.adjusting()) { self.cancelTracking(CONTROL_ORIGIN_USER, CONTROL_CANCEL_PLATFORM_INTERRUPTION); }
+					}
+					if (!self._interaction.previewAdjustment(self.stateNode().generation(), adjustment, repeated)) { throw "Native slider key preview unavailable"; }
+					if (!repeated) { self.track(window, key); }
+				} else if (!self._interaction.adjust(self.stateNode().generation(), adjustment, 1)) {
+					throw "Native slider capture capacity exceeded";
+				}
+				self.project();
+				return null;
 			}
 			return event;
+		}
+		if (self._interaction.adjusting()) {
+			if (type != NSEventTypeLeftMouseDown || !self.nativeInputAllowed()) { return event; }
+			self.cancelTracking(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_CAPTURE_LOSS);
 		}
 		if (type == NSEventTypeLeftMouseDown) {
 			var content = window.contentView(); if (content == null) { return event; }
@@ -420,10 +571,9 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 				return null;
 			}
 			self.reserveSettlement();
-			if (self._trackingSerial == 9223372036854775807LL) { throw "Slider tracking identities exhausted"; }
 			if (!self._interaction.begin(self.stateNode().generation())) { throw "Native slider capture capacity exceeded"; }
-			self._trackingSerial++; self._trackingWindow = window; window.makeFirstResponder(slider);
-			if (!self._interaction.preview(self.valueAt(event))) { throw "Native slider preview capacity exceeded"; } self.project();
+			self.track(window, 0); window.makeFirstResponder(slider);
+			if (!self._interaction.preview(self.valueAt(event, true))) { throw "Native slider preview capacity exceeded"; } self.project();
 			return null;
 		}
 		if (type == NSEventTypeLeftMouseDragged && self._interaction.active()) { if (self.nativeInputAllowed()) { if (!self._interaction.preview(self.valueAt(event))) { throw "Native slider preview capacity exceeded"; } self.project(); } return null; }
@@ -446,22 +596,22 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 
 	public bool isEnabled() { return self.control().isEnabled(); }
 
+	private void setColors(NSColor? accent, NSColor? track) {
+		var slider = self.control();
+		if (accent == self._accent && track == self._track) { return; }
+		var old = (NSSliderCell?)slider.cell();
+		if (old == null) { throw "Native slider cell is unavailable"; }
+		self.updateCell(slider, old, accent, track, false);
+		self._accent = accent;
+		self._track = track;
+	}
+
 	public void setAccentColor(RGBA? color) {
-		var control = self.control();
-		if (color == null) {
-			control.btrcSetAccentColorCustom(false, 0.0, 0.0, 0.0, 0.0);
-			return;
-		}
-		control.btrcSetAccentColorCustom(true, (double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0);
+		self.setColors(color == null ? null : AppKitColor.nativeValue(color), self._track);
 	}
 
 	public void setTrackColor(RGBA? color) {
-		var control = self.control();
-		if (color == null) {
-			control.btrcSetTrackColorCustom(false, 0.0, 0.0, 0.0, 0.0);
-			return;
-		}
-		control.btrcSetTrackColorCustom(true, (double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0);
+		self.setColors(self._accent, color == null ? null : AppKitColor.nativeValue(color));
 	}
 
 	public CallbackCancellation close() {

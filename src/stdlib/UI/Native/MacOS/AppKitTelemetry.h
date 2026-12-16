@@ -123,19 +123,22 @@ double btrcDriverMonotonicSeconds(void);
 typedef void (*BtrcMacOSUiDestroyFn)(void*);
 void btrcMacOSUiDestroyDispatch(BtrcMacOSUiDestroyFn destroyFn, void* obj);
 
-/* Lock-free direct display-link state owned by an NSWindow (AppKitDisplayLink.m). */
-typedef struct BtrcDisplayLinkState BtrcDisplayLinkState;
+/* The window owns the driver. AppKit and the main-loop Core Video source
+ * publish this single slot on the main thread before entering btrc. */
+typedef struct BtrcDisplayLinkState {
+	void *driver;
+	unsigned long long timestampNs;
+	unsigned long long targetNs;
+	unsigned long long sequence;
+	int nominalMillihertz;
+	double scale;
+	bool pending;
+} BtrcDisplayLinkState;
 typedef void (*BtrcDisplayLinkWakeFn)(void* context);
 BtrcDisplayLinkState* btrcDisplayLinkFromHandle(unsigned long long handle);
 void btrcDisplayLinkSetWake(BtrcDisplayLinkState* state, BtrcDisplayLinkWakeFn wakeFn, void* wakeContext);
 void btrcDisplayLinkSetActive(BtrcDisplayLinkState* state, bool active);
 void btrcDisplayLinkRefreshScreen(BtrcDisplayLinkState* state);
 void btrcDisplayLinkDetach(BtrcDisplayLinkState* state);
-bool btrcDisplayLinkTake(BtrcDisplayLinkState* state);
-unsigned long long btrcDisplayLinkTimestampNs(const BtrcDisplayLinkState* state);
-unsigned long long btrcDisplayLinkTargetTimestampNs(const BtrcDisplayLinkState* state);
-int btrcDisplayLinkRefreshRateMillihertz(const BtrcDisplayLinkState* state);
-double btrcDisplayLinkDisplayScale(const BtrcDisplayLinkState* state);
-unsigned long long btrcDisplayLinkSequence(const BtrcDisplayLinkState* state);
 
 #endif

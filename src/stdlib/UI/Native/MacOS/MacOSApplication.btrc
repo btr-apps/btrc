@@ -73,28 +73,50 @@ import Library.UI.Native.Unavailable.Views;
 
 /* Native clipboard backed by AppKit's general NSPasteboard. */
 class MacOSClipboard implements IClipboard {
-	public string? getText() {
+	private NSPasteboard board() {
 		if (!NSThread.isMainThread()) { throw "AppKit clipboard access requires the main thread"; }
-		NSString? raw = NSApplication.sharedApplication().btrcClipboardGetText();
-		if (raw == null) { return null; }
-		return AppKitText.ownedValue(raw);
+		return NSPasteboard.generalPasteboard();
+	}
+
+	public string? getText() {
+		var raw = self.board().stringForType(NSPasteboardTypeString);
+		return raw == null ? null : AppKitText.ownedValue(raw);
 	}
 
 	public bool setText(string text) {
-		if (!NSThread.isMainThread()) { throw "AppKit clipboard access requires the main thread"; }
+		var board = self.board();
 		if (text == null) { return false; }
-		return NSApplication.sharedApplication().btrcClipboardSetText(AppKitText.nativeValue(text));
+		var value = AppKitText.nativeValue(text);
+		board.clearContents();
+		return board.setString(value, NSPasteboardTypeString);
 	}
 
-	public bool hasText() {
-		if (!NSThread.isMainThread()) { throw "AppKit clipboard access requires the main thread"; }
-		return NSApplication.sharedApplication().btrcClipboardHasText();
-	}
+	public bool hasText() { return self.board().stringForType(NSPasteboardTypeString) != null; }
 }
 
-/* Brings the app forward through AppKit (BtrcActivation in AppKitDisplay.m). */
+/// Bring forward the frontmost main window, restoring a minimized one
+/// only when none is visible.
 class MacOSActivation {
-	class bool activate() { return NSApplication.sharedApplication().btrcActivate(); }
+	class bool activate() {
+		var app = NSApplication.sharedApplication();
+		app.unhide(null);
+		app.btrcRequestActivation();
+		var windows = app.orderedWindows();
+		NSWindow? minimized = null;
+		for (unsigned long i = 0UL; i < windows.count(); i++) {
+			var window = (NSWindow?)windows.objectAtIndex(i);
+			if (window == null) { continue; }
+			if (window.isMiniaturized()) {
+				if (minimized == null) { minimized = window; }
+			} else if (window.isVisible() && window.canBecomeMainWindow()) {
+				window.makeKeyAndOrderFront(null);
+				return true;
+			}
+		}
+		if (minimized == null) { return false; }
+		minimized.deminiaturize(null);
+		return true;
+	}
 }
 
 /* Native quit captures a reversible group. Returning Cancel keeps AppKit
@@ -491,7 +513,7 @@ class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverScreenshotWriter 
 
 /* One application owner on the main thread. Desktop run() configures AppKit;
  * attachHost() preserves the host's delegate and existing native loop. */
-class MacOSApplication implements IMacOSApplication, ISearchFieldProvider {
+class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecureTextFieldProvider {
 	private ApplicationActivity _activity = APPLICATION_ACTIVITY_UNKNOWN;
 	private NSApplication _application;
 	private bool _running = false;
@@ -776,6 +798,8 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider {
 
 	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var field = MacOSTextField(text, placeholder); self.rememberView(field); return field; }
 
+	public ISecureTextField createSecureTextField(string placeholder) { self.requireCreation(); var field = MacOSSecureTextField(placeholder); self.rememberView(field); return field; }
+
 	public ISearchEditor createSearchEditor(string placeholder) { self.requireCreation(); var field = MacOSTextField("", placeholder, true); self.rememberView(field); return field; }
 
 	public IContainer createContainer() { self.requireCreation(); var container = MacOSContainer(); self.rememberView(container); return container; }
@@ -834,7 +858,24 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider {
 		self.requireMainThread();
 		if (name == null) { throw "Application name is missing"; }
 		self._appName = name;
-		if (!name.isEmpty()) { self._application.btrcSetAppName(AppKitText.nativeValue(name)); }
+		if (name.isEmpty()) { return; }
+		var bar = self._application.mainMenu();
+		if (bar == null || bar.numberOfItems() == 0L) { return; }
+		var app = bar.itemAtIndex(0L);
+		if (app == null) { return; }
+		var title = AppKitText.nativeValue(name);
+		app.setTitle(title);
+		var menu = app.submenu();
+		if (menu == null) { return; }
+		menu.setTitle(title);
+		long count = menu.numberOfItems();
+		for (long i = 0L; i < count; i++) {
+			var item = menu.itemAtIndex(i);
+			if (item == null) { continue; }
+			var action = item.action();
+			if (action == sel_registerName("hide:")) { item.setTitle(AppKitText.nativeValue(f"Hide {name}")); }
+			if (action == sel_registerName("terminate:")) { item.setTitle(AppKitText.nativeValue(f"Quit {name}")); }
+		}
 	}
 
 	public ICallbackRegistration showContextMenu(IView view, double x, double y, Menu menu, IMenuHandler handler, CallbackScope owner) {

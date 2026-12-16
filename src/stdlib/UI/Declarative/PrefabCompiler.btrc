@@ -26,6 +26,7 @@
 //!     	return ok ? 0 : 1;
 //!     }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.UI.Declarative.PrefabDefinition;
@@ -814,7 +815,7 @@ class PrefabCompiler {
 			seen.push(name);
 			PrefabDefinition? used = PrefabDefinitions.find(name);
 			if (used == null) { continue; }
-			hash = (hash ^ PrefabCompiler.hashWith(used, seen)) * 1099511628211ULL;
+			hash = Fnv1a64.mix(hash, PrefabCompiler.hashWith(used, seen));
 		}
 		return hash;
 	}

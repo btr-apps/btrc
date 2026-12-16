@@ -1,0 +1,289 @@
+//! Full-vector operations for FFT, correlation and overlap-add.
+//! RealFft binds the functions once. Its caller handles scalar remainders.
+//! Pointer loads and stores accept unaligned data.
+
+typedef RealtimeFunction<void, float*, float*, const float*, const float*, int, int> DspVectorStage;
+typedef RealtimeFunction<void, const float*, const float*, float*, int> DspVectorProduct;
+typedef RealtimeFunction<void, const float*, const float*, const float*, float*, int> DspVectorMix;
+typedef RealtimeFunction<float, const float*, const float*, int> DspVectorDot;
+
+struct DspVectorPlan {
+	int width;
+	int dotWidth;
+	DspVectorStage stage;
+	DspVectorProduct multiply;
+	DspVectorMix multiplyAdd;
+	DspVectorProduct conjugateMultiply;
+	DspVectorDot dot;
+};
+
+@realtime
+void dspScalarStage(float* re, float* im, const float* wr, const float* wi, int half, int groups) {
+	for (int group = 0; group < groups; group++) {
+		int start = group * (2 * half);
+		for (int k = 0; k < half; k++) {
+			int a = start + k;
+			int b = a + half;
+			float tr = re[b] * wr[k] - im[b] * wi[k];
+			float ti = re[b] * wi[k] + im[b] * wr[k];
+			re[b] = re[a] - tr;
+			im[b] = im[a] - ti;
+			re[a] += tr;
+			im[a] += ti;
+		}
+	}
+}
+
+// The two halves of each group share the same twiddles. Load both halves
+// before writing either. SSE2 and WebAssembly round both products first.
+@realtime
+void dspVectorStage4(float* re, float* im, const float* wr, const float* wi, int half, int groups) {
+	int vectors = half / 4;
+	for (int group = 0; group < groups; group++) {
+		int start = group * (2 * half);
+		for (int n = 0; n < vectors; n++) {
+			int k = n * 4;
+			int a = start + k;
+			int b = a + half;
+			Float4 xr = loadFloat4(&re[b]);
+			Float4 xi = loadFloat4(&im[b]);
+			Float4 cr = loadFloat4(&wr[k]);
+			Float4 ci = loadFloat4(&wi[k]);
+			Float4 tr = xr * cr - xi * ci;
+			Float4 ti = xr * ci + xi * cr;
+			Float4 yr = loadFloat4(&re[a]);
+			Float4 yi = loadFloat4(&im[a]);
+			storeFloat4(&re[b], yr - tr);
+			storeFloat4(&im[b], yi - ti);
+			storeFloat4(&re[a], yr + tr);
+			storeFloat4(&im[a], yi + ti);
+		}
+	}
+}
+
+// ARM rounds the product with xr first, then accumulates xi with FMA.
+@realtime
+void dspVectorStageNeon(float* re, float* im, const float* wr, const float* wi, int half, int groups) {
+	int vectors = half / 4;
+	for (int group = 0; group < groups; group++) {
+		int start = group * (2 * half);
+		for (int n = 0; n < vectors; n++) {
+			int k = n * 4;
+			int a = start + k;
+			int b = a + half;
+			Float4 xr = loadFloat4(&re[b]);
+			Float4 xi = loadFloat4(&im[b]);
+			Float4 cr = loadFloat4(&wr[k]);
+			Float4 ci = loadFloat4(&wi[k]);
+			Float4 tr = fma(-xi, ci, xr * cr);
+			Float4 ti = fma(xi, cr, xr * ci);
+			Float4 yr = loadFloat4(&re[a]);
+			Float4 yi = loadFloat4(&im[a]);
+			storeFloat4(&re[b], yr - tr);
+			storeFloat4(&im[b], yi - ti);
+			storeFloat4(&re[a], yr + tr);
+			storeFloat4(&im[a], yi + ti);
+		}
+	}
+}
+
+// AVX2 uses the opposite FMA operand order. The first vector stage still
+// has four twiddles and uses the non-fused SSE2 arithmetic.
+@realtime
+void dspVectorStage8(float* re, float* im, const float* wr, const float* wi, int half, int groups) {
+	if (half < 8) {
+		dspVectorStage4(re, im, wr, wi, half, groups);
+		return;
+	}
+	int vectors = half / 8;
+	for (int group = 0; group < groups; group++) {
+		int start = group * (2 * half);
+		for (int n = 0; n < vectors; n++) {
+			int k = n * 8;
+			int a = start + k;
+			int b = a + half;
+			Float8 xr = loadFloat8(&re[b]);
+			Float8 xi = loadFloat8(&im[b]);
+			Float8 cr = loadFloat8(&wr[k]);
+			Float8 ci = loadFloat8(&wi[k]);
+			Float8 tr = fma(xr, cr, -(xi * ci));
+			Float8 ti = fma(xr, ci, xi * cr);
+			Float8 yr = loadFloat8(&re[a]);
+			Float8 yi = loadFloat8(&im[a]);
+			storeFloat8(&re[b], yr - tr);
+			storeFloat8(&im[b], yi - ti);
+			storeFloat8(&re[a], yr + tr);
+			storeFloat8(&im[a], yi + ti);
+		}
+	}
+}
+
+@realtime
+void dspVectorMultiply4(const float* a, const float* b, float* output, int count) {
+	int vectors = count / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 4;
+		storeFloat4(&output[i], loadFloat4(&a[i]) * loadFloat4(&b[i]));
+	}
+}
+
+@realtime
+void dspVectorMultiply8(const float* a, const float* b, float* output, int count) {
+	int vectors = count / 8;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		storeFloat8(&output[i], loadFloat8(&a[i]) * loadFloat8(&b[i]));
+	}
+}
+
+@realtime
+void dspVectorMix4(const float* a, const float* b, const float* tail, float* output, int count) {
+	int vectors = count / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 4;
+		Float4 weighted = loadFloat4(&a[i]) * loadFloat4(&b[i]);
+		storeFloat4(&output[i], weighted + loadFloat4(&tail[i]));
+	}
+}
+
+@realtime
+void dspVectorMixNeon(const float* a, const float* b, const float* tail, float* output, int count) {
+	int vectors = count / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 4;
+		storeFloat4(&output[i], fma(loadFloat4(&a[i]), loadFloat4(&b[i]), loadFloat4(&tail[i])));
+	}
+}
+
+@realtime
+void dspVectorMix8(const float* a, const float* b, const float* tail, float* output, int count) {
+	int vectors = count / 8;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		storeFloat8(&output[i], fma(loadFloat8(&a[i]), loadFloat8(&b[i]), loadFloat8(&tail[i])));
+	}
+}
+
+// Each product is conj(a) * b on interleaved complex bins. Loading the
+// entire group first permits output to alias either input or both.
+@realtime
+void dspVectorConjugate4(const float* a, const float* b, float* output, int bins) {
+	int vectors = bins / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		Float4 a0 = loadFloat4(&a[i]);
+		Float4 a1 = loadFloat4(&a[i + 4]);
+		Float4 b0 = loadFloat4(&b[i]);
+		Float4 b1 = loadFloat4(&b[i + 4]);
+		Float4 ar = shuffleFloat4(a0, a1, 0, 2, 4, 6);
+		Float4 ai = shuffleFloat4(a0, a1, 1, 3, 5, 7);
+		Float4 br = shuffleFloat4(b0, b1, 0, 2, 4, 6);
+		Float4 bi = shuffleFloat4(b0, b1, 1, 3, 5, 7);
+		Float4 rr = ar * br + ai * bi;
+		Float4 ri = ar * bi - ai * br;
+		storeFloat4(&output[i], shuffleFloat4(rr, ri, 0, 4, 1, 5));
+		storeFloat4(&output[i + 4], shuffleFloat4(rr, ri, 2, 6, 3, 7));
+	}
+}
+
+@realtime
+void dspVectorConjugateNeon(const float* a, const float* b, float* output, int bins) {
+	int vectors = bins / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		Float4 a0 = loadFloat4(&a[i]);
+		Float4 a1 = loadFloat4(&a[i + 4]);
+		Float4 b0 = loadFloat4(&b[i]);
+		Float4 b1 = loadFloat4(&b[i + 4]);
+		Float4 ar = shuffleFloat4(a0, a1, 0, 2, 4, 6);
+		Float4 ai = shuffleFloat4(a0, a1, 1, 3, 5, 7);
+		Float4 br = shuffleFloat4(b0, b1, 0, 2, 4, 6);
+		Float4 bi = shuffleFloat4(b0, b1, 1, 3, 5, 7);
+		Float4 rr = fma(ai, bi, ar * br);
+		Float4 ri = fma(-ai, br, ar * bi);
+		storeFloat4(&output[i], shuffleFloat4(rr, ri, 0, 4, 1, 5));
+		storeFloat4(&output[i + 4], shuffleFloat4(rr, ri, 2, 6, 3, 7));
+	}
+}
+
+@realtime
+void dspVectorConjugate8(const float* a, const float* b, float* output, int bins) {
+	int vectors = bins / 8;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 16;
+		Float8 a0 = loadFloat8(&a[i]);
+		Float8 a1 = loadFloat8(&a[i + 8]);
+		Float8 b0 = loadFloat8(&b[i]);
+		Float8 b1 = loadFloat8(&b[i + 8]);
+		// Keep shuffles within 128-bit halves. The unpack restores bin order.
+		Float8 ar = shuffleFloat8(a0, a1, 0, 2, 8, 10, 4, 6, 12, 14);
+		Float8 ai = shuffleFloat8(a0, a1, 1, 3, 9, 11, 5, 7, 13, 15);
+		Float8 br = shuffleFloat8(b0, b1, 0, 2, 8, 10, 4, 6, 12, 14);
+		Float8 bi = shuffleFloat8(b0, b1, 1, 3, 9, 11, 5, 7, 13, 15);
+		Float8 rr = fma(ar, br, ai * bi);
+		Float8 ri = fma(ar, bi, -(ai * br));
+		storeFloat8(&output[i], shuffleFloat8(rr, ri, 0, 8, 1, 9, 4, 12, 5, 13));
+		storeFloat8(&output[i + 8], shuffleFloat8(rr, ri, 2, 10, 3, 11, 6, 14, 7, 15));
+	}
+	int packed = vectors * 8;
+	if (packed < bins) {
+		int i = 2 * packed;
+		dspVectorConjugate4(&a[i], &b[i], &output[i], bins - packed);
+	}
+}
+
+// The reduction order affects pitch selection at close correlation peaks.
+// Keep separate partial sums and the original horizontal order per target.
+@realtime
+float dspVectorDotSse2(const float* a, const float* b, int count) {
+	Float4 lo = Float4(0.0f);
+	Float4 hi = Float4(0.0f);
+	int vectors = count / 8;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		lo = lo + loadFloat4(&a[i]) * loadFloat4(&b[i]);
+		hi = hi + loadFloat4(&a[i + 4]) * loadFloat4(&b[i + 4]);
+	}
+	Float4 total = lo + hi;
+	return (total.x + total.z) + (total.y + total.w);
+}
+
+@realtime
+float dspVectorDot8(const float* a, const float* b, int count) {
+	Float8 lo = Float8(0.0f);
+	Float8 hi = Float8(0.0f);
+	int vectors = count / 16;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 16;
+		lo = fma(loadFloat8(&a[i]), loadFloat8(&b[i]), lo);
+		hi = fma(loadFloat8(&a[i + 8]), loadFloat8(&b[i + 8]), hi);
+	}
+	Float8 pair = lo + hi;
+	Float4 total = pair.low + pair.high;
+	return (total.x + total.z) + (total.y + total.w);
+}
+
+@realtime
+float dspVectorDotNeon(const float* a, const float* b, int count) {
+	Float4 lo = Float4(0.0f);
+	Float4 hi = Float4(0.0f);
+	int vectors = count / 8;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 8;
+		lo = fma(loadFloat4(&a[i]), loadFloat4(&b[i]), lo);
+		hi = fma(loadFloat4(&a[i + 4]), loadFloat4(&b[i + 4]), hi);
+	}
+	Float4 total = lo + hi;
+	return (total.x + total.y) + (total.z + total.w);
+}
+
+@realtime
+float dspVectorDotWasm(const float* a, const float* b, int count) {
+	Float4 total = Float4(0.0f);
+	int vectors = count / 4;
+	for (int n = 0; n < vectors; n++) {
+		int i = n * 4;
+		total = total + loadFloat4(&a[i]) * loadFloat4(&b[i]);
+	}
+	return ((total.x + total.y) + total.z) + total.w;
+}

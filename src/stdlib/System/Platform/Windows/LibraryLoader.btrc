@@ -1,0 +1,26 @@
+//! Resolve dependencies beside the selected library or in standard
+//! application and system directories. Accept Unicode installation paths.
+
+class LibraryLoader {
+	class void* load(string path) {
+		int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, null, 0);
+		if (units <= 0) { return null; }
+		WCHAR* wide = (WCHAR*)calloc((size_t)units, sizeof(WCHAR));
+		if (wide == null) { return null; }
+		void* handle = null;
+		if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, units) == units) {
+			handle = (void*)LoadLibraryExW(wide, null, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+		}
+		free(wide);
+		return handle;
+	}
+
+	class void* lookup(void* handle, string name) {
+		FARPROC address = GetProcAddress((HMODULE)handle, name);
+		void* result = null;
+		if (sizeof(address) == sizeof(result)) { memcpy(&result, &address, sizeof(result)); }
+		return result;
+	}
+
+	class void unload(void* handle) { FreeLibrary((HMODULE)handle); }
+}

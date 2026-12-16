@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_audio"
-exports = ["Audio", "AudioDevice", "AudioDeviceWatcher", "RealtimeAudio", "RealtimeAudioRouter"]
+exports = ["Audio", "AudioDevice", "AudioDeviceWatcher", "AudioEncoder", "AudioExchangePeer", "AudioUnitHost", "ClapAbi", "ClapHost", "ClapStereoEffect", "FlacDecoder", "FlacEncoder", "HostedAudioPlugin", "Mp3Encoder", "RealtimeAudio", "RealtimeAudioRouter", "RealtimeWorkerBinding", "RecordingSpool", "WavDecoder", "WavEncoder"]
 
 [dependencies]
 core = { path = "../../Core" }
@@ -10,6 +10,38 @@ media_realtime = { path = "../Realtime" }
 interop_callback = { path = "../../Interop/Callback" }
 system_concurrency = { path = "../../System/Concurrency" }
 system_filesystem = { path = "../../System/FileSystem" }
+system_ipc = { path = "../../System/IPC" }
+system_platform = { path = "../../System/Platform" }
+
+[[package.providers]]
+module = "AudioUnitHost"
+implementation = "MacOS.AudioUnitProvider"
+os = ["macos"]
+
+[[package.providers]]
+module = "AudioUnitHost"
+implementation = "Native.AudioUnitProvider"
+os = ["ios", "linux", "windows", "android", "web"]
+
+[[package.providers]]
+module = "ClapHost"
+implementation = "MacOS.ClapBundle"
+os = ["macos"]
+
+[[package.providers]]
+module = "ClapHost"
+implementation = "Native.ClapBundle"
+os = ["ios", "linux", "windows", "android", "web"]
+
+[[package.providers]]
+module = "AudioExchangePeer"
+implementation = "MacOS.AudioThreadGroup"
+os = ["macos"]
+
+[[package.providers]]
+module = "AudioExchangePeer"
+implementation = "Native.AudioThreadGroup"
+os = ["ios", "linux", "windows", "android", "web"]
 
 [[package.providers]]
 module = "Audio"
@@ -139,7 +171,7 @@ symbols = [
 	"kAudioDevicePropertyDeviceUID", "kAudioDevicePropertyHogMode", "kAudioObjectPropertyName", "kAudioDevicePropertyNominalSampleRate",
 	"kAudioDevicePropertyBufferFrameSizeRange", "kAudioDevicePropertyBufferFrameSize", "kAudioDevicePropertyAvailableNominalSampleRates",
 	"kAudioDevicePropertyLatency", "kAudioDevicePropertySafetyOffset", "kAudioDevicePropertyStreams", "kAudioStreamPropertyLatency",
-	"CFRelease", "CFGetTypeID", "CFStringGetTypeID", "CFStringGetCString", "kCFStringEncodingUTF8",
+	"CFRelease", "CFGetTypeID", "CFDictionaryGetTypeID", "CFStringGetTypeID", "CFStringGetCString", "kCFStringEncodingUTF8",
 	"CFTypeRef", "CFStringRef", "CFNumberRef", "CFUUIDRef", "CFMutableDictionaryRef", "CFDictionaryRef", "CFMutableArrayRef", "CFRetain", "CFNumberGetTypeID"
 ]
 owned-results = ["CFStringCreateWithCString", "CFUUIDCreate", "CFUUIDCreateString", "CFNumberCreate", "CFDictionaryCreateMutable", "CFArrayCreateMutable"]
@@ -220,25 +252,192 @@ release = "CFRelease"
 ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFDictionaryGetTypeID"
 
 [native.bindings.resources.CFMutableArrayRef]
 ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
 
+[[native.bindings]]
+module = "MacOS.AudioThreadGroup"
+header = "MacOS/Hardware.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"AudioObjectID", "UInt32", "kAudioObjectSystemObject", "kAudioObjectPropertyScopeGlobal",
+	"kAudioHardwarePropertyDevices", "kAudioHardwarePropertyDefaultOutputDevice", "kAudioObjectUnknown",
+	"kAudioDevicePropertyIOThreadOSWorkgroup",
+	"os_workgroup_t", "os_workgroup_join_token_s", "os_workgroup_join_token_t",
+	"os_workgroup_join", "os_workgroup_leave", "os_workgroup_testcancel", "os_release"
+]
+os = ["macos"]
+
+[native.bindings.unmanaged-handles.os_workgroup_t]
+release = "os_release"
+
+[[native.bindings]]
+module = "MacOS.ClapBundle"
+header = "MacOS/Hardware.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"CFStringCreateWithCString", "kCFAllocatorDefault", "kCFStringEncodingUTF8", "kCFURLPOSIXPathStyle",
+	"CFURLCreateWithFileSystemPath", "CFBundleCreate", "CFBundleCopyExecutableURL", "CFURLCopyFileSystemPath",
+	"CFStringGetLength", "CFStringGetMaximumSizeForEncoding", "CFStringGetCString",
+	"CFURLRef", "CFBundleRef", "CFStringRef", "CFTypeRef", "CFRelease", "CFRetain", "CFGetTypeID", "CFStringGetTypeID"
+]
+read-only-borrows = ["CFStringCreateWithCString.cStr"]
+owned-results = ["CFStringCreateWithCString", "CFURLCreateWithFileSystemPath", "CFBundleCreate", "CFBundleCopyExecutableURL", "CFURLCopyFileSystemPath"]
+borrowed-parameters = [
+	"CFURLCreateWithFileSystemPath.filePath", "CFBundleCreate.bundleURL", "CFBundleCopyExecutableURL.bundle",
+	"CFURLCopyFileSystemPath.anURL", "CFStringGetLength.theString", "CFStringGetCString.theString", "CFGetTypeID.cf"
+]
+
+[native.bindings.resources.CFTypeRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFStringGetTypeID"
+
+[native.bindings.resources.CFBundleRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFURLRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[[native.bindings]]
+module = "MacOS.AudioUnitProvider"
+header = "MacOS/Hardware.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+# Hosted units run inside the worker. No third-party implementation is
+# certified for a device callback by this binding.
+symbols = [
+	"AudioComponentInstance", "AudioComponentDescription", "AudioComponentFindNext", "AudioComponentGetDescription",
+	"AudioComponentCopyName", "AudioComponentInstanceNew", "AudioComponentInstanceDispose",
+	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitRender", "AudioUnitReset", "AudioUnitGetPropertyInfo",
+	"AudioUnitGetProperty", "AudioUnitSetProperty", "AudioUnitGetParameter", "AudioUnitSetParameter", "MusicDeviceMIDIEvent",
+	"AudioStreamBasicDescription", "AudioBufferList", "AudioBuffer", "AudioTimeStamp", "AudioUnitRenderActionFlags",
+	"HostCallbackInfo", "AURenderCallbackStruct",
+	"AudioUnitParameterID", "AudioUnitParameterInfo", "AudioUnitParameterValue", "AudioUnitParameterUnit",
+	"kAudioUnitType_MusicDevice", "kAudioUnitType_Effect", "kAudioUnitProperty_MaximumFramesPerSlice",
+	"kAudioUnitProperty_StreamFormat", "kAudioUnitProperty_SetRenderCallback", "kAudioUnitProperty_HostCallbacks",
+	"kAudioUnitProperty_ParameterInfo", "kAudioUnitProperty_ParameterList", "kAudioUnitProperty_ClassInfo",
+	"kAudioUnitProperty_Latency", "kAudioUnitScope_Global", "kAudioUnitScope_Input", "kAudioUnitScope_Output",
+	"kAudioUnitParameterFlag_HasCFNameString", "kAudioUnitParameterFlag_CFNameRelease", "kAudioUnitParameterUnit_CustomUnit",
+	"kAudioUnitParameterUnit_Hertz", "kAudioUnitParameterUnit_Decibels", "kAudioUnitParameterUnit_Percent",
+	"kAudioUnitParameterUnit_Seconds", "kAudioUnitParameterUnit_Milliseconds",
+	"kAudioFormatLinearPCM", "kAudioFormatFlagIsFloat", "kAudioFormatFlagIsPacked", "kAudioFormatFlagIsNonInterleaved",
+	"kAudioFormatFlagsNativeEndian", "kAudioTimeStampSampleTimeValid", "kAudioUnitRenderAction_OutputIsSilence",
+	"kAudio_ParamError", "kCFAllocatorDefault", "kCFStringEncodingUTF8", "CFGetTypeID", "CFDataGetTypeID", "CFStringGetTypeID",
+	"CFStringGetMaximumSizeForEncoding", "CFStringGetLength", "CFStringGetCString", "CFDictionaryGetTypeID",
+	"CFRelease", "CFRetain", "CFTypeRef", "CFStringRef", "CFArrayRef", "CFMutableArrayRef",
+	"CFArrayCreateMutable", "CFArrayAppendValue", "CFArrayGetValues",
+	"CFDataRef", "CFDataCreate", "CFDataGetLength", "CFDataGetBytePtr", "CFPropertyListCreateData", "CFPropertyListCreateWithData",
+	"kCFPropertyListBinaryFormat_v1_0", "kCFPropertyListImmutable"
+]
+owned-results = ["CFArrayCreateMutable", "CFDataCreate", "CFPropertyListCreateData", "CFPropertyListCreateWithData"]
+borrowed-parameters = [
+	"AudioUnitInitialize.inUnit", "AudioUnitUninitialize.inUnit", "AudioUnitRender.inUnit", "AudioUnitReset.inUnit",
+	"AudioUnitGetProperty.inUnit", "AudioUnitSetProperty.inUnit", "AudioUnitGetPropertyInfo.inUnit",
+	"AudioUnitGetParameter.inUnit", "AudioUnitSetParameter.inUnit", "MusicDeviceMIDIEvent.inUnit",
+	"CFGetTypeID.cf", "CFStringGetLength.theString", "CFStringGetCString.theString",
+	"CFArrayAppendValue.theArray", "CFArrayAppendValue.value", "CFArrayGetValues.theArray",
+	"CFDataGetLength.theData", "CFDataGetBytePtr.theData", "CFPropertyListCreateData.propertyList", "CFPropertyListCreateWithData.data"
+]
+
+[native.bindings.rename]
+AudioUnitRender = "renderHostedUnit"
+AudioUnitSetProperty = "setHostedUnitProperty"
+AudioComponentInstanceNew = "openHostedUnit"
+
+[native.bindings.resources.AudioComponentInstance]
+ownership = "unique"
+release = "AudioComponentInstanceDispose"
+release-consumption = "success-or-indeterminate"
+cleanup-status = "abort"
+
+[native.bindings.owned-outputs."AudioComponentInstanceNew.outInstance"]
+result = "HostedUnitOpenResult"
+
+[native.bindings.owned-outputs."AudioComponentCopyName.outName"]
+result = "AudioUnitNameResult"
+
+[native.bindings.owned-outputs."AudioUnitGetProperty.outData"]
+result = "AudioUnitSnapshotResult"
+resource = "CFTypeRef"
+size = "ioDataSize"
+name = "copyAudioUnitSnapshot"
+
+[native.bindings.resource-parameters]
+"CFArrayAppendValue.value" = "CFTypeRef"
+
+[native.bindings.record-properties.readAudioUnitParameterInfo]
+output = "AudioUnitGetProperty.outData"
+size = "ioDataSize"
+selector = "inID.kAudioUnitProperty_ParameterInfo"
+record = "AudioUnitParameterInfo"
+result = "AudioUnitParameterInfoResult"
+owned-flag = "flags.kAudioUnitParameterFlag_CFNameRelease"
+present-flags = ["cfNameString.flags.kAudioUnitParameterFlag_HasCFNameString"]
+present-values = ["unitName.unit.kAudioUnitParameterUnit_CustomUnit"]
+
+[native.bindings.resources.CFTypeRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFStringGetTypeID"
+
+[native.bindings.resources.CFArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFMutableArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFDataGetTypeID"
+
 [[native.frameworks]]
 name = "CoreFoundation"
-modules = ["MacOS.MacOSAudioDevice"]
+modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "MacOS.ClapBundle", "MacOS.AudioUnitProvider"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreAudio"
-modules = ["MacOS.MacOSAudioDevice", "Changes.AudioChanges"]
+modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "Changes.AudioChanges"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "AudioToolbox"
-modules = ["MacOS.MacOSAudioDevice"]
+modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "MacOS.AudioUnitProvider"]
 os = ["macos"]
 
 [[package.providers]]

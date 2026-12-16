@@ -1,0 +1,1321 @@
+//! Ordered pedal presets for monitoring and recording. Construct a chain
+//! on the control thread and keep its owner alive until the renderer
+//! releases the borrowed view. Repeated models own independent histories.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Memory.Arena;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.PedalCabinet;
+import Library.Media.DSP.PedalMotion;
+import Library.Media.DSP.RealtimeCompressor;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGate;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.Realtime.RealtimeVoice;
+
+/// Each entry also carries its own effect format version.
+const int PEDAL_CHAIN_VERSION = 1;
+
+/// Internal render tags. Only the catalog's string keys are persistent.
+enum PedalStageKind {
+	PEDAL_STAGE_UNAVAILABLE,
+	PEDAL_STAGE_GATE,
+	PEDAL_STAGE_COMPRESSOR,
+	PEDAL_STAGE_DRIVE,
+	PEDAL_STAGE_EQ,
+	PEDAL_STAGE_CABINET,
+	PEDAL_STAGE_LIMITER,
+	PEDAL_STAGE_DELAY,
+	PEDAL_STAGE_REVERB,
+	PEDAL_STAGE_SWEEP,
+	PEDAL_STAGE_MOTION
+};
+
+struct PedalChannel {
+	union {
+		struct GateFollower gate;
+		struct CompressorFollower compressor;
+		struct DriveChannel drive;
+		struct EqHistory eq;
+		struct LimiterFollower limiter;
+	};
+};
+
+struct PedalPairParams {
+	union {
+		struct RealtimeGateParams gate;
+		struct PedalCompressorParams compressor;
+		struct RealtimeDriveParams drive;
+		struct RealtimeEqParams eq;
+		struct PedalLimiterParams limiter;
+	};
+};
+
+// The drive and compressor have the widest pedal control layouts. Bypass
+// lives outside the model. Stage and lane counts are independent of this.
+const int PEDAL_MODEL_CONTROLS = 5;
+const int PEDAL_STAGE_CONTROLS = PEDAL_MODEL_CONTROLS + 1;
+
+/// All lane changes on one stage at one sample. Bit i selects values[i]
+/// in local control order, with bypass immediately after the model inputs.
+/// An omitted control keeps its current value, including on a seek.
+struct PedalChanges {
+	int fields;
+	float values[PEDAL_STAGE_CONTROLS];
+};
+
+/// Prepared coefficients for a single automation event. The render thread
+/// copies these values and never borrows an editor or a parameter map.
+struct PedalEdit {
+	PedalStageKind kind;
+	/// An edit from an identified stage is bound to it. Unbound edits use -1.
+	int stageId;
+	bool bypassed;
+	int sampleRate;
+	int sampleFloats;
+	int controlCount;
+	int values[PEDAL_MODEL_CONTROLS];
+	int minimum[PEDAL_MODEL_CONTROLS];
+	int maximum[PEDAL_MODEL_CONTROLS];
+	union {
+		struct PedalPairParams pair;
+		struct PedalCabinetParams cabinet;
+		struct RealtimeDelayParams delay;
+		struct RealtimeReverbPlan reverb;
+		struct RealtimeModulationParams sweep;
+		struct PedalMotionParams motion;
+	};
+};
+
+struct PedalPair {
+	struct PedalChannel left;
+	struct PedalChannel right;
+	struct PedalPairParams params;
+	struct PedalPairParams target;
+	// Drive has four independently smoothed coefficients. Each other
+	// channel pair uses a prefix, shared by the two stereo channels.
+	struct EffectRamp controls[4];
+	int remaining;
+};
+
+/// Only drive stages reserve a second oversampler and filter history.
+/// A third requested model waits for one of the two paths to go silent.
+struct PedalDriveFade {
+	struct PedalPair incoming;
+	struct PedalPairParams pending;
+	int pendingFrames;
+	struct EffectRamp blend;
+};
+
+/// Independent filters can share one history while their inputs match.
+/// Once split, identical samples can still yield different outputs.
+enum PedalChannelHistory {
+	PEDAL_HISTORY_EMPTY,
+	PEDAL_HISTORY_MONO,
+	PEDAL_HISTORY_STEREO
+};
+
+/// One immutable kind per slot. The largest voice sets the stride.
+struct PedalStage {
+	PedalStageKind kind;
+	int stageId;
+	unsigned long long epoch;
+	int position;
+	struct EffectRamp active;
+	int sampleFloats;
+	PedalChannelHistory channelHistory;
+	union {
+		struct PedalPair pair;
+		struct PedalCabinetState cabinet;
+		struct RealtimeDelayState delay;
+		struct RealtimeReverbState reverb;
+		struct PedalSweepState sweep;
+		struct PedalMotionState motion;
+	};
+	struct PedalDriveFade* driveFade;
+};
+
+/// A snapshot's position-to-history mapping and its inverse. This permits
+/// linear validation before any stage changes, even with repeated models.
+struct PedalStageOrder {
+	int slot;
+	int position;
+};
+
+// Only editable voices use separate histories. A fork retains the stages
+// still present, never an ancestor graph or an unrelated delay tank.
+class PedalHistory {
+	private string _model;
+	private RealtimeVoice<struct PedalStage> _slot;
+	private RealtimeVoice<struct PedalDriveFade>? _drive = null;
+
+	public PedalHistory(string model, int samples, bool drive) {
+		self._model = model;
+		self._slot = new RealtimeVoice<struct PedalStage>(1, samples, samples > 0 ? 1 : 0);
+		if (drive) {
+			var fade = new RealtimeVoice<struct PedalDriveFade>(1);
+			self._drive = fade;
+			var stage = self._slot.state();
+			stage->driveFade = fade.state();
+		}
+	}
+
+	public string model() { return self._model; }
+	public int samples() { return self._slot.planeFrames(); }
+	public struct PedalStage* stage() { return self._slot.state(); }
+	public float* plane() { return self._slot.plane(); }
+}
+
+struct PedalLink {
+	struct PedalStage* stage;
+};
+
+// Control assigns serials. Only the renderer reads or writes the remaining
+// fields. No identity is derived from the address of an outgoing layout.
+struct PedalPath {
+	unsigned long long serial;
+	unsigned long long active;
+	unsigned long long epoch;
+	int stageCount;
+	struct EffectTransition transition;
+};
+
+/// Borrowed from the owner. The audio thread alone advances the stages.
+struct PedalChainState {
+	/// Fixed layouts store a contiguous array. Use stageAt for either layout.
+	struct PedalStage* stages;
+	struct PedalLink* links;
+	struct PedalPath* path;
+	unsigned long long serial;
+	int* order;
+	struct PedalStageOrder* banks;
+	struct EffectTransition transition;
+	int stageCount;
+	int sampleRate;
+	int sampleFloats;
+	/// Excludes authored bypasses. See stageAvailable for individual slots.
+	int omittedStages;
+	/// Consecutive frames in which only delay and reverb are audible.
+	int spillFrames;
+};
+
+class PedalChain {
+	private Arena _memory;
+	private struct PedalChainState* _state;
+	private Map<int, PedalHistory>? _histories = null;
+	private RealtimeVoice<struct PedalPath>? _path = null;
+
+	private class PedalStageKind kind(string model) {
+		if (model == EffectModels.pedalGate()) { return PEDAL_STAGE_GATE; }
+		if (model == EffectModels.pedalCompressor()) { return PEDAL_STAGE_COMPRESSOR; }
+		if (model == EffectModels.pedalDrive()) { return PEDAL_STAGE_DRIVE; }
+		if (model == EffectModels.pedalEq()) { return PEDAL_STAGE_EQ; }
+		if (model == EffectModels.pedalCabinet()) { return PEDAL_STAGE_CABINET; }
+		if (model == EffectModels.pedalLimiter()) { return PEDAL_STAGE_LIMITER; }
+		if (model == EffectModels.pedalDelay()) { return PEDAL_STAGE_DELAY; }
+		if (model == EffectModels.pedalReverb()) { return PEDAL_STAGE_REVERB; }
+		if (model == EffectModels.pedalChorus() || model == EffectModels.pedalFlanger()) { return PEDAL_STAGE_SWEEP; }
+		if (PedalMotion.supports(model)) { return PEDAL_STAGE_MOTION; }
+		throw f"Expected a pedal model, got {model}";
+	}
+
+	// Fresh slots and legacy records use their original position. Reject
+	// collisions with explicit IDs instead of retargeting existing lanes.
+	private class int checkedId(EffectPreset stage, int fallback, Map<int, bool> seen) {
+		int id = stage.stageId() < 0 ? fallback : stage.stageId();
+		if (seen.has(id)) { throw "Duplicate pedal stage ID"; }
+		seen.put(id, true);
+		return id;
+	}
+
+	/// Detach authored stages for editing without serializing a document.
+	/// Shared, unbound presets become independent slots just as on import.
+	class Vector<EffectPreset> copyStages(Vector<EffectPreset> stages, int maxStages = 2147483647) {
+		if (stages == null || stages.length > maxStages) { throw "Invalid pedal chain size"; }
+		Vector<EffectPreset> result = [];
+		Map<int, bool> seen = {};
+		for stage in stages {
+			var copy = EffectCatalog.canonical(stage);
+			PedalChain.kind(copy.model());
+			copy.bindStage(PedalChain.checkedId(copy, result.length, seen));
+			result.push(copy);
+		}
+		return result;
+	}
+
+	/// Write every stage identity, including repeated uses of the same
+	/// model. Do not mutate standalone presets shared by multiple slots.
+	class JSONValue toJson(Vector<EffectPreset> stages) {
+		if (stages == null) { throw "Missing pedal stages"; }
+		var entries = JSONValue.makeArray();
+		Map<int, bool> seen = {};
+		for stage in stages {
+			if (stage == null) { throw "Missing pedal stage"; }
+			PedalChain.kind(stage.model());
+			int id = PedalChain.checkedId(stage, entries.length, seen);
+			var entry = EffectCatalog.toJson(stage);
+			entry.set("stageId", JSONValue.makeInt(id));
+			entries.push(entry);
+		}
+		var saved = JSONValue.makeObject();
+		saved.set("pedalChainVersion", JSONValue.makeInt(PEDAL_CHAIN_VERSION));
+		saved.set("stages", entries);
+		return saved;
+	}
+
+	/// Reject the entire record on an unsupported stage, even when bypassed.
+	/// Hosts with a fixed stage pool can reject an oversized record up front.
+	class Vector<EffectPreset> fromJson(JSONValue saved, int maxStages = 2147483647) {
+		if (saved == null || !saved.isObject()) { throw "Missing pedal chain"; }
+		var version = saved.get("pedalChainVersion");
+		if (!version.isInt() || version.asFloat() != (double)PEDAL_CHAIN_VERSION) { throw "Unsupported pedal chain version"; }
+		var entries = saved.get("stages");
+		if (!entries.isArray() || entries.length > maxStages) { throw "Invalid pedal chain size"; }
+		Vector<EffectPreset> stages = [];
+		Map<int, bool> seen = {};
+		for (int i = 0; i < entries.length; i++) {
+			var entry = entries.at(i);
+			int id = i;
+			if (entry.has("stageId")) {
+				var number = entry.get("stageId");
+				id = number.asInt();
+				if (!number.isInt() || id < 0 || number.asFloat() != (double)id) { throw "Invalid pedal stage ID"; }
+			}
+			var stage = EffectCatalog.fromJson(entry);
+			PedalChain.kind(stage.model());
+			stage.bindStage(PedalChain.checkedId(stage, id, seen));
+			stages.push(stage);
+		}
+		return stages;
+	}
+
+	private class int stageBytes(int sampleRate, Vector<EffectPreset> stages) {
+		if (stages == null || sampleRate < 8000 || sampleRate > 768000) { throw "Invalid pedal chain configuration"; }
+		int stride = (int)sizeof(struct PedalStage);
+		if (stages.length > 2147483647 / stride) { throw "Too many pedal stages"; }
+		return stride * stages.length;
+	}
+
+	/// Full stereo sample pool needed before applying a host budget. Omit
+	/// fixed bypasses, but never omit a stage merely to fit available space.
+	/// Run on the control thread before retiring other prepared programs.
+	class int requiredSampleFloats(int sampleRate, Vector<EffectPreset> stages, bool fixedBypass = false, bool reserveAutomation = false) {
+		PedalChain.stageBytes(sampleRate, stages);
+		struct PedalChainState plan = {};
+		plan.sampleRate = sampleRate;
+		PedalChain.planStages(&plan, stages, 2147483647, fixedBypass, reserveAutomation);
+		return plan.sampleFloats;
+	}
+
+	// With no stage storage, run the same validation and capacity calculation
+	// without constructing any processors, delay planes or drive fades.
+	private class int planStages(struct PedalChainState* chain, Vector<EffectPreset> stages, int maxSampleFloats, bool fixedBypass,
+			bool reserveAutomation, PedalChain? layout = null, PedalChain? previous = null) {
+		int sampleRate = chain->sampleRate;
+		int limit = 2147483647 / (int)sizeof(float);
+		if (maxSampleFloats < limit) { limit = maxSampleFloats; }
+		Map<int, bool> seen = {};
+		int drives = 0;
+		int added = 0;
+		for (int i = 0; i < stages.length; i++) {
+			var preset = EffectCatalog.canonical(stages.get(i));
+			int id = PedalChain.checkedId(preset, i, seen);
+			// Read only immutable preparation metadata. The renderer may
+			// still be advancing every history in the previous layout.
+			if (previous != null) {
+				var histories = previous._histories;
+				if (histories != null && histories.has(id)) {
+					var existing = histories.get(id);
+					if (existing.model() == preset.model()) {
+						if (layout != null) {
+							layout.hold(i, id, existing);
+							layout._path = previous._path;
+							if (existing.samples() > 2147483647 - chain->sampleFloats) { throw "Pedal sample count overflow"; }
+							chain->sampleFloats += existing.samples();
+						}
+						continue;
+					}
+				}
+			}
+			struct PedalStage* stage = null;
+			if (chain->stages != null) {
+				stage = &chain->stages[i];
+				stage->stageId = id;
+			}
+			if (fixedBypass && preset.bypassed) {
+				PedalChain.kind(preset.model());
+				if (stage != null) { PedalChain.disable(stage); }
+				continue;
+			}
+			var edit = PedalChain.compile(sampleRate, preset);
+			int capacity = edit.sampleFloats;
+			if (reserveAutomation && capacity > 0) {
+				int reserve = PedalChain.automationSamples(sampleRate, preset);
+				if (reserve > capacity) { capacity = reserve; }
+			}
+			if (capacity > limit - added) {
+				if (!fixedBypass || stage == null) { throw "Pedal chain exceeds sample pool capacity"; }
+				PedalChain.disable(stage);
+				chain->omittedStages++;
+				continue;
+			}
+			if (capacity > 2147483647 - chain->sampleFloats) { throw "Pedal sample count overflow"; }
+			added += capacity;
+			chain->sampleFloats += capacity;
+			if (edit.kind == PEDAL_STAGE_DRIVE) { drives++; }
+			float* plane = null;
+			if (layout != null) {
+				var owner = PedalHistory(preset.model(), capacity, edit.kind == PEDAL_STAGE_DRIVE);
+				layout.hold(i, id, owner);
+				stage = owner.stage();
+				stage->stageId = id;
+				if (capacity > 0) { plane = owner.plane(); }
+			}
+			if (stage == null) { continue; }
+			stage->kind = edit.kind;
+			stage->sampleFloats = capacity;
+			EffectControls.reset(&stage->active, preset.bypassed ? 0.0f : 1.0f);
+			if (edit.kind == PEDAL_STAGE_DELAY) { stage->delay.params = edit.delay; }
+			else if (edit.kind == PEDAL_STAGE_REVERB) { stage->reverb.plan = edit.reverb; }
+			else if (edit.kind == PEDAL_STAGE_SWEEP) { stage->sweep.target = edit.sweep; }
+			else if (edit.kind == PEDAL_STAGE_MOTION) { PedalMotion.prepare(&stage->motion, edit.motion); }
+			else if (edit.kind == PEDAL_STAGE_CABINET) {
+				stage->cabinet.current.params = edit.cabinet;
+				stage->cabinet.pendingFrames = 0;
+				EffectControls.reset(&stage->cabinet.blend, 0.0f);
+			}
+			else { stage->pair.target = edit.pair; }
+			if (layout != null) {
+				if (capacity > 0) { PedalChain.bind(stage, plane); }
+				if (edit.kind == PEDAL_STAGE_MOTION || capacity == 0) { PedalChain.resetStage(stage); }
+			}
+		}
+		return drives;
+	}
+
+	private void hold(int slot, int id, PedalHistory history) {
+		var histories = self._histories;
+		if (histories == null) { throw "Missing pedal history table"; }
+		histories.put(id, history);
+		self._state->links[slot].stage = history.stage();
+	}
+
+	/// Sample storage needed beyond the matching stages of this live voice.
+	public int additionalSampleFloats(Vector<EffectPreset> stages) {
+		PedalChain.stageBytes(self._state->sampleRate, stages);
+		if (self._histories == null) { throw "Expected an editable pedal voice"; }
+		struct PedalChainState plan = {};
+		plan.sampleRate = self._state->sampleRate;
+		PedalChain.planStages(&plan, stages, 2147483647, false, true, null, self);
+		return plan.sampleFloats;
+	}
+
+	/// Add only sample-bearing owners to an admission calculation. Identity
+	/// of the storage, not stage number, determines whether it is shared.
+	public int countSamples(Map<PedalHistory, bool> counted, bool include = true) {
+		var histories = self._histories;
+		if (histories == null) { throw "Expected an editable pedal voice"; }
+		int samples = 0;
+		for id, history in histories {
+			if (history.samples() > 0 && !counted.has(history)) {
+				if (include) { counted.put(history, true); }
+				samples += history.samples();
+			}
+		}
+		return samples;
+	}
+
+	/// Build a layout for a single sequential renderer. Forking only
+	/// retains matching stage owners. A wholly new board is independent.
+	class PedalChain editable(int sampleRate, Vector<EffectPreset> stages, int maxNewSamples, PedalChain? previous = null) {
+		PedalChain.stageBytes(sampleRate, stages);
+		if (stages.length == 0 || maxNewSamples < 0) { throw "Invalid pedal voice layout"; }
+		if (previous != null && (previous._histories == null || previous._state->sampleRate != sampleRate)) {
+			throw "Incompatible pedal voice layout";
+		}
+		var layout = PedalChain(sampleRate, [], 0);
+		var chain = layout.view();
+		Map<int, PedalHistory> histories = {};
+		layout._histories = histories;
+		chain->stageCount = stages.length;
+		var slots = layout._memory.allocBytes(stages.length * (int)sizeof(struct PedalLink), 16);
+		chain->links = (struct PedalLink*)slots.data;
+		chain->stages = null;
+		PedalChain.planStages(chain, stages, maxNewSamples, false, true, layout, previous);
+		var path = layout._path;
+		if (path == null) {
+			path = new RealtimeVoice<struct PedalPath>(1);
+			layout._path = path;
+			chain->path = path.state();
+			chain->path->epoch = 1ULL;
+			chain->path->active = 1ULL;
+			chain->path->stageCount = stages.length;
+			for (int i = 0; i < stages.length; i++) {
+				chain->links[i].stage->epoch = 1ULL;
+				chain->links[i].stage->position = i;
+			}
+		} else {
+			chain->path = path.state();
+		}
+		if (chain->path->serial == 18446744073709551615ULL) { throw "Pedal layout identity exhausted"; }
+		chain->path->serial++;
+		chain->serial = chain->path->serial;
+		return layout;
+	}
+
+	/// Prepare each slot once. Reserve one contiguous pool for all delay
+	/// planes and tanks, including bypassed pedals that can be enabled live.
+	/// The optional host budget is in floats across both channels. For fixed
+	/// programs, fixedBypass permanently skips authored bypasses and any stage
+	/// that cannot fit. Later stages can still use the remaining capacity.
+	/// Set reserveAutomation for live editing across the full control range.
+	/// The extra storage leaves the opening settings and histories unchanged.
+	public PedalChain(int sampleRate, Vector<EffectPreset> stages, int maxSampleFloats = 2147483647, bool fixedBypass = false, bool reserveAutomation = false) {
+		if (maxSampleFloats < 0) { throw "Invalid pedal chain configuration"; }
+		int slotBytes = PedalChain.stageBytes(sampleRate, stages);
+		// A song retains many small programs. Size the arena to its actual
+		// header, stages, drive fades and samples, without a minimum audio slab.
+		int headerBytes = (int)sizeof(struct PedalChainState);
+		self._memory = Arena(headerBytes);
+		ArenaBytes header = self._memory.allocBytes(headerBytes, 16);
+		self._state = (struct PedalChainState*)header.data;
+		struct PedalChainState* chain = self._state;
+		struct PedalChainState emptyChain = {};
+		*chain = emptyChain;
+		chain->sampleRate = sampleRate;
+		chain->stageCount = stages.length;
+		ArenaBytes slots = self._memory.allocBytes(slotBytes, 16);
+		chain->stages = (struct PedalStage*)slots.data;
+		int drives = PedalChain.planStages(chain, stages, maxSampleFloats, fixedBypass, reserveAutomation);
+		float* pool = null;
+		struct PedalDriveFade* fades = null;
+		if (drives > 0) {
+			int bytes = (int)sizeof(struct PedalDriveFade);
+			if (drives > 2147483647 / bytes) { throw "Too many drive stages"; }
+			ArenaBytes storage = self._memory.allocBytes(bytes * drives, 16);
+			fades = (struct PedalDriveFade*)storage.data;
+		}
+		if (chain->sampleFloats > 0) {
+			ArenaBytes samples = self._memory.allocBytes(chain->sampleFloats * (int)sizeof(float), 16);
+			pool = (float*)samples.data;
+			for (int i = 0; i < chain->sampleFloats; i++) { pool[i] = 0.0f; }
+		}
+		int driveIndex = 0;
+		for (int i = 0; i < stages.length; i++) {
+			struct PedalStage* stage = &chain->stages[i];
+			if (stage->kind == PEDAL_STAGE_DRIVE) {
+				struct PedalDriveFade empty = {};
+				fades[driveIndex] = empty;
+				stage->driveFade = &fades[driveIndex];
+				driveIndex++;
+			}
+			if (stage->sampleFloats > 0) {
+				PedalChain.bind(stage, pool);
+				pool = pool + stage->sampleFloats;
+			}
+			if (stage->kind == PEDAL_STAGE_MOTION || stage->sampleFloats == 0) { PedalChain.resetStage(stage); }
+		}
+	}
+
+	/// Borrow before publication. Do not call through the owner in a callback.
+	public struct PedalChainState* view() { return self._state; }
+
+	/// Reserve order storage before a voice is lent to a renderer. The
+	/// chain owns the live permutation so retaining it also keeps the
+	/// active signal path alive after the editor releases its banks.
+	public void prepareOrders() {
+		var chain = self._state;
+		int count = chain->stageCount;
+		if (chain->order != null || count == 0) { return; }
+		ArenaBytes live = self._memory.allocBytes(count * (int)sizeof(int), 16);
+		ArenaBytes bytes = self._memory.allocBytes(2 * count * (int)sizeof(struct PedalStageOrder), 16);
+		chain->banks = (struct PedalStageOrder*)bytes.data;
+		chain->order = (int*)live.data;
+		for (int i = 0; i < count; i++) {
+			chain->order[i] = i;
+			struct PedalStageOrder initial = {i, i};
+			chain->banks[i] = initial;
+			chain->banks[count + i] = initial;
+		}
+	}
+
+	/// Default live edit length, 12 ms rounded to the nearest frame.
+	/// Invalid sample rates return -1 so applySnapshot rejects the edit.
+	@realtime
+	class int rampFrames(int sampleRate) { return EffectControls.rampFrames(sampleRate); }
+
+	private class void disable(struct PedalStage* s) {
+		s->kind = PEDAL_STAGE_UNAVAILABLE;
+		s->sampleFloats = 0;
+		EffectControls.reset(&s->active, 0.0f);
+	}
+
+	@realtime
+	private class int slot(struct PedalChainState* chain, int index) {
+		return chain->order == null ? index : chain->order[index];
+	}
+
+	@realtime
+	private class struct PedalStage* history(struct PedalChainState* chain, int slot) {
+		return chain->links == null ? &chain->stages[slot] : chain->links[slot].stage;
+	}
+
+	/// Inspect the active signal order on the renderer or while idle.
+	/// The result is borrowed for the lifetime of the pinned layout.
+	@realtime
+	class struct PedalStage* stageAt(struct PedalChainState* chain, int index) {
+		if (chain == null || index < 0 || index >= chain->stageCount) { return null; }
+		return PedalChain.history(chain, PedalChain.slot(chain, index));
+	}
+
+	@realtime
+	private class bool current(struct PedalChainState* chain) {
+		return chain->path == null || chain->path->active == chain->serial;
+	}
+
+	@realtime
+	private class struct EffectTransition* transition(struct PedalChainState* chain) {
+		return chain->path == null ? &chain->transition : &chain->path->transition;
+	}
+
+	/// A soft bypass is available. A permanently skipped stage cannot be enabled.
+	@realtime
+	class bool stageAvailable(struct PedalChainState* chain, int stageIndex) {
+		if (chain == null || stageIndex < 0 || stageIndex >= chain->stageCount) { return false; }
+		if (chain->links != null) { return true; }
+		return chain->stages[PedalChain.slot(chain, stageIndex)].kind != PEDAL_STAGE_UNAVAILABLE;
+	}
+
+	/// Prepare on the control thread. Bypass events use setBypassed separately.
+	/// A longer tap needs sufficient storage in the prepared stage.
+	class struct PedalEdit prepareEdit(int sampleRate, EffectPreset preset) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid pedal sample rate"; }
+		return PedalChain.compile(sampleRate, EffectCatalog.canonical(preset));
+	}
+
+	// Reuse the detached catalog copy after compiling the opening edit.
+	// Vibrato limits the excursion at higher rates and scales it by wet mix.
+	private class int automationSamples(int rate, EffectPreset limit) {
+		string model = limit.model();
+		if (model == EffectModels.pedalDelay()) { limit.setPosition("delay_ms", 1.0f); }
+		else if (model == EffectModels.pedalReverb()) { limit.setPosition("room_permille", 1.0f); }
+		else {
+			limit.setPosition("depth_permille", 1.0f);
+			if (model == EffectModels.pedalVibrato()) {
+				limit.setPosition("rate_millihz", 0.0f);
+				limit.setPosition("mix_permille", 1.0f);
+			}
+		}
+		return PedalChain.compile(rate, limit).sampleFloats;
+	}
+
+	private class struct PedalEdit compile(int rate, EffectPreset preset) {
+		struct PedalEdit edit = {};
+		edit.kind = PedalChain.kind(preset.model());
+		edit.stageId = preset.stageId();
+		edit.bypassed = preset.bypassed;
+		edit.sampleRate = rate;
+		edit.controlCount = preset.controlCount();
+		if (edit.controlCount > PEDAL_MODEL_CONTROLS) { throw "Unsupported pedal control layout"; }
+		for (int i = 0; i < edit.controlCount; i++) {
+			var control = preset.controlAt(i);
+			if (control.step != 1.0f) { throw "Expected integer pedal units"; }
+			edit.minimum[i] = (int)control.minimum;
+			edit.maximum[i] = (int)control.maximum;
+			edit.values[i] = preset.integer(control.id);
+		}
+		if (edit.kind == PEDAL_STAGE_SWEEP) { edit.sweep.mode = preset.model() == EffectModels.pedalFlanger() ? 1 : 0; }
+		if (edit.kind == PEDAL_STAGE_MOTION) { edit.motion.kind = PedalMotion.kind(preset.model()); }
+		PedalChain.rebuild(&edit);
+		if ((edit.kind == PEDAL_STAGE_SWEEP || PedalChain.tailStage(edit.kind)) && edit.sampleFloats <= 0) { throw "Invalid pedal delay capacity"; }
+		return edit;
+	}
+
+	// Inputs follow each canonical preset's published control order.
+	// Recall and live automation use the same coefficient builders.
+	@realtime
+	private class void rebuild(struct PedalEdit* e) {
+		int rate = e->sampleRate;
+		int* v = &e->values[0];
+		if (e->kind == PEDAL_STAGE_GATE) { e->pair.gate = RealtimeGate.pedalRealtime(rate, v[0], v[1], v[2]); }
+		else if (e->kind == PEDAL_STAGE_COMPRESSOR) { e->pair.compressor = RealtimeCompressor.pedalRealtime(rate, v[0], v[1], v[2], v[3], v[4]); }
+		else if (e->kind == PEDAL_STAGE_DRIVE) { e->pair.drive = RealtimeDrive.pedalRealtime(rate, v[0], v[1], v[2], v[3], v[4]); }
+		else if (e->kind == PEDAL_STAGE_EQ) { e->pair.eq = RealtimeEq.pedalRealtime(rate, v[0], v[1], v[2]); }
+		else if (e->kind == PEDAL_STAGE_CABINET) { e->cabinet = PedalCabinet.pedalRealtime(rate, v[0], v[1], v[2], v[3]); }
+		else if (e->kind == PEDAL_STAGE_LIMITER) { e->pair.limiter = RealtimeLimiter.pedalRealtime(rate, v[0], v[1]); }
+		else if (e->kind == PEDAL_STAGE_DELAY) {
+			e->delay = RealtimeDelay.pedalRealtime(rate, v[0], v[1], v[2]);
+			e->sampleFloats = 2 * RealtimeDelay.requiredFrames(e->delay);
+		} else if (e->kind == PEDAL_STAGE_REVERB) {
+			e->reverb = RealtimeReverb.pedalRealtime(rate, v[0], v[1], v[2]);
+			e->sampleFloats = RealtimeReverb.requiredSamples(e->reverb);
+		} else if (e->kind == PEDAL_STAGE_SWEEP) {
+			if (e->sweep.mode == 0) { e->sweep = RealtimeModulation.chorusRealtime(rate, v[0], v[1], v[2]); }
+			else { e->sweep = RealtimeModulation.flangerRealtime(rate, v[0], v[1], v[2], v[3]); }
+			e->sampleFloats = 2 * RealtimeModulation.requiredFrames(e->sweep);
+		} else if (e->kind == PEDAL_STAGE_MOTION) {
+			e->motion = PedalMotion.pedalRealtime(rate, e->motion.kind, v[0], v[1], v[2], v[3]);
+			e->sampleFloats = 2 * e->motion.planeFrames;
+		}
+	}
+
+	/// Edit a renderer-owned copy of a prepared bank in native units. Call
+	/// applySnapshot once after resolving all lanes at the event frame. Never
+	/// write through the immutable bank shared with the control thread.
+	@realtime
+	class bool automate(struct PedalEdit* edit, int localIndex, float value) {
+		if (localIndex < 0 || localIndex >= PEDAL_STAGE_CONTROLS) { return false; }
+		struct PedalChanges changes = {};
+		changes.fields = 1 << localIndex;
+		changes.values[localIndex] = value;
+		return PedalChain.automateStage(edit, changes);
+	}
+
+	/// Validate the complete event before writing anything. Build the final
+	/// coefficients once, skipping bypass-only and sub-step movements.
+	@realtime
+	class bool automateStage(struct PedalEdit* edit, struct PedalChanges changes) {
+		if (edit == null || edit->controlCount <= 0 || edit->controlCount > PEDAL_MODEL_CONTROLS) { return false; }
+		int count = edit->controlCount;
+		if (changes.fields <= 0 || changes.fields >= (1 << (count + 1))) { return false; }
+		for (int i = 0; i <= count; i++) {
+			if ((changes.fields & (1 << i)) != 0 && (floatBitsToUint(changes.values[i]) & 0x7fffffffu) >= 0x7f800000u) { return false; }
+		}
+		bool rebuild = false;
+		for (int i = 0; i < count; i++) {
+			if ((changes.fields & (1 << i)) == 0) { continue; }
+			int next = (int)EffectControls.snap(changes.values[i], (float)edit->minimum[i], (float)edit->maximum[i], 1.0f);
+			if (edit->values[i] == next) { continue; }
+			edit->values[i] = next;
+			rebuild = true;
+		}
+		if ((changes.fields & (1 << count)) != 0) { edit->bypassed = changes.values[count] >= 0.5f; }
+		if (rebuild) { PedalChain.rebuild(edit); }
+		return true;
+	}
+
+	private class void bind(struct PedalStage* s, float* pool) {
+		int plane = s->sampleFloats / 2;
+		bool ready = false;
+		if (s->kind == PEDAL_STAGE_DELAY) { ready = RealtimeDelay.bind(&s->delay, pool, pool + plane, plane, s->delay.params); }
+		else if (s->kind == PEDAL_STAGE_REVERB) { ready = RealtimeReverb.bind(&s->reverb, pool, s->sampleFloats, s->reverb.plan); }
+		else if (s->kind == PEDAL_STAGE_SWEEP) { ready = PedalSweep.bind(&s->sweep, pool, pool + plane, plane, s->sweep.target); }
+		else if (s->kind == PEDAL_STAGE_MOTION) { ready = StereoDelayLines.bind(&s->motion.line, pool, pool + plane, plane); }
+		if (!ready) { throw "Invalid pedal sample layout"; }
+	}
+
+	@realtime
+	private class void clearChannel(struct PedalChannel* c, PedalStageKind kind) {
+		if (kind == PEDAL_STAGE_GATE) { RealtimeGate.resetFollower(&c->gate); }
+		else if (kind == PEDAL_STAGE_COMPRESSOR) { RealtimeCompressor.resetFollower(&c->compressor); }
+		else if (kind == PEDAL_STAGE_LIMITER) { RealtimeLimiter.resetFollower(&c->limiter); }
+		else if (kind == PEDAL_STAGE_DRIVE) { struct DriveChannel clean = {}; c->drive = clean; }
+		else if (kind == PEDAL_STAGE_EQ) { struct EqHistory clean = {}; c->eq = clean; }
+	}
+
+	@realtime
+	private class bool tailStage(PedalStageKind kind) { return kind == PEDAL_STAGE_DELAY || kind == PEDAL_STAGE_REVERB; }
+
+	@realtime
+	private class void resetDryStage(struct PedalStage* s) {
+		s->channelHistory = PEDAL_HISTORY_EMPTY;
+		if (s->kind == PEDAL_STAGE_MOTION) { PedalMotion.resetDry(&s->motion); }
+		else if (s->kind == PEDAL_STAGE_CABINET) { PedalCabinet.resetDry(&s->cabinet); }
+		else if (s->kind != PEDAL_STAGE_UNAVAILABLE && s->kind != PEDAL_STAGE_SWEEP && !PedalChain.tailStage(s->kind)) {
+			PedalChain.clearChannel(&s->pair.left, s->kind);
+			PedalChain.clearChannel(&s->pair.right, s->kind);
+			if (s->kind == PEDAL_STAGE_DRIVE && s->driveFade->blend.remaining > 0) {
+				PedalChain.clearChannel(&s->driveFade->incoming.left, s->kind);
+				PedalChain.clearChannel(&s->driveFade->incoming.right, s->kind);
+			}
+		}
+	}
+
+	/// Re-enter a tone without carrying over nonlinear or filter history.
+	/// Running oscillators, delay planes, reverb and edit ramps keep their place.
+	@realtime
+	class void resetDry(struct PedalChainState* chain) {
+		if (chain == null || !PedalChain.current(chain)) { return; }
+		struct EffectTransition empty = {};
+		var transition = PedalChain.transition(chain);
+		*transition = empty;
+		int count = chain->stageCount;
+		for (int i = 0; i < count; i++) { PedalChain.resetDryStage(PedalChain.history(chain, i)); }
+	}
+
+	@realtime
+	private class void resetStage(struct PedalStage* s) {
+		EffectControls.reset(&s->active, s->active.target);
+		if (s->kind == PEDAL_STAGE_DELAY) { RealtimeDelay.reset(&s->delay); }
+		else if (s->kind == PEDAL_STAGE_REVERB) { RealtimeReverb.reset(&s->reverb); }
+		else if (s->kind == PEDAL_STAGE_SWEEP) { PedalSweep.reset(&s->sweep); }
+		else if (s->kind == PEDAL_STAGE_MOTION) { PedalMotion.reset(&s->motion); }
+		else if (s->kind == PEDAL_STAGE_CABINET) {
+			s->channelHistory = PEDAL_HISTORY_EMPTY;
+			PedalCabinet.reset(&s->cabinet);
+		}
+		else if (s->kind != PEDAL_STAGE_UNAVAILABLE) {
+			if (s->kind == PEDAL_STAGE_DRIVE) {
+				struct PedalDriveFade* fade = s->driveFade;
+				if (fade->pendingFrames > 0) { s->pair.target = fade->pending; }
+				else if (fade->blend.target == 1.0f) { s->pair.target = fade->incoming.target; }
+				fade->pendingFrames = 0;
+				EffectControls.reset(&fade->blend, 0.0f);
+			}
+			PedalChain.editPair(s->kind, &s->pair, &s->pair.target, 0);
+			PedalChain.resetDryStage(s);
+		}
+	}
+
+	/// Drop history on seek. Work is proportional to stage count, independent
+	/// of the lengths of the delay lines. The requested bypass states survive.
+	@realtime
+	class void reset(struct PedalChainState* chain) {
+		if (chain == null || !PedalChain.current(chain)) { return; }
+		chain->spillFrames = 0;
+		struct EffectTransition empty = {};
+		var transition = PedalChain.transition(chain);
+		*transition = empty;
+		if (chain->path != null) { chain->path->epoch++; }
+		int count = chain->stageCount;
+		for (int i = 0; i < count; i++) {
+			var stage = PedalChain.history(chain, i);
+			PedalChain.resetStage(stage);
+			if (chain->path != null) { stage->epoch = chain->path->epoch; }
+		}
+	}
+
+	/// Address a stage by its position in the prepared chain. Call at the
+	/// event frame. Rapid reversals continue from the actual current gain.
+	@realtime
+	class bool setBypassed(struct PedalChainState* chain, int stageIndex, bool bypassed, int frames) {
+		if (!PedalChain.stageAvailable(chain, stageIndex) || frames < 0 || !PedalChain.current(chain)) { return false; }
+		PedalChain.bypass(PedalChain.history(chain, PedalChain.slot(chain, stageIndex)), bypassed, frames);
+		return true;
+	}
+
+	@realtime
+	private class void bypass(struct PedalStage* s, bool bypassed, int frames) {
+		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
+		if (bypassed && s->active.value == 0.0f) { PedalChain.resetStage(s); }
+	}
+
+	// All edits are prepared off the callback. Check the destination against
+	// the current bank before touching an oscillator, filter or tap.
+	@realtime
+	private class bool matches(struct PedalChainState* chain, struct PedalStage* s, struct PedalEdit* edit) {
+		if (edit->stageId >= 0 && edit->stageId != s->stageId) { return false; }
+		if (edit->sampleRate != chain->sampleRate || edit->kind != s->kind || edit->sampleFloats < 0 || edit->sampleFloats > s->sampleFloats) { return false; }
+		if (s->kind == PEDAL_STAGE_MOTION) {
+			return edit->motion.kind == s->motion.params.kind && edit->motion.planeFrames == (edit->sampleFloats >> 1);
+		}
+		return s->kind != PEDAL_STAGE_UNAVAILABLE;
+	}
+
+	/// Apply a full bank from PedalChainPreset.prepareStage in signal-path
+	/// order. Borrow immutable edits for this call only. A mismatched bank
+	/// changes no stages. Use either a prepared bank or an independent
+	/// permutation containing exactly count entries, never both.
+	@realtime
+	class bool applySnapshot(struct PedalChainState* chain, struct PedalEdit* edits, int count, int frames, int bank = -1, struct PedalStageOrder* mapping = null) {
+		if (chain == null || count < 0 || count != chain->stageCount || frames < 0 || (count != 0 && edits == null)) { return false; }
+		if (bank < -1 || bank > 1 || (bank >= 0 && mapping != null)) { return false; }
+		if (bank >= 0) {
+			if (chain->banks == null) { return false; }
+			mapping = chain->banks + bank * count;
+		}
+		if (mapping != null && chain->order == null) { return false; }
+		int lastPosition = -1;
+		bool switching = !PedalChain.current(chain);
+		int retained = 0;
+		bool moved = false;
+		for (int i = 0; i < count; i++) {
+			int slot = mapping == null ? i : mapping[i].slot;
+			if (slot < 0 || slot >= count || (mapping != null && mapping[slot].position != i)) { return false; }
+			struct PedalStage* s = PedalChain.history(chain, slot);
+			struct PedalEdit* edit = &edits[i];
+			if (edit->stageId < 0 || !PedalChain.matches(chain, s, edit)) { return false; }
+			// Only a change in the relative order of audible stages can
+			// introduce a step. Bypassed stages already have their own ramps.
+			if (switching) {
+				if (s->epoch == chain->path->epoch) {
+					retained++;
+					if (s->active.value != 0.0f) {
+						if (s->position < lastPosition) { moved = true; }
+						lastPosition = s->position;
+					}
+				}
+			} else if (chain->order != null && !moved) {
+				int oldSlot = chain->order[i];
+				var old = PedalChain.history(chain, oldSlot);
+				if (old->active.value != 0.0f) {
+					int position = mapping == null ? oldSlot : mapping[oldSlot].position;
+					moved = position < lastPosition;
+					lastPosition = position;
+				}
+			}
+			if (s->kind == PEDAL_STAGE_DELAY) {
+				int plane = RealtimeDelay.requiredFrames(edit->delay);
+				if (plane == 0 || plane > s->delay.line.capacity) { return false; }
+			} else if (s->kind == PEDAL_STAGE_REVERB) {
+				if (edit->reverb.model != REVERB_AMBIENCE || edit->reverb.sampleRate != chain->sampleRate) { return false; }
+				int need = RealtimeReverb.requiredSamples(edit->reverb);
+				if (need == 0 || need > s->reverb.capacity || s->reverb.memory == null) { return false; }
+			} else if (s->kind == PEDAL_STAGE_SWEEP && !PedalSweep.accepts(&s->sweep, edit->sweep)) { return false; }
+		}
+		// A structural handoff borrows only histories heard in the
+		// immediately preceding layout. Returning from Undo to a removed
+		// delay must not play a tail that stopped advancing many blocks ago.
+		unsigned long long epoch = switching ? chain->path->epoch : 0ULL;
+		for (int i = 0; i < count; i++) {
+			int slot = mapping == null ? i : mapping[i].slot;
+			struct PedalStage* s = PedalChain.history(chain, slot);
+			struct PedalEdit* edit = &edits[i];
+			if (switching) {
+				if (s->epoch != epoch) {
+					PedalChain.resetStage(s);
+					EffectControls.reset(&s->active, 0.0f);
+				}
+				s->epoch = epoch + 1ULL;
+			}
+			if (!PedalChain.applyPrepared(s, edit, frames)) { return false; }
+			float active = edit->bypassed ? 0.0f : 1.0f;
+			if (s->active.target != active || (frames == 0 && s->active.remaining > 0)) {
+				PedalChain.bypass(s, edit->bypassed, frames);
+			}
+			if (chain->order != null) { chain->order[i] = slot; }
+			if (chain->path != null) { s->position = i; }
+		}
+		if (switching) {
+			// Insertion alone already has a dry-to-active ramp. A removal
+			// or order reversal needs the same correction as a live move.
+			if (retained < chain->path->stageCount) { moved = true; }
+			chain->spillFrames = 0;
+			chain->path->stageCount = count;
+			chain->path->epoch = epoch + 1ULL;
+			chain->path->active = chain->serial;
+		}
+		if (moved) {
+			EffectControls.beginTransition(PedalChain.transition(chain), chain->sampleRate, frames);
+		}
+		return true;
+	}
+
+	/// Apply a prepareEdit result immediately before its event sample. Reject
+	/// wrong models, rates and over-capacity edits without changing the voice.
+	/// Positive frame counts ramp modulation, gains, tone and thresholds and
+	/// crossfade drive models and cabinet voicings. Delay and reverb use tap
+	/// and tank transitions.
+	/// A zero-length edit keeps the chorus pedal's native 12 ms smoothing.
+	@realtime
+	class bool applyEdit(struct PedalChainState* chain, int stageIndex, struct PedalEdit* edit, int frames) {
+		if (edit == null || frames < 0 || !PedalChain.stageAvailable(chain, stageIndex) || !PedalChain.current(chain)) { return false; }
+		struct PedalStage* s = PedalChain.history(chain, PedalChain.slot(chain, stageIndex));
+		if (!PedalChain.matches(chain, s, edit)) { return false; }
+		return PedalChain.applyPrepared(s, edit, frames);
+	}
+
+	@realtime
+	private class bool applyPrepared(struct PedalStage* s, struct PedalEdit* edit, int frames) {
+		if (s->active.value == 0.0f && s->active.remaining == 0) { frames = 0; }
+		if (s->kind == PEDAL_STAGE_DELAY) {
+			struct RealtimeDelayParams* target = &s->delay.params;
+			if (frames > 0 && target->frames == edit->delay.frames && target->feedback == edit->delay.feedback && target->mix == edit->delay.mix && target->pingPong == edit->delay.pingPong) { return true; }
+			return RealtimeDelay.setParams(&s->delay, edit->delay, frames);
+		}
+		if (s->kind == PEDAL_STAGE_REVERB) {
+			// The pedal tank's room size uniquely determines its line gains.
+			// Leave pending fades untouched when another pedal changes.
+			struct RealtimeReverbPlan* target = &s->reverb.plan;
+			if (s->reverb.pendingFade > 0) { target = &s->reverb.pending; }
+			if (frames > 0 && target->gain[0] == edit->reverb.gain[0] && target->damping == edit->reverb.damping && target->mix == edit->reverb.mix) { return true; }
+			return RealtimeReverb.setParams(&s->reverb, edit->reverb, frames);
+		}
+		if (s->kind == PEDAL_STAGE_SWEEP) { return PedalSweep.setParams(&s->sweep, edit->sweep, frames); }
+		if (s->kind == PEDAL_STAGE_CABINET) {
+			PedalCabinet.setParams(&s->cabinet, &edit->cabinet, frames);
+			return true;
+		}
+		if (s->kind == PEDAL_STAGE_MOTION) {
+			PedalMotion.setParams(&s->motion, edit->motion, frames);
+			return true;
+		}
+		if (s->kind == PEDAL_STAGE_DRIVE) { PedalChain.editDrive(s, &edit->pair, frames); }
+		else { PedalChain.editPair(s->kind, &s->pair, &edit->pair, frames); }
+		return true;
+	}
+
+	// A snapshot can change one knob while another is still moving.
+	// Only retarget changed coefficients, even on the incoming drive.
+	@realtime
+	private class void editPair(PedalStageKind kind, struct PedalPair* p, struct PedalPairParams* params, int frames) {
+		struct EffectRamp* r = &p->controls[0];
+		int count = 1;
+		if (kind == PEDAL_STAGE_DRIVE) {
+			EffectControls.setTarget(&r[0], params->drive.drive, frames);
+			EffectControls.setTarget(&r[1], params->drive.outputGain, frames);
+			EffectControls.setTarget(&r[2], params->drive.toneG, frames);
+			EffectControls.setTarget(&r[3], params->drive.mix, frames);
+			count = 4;
+		} else if (kind == PEDAL_STAGE_EQ) {
+			EffectControls.setTarget(&r[0], params->eq.m0, frames);
+			EffectControls.setTarget(&r[1], params->eq.m1, frames);
+			EffectControls.setTarget(&r[2], params->eq.m2, frames);
+			count = 3;
+		} else if (kind == PEDAL_STAGE_GATE) {
+			EffectControls.setTarget(&r[0], params->gate.openThreshold, frames);
+			EffectControls.setTarget(&r[1], params->gate.closeThreshold, frames);
+			count = 2;
+		} else if (kind == PEDAL_STAGE_COMPRESSOR) {
+			EffectControls.setTarget(&r[0], params->compressor.threshold, frames);
+			EffectControls.setTarget(&r[1], params->compressor.slope, frames);
+			EffectControls.setTarget(&r[2], params->compressor.makeup, frames);
+			count = 3;
+		} else {
+			EffectControls.setTarget(&r[0], params->limiter.ceiling, frames);
+		}
+		p->target = *params;
+		p->remaining = 0;
+		for (int i = 0; i < count; i++) {
+			if (r[i].remaining > p->remaining) { p->remaining = r[i].remaining; }
+		}
+		if (p->remaining == 0) { p->params = *params; }
+	}
+
+	@realtime
+	private class void startDrive(struct PedalPair* p, struct PedalPairParams* params) {
+		PedalChain.clearChannel(&p->left, PEDAL_STAGE_DRIVE);
+		PedalChain.clearChannel(&p->right, PEDAL_STAGE_DRIVE);
+		PedalChain.editPair(PEDAL_STAGE_DRIVE, p, params, 0);
+	}
+
+	// Each model owns its oversampler, DC blocker and tone history. A gain
+	// edit on either path keeps its history and the model fade's deadline.
+	@realtime
+	private class void editDrive(struct PedalStage* s, struct PedalPairParams* params, int frames) {
+		struct PedalDriveFade* fade = s->driveFade;
+		bool current = s->pair.params.drive.model == params->drive.model;
+		bool moving = fade->blend.remaining > 0;
+		bool incoming = moving && fade->incoming.params.drive.model == params->drive.model;
+		fade->pendingFrames = 0;
+		if (frames == 0) {
+			if (incoming) { s->pair = fade->incoming; }
+			EffectControls.reset(&fade->blend, 0.0f);
+			if (current || incoming) { PedalChain.editPair(s->kind, &s->pair, params, 0); }
+			else { PedalChain.startDrive(&s->pair, params); }
+		} else if (current || incoming) {
+			if (incoming) { PedalChain.editPair(s->kind, &fade->incoming, params, frames); }
+			else { PedalChain.editPair(s->kind, &s->pair, params, frames); }
+			if (moving) { EffectControls.setTarget(&fade->blend, incoming ? 1.0f : 0.0f, frames); }
+		} else if (!moving || fade->blend.value == 0.0f) {
+			PedalChain.startDrive(&fade->incoming, params);
+			EffectControls.reset(&fade->blend, 0.0f);
+			EffectControls.setTarget(&fade->blend, 1.0f, frames);
+		} else {
+			fade->pending = *params;
+			fade->pendingFrames = frames;
+		}
+	}
+
+	// Detector timing takes effect at the event. Do advance each clock on
+	// the last frame too, so a new gesture starts at the exact endpoint.
+	@realtime
+	private class void advance(PedalStageKind kind, struct PedalPair* p) {
+		struct EffectRamp* r = &p->controls[0];
+		struct PedalPairParams* b = &p->target;
+		struct PedalPairParams* c = &p->params;
+		if (kind == PEDAL_STAGE_DRIVE) {
+			c->drive.drive = EffectControls.next(&r[0]);
+			c->drive.outputGain = EffectControls.next(&r[1]);
+			c->drive.toneG = EffectControls.next(&r[2]);
+			c->drive.mix = EffectControls.next(&r[3]);
+		} else if (kind == PEDAL_STAGE_EQ) {
+			c->eq.m0 = EffectControls.next(&r[0]);
+			c->eq.m1 = EffectControls.next(&r[1]);
+			c->eq.m2 = EffectControls.next(&r[2]);
+		} else if (kind == PEDAL_STAGE_GATE) {
+			c->gate = b->gate;
+			c->gate.openThreshold = EffectControls.next(&r[0]);
+			c->gate.closeThreshold = EffectControls.next(&r[1]);
+		} else if (kind == PEDAL_STAGE_COMPRESSOR) {
+			c->compressor = b->compressor;
+			c->compressor.threshold = EffectControls.next(&r[0]);
+			c->compressor.slope = EffectControls.next(&r[1]);
+			c->compressor.makeup = EffectControls.next(&r[2]);
+		} else if (kind == PEDAL_STAGE_LIMITER) {
+			c->limiter.releaseStep = b->limiter.releaseStep;
+			c->limiter.ceiling = EffectControls.next(&r[0]);
+		}
+		p->remaining--;
+		if (p->remaining == 0) { p->params = p->target; }
+	}
+
+	@realtime
+	private class float channel(PedalStageKind kind, struct PedalPairParams* params, struct PedalChannel* c, float x) {
+		if (kind == PEDAL_STAGE_GATE) { return RealtimeGate.processChannel(&c->gate, &params->gate, x); }
+		if (kind == PEDAL_STAGE_COMPRESSOR) { return RealtimeCompressor.processChannel(&c->compressor, &params->compressor, x); }
+		if (kind == PEDAL_STAGE_EQ) { return RealtimeEq.pedalChannel(&c->eq, &params->eq, x); }
+		if (kind == PEDAL_STAGE_LIMITER) { return RealtimeLimiter.processChannel(&c->limiter, &params->limiter, x); }
+		if (kind != PEDAL_STAGE_DRIVE) { return x; }
+		struct RealtimeDriveParams* p = &params->drive;
+		float wet = RealtimeDrive.processGuitarChannel(&c->drive, x, p->model, p->drive, p->outputGain, p->toneG, p->dcPole, p->tightenAlpha, p->oversample);
+		return p->mix == 1.0f ? wet : x * (1.0f - p->mix) + wet * p->mix;
+	}
+
+	@realtime
+	private class struct EffectStereoFrame renderPair(PedalStageKind kind, struct PedalPair* p, float left, float right, bool stereo) {
+		if (p->remaining > 0) { PedalChain.advance(kind, p); }
+		struct EffectStereoFrame out = {};
+		out.left = PedalChain.channel(kind, &p->params, &p->left, left);
+		out.right = stereo ? PedalChain.channel(kind, &p->params, &p->right, right) : out.left;
+		return out;
+	}
+
+	@realtime
+	private class struct EffectStereoFrame fadeDrive(struct PedalStage* s, float left, float right, bool stereo) {
+		struct PedalDriveFade* fade = s->driveFade;
+		float t = EffectControls.next(&fade->blend);
+		if (fade->blend.remaining == 0) {
+			if (fade->blend.target == 1.0f) { s->pair = fade->incoming; }
+			EffectControls.reset(&fade->blend, 0.0f);
+			if (fade->pendingFrames > 0) { PedalChain.editDrive(s, &fade->pending, fade->pendingFrames); }
+			return PedalChain.renderPair(s->kind, &s->pair, left, right, stereo);
+		}
+		var a = PedalChain.renderPair(s->kind, &s->pair, left, right, stereo);
+		var b = PedalChain.renderPair(s->kind, &fade->incoming, left, right, stereo);
+		a.left = RealtimeEffectMath.interpolate(a.left, b.left, t);
+		a.right = RealtimeEffectMath.interpolate(a.right, b.right, t);
+		return a;
+	}
+
+	// Seed both audible paths before their first unequal input, even halfway
+	// through a model change. Delay lines and oscillators always run in pairs.
+	@realtime
+	private class bool separateChannels(struct PedalStage* s, bool stereo) {
+		if (s->channelHistory == PEDAL_HISTORY_STEREO) { return true; }
+		if (s->channelHistory == PEDAL_HISTORY_EMPTY) {
+			s->channelHistory = stereo ? PEDAL_HISTORY_STEREO : PEDAL_HISTORY_MONO;
+			return stereo;
+		}
+		if (!stereo) { return false; }
+		if (s->kind == PEDAL_STAGE_CABINET) {
+			s->cabinet.current.right = s->cabinet.current.left;
+			if (s->cabinet.blend.remaining > 0) { s->cabinet.incoming.right = s->cabinet.incoming.left; }
+		} else if (s->kind == PEDAL_STAGE_DRIVE) {
+			s->pair.right.drive = s->pair.left.drive;
+			if (s->driveFade->blend.remaining > 0) { s->driveFade->incoming.right.drive = s->driveFade->incoming.left.drive; }
+		} else if (s->kind == PEDAL_STAGE_EQ) { s->pair.right.eq = s->pair.left.eq; }
+		else if (s->kind == PEDAL_STAGE_GATE) { s->pair.right.gate = s->pair.left.gate; }
+		else if (s->kind == PEDAL_STAGE_COMPRESSOR) { s->pair.right.compressor = s->pair.left.compressor; }
+		else if (s->kind == PEDAL_STAGE_LIMITER) { s->pair.right.limiter = s->pair.left.limiter; }
+		s->channelHistory = PEDAL_HISTORY_STEREO;
+		return true;
+	}
+
+	// An early return can still hear a recent chorus or vibrato tap. Age
+	// it by exactly the missing input frames without running an inaudible
+	// oscillator or feedback network. Stop touching the plane once empty.
+	@realtime
+	private class void ageTap(struct PedalStage* s, int elapsed) {
+		if (s->sampleFloats == 0) { return; }
+		struct StereoDelayLine* line;
+		if (s->kind == PEDAL_STAGE_SWEEP) { line = &s->sweep.voice.line; }
+		else if (s->kind == PEDAL_STAGE_MOTION) { line = &s->motion.line; }
+		else { return; }
+		if (line->written == 0) { return; }
+		if (elapsed >= line->capacity) { StereoDelayLines.reset(line); }
+		else { StereoDelayLines.writeFinite(line, 0.0f, 0.0f); }
+	}
+
+	@realtime
+	private class struct EffectStereoFrame render(struct PedalChainState* chain, float left, float right, bool stereo, float dryGain = 1.0f) {
+		bool tails = !(dryGain > 0.0f);
+		if (tails) {
+			left = 0.0f;
+			right = 0.0f;
+			stereo = true;
+		}
+		bool departing = !tails && dryGain < 1.0f;
+		bool tailPath = false;
+		bool processed = false;
+		struct EffectStereoFrame out = {left, right};
+		if (chain == null || !PedalChain.current(chain)) {
+			if (departing) { out.left *= dryGain; out.right *= dryGain; }
+			return out;
+		}
+		int count = chain->stageCount;
+		if (tails) {
+			if (chain->spillFrames == 0 && chain->order != null) {
+				// A returning board must not resume a correction from
+				// the last dry sample before this spillover interval.
+				struct EffectTransition empty = {};
+				var previous = PedalChain.transition(chain);
+				*previous = empty;
+			}
+			if (chain->spillFrames < 2147483647) { chain->spillFrames++; }
+		} else if (chain->spillFrames != 0) { chain->spillFrames = 0; }
+		if (count == 0 && !stereo) {
+			out.left = RealtimeEffectMath.pedalSample(left);
+			out.right = out.left;
+		}
+		for (int i = 0; i < count; i++) {
+			struct PedalStage* s = PedalChain.history(chain, PedalChain.slot(chain, i));
+			if (tails) {
+				if (!PedalChain.tailStage(s->kind)) {
+					// Bypass still has an absolute deadline while a pedal is
+					// inaudible. Leave its oscillator and dry filters parked.
+					if (s->active.remaining > 0 && EffectControls.next(&s->active) == 0.0f) { PedalChain.resetStage(s); }
+					PedalChain.ageTap(s, chain->spillFrames);
+					continue;
+				}
+			} else if (tailPath) {
+				// Spillover passes the unmodified return between tanks.
+				// Release the normal inter-stage input clamp with the dry path.
+				out.left += dryGain * (RealtimeEffectMath.pedalSample(out.left) - out.left);
+				out.right += dryGain * (RealtimeEffectMath.pedalSample(out.right) - out.right);
+			} else {
+				out.left = RealtimeEffectMath.pedalSample(out.left);
+				out.right = stereo ? RealtimeEffectMath.pedalSample(out.right) : out.left;
+			}
+			if (s->active.remaining == 0 && s->active.value == 0.0f) { continue; }
+			float active = EffectControls.next(&s->active);
+			if (active == 0.0f) { PedalChain.resetStage(s); continue; }
+			processed = true;
+			if (departing) {
+				if (PedalChain.tailStage(s->kind)) {
+					// Fade the send once. Later tanks must still hear the
+					// full return of every upstream delay and reverb.
+					if (!tailPath) {
+						out.left *= dryGain;
+						out.right *= dryGain;
+						tailPath = true;
+					}
+				} else if (tailPath) {
+					// Fade downstream processors to bypass without changing
+					// their saved settings or advancing them twice.
+					active *= dryGain;
+				}
+			}
+			float l = out.left;
+			float r = out.right;
+			if (s->kind == PEDAL_STAGE_DELAY) { out = RealtimeDelay.processFrame(&s->delay, l, r); }
+			else if (s->kind == PEDAL_STAGE_REVERB) { out = RealtimeReverb.processFrame(&s->reverb, l, r); }
+			else if (s->kind == PEDAL_STAGE_SWEEP) { out = PedalSweep.processFrame(&s->sweep, l, r); }
+			else if (s->kind == PEDAL_STAGE_MOTION) { out = PedalMotion.processFrame(&s->motion, l, r); }
+			else {
+				bool separate = PedalChain.separateChannels(s, stereo);
+				if (s->kind == PEDAL_STAGE_CABINET) { out = PedalCabinet.processFrame(&s->cabinet, l, r, separate); }
+				else if (s->kind == PEDAL_STAGE_DRIVE && s->driveFade->blend.remaining > 0) { out = PedalChain.fadeDrive(s, l, r, separate); }
+				else { out = PedalChain.renderPair(s->kind, &s->pair, l, r, separate); }
+			}
+			if (active != 1.0f) {
+				out.left = l * (1.0f - active) + out.left * active;
+				out.right = r * (1.0f - active) + out.right * active;
+			}
+			if (out.left != out.right) { stereo = true; }
+		}
+		if (chain->order != null && !tails) {
+			var transition = PedalChain.transition(chain);
+			// A complete bypass can arrive halfway through a reorder.
+			// Track the dry samples without adding any old wet correction.
+			if (!processed && (transition->pending > 0 || transition->fade.remaining > 0)) {
+				EffectControls.beginTransition(transition, chain->sampleRate, 0);
+			}
+			var joined = EffectControls.joinTransition(transition, left, right, out);
+			if (tailPath) {
+				out.left += dryGain * (joined.left - out.left);
+				out.right += dryGain * (joined.right - out.right);
+			} else { out = joined; }
+		}
+		if (departing && !tailPath) { out.left *= dryGain; out.right *= dryGain; }
+		return out;
+	}
+
+	/// Whether a departed tone has a live delay or reverb, including a fade.
+	/// The host sets the duration and gain of its spillover window.
+	@realtime
+	class bool hasSpillover(struct PedalChainState* chain) {
+		if (chain == null || !PedalChain.current(chain)) { return false; }
+		int count = chain->stageCount;
+		for (int i = 0; i < count; i++) {
+			struct PedalStage* s = PedalChain.history(chain, i);
+			if (PedalChain.tailStage(s->kind) && (s->active.value != 0.0f || s->active.remaining > 0)) { return true; }
+		}
+		return false;
+	}
+
+	/// Feed silence through only the departing tone's delays and reverbs, in
+	/// order. Do this once the host is no longer rendering that tone normally.
+	@realtime
+	class struct EffectStereoFrame processSpillover(struct PedalChainState* chain) {
+		return PedalChain.render(chain, 0.0f, 0.0f, true, 0.0f);
+	}
+
+	/// Render the departing pickup once. Ramp dryGain from one to zero.
+	/// The result includes the fade, so add it directly to the incoming
+	/// tone. Endpoints match processMono and processSpillover respectively.
+	@realtime
+	class struct EffectStereoFrame processDeparture(struct PedalChainState* chain, float input, float dryGain) {
+		return PedalChain.render(chain, input, input, false, dryGain);
+	}
+
+	/// Stereo counterpart for a departing insert. Continue with
+	/// processSpillover after the send reaches zero.
+	@realtime
+	class struct EffectStereoFrame processDepartureFrame(struct PedalChainState* chain, float left, float right, float dryGain) {
+		return PedalChain.render(chain, left, right, true, dryGain);
+	}
+
+	/// Keep both channel histories running for a stereo source.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct PedalChainState* chain, float left, float right) {
+		return PedalChain.render(chain, left, right, true);
+	}
+
+	/// A mono pickup shares each filter history until its input becomes
+	/// stereo. Independent histories preserve the decay on both channels
+	/// when a stereo effect earlier in the chain is bypassed.
+	@realtime
+	class struct EffectStereoFrame processMono(struct PedalChainState* chain, float input) {
+		return PedalChain.render(chain, input, input, false);
+	}
+
+	/// Process interleaved audio in place. Mono returns the left output.
+	/// Split blocks at edit boundaries. Invalid shapes advance no history.
+	@realtime
+	class bool processBlock(struct PedalChainState* chain, Span<float> audio, int channels, int frames) {
+		return channels <= 2 && PedalChain.processInto(chain, audio, channels, audio, channels, frames);
+	}
+
+	/// Render the leading pair of each interleaved frame. Leave all other
+	/// output channels untouched. Both outputs of
+	/// a mono source retain the pedal's stereo motion and echo histories.
+	/// A mono destination takes the left channel. Use separate buffers
+	/// unless processing in place with the same layout.
+	@realtime
+	class bool processInto(struct PedalChainState* chain, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+		if (chain == null || !PedalChain.current(chain) || frames < 0 || !input.isValid() || !output.isValid()) { return false; }
+		if (inputChannels < 1 || outputChannels < 1) { return false; }
+		if ((size_t)frames > input.length() / (size_t)inputChannels || (size_t)frames > output.length() / (size_t)outputChannels) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t source = (size_t)i * (size_t)inputChannels;
+			size_t target = (size_t)i * (size_t)outputChannels;
+			float l = 0.0f;
+			input.tryGet(source, &l);
+			float r = l;
+			if (inputChannels > 1) { input.tryGet(source + (size_t)1, &r); }
+			var out = PedalChain.render(chain, l, r, inputChannels > 1);
+			output.trySet(target, out.left);
+			if (outputChannels > 1) { output.trySet(target + (size_t)1, out.right); }
+		}
+		return true;
+	}
+}

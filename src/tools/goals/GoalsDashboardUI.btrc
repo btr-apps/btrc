@@ -97,21 +97,6 @@ class DashboardCellText implements IStringProvider {
 	public string get() { return self._cell.get(); }
 }
 
-/// Virtualized clickable row builder invoking a selection command with `{"index": row}`.
-class DashboardListRowBuilder implements IUIStringItemBuilder {
-	private GoalsDashboardState _state;
-	private string _command;
-
-	/// Builds clickable rows dispatching `command` with `{"index": index}`.
-	public DashboardListRowBuilder(GoalsDashboardState state, string command) {
-		self._state = state;
-		self._command = command;
-	}
-
-	/// Creates one lightweight native borderless button row.
-	public IUINode build(string item, int index) { return UI.button(item, DashboardButtonAction(self._state, self._command, f"{{\"index\": {index}}}")); }
-}
-
 /// Composes the `btrc-goals` native studio workspace window and headless layout audit.
 class GoalsDashboardUI {
 	private GoalsDashboardState _state;
@@ -149,11 +134,11 @@ class GoalsDashboardUI {
 		], gap=6.0);
 		var goalsTree = UI.column([
 			addRow,
-			UI.virtualForEach(self._state.treeLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-node"), 28.0),
+			UI.rows(self._state.treeLabelsCell, DashboardIndexAction(self._state, "dashboard.select-node"), 28.0),
 		], gap=8.0, pad=8.0);
 		var sessionList = UI.column([
 			UI.text("Local Telemetry Sessions").font(13.0, true),
-			UI.virtualForEach(self._state.sessionLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-session"), 28.0),
+			UI.rows(self._state.sessionLabelsCell, DashboardIndexAction(self._state, "dashboard.select-session"), 28.0),
 		], gap=8.0, pad=8.0);
 		return UI.column([
 			UI.when(DashboardTabPredicate(self._state, 0), goalsTree),
@@ -165,11 +150,11 @@ class GoalsDashboardUI {
 		var goalsMatrix = UI.column([
 			UI.label(DashboardCellText(self._state.matrixHeaderCell)).font(15.0, true),
 			UI.text("5-Check Matrix: truth | parity | undo | craft | budget").font(12.0),
-			UI.virtualForEach(self._state.matrixLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-cell"), 30.0),
+			UI.rows(self._state.matrixLabelsCell, DashboardIndexAction(self._state, "dashboard.select-cell"), 30.0),
 		], gap=8.0, pad=12.0);
 		var sessionTimeline = UI.column([
 			UI.text("Chronological Session Trace (Errors & Hitches Highlighted)").font(15.0, true),
-			UI.virtualForEach(self._state.timelineLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-session"), 26.0),
+			UI.rows(self._state.timelineLabelsCell, DashboardIndexAction(self._state, "dashboard.select-session"), 26.0),
 		], gap=8.0, pad=12.0);
 		return UI.column([
 			UI.when(DashboardTabPredicate(self._state, 0), goalsMatrix),

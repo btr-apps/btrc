@@ -66,19 +66,20 @@ class SliderPrefab implements IUIPrefab {
 		var cell = props.prop("value").numbers();
 		slider.setValue(cell.peek());
 		var binding = UISliderBinding(slider, cell, null, context.stats());
-		slider.onPreview(binding, context.scope());
-		slider.onCommit(binding, context.scope());
 		context.track(binding);
 		var commands = bindings.commands;
 		string command = props.text("command");
 		if (commands != null && !command.isEmpty()) {
-			CommandSlider(commands, command, props.text("argument")).attach(slider, context.scope());
+			var driver = CommandSlider(commands, command, props.text("argument"));
+			driver.observer = binding;
+			driver.attach(slider, context.scope());
+			binding.events = driver;
 			var cells = CommandCells(props, "command", bindings);
 			context.track(cells);
 			var enabled = UIControlEnabledEffect.forSlider(slider, UITemplateBoolCellProvider(cells.enabled), context.stats());
 			enabled.applyInitial();
 			context.track(enabled);
-		}
+		} else { binding.attach(context.scope()); }
 		string title = props.text("title");
 		if (!title.isEmpty()) { slider.setAccessibilityLabel(title); }
 		return slider;
@@ -102,14 +103,16 @@ class SliderPrefab implements IUIPrefab {
 }
 
 /// A slider drawn from theme tokens.
-class ThemedSlider implements IThemedPrefab {
+class ThemedSlider implements IThemedPrefab, IDoubleHandler {
 	private PrefabProps _props;
 	private PrefabBindings _bindings;
 	private UIId _id = UIIds.none();
 	private ThemedPress _press = ThemedPress();
 	private CommandSlider? _driver = null;
 	private bool _dragging = false;
-	private double _value = 0.0;
+	private double _start = 0.0;
+	private long long _interaction = 0LL;
+	private long long _sequence = 0LL;
 
 	/// A slider for one use.
 	///
@@ -130,7 +133,6 @@ class ThemedSlider implements IThemedPrefab {
 	public void measure(UILayoutArena layout, UIId id) {
 		self._id = id;
 		self._press.layout = layout;
-		self._value = self._props.number("value");
 		layout.open(id, UILayoutStyle.row().withGap(10.0f).withHeight(UISizing.fit(24.0f)).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
 		string title = self._props.text("title");
 		if (!title.isEmpty()) { layout.text(UIIds.child(id, "title"), title, ThemedPaint.body()); }
@@ -190,6 +192,8 @@ class ThemedSlider implements IThemedPrefab {
 		if (layout == null) { return false; }
 		if (event.action == APP_POINTER_PRESSED) {
 			if (!self._press.within(target, self._id)) { return false; }
+			self._interaction++;
+			self._start = self._props.number("value");
 			self._dragging = true;
 			self.send(CONTROL_PHASE_PREVIEW, self.valueAt(layout, event.logicalX));
 			return true;
@@ -216,13 +220,23 @@ class ThemedSlider implements IThemedPrefab {
 		return minimum + fraction * (self._props.number("maximum") - minimum);
 	}
 
-	/* Moves the value and drives the command the way a native slider's
-	 * events do. */
+	/// The drawn control mirrors accepted values and command rollbacks.
+	public void accept(double value) { self._props.setNumber("value", value); }
+
 	private void send(ControlPhase phase, double value) {
-		if (phase != CONTROL_PHASE_CANCEL) { self._props.setNumber("value", value); }
 		var driver = self.driver();
-		if (driver == null) { return; }
+		if (driver == null) {
+			self.accept(phase == CONTROL_PHASE_CANCEL ? self._start : value);
+			return;
+		}
 		var event = SliderControlEvent();
+		var context = ControlEventContext();
+		context.generation = 1LL;
+		context.interaction = self._interaction;
+		context.sequence = ++self._sequence;
+		context.origin = CONTROL_ORIGIN_USER;
+		event.context = context;
+		event.initialValue = self._start;
 		event.phase = phase;
 		event.value = value;
 		driver.sliderEvent(event);
@@ -235,6 +249,7 @@ class ThemedSlider implements IThemedPrefab {
 		var driver = self._driver;
 		if (driver != null && driver.name == command) { return driver; }
 		var made = CommandSlider(commands, command, self._props.text("argument"));
+		made.observer = self;
 		self._driver = made;
 		return made;
 	}
@@ -244,6 +259,12 @@ class ThemedSlider implements IThemedPrefab {
 	/// @param direction 1 to raise, -1 to lower
 	/// @returns true
 	public bool step(int direction) {
+		if (self._dragging) {
+			self._dragging = false;
+			self.send(CONTROL_PHASE_CANCEL, self._start);
+		}
+		self._interaction++;
+		self._start = self._props.number("value");
 		double minimum = self._props.number("minimum");
 		double maximum = self._props.number("maximum");
 		double step = self._props.number("step");

@@ -6,7 +6,7 @@
 //! sized by `RealtimeClipTransportLimits`. `stage` copies a `RealtimeClip` into
 //! the transport and returns a token; `activate` makes that clip the current
 //! one, paused at frame 0; `play`, `pause`, `seek`, `setSpeed`, `setVolume` and
-//! `setLoop` act on the current clip. These calls only queue a command: the
+//! `setLoop` act on the current clip. `setPosition` restores frame, speed and loop together. These calls only queue a command: the
 //! callback applies the queued commands in order at the start of its next
 //! block, so their status says whether the command was queued, and a command
 //! for a clip that is no longer current by then does nothing. What happened
@@ -16,17 +16,17 @@
 //! The callback side is `realtimeProgram()`, a whole program for an audio
 //! session, or `renderer()` with `RealtimeClipTransport.render` for a
 //! `@realtime` program that mixes the transport with other sources. Rendering
-//! neither allocates, locks nor waits. Both loans end at `suspend()`, the
-//! transport's drain barrier: it closes callback admission, waits for a render
-//! already inside, and from then on a render writes silence and touches no clip
-//! state. Stop calling the transport before `close()`, which frees the callback
-//! state.
+//! neither allocates, locks nor waits. After detaching the provider, call
+//! `retireAsync(scope, scheduler)` once. Poll the owning scope as usual.
+//! It keeps the transport and streams alive through the last admitted render
+//! and reports completion once their storage is released.
 //!
 //! Clip positions (seek, loop bounds, `RealtimeClipClock.frame()`) count clip
 //! frames, at the transport format's sample rate. At speed 1.0 the transport
 //! renders source frames directly; at other speeds it applies allocation-free
-//! WSOLA time-stretching to preserve pitch (falling back to linear
-//! interpolation when the clip or loop is shorter than the analysis window).
+//! WSOLA time-stretching to preserve pitch. Loops supply a circular source
+//! even when a whole analysis window does not fit. Only unlooped clips
+//! shorter than the analysis window use linear interpolation instead.
 //! Each output sample is scaled by the volume; with practice configured
 //! (see `RealtimeClipPracticeConfiguration`), monitoring and the click are added
 //! and the sum is clamped to -1 to 1.
@@ -69,12 +69,14 @@
 //!     if (transport.suspend() != REALTIME_CLIP_TRANSPORT_OK || transport.close() != REALTIME_CLIP_TRANSPORT_OK) { return 1; }
 
 import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
 import Library.Media.Transport.RealtimeClipPractice;
 import Library.Media.Transport.RealtimeClipStream;
 import Library.Media.Transport.RealtimeClipTransportRuntime;
+import Library.System.Concurrency.TaskScheduler;
 
 /// The outcome of a transport call.
 enum RealtimeClipTransportStatus {
@@ -98,7 +100,9 @@ enum RealtimeClipTransportStatus {
 	REALTIME_CLIP_TRANSPORT_OUT_OF_MEMORY,
 	/// An internal failure, such as a clock read that kept racing the callback or
 	/// a `suspend` whose wait expired.
-	REALTIME_CLIP_TRANSPORT_FAILED
+	REALTIME_CLIP_TRANSPORT_FAILED,
+	/// Admission is closed but a render still holds the transport.
+	REALTIME_CLIP_TRANSPORT_BUSY
 };
 
 /// Where the current clip's playback is.
@@ -136,6 +140,10 @@ interface IRealtimeClipStream {
 	bool attach(RealtimeAudioFormat format, unsigned long long token, struct RealtimeClipStreamView* output);
 	/// Returns the active token, or zero while detached.
 	unsigned long long stagedToken();
+	/// Pages published for the stream's pending windows.
+	long long windowProgress();
+	/// Request the first audible device period without moving the clock.
+	bool reserveWindow(long long frame, long long loopStart, long long loopEnd, int frames);
 	/// Reserves the source frames covered by a queued loop.
 	void reserveLoop(RealtimePlaybackLoop loop);
 	/// Returns the loan after callback retirement or transport shutdown.
@@ -160,6 +168,7 @@ class RealtimeClipTransportLimits {
 	private int _retirementCapacity;
 	private int _captureCapacity;
 	private int _telemetryCapacity;
+	private int _outputHistoryFrames;
 
 	/// Sets the capacities.
 	///
@@ -167,7 +176,8 @@ class RealtimeClipTransportLimits {
 	/// 8192; a larger block renders silence
 	/// @param maximumStagedClips how many clips the transport holds at once,
 	/// staged or current, 1 to 4096
-	/// @param commandCapacity commands that can wait for the next block, 1 to 65536
+	/// @param commandCapacity commands that can wait for the next block, 1 to
+	/// 65536. Also reserves this many holds within the input latency interval.
 	/// @param eventCapacity events that can wait for `pollEvent`, 1 to 65536;
 	/// events beyond it are dropped and counted
 	/// @param retirementCapacity retired clips that can wait for the control
@@ -177,10 +187,12 @@ class RealtimeClipTransportLimits {
 	/// `readPracticeInput` or `pollPracticeInput`, from `maximumBlockFrames` to 16777216
 	/// @param telemetryCapacity practice snapshots that can wait for
 	/// `pollPracticeTelemetry`, 1 to 65536
+	/// @param outputHistoryFrames maximum output delay readable with clock(),
+	/// in device frames. Zero disables storage. At most 16777216.
 	/// @throws "invalid realtime clip transport limits" when a value is out of
 	/// range
-	public RealtimeClipTransportLimits(int maximumBlockFrames, int maximumStagedClips, int commandCapacity, int eventCapacity, int retirementCapacity, int captureCapacity, int telemetryCapacity) {
-		if (maximumBlockFrames <= 0 || maximumBlockFrames > 8192 || maximumStagedClips <= 0 || maximumStagedClips > 4096 || commandCapacity <= 0 || commandCapacity > 65536 || eventCapacity <= 0 || eventCapacity > 65536 || retirementCapacity < maximumStagedClips || retirementCapacity > 65536 || captureCapacity < maximumBlockFrames || captureCapacity > 16777216 || telemetryCapacity <= 0 || telemetryCapacity > 65536) { throw "invalid realtime clip transport limits"; }
+	public RealtimeClipTransportLimits(int maximumBlockFrames, int maximumStagedClips, int commandCapacity, int eventCapacity, int retirementCapacity, int captureCapacity, int telemetryCapacity, int outputHistoryFrames = 0) {
+		if (maximumBlockFrames <= 0 || maximumBlockFrames > 8192 || maximumStagedClips <= 0 || maximumStagedClips > 4096 || commandCapacity <= 0 || commandCapacity > 65536 || eventCapacity <= 0 || eventCapacity > 65536 || retirementCapacity < maximumStagedClips || retirementCapacity > 65536 || captureCapacity < maximumBlockFrames || captureCapacity > 16777216 || telemetryCapacity <= 0 || telemetryCapacity > 65536 || outputHistoryFrames < 0 || outputHistoryFrames > 16777216) { throw "invalid realtime clip transport limits"; }
 		self._maximumBlockFrames = maximumBlockFrames;
 		self._maximumStagedClips = maximumStagedClips;
 		self._commandCapacity = commandCapacity;
@@ -188,6 +200,7 @@ class RealtimeClipTransportLimits {
 		self._retirementCapacity = retirementCapacity;
 		self._captureCapacity = captureCapacity;
 		self._telemetryCapacity = telemetryCapacity;
+		self._outputHistoryFrames = outputHistoryFrames;
 	}
 
 	/// The most frames a rendered block may have.
@@ -224,6 +237,9 @@ class RealtimeClipTransportLimits {
 	///
 	/// @returns 1 to 65536
 	public int telemetryCapacity() { return self._telemetryCapacity; }
+
+	/// Maximum retained output delay, in device frames.
+	public int outputHistoryFrames() { return self._outputHistoryFrames; }
 }
 
 /// What happens to a clip that plays to its end.
@@ -579,13 +595,16 @@ class RealtimeClipStageResult {
 
 /// Where a transport is in its life.
 enum RealtimeClipTransportLifecycle {
-	/// Open: commands are accepted and the callback may render.
+	/// Open. Once suspension starts, new commands and renders are refused
+	/// while the last render finishes.
 	REALTIME_CLIP_TRANSPORT_ACTIVE,
-	/// `suspend` has returned: no render touches clip state, commands are refused,
+	/// Suspension succeeded. No render touches clip state, commands are refused,
 	/// and the polls and reads still work until `close`.
 	REALTIME_CLIP_TRANSPORT_DRAINED,
 	/// `close` has freed the callback state.
-	REALTIME_CLIP_TRANSPORT_CLOSED
+	REALTIME_CLIP_TRANSPORT_CLOSED,
+	/// The scope owns the transport while the last render and cleanup finish.
+	REALTIME_CLIP_TRANSPORT_RETIRING
 };
 
 /// A playback volume in thousandths of the clip's level, from silence to the
@@ -806,6 +825,15 @@ class RealtimeClipClock {
 	private long long _frame;
 	private long long _deviceFrame;
 	private long long _mappingGeneration;
+	private long long _loopPasses;
+	private long long _delayedFrame;
+	private long long _delayedPasses;
+	private int _countInBeatsRemaining;
+	private long long _countInFramesRemaining;
+	private bool _held;
+	private bool _commandsPending;
+	private long long _pendingInputFrames;
+	private long long _pendingInputGeneration;
 	private long long _totalFrames;
 	private RealtimePlaybackSpeed _speed;
 	private RealtimePlaybackVolume _volume;
@@ -816,13 +844,25 @@ class RealtimeClipClock {
 	/// @throws "invalid realtime clip clock" when an argument is null or
 	/// negative, `totalFrames` is 0 or less, `frame` is past `totalFrames`, or the
 	/// loop ends past the clip
-	public RealtimeClipClock(RealtimeClipToken token, RealtimeClipPlaybackState state, long long frame, long long deviceFrame, long long mappingGeneration, long long totalFrames, RealtimePlaybackSpeed speed, RealtimePlaybackVolume volume, RealtimePlaybackLoop loop) {
-		if (token == null || frame < 0LL || deviceFrame < 0LL || mappingGeneration < 0LL || totalFrames <= 0LL || frame > totalFrames || speed == null || volume == null || loop == null || (loop.enabled() && loop.endFrame() > totalFrames)) { throw "invalid realtime clip clock"; }
+	public RealtimeClipClock(RealtimeClipToken token, RealtimeClipPlaybackState state, long long frame, long long deviceFrame, long long mappingGeneration, long long totalFrames, RealtimePlaybackSpeed speed, RealtimePlaybackVolume volume, RealtimePlaybackLoop loop, long long loopPasses = 0LL, int countInBeatsRemaining = 0, bool held = false, long long pendingInputFrames = 0LL, long long pendingInputGeneration = 0LL, bool commandsPending = false, long long countInFramesRemaining = 0LL, long long delayedFrame = -1LL, long long delayedPasses = -1LL) {
+		if (delayedFrame < -1LL || delayedFrame > totalFrames || delayedPasses < -1LL || delayedPasses > loopPasses ||
+			(delayedFrame == -1LL) != (delayedPasses == -1LL)) { throw "invalid realtime clip clock"; }
+		if (pendingInputFrames < 0LL || pendingInputGeneration < 0LL || (pendingInputFrames == 0LL) != (pendingInputGeneration == 0LL)) { throw "invalid realtime clip clock"; }
+		if (token == null || frame < 0LL || deviceFrame < 0LL || mappingGeneration < 0LL || loopPasses < 0LL || countInBeatsRemaining < 0 || countInFramesRemaining < 0LL || totalFrames <= 0LL || frame > totalFrames || speed == null || volume == null || loop == null || (loop.enabled() && loop.endFrame() > totalFrames)) { throw "invalid realtime clip clock"; }
 		self._token = token;
 		self._state = state;
 		self._frame = frame;
 		self._deviceFrame = deviceFrame;
 		self._mappingGeneration = mappingGeneration;
+		self._loopPasses = loopPasses;
+		self._delayedFrame = delayedFrame;
+		self._delayedPasses = delayedPasses;
+		self._countInBeatsRemaining = countInBeatsRemaining;
+		self._countInFramesRemaining = countInFramesRemaining;
+		self._held = held && state == REALTIME_CLIP_PAUSED;
+		self._pendingInputFrames = pendingInputFrames;
+		self._pendingInputGeneration = pendingInputGeneration;
+		self._commandsPending = commandsPending;
 		self._totalFrames = totalFrames;
 		self._speed = speed;
 		self._volume = volume;
@@ -839,6 +879,23 @@ class RealtimeClipClock {
 	/// @returns the playback state
 	public RealtimeClipPlaybackState state() { return self._state; }
 
+	/// A held clip is paused with practice input and monitoring still active.
+	public bool held() { return self._held; }
+
+	/// True if this clock predates a queued command. The callback publishes
+	/// the applied count with the playhead, even for changes that preserve
+	/// the current mapping generation. Rejected commands do not advance it.
+	public bool commandsPending() { return self._commandsPending; }
+
+	/// Device frames still needed to capture the performance preceding
+	/// the last loop wrap or retained end. Input loss cancels the drain.
+	/// Drain queued practice blocks before sealing a completed pass.
+	public long long pendingInputFrames() { return self._pendingInputFrames; }
+
+	/// Oldest generation still awaiting delayed input, or zero. Short
+	/// loops can leave more than one earlier generation in flight.
+	public long long pendingInputGeneration() { return self._pendingInputGeneration; }
+
 	/// The playhead in clip frames, rounded down.
 	///
 	/// @returns 0 to `totalFrames()`
@@ -849,13 +906,34 @@ class RealtimeClipClock {
 	/// @returns a frame of the output device's timeline
 	public long long deviceFrame() { return self._deviceFrame; }
 
+	/// Loop boundaries crossed by playback since activation, including
+	/// multiple crossings between UI polls. Seeking and editing never count.
+	public long long loopPasses() { return self._loopPasses; }
+
+	/// Clip frame rendered at the requested output delay. Returns -1 for
+	/// silence, lead-in or history outside the current playback interval.
+	public long long delayedFrame() { return self._delayedFrame; }
+
+	/// Absolute loop pass of delayedFrame(), or -1 if it is unavailable.
+	public long long delayedPasses() { return self._delayedPasses; }
+
+	/// Remaining one-shot beats including the sounding beat. While positive,
+	/// hold visual playback at frame() instead of extrapolating device time.
+	public int countInBeatsRemaining() { return self._countInBeatsRemaining; }
+
+	/// Device frames until backing starts, including a partial beat. Use
+	/// this to approach the first note without moving the source playhead.
+	/// Pause, seek or a held start returns zero.
+	public long long countInFramesRemaining() { return self._countInFramesRemaining; }
+
 	/// The mapping generation after the last rendered block.
 	///
-	/// It changes on activation, every seek, starting to play from paused or
+	/// It changes on activation, every seek, starting to play from ordinary pause or
 	/// ended, a change of speed, entering or wrapping a loop, `configurePractice`
 	/// while playing, and a device discontinuity while playing.
 	///
-	/// @returns the generation captured input carries
+	/// @returns the generation playing now. Delayed input carries the
+	/// generation of the frame it observed.
 	public long long mappingGeneration() { return self._mappingGeneration; }
 
 	/// The clip's length.
@@ -1171,6 +1249,8 @@ interface IRealtimeClipTransport {
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK` when queued, or why not
 	RealtimeClipTransportStatus play(RealtimeClipToken token);
+	/// Arms practice at a fresh mapping without advancing the backing track.
+	RealtimeClipTransportStatus playHeld(RealtimeClipToken token);
 	/// Queues pausing the current clip.
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK` when queued, or why not
@@ -1324,6 +1404,10 @@ struct RealtimeClipTransportBlockClock {
 	unsigned long long deviceFrame;
 	/// The block's stream epoch.
 	unsigned long long streamEpoch;
+	/// True on first render, a device discontinuity flag, a new epoch or a
+	/// gap on either device timeline. Seeks and loop wraps alone do not set it.
+	/// A rejected render also sets it, so clients can discard stale input.
+	bool discontinuity;
 	/// The current clip's token after the block, or 0 for none.
 	unsigned long long endToken;
 	/// The playback state after the block.
@@ -1432,6 +1516,8 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	private RealtimeClipTransportLifecycle _lifecycle;
 	private void* _owner;
 	private bool _suspendRequested;
+	private bool _lent = false;
+	private TaskRetirement? _retirement = null;
 	private Vector<IRealtimeClipStream> _streams = [];
 
 	private RealtimeClipTransport(RealtimeClipTransportConfiguration configuration, void* owner) {
@@ -1452,7 +1538,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		RealtimeAudioFormat format = configuration.format();
 		RealtimeClipTransportLimits limits = configuration.limits();
 		void* owner = null;
-		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerOpen(format.sampleRate(), format.channels(), limits.maximumBlockFrames(), limits.maximumStagedClips(), limits.commandCapacity(), limits.eventCapacity(), limits.retirementCapacity(), limits.captureCapacity(), limits.telemetryCapacity(), configuration.completionPolicy() == REALTIME_CLIP_RETAIN_AT_END, &owner);
+		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerOpen(format.sampleRate(), format.channels(), limits.maximumBlockFrames(), limits.maximumStagedClips(), limits.commandCapacity(), limits.eventCapacity(), limits.retirementCapacity(), limits.captureCapacity(), limits.telemetryCapacity(), limits.outputHistoryFrames(), configuration.completionPolicy() == REALTIME_CLIP_RETAIN_AT_END, &owner);
 		if (status != REALTIME_CLIP_TRANSPORT_OK || owner == null) { return RealtimeClipTransportOpenResult.Failed(status == REALTIME_CLIP_TRANSPORT_OK ? REALTIME_CLIP_TRANSPORT_FAILED : status); }
 		return RealtimeClipTransportOpenResult.Opened(RealtimeClipTransport(configuration, owner));
 	}
@@ -1470,7 +1556,10 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// Where the transport is in its life.
 	///
 	/// @returns the lifecycle
-	public RealtimeClipTransportLifecycle lifecycle() { return self._lifecycle; }
+	public RealtimeClipTransportLifecycle lifecycle() {
+		var ticket = self._retirement;
+		return ticket != null && !ticket.completed() ? REALTIME_CLIP_TRANSPORT_RETIRING : self._lifecycle;
+	}
 
 	/// Queues a practice configuration for the next block.
 	///
@@ -1513,6 +1602,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		if (!self.acceptsCommands()) { throw "realtime clip transport cannot lend a drained program"; }
 		void* context = btrcRealtimeClipTransportOwnerContext(self._owner);
 		if (context == null) { throw "realtime clip transport callback context is unavailable"; }
+		self._lent = true;
 		return RealtimeAudioProgram(btrcRealtimeClipTransportProcess, context);
 	}
 
@@ -1531,6 +1621,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		if (!self.acceptsCommands()) { throw "realtime clip transport cannot lend a drained renderer"; }
 		void* context = btrcRealtimeClipTransportOwnerContext(self._owner);
 		if (context == null) { throw "realtime clip transport callback context is unavailable"; }
+		self._lent = true;
 		struct RealtimeClipTransportRenderer renderer = {context};
 		return renderer;
 	}
@@ -1578,7 +1669,25 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	@realtime
 	class bool renderWithClock(struct RealtimeClipTransportRenderer renderer, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs, struct RealtimeClipTransportBlockClock* clock) {
 		struct BtrcRealtimeClipTransportContext* context = (struct BtrcRealtimeClipTransportContext*)renderer.context;
-		if (btrcRealtimeClipTransportRenderRaw(context, block, inputs, outputs, clock) == 0) { return true; }
+		long long* noMap = null;
+		if (btrcRealtimeClipTransportRenderRaw(context, block, inputs, outputs, clock, Span(noMap, (size_t)0)) == 0) { return true; }
+		RealtimeAudioSamples.silence(outputs);
+		return false;
+	}
+
+	/// Render and write the transport frame for each output frame to caller storage.
+	/// A hold repeats its frozen frame. A -1 entry marks count-in, ordinary
+	/// pause or the end of playback. On false ignore the map. No queue or
+	/// second clock is needed to synchronize another voice.
+	@realtime
+	class bool renderWithFrameMap(struct RealtimeClipTransportRenderer renderer, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs, struct RealtimeClipTransportBlockClock* clock, Span<long long> frameMap) {
+		if (!frameMap.isValid() || block.frameCount < 0 || frameMap.length < (size_t)block.frameCount) {
+			btrcRealtimeClipTransportClockReject(clock, block);
+			RealtimeAudioSamples.silence(outputs);
+			return false;
+		}
+		struct BtrcRealtimeClipTransportContext* context = (struct BtrcRealtimeClipTransportContext*)renderer.context;
+		if (btrcRealtimeClipTransportRenderRaw(context, block, inputs, outputs, clock, frameMap) == 0) { return true; }
 		RealtimeAudioSamples.silence(outputs);
 		return false;
 	}
@@ -1634,6 +1743,42 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		return RealtimeClipStageResult.Staged(RealtimeClipToken(token));
 	}
 
+	/// Poll a staged, paused or playing clip in device frames. Use zeroes
+	/// for a disabled loop. The clock keeps running at the old cursor while
+	/// the new range loads. A true result allows a matching seek, position,
+	/// loop or play command. Its first audible period returns the reservation.
+	/// Keep polling only the latest request. False can mean pending I/O,
+	/// an invalid range, queued moves still draining or a retired token.
+	public bool reserveWindow(RealtimeClipToken token, long long frame, long long loopStart, long long loopEnd) {
+		if (token == null || !self.acceptsCommands()) { return false; }
+		int frames = btrcRealtimeClipTransportOwnerOpening(self._owner, token.value(), frame, loopStart, loopEnd);
+		if (frames == 0) { self.cancelWindow(token); return true; }
+		if (frames < 0) { return false; }
+		for stream in self._streams {
+			if (stream.stagedToken() == token.value()) { return stream.reserveWindow(frame, loopStart, loopEnd, frames); }
+		}
+		return false;
+	}
+
+	/// Sample before proposing a move. Only newly available pages in
+	/// the requested range or its wrap extend a pending move's deadline.
+	/// Compare within one token. Resident and retired clips return zero.
+	public long long windowProgress(RealtimeClipToken token) {
+		if (token == null || !self.acceptsCommands() || !btrcRealtimeClipTransportOwnerHasStream(self._owner, token.value())) { return 0LL; }
+		for stream in self._streams {
+			if (stream.stagedToken() == token.value()) { return stream.windowProgress(); }
+		}
+		return 0LL;
+	}
+
+	/// Abandon an unpublished proposal. This never invalidates audio
+	/// already owned by a queued command or a running callback.
+	public void cancelWindow(RealtimeClipToken token) {
+		if (token != null && self.acceptsCommands()) {
+			btrcRealtimeClipTransportOwnerCancelWindow(self._owner, token.value());
+		}
+	}
+
 	private void collectStreams() {
 		for (int i = self._streams.length - 1; i >= 0; i--) {
 			var stream = self._streams.get(i);
@@ -1681,7 +1826,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	///
 	/// A clip ended under `REALTIME_CLIP_RETAIN_AT_END` restarts at frame 0. With
 	/// a loop on, a playhead outside the loop jumps to its start. With practice
-	/// configured, the count-in plays first.
+	/// configured, the count-in plays first unless resuming a hold.
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK` when queued;
 	/// `REALTIME_CLIP_TRANSPORT_WRONG_STATE` once `suspend` has been called or
@@ -1691,11 +1836,62 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// `REALTIME_CLIP_TRANSPORT_CAPACITY_EXHAUSTED` when the command queue is full
 	public RealtimeClipTransportStatus play(RealtimeClipToken token) { return self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PLAY, 0LL, 1.0, 1000, RealtimePlaybackLoop.disabled()); }
 
+	/// Start a fresh practice mapping with live input and frozen backing.
+	/// Enters the active loop as play does, without a count-in or a single
+	/// advancing sample. Use after a route change to wait for an attack.
+	/// Check clock(token).clock().held() after the callback accepts the
+	/// command. Call play to resume from that same mapping.
+	/// @returns the same queue statuses as play
+	public RealtimeClipTransportStatus playHeld(RealtimeClipToken token) {
+		return self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PLAY_HELD, 0LL, 1.0, 1000, RealtimePlaybackLoop.disabled());
+	}
+
+	/// Start a paused clip after one audible count-in. A repeated play command
+	/// during playback does nothing. A seek or pause cancels a pending count-in.
+	/// The interval is measured in device frames at the selected speed.
+	/// Normal play, automatic resumes and loop wraps keep their original behavior.
+	public RealtimeClipTransportStatus playWithCountIn(RealtimeClipToken token, RealtimeFrameRate rate, long long beatIntervalFrames, int beats, int gainPermille) {
+		return self.queueLead(token, rate, beats, beatIntervalFrames, null, gainPermille);
+	}
+
+	/// Click immediately, then wait each interval for the next click or
+	/// the first backed sample. Intervals are device frames at the chosen
+	/// playback rate. The queue owns a copy of all one to sixteen intervals.
+	public RealtimeClipTransportStatus playWithBeatLead(RealtimeClipToken token, RealtimeFrameRate rate, Vector<long long> intervals, int gainPermille) {
+		return self.queueLead(token, rate, intervals == null ? 0 : intervals.length, 0LL, intervals, gainPermille);
+	}
+
+	private RealtimeClipTransportStatus queueLead(RealtimeClipToken token, RealtimeFrameRate rate, int beats, long long uniform, Vector<long long>? intervals, int gainPermille) {
+		if (!self.acceptsCommands()) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
+		if (token == null || rate == null || rate.framesPerSecond() != self.format().sampleRate() || beats < 1 || beats > 16 || gainPermille < 0 || gainPermille > 1000) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+		long long lead[16];
+		long long total = 0LL;
+		for (int i = 0; i < beats; i++) {
+			long long frames = intervals == null ? uniform : intervals.get(i);
+			if (frames < 1LL || frames > 9223372036854775807LL - total) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+			total += frames;
+			lead[i] = frames;
+		}
+		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PLAY, 0LL, 1.0, 1000, 0, 0LL, 0LL, lead, beats, gainPermille);
+	}
+
 	/// Queues pausing the current clip at its playhead; an ended clip stays
 	/// ended.
 	///
 	/// @returns the same statuses as `play`
 	public RealtimeClipTransportStatus pause(RealtimeClipToken token) { return self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PAUSE, 0LL, 1.0, 1000, RealtimePlaybackLoop.disabled()); }
+
+	/// Freeze the backing and beat grid while keeping practice input live.
+	/// Pass the generation observed by the detector. OK means queued. Check
+	/// clock(token).clock().held() after the next callback. A stale command,
+	/// a count-in or a full input-latency history leaves playback running.
+	/// Play resumes without counting in or resetting pitch processing.
+	/// Pause, seek, position replacement and changes of speed, loop or
+	/// practice configuration leave an existing hold in ordinary pause.
+	public RealtimeClipTransportStatus hold(RealtimeClipToken token, long long expectedGeneration) {
+		if (expectedGeneration <= 0LL) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+		return self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_HOLD, expectedGeneration, 1.0, 1000, RealtimePlaybackLoop.disabled());
+	}
 
 	/// Queues moving the current clip's playhead.
 	///
@@ -1710,9 +1906,11 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 
 	/// Queues a playback speed for the current clip.
 	///
-	/// At speed 1.0 samples pass through bit-exact; at other speeds WSOLA
-	/// time-stretching preserves pitch across clips and loops at least one
-	/// analysis window long, falling back to linear interpolation on shorter spans.
+	/// WSOLA preserves pitch when the speed changes. If a loop fits in one
+	/// synthesis hop, the renderer can continue its waveform at source pitch
+	/// without searching for an overlap. The clock, pass count and frame map
+	/// still follow the requested speed. Unlooped clips shorter than the
+	/// analysis window use linear interpolation.
 	///
 	/// @returns the same statuses as `play`, and
 	/// `REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT` for a null speed
@@ -1743,7 +1941,20 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// past the clip
 	public RealtimeClipTransportStatus setLoop(RealtimeClipToken token, RealtimePlaybackLoop loop) {
 		if (loop == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-		var status = self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_LOOP, 0LL, 1.0, 1000, loop);
+		return self.queueRegion(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_LOOP, 0LL, 1.0, loop);
+	}
+
+	/// Restore the position, speed and loop with one command and one clock change.
+	/// A full queue or invalid region leaves all three unchanged. An explicit
+	/// seek may lie outside the loop, including when restoring a paused edit.
+	/// Volume and play/pause state are preserved, as for a normal seek.
+	public RealtimeClipTransportStatus setPosition(RealtimeClipToken token, long long frame, RealtimePlaybackSpeed speed, RealtimePlaybackLoop loop) {
+		if (speed == null || loop == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+		return self.queueRegion(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_POSITION, frame, speed.value(), loop);
+	}
+
+	private RealtimeClipTransportStatus queueRegion(RealtimeClipToken token, BtrcRealtimeClipTransportCommandKind kind, long long frame, double speed, RealtimePlaybackLoop loop) {
+		var status = self.control(token, kind, frame, speed, 1000, loop);
 		if (status == REALTIME_CLIP_TRANSPORT_OK) {
 			for (int i = 0; i < self._streams.length; i++) {
 				var stream = self._streams.get(i);
@@ -1772,6 +1983,11 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	}
 
 	/// Reads a clip's playhead as the last rendered block left it.
+	/// A delay of one selects the last output sample. Zero selects the
+	/// current playhead. A missing delayed sample leaves that playhead valid.
+	/// Seek and output device replacement discard the previous history.
+	///
+	/// @param outputDelayFrames nonnegative delay in output device frames
 	///
 	/// The read retries while the callback publishes and gives up after 16 tries.
 	///
@@ -1781,14 +1997,14 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// activated, or not the clip the last rendered block played (as before the
 	/// first block after `activate`); `REALTIME_CLIP_TRANSPORT_FAILED` when every
 	/// try raced the callback
-	public RealtimeClipClockResult clock(RealtimeClipToken token) {
+	public RealtimeClipClockResult clock(RealtimeClipToken token, long long outputDelayFrames = 0LL) {
 		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_WRONG_STATE); }
-		if (token == null) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT); }
+		if (token == null || outputDelayFrames < 0LL) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT); }
 		struct BtrcRealtimeClipTransportSnapshotValue snapshot = {0};
-		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerReadClock(self._owner, token.value(), &snapshot);
+		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerReadClock(self._owner, token.value(), &snapshot, outputDelayFrames);
 		if (status != REALTIME_CLIP_TRANSPORT_OK) { return RealtimeClipClockResult.Failed(status); }
 		RealtimePlaybackLoop loop = snapshot.loopEnabled != 0 ? RealtimePlaybackLoop.active(snapshot.loopStart, snapshot.loopEnd) : RealtimePlaybackLoop.disabled();
-		return RealtimeClipClockResult.Available(RealtimeClipClock(token, snapshot.state, snapshot.frame, self.clampFrame(snapshot.deviceFrame), self.clampFrame(snapshot.mappingGeneration), snapshot.totalFrames, RealtimePlaybackSpeed(snapshot.speed), RealtimePlaybackVolume(snapshot.volumePermille), loop));
+		return RealtimeClipClockResult.Available(RealtimeClipClock(token, snapshot.state, snapshot.frame, self.clampFrame(snapshot.deviceFrame), self.clampFrame(snapshot.mappingGeneration), snapshot.totalFrames, RealtimePlaybackSpeed(snapshot.speed), RealtimePlaybackVolume(snapshot.volumePermille), loop, self.clampFrame(snapshot.loopPasses), snapshot.leadBeats, snapshot.held, self.clampFrame(snapshot.pendingInputFrames), self.clampFrame(snapshot.pendingInputGeneration), snapshot.commandsPending, snapshot.leadFrames, snapshot.delayedFrame, snapshot.delayedPasses));
 	}
 
 	/// Reads the transport's counters as the last rendered block left them.
@@ -1817,7 +2033,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return RealtimeClipPracticeTelemetryPoll.unavailable(); }
 		struct BtrcRealtimeClipPracticeTelemetryValue telemetry = {0};
 		if (!btrcRealtimeClipTransportOwnerPollPracticeTelemetry(self._owner, &telemetry)) { return RealtimeClipPracticeTelemetryPoll.empty(); }
-		RealtimeClipPracticeTelemetry value = RealtimeClipPracticeTelemetry(self.clampFrame(telemetry.deviceFrame), self.clampFrame(telemetry.mappingGeneration), telemetry.mappedTransportFrame, (RealtimeClipPracticePhase)telemetry.phase, (RealtimeClipInputMonitorState)telemetry.monitorState, telemetry.callbacks, telemetry.capturedInputFrames, telemetry.monitoredInputFrames, telemetry.droppedInputFrames, telemetry.droppedTelemetrySnapshots, telemetry.countInClicks, telemetry.metronomeClicks, telemetry.inputPeakPermille, telemetry.inputLatencyKnown != 0, telemetry.inputLatencyFrames, telemetry.xrunsKnown != 0, telemetry.xruns, telemetry.callbackViolations);
+		RealtimeClipPracticeTelemetry value = RealtimeClipPracticeTelemetry(self.clampFrame(telemetry.deviceFrame), self.clampFrame(telemetry.mappingGeneration), telemetry.mappedTransportFrame, (RealtimeClipPracticePhase)telemetry.phase, (RealtimeClipInputMonitorState)telemetry.monitorState, telemetry.callbacks, telemetry.capturedInputFrames, telemetry.monitoredInputFrames, telemetry.droppedInputFrames, telemetry.droppedTelemetrySnapshots, telemetry.countInClicks, telemetry.metronomeClicks, telemetry.inputPeakPermille, telemetry.inputLatencyKnown != 0, telemetry.inputLatencyFrames, telemetry.xrunsKnown != 0, telemetry.xruns, telemetry.callbackViolations, telemetry.inputAvailable, telemetry.inputGaps.generation, telemetry.inputGaps.endDeviceFrame, telemetry.inputGaps.previousGeneration, telemetry.inputGaps.previousEndDeviceFrame);
 		return RealtimeClipPracticeTelemetryPoll.available(value);
 	}
 
@@ -1853,6 +2069,56 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		return RealtimeClipPracticeInputPoll.available(RealtimeClipPracticeInputSample(self.clampFrame(sample.deviceFrame), self.clampFrame(sample.mappingGeneration), sample.transportFrame, sample.sample));
 	}
 
+	/// Roll back a failed preparation on its staging worker. Before the
+	/// first renderer or realtime program loan there is no callback to
+	/// drain. Once lent, leave the transport untouched and use retireAsync
+	/// after detaching it from the provider.
+	public RealtimeClipTransportStatus discardUnpublished() {
+		if (self._lent || self._retirement != null) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
+		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return REALTIME_CLIP_TRANSPORT_OK; }
+		var status = self.trySuspend();
+		return status == REALTIME_CLIP_TRANSPORT_OK ? self.close() : status;
+	}
+
+	/// Transfer the transport to a callback scope after the provider has
+	/// stopped new render calls and practice readers have stopped. Poll the
+	/// scope until all its retirements finish before closing the scheduler.
+	/// Streams and their reader leases are released on a worker. An idle
+	/// transport with no streams can complete before this call returns.
+	///
+	/// @returns the original ticket on repeated calls. Only the first
+	/// handler receives the result, on the scope's owner thread.
+	public TaskRetirement retireAsync(CallbackScope scope, TaskScheduler scheduler, ITaskRetired? handler = null) {
+		var existing = self._retirement;
+		if (existing != null) { return existing; }
+		scope.requireExecutor();
+		if (!scope.isOpen()) { throw "Clip retirement needs an open callback scope"; }
+		ITaskRetirementWork? work = null;
+		if (self._lifecycle != REALTIME_CLIP_TRANSPORT_CLOSED) {
+			var status = self.trySuspend();
+			if (status == REALTIME_CLIP_TRANSPORT_OK && self._streams.isEmpty()) {
+				self.close();
+			} else if (status == REALTIME_CLIP_TRANSPORT_OK || status == REALTIME_CLIP_TRANSPORT_BUSY) {
+				work = BtrcClipRetirement(self, self._owner, self._streams);
+			} else { throw "Cannot stop clip transport admission"; }
+		}
+		var ticket = TaskRetirement(scope, scheduler, work, handler);
+		self._retirement = ticket;
+		self._owner = null;
+		self._lifecycle = REALTIME_CLIP_TRANSPORT_CLOSED;
+		ticket.cancel();
+		return ticket;
+	}
+
+	private RealtimeClipTransportStatus trySuspend() {
+		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
+		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_DRAINED) { return REALTIME_CLIP_TRANSPORT_OK; }
+		var status = btrcRealtimeClipTransportOwnerTrySuspend(self._owner, !self._suspendRequested);
+		self._suspendRequested = true;
+		if (status == REALTIME_CLIP_TRANSPORT_OK) { self._lifecycle = REALTIME_CLIP_TRANSPORT_DRAINED; }
+		return status;
+	}
+
 	/// Closes callback admission and waits until no render can touch clip state:
 	/// the transport's drain barrier.
 	///
@@ -1866,10 +2132,9 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// `REALTIME_CLIP_TRANSPORT_FAILED` when a render still counted as in flight
 	/// after five seconds, after which `suspend` may be called again
 	public RealtimeClipTransportStatus suspend() {
-		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
-		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_DRAINED) { return REALTIME_CLIP_TRANSPORT_OK; }
-		self._suspendRequested = true;
-		if (!btrcRealtimeClipTransportOwnerSuspend(self._owner)) { return REALTIME_CLIP_TRANSPORT_FAILED; }
+		var status = self.trySuspend();
+		if (status != REALTIME_CLIP_TRANSPORT_BUSY) { return status; }
+		if (!btrcRealtimeClipTransportOwnerWaitForDrain(self._owner)) { return REALTIME_CLIP_TRANSPORT_FAILED; }
 		self._lifecycle = REALTIME_CLIP_TRANSPORT_DRAINED;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}
@@ -1880,15 +2145,15 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// reads freed memory.
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK`, also when already closed;
-	/// `REALTIME_CLIP_TRANSPORT_WRONG_STATE` unless `suspend` has returned
+	/// `REALTIME_CLIP_TRANSPORT_WRONG_STATE` unless `suspend` returned
 	/// `REALTIME_CLIP_TRANSPORT_OK`
 	public RealtimeClipTransportStatus close() {
+		var ticket = self._retirement;
+		if (ticket != null && !ticket.completed()) { return REALTIME_CLIP_TRANSPORT_BUSY; }
 		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED) { return REALTIME_CLIP_TRANSPORT_OK; }
 		if (self._lifecycle != REALTIME_CLIP_TRANSPORT_DRAINED) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
-		void* owner = self._owner;
+		btrcRealtimeClipTransportRelease(self._owner, self._streams);
 		self._owner = null;
-		btrcRealtimeClipTransportOwnerClose(&owner);
-		self.collectStreams();
 		self._lifecycle = REALTIME_CLIP_TRANSPORT_CLOSED;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}
@@ -1903,7 +2168,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	private RealtimeClipTransportStatus control(RealtimeClipToken token, BtrcRealtimeClipTransportCommandKind kind, long long frame, double speed, int volumePermille, RealtimePlaybackLoop loop) {
 		if (!self.acceptsCommands()) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
 		if (token == null || loop == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), kind, frame, speed, volumePermille, loop.enabled() ? 1 : 0, loop.startFrame(), loop.endFrame());
+		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), kind, frame, speed, volumePermille, loop.enabled() ? 1 : 0, loop.startFrame(), loop.endFrame(), null, 0, 0);
 	}
 
 	private long long clampFrame(unsigned long long frame) { return frame > 9223372036854775807ULL ? 9223372036854775807LL : (long long)frame; }

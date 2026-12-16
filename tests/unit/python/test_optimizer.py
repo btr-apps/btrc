@@ -2,10 +2,14 @@
 
 from src.compiler.python.ir.nodes import (
     CType,
+    IRAddressOf,
+    IRAssign,
     IRBlock,
     IRCall,
     IRCast,
+    IRDeref,
     IRExprStmt,
+    IRFieldAccess,
     IRFunctionDecl,
     IRFunctionDef,
     IRFunctionRef,
@@ -34,6 +38,7 @@ from src.compiler.python.ir.nodes import (
     IRVar,
     IRVarDecl,
 )
+from src.compiler.python.ir.optimization.loops import BoundsCheckVersioning
 from src.compiler.python.ir.optimization.optimizer import IROptimizer
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 
@@ -729,3 +734,31 @@ def test_a_generated_label_skips_the_number_a_source_label_spells():
         "__btrc_try_exit_2",
         "__btrc_try_exit_2",
     ]
+
+
+def test_buffer_ownership_distinguishes_fields_types_and_unknown_owners():
+    def member(name, field):
+        return IRFieldAccess(obj=IRVar(name=name), field=field, arrow=True)
+
+    body = _fn("update", [
+        IRExprStmt(expr=IRAddressOf(expr=member("a", "data"))),
+        IRAssign(target=member("b", "data"), value=IRLiteral(text="NULL")),
+        IRAssign(target=member("unknown", "extra"), value=IRVar(name="external")),
+        IRExprStmt(expr=IRDeref(expr=IRVar(name="c"))),
+    ])
+    body.params = [IRParam(CType(text=t), name) for t, name in (("A*", "a"), ("B*", "b"), ("C*", "c"))]
+    foreign = IRFunctionDecl(name="consume", return_type=CType(text="void"), params=[IRParam(CType(text="D*"), "d")])
+    module = IRModule(function_defs=[body], function_decls=[foreign])
+    versioning = BoundsCheckVersioning(module, {}, None)
+    assert versioning._owns_buffer("B", "data")
+    evidence = versioning._ownership
+    assert not versioning._owns_buffer("A", "data")
+    assert versioning._owns_buffer("A", "other")
+    assert not versioning._owns_buffer("A", "extra")
+    assert not versioning._owns_buffer("B", "extra")
+    assert not versioning._owns_buffer("C", "other")
+    assert not versioning._owns_buffer("D", "other")
+    assert versioning._ownership is evidence
+
+    body.body.stmts.append(IRExprStmt(expr=IRDeref(expr=IRVar(name="unknown"))))
+    assert not BoundsCheckVersioning(module, {}, None)._owns_buffer("B", "data")

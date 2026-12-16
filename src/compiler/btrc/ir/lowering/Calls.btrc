@@ -185,8 +185,7 @@ class CallTargetResolver {
 
 	@noreturn
 	private void fail(string message) {
-		fprintf(stderr, "error: %s\n", message);
-		exit(1);
+		throw "error: " + message;
 	}
 
 	private Node bodyType(Node? typeExpr) { return self.cTypes.resolveBodyType(typeExpr, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0); }
@@ -932,8 +931,7 @@ class CallLowerer implements IGpuArgumentHandles {
 
 	@noreturn
 	private void fail(string message) {
-		fprintf(stderr, "error: %s\n", message);
-		exit(1);
+		throw "error: " + message;
 	}
 
 	private Node passthroughParameter(int index, Node? typeExpr) {

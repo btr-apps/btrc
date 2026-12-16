@@ -1,0 +1,145 @@
+//! Version 5 stereo audio exchange. This schema describes both ends of the
+//! mapping. Atomic words are never copied. Borrow them at their address
+//! through an Atomic pointer in btrc and as C11 atomics in a native peer.
+
+typedef uint32_t AudioPipelineAtomic32;
+typedef uint64_t AudioPipelineAtomic64;
+
+const uint AUDIO_PIPELINE_MAGIC = 0x42545253u;
+const uint AUDIO_PIPELINE_VERSION = 5u;
+const int AUDIO_PIPELINE_MAX_FRAMES = 4096;
+const int AUDIO_PIPELINE_MAX_EVENTS = 256;
+const int AUDIO_PIPELINE_MAX_PARAMS = 256;
+const uint AUDIO_PIPELINE_PLAYING = 1u;
+const uint AUDIO_PIPELINE_RECORDING = 2u;
+const uint AUDIO_PIPELINE_CYCLE = 4u;
+const uint AUDIO_PIPELINE_RESET_PIPE = 8u;
+const uint AUDIO_PIPELINE_OK = 0u;
+const uint AUDIO_PIPELINE_BUSY = 1u;
+const uint AUDIO_PIPELINE_ERROR = 2u;
+const uint AUDIO_PIPELINE_SHUTDOWN = 3u;
+const int AUDIO_PIPELINE_CONTROL_FRAMES = 32;
+const uint AUDIO_PIPELINE_CONTROL_SLOTS = 1024u;
+const uint AUDIO_PIPELINE_CONTROL_PARAM = 1u;
+const uint AUDIO_PIPELINE_CONTROL_RESET = 2u;
+const uint AUDIO_PIPELINE_LATEST_SLOTS = 256u;
+const uint AUDIO_PIPELINE_PIPE_SLOTS = 2u;
+const uint AUDIO_PIPELINE_DEVICE_UID_CAP = 128u;
+// One snapshot for every control quantum, plus the leading partial one.
+const uint AUDIO_PIPELINE_POINTS = 33024u;
+
+/// A sample-relative MIDI or native parameter event in the next block.
+struct AudioPipelineMidiEvent {
+	uint32_t sampleOffset;
+	uint8_t kind;
+	uint8_t chOrFlags;
+	uint8_t data1;
+	uint8_t data2;
+	uint32_t paramId;
+	double paramValue;
+};
+
+/// Free for producer position p when sequence equals p. Published to
+/// the consumer when it equals p + 1.
+struct AudioPipelineControl {
+	AudioPipelineAtomic32 sequence;
+	uint32_t kind;
+	uint32_t paramId;
+	uint32_t reserved;
+	double value;
+};
+
+/// The overflow table keeps the latest double per native ID. Key zero
+/// is unclaimed. A claimed key is the native ID plus one.
+struct AudioPipelineLatest {
+	AudioPipelineAtomic32 key;
+	AudioPipelineAtomic32 dirty;
+	AudioPipelineAtomic64 valueBits;
+};
+
+/// An ordered, sample-relative override by exposed parameter index.
+struct AudioPipelinePoint {
+	uint16_t offset;
+	uint16_t index;
+	float value;
+};
+
+/// A request owns its samples and automation until respSeq equals reqSeq.
+struct AudioPipelineSlot {
+	AudioPipelineAtomic32 reqSeq;
+	AudioPipelineAtomic32 respSeq;
+	AudioPipelineAtomic32 status;
+	uint32_t sampleRate;
+	uint32_t frameCount;
+	uint32_t transportFlags;
+	double tempoBpm;
+	double songPosBeats;
+	uint32_t pointCount;
+	struct AudioPipelinePoint points[AUDIO_PIPELINE_POINTS];
+	float inL[AUDIO_PIPELINE_MAX_FRAMES];
+	float inR[AUDIO_PIPELINE_MAX_FRAMES];
+	float outL[AUDIO_PIPELINE_MAX_FRAMES];
+	float outR[AUDIO_PIPELINE_MAX_FRAMES];
+};
+
+/// One synchronous request channel, a control ring and overflow table,
+/// device configuration and two alternating realtime request slots.
+struct AudioPipelineMapping {
+	uint32_t magic;
+	uint32_t version;
+	AudioPipelineAtomic32 reqSeq;
+	AudioPipelineAtomic32 respSeq;
+	AudioPipelineAtomic32 status;
+	AudioPipelineAtomic32 liveMode;
+	uint32_t sampleRate;
+	uint32_t frameCount;
+	uint32_t inChannels;
+	uint32_t outChannels;
+	uint32_t transportFlags;
+	uint32_t timeSigNum;
+	uint32_t timeSigDen;
+	uint32_t eventCount;
+	double tempoBpm;
+	double songPosBeats;
+	double songPosSeconds;
+	int64_t steadyTimeSamples;
+	uint32_t latencySamples;
+	uint32_t lastProcUs;
+	struct AudioPipelineMidiEvent events[AUDIO_PIPELINE_MAX_EVENTS];
+	uint32_t pointCount;
+	struct AudioPipelinePoint points[AUDIO_PIPELINE_MAX_PARAMS];
+	float inL[AUDIO_PIPELINE_MAX_FRAMES];
+	float inR[AUDIO_PIPELINE_MAX_FRAMES];
+	float outL[AUDIO_PIPELINE_MAX_FRAMES];
+	float outR[AUDIO_PIPELINE_MAX_FRAMES];
+	AudioPipelineAtomic32 controlEnqueue;
+	AudioPipelineAtomic32 controlDequeue;
+	struct AudioPipelineControl control[AUDIO_PIPELINE_CONTROL_SLOTS];
+	AudioPipelineAtomic32 latestDirty;
+	struct AudioPipelineLatest latest[AUDIO_PIPELINE_LATEST_SLOTS];
+	AudioPipelineAtomic32 rtConfigSeq;
+	AudioPipelineAtomic32 periodUs;
+	AudioPipelineAtomic32 pipeNextReqSeq;
+	AudioPipelineAtomic32 pipeDoneRespSeq;
+	AudioPipelineAtomic32 workerPromoted;
+	AudioPipelineAtomic32 workerWorkgroupJoined;
+	char workgroupDeviceUid[AUDIO_PIPELINE_DEVICE_UID_CAP];
+	struct AudioPipelineSlot pipeSlots[AUDIO_PIPELINE_PIPE_SLOTS];
+};
+
+// Optional extension after the frozen v5 mapping. Legacy peers keep the
+// same offsets and size. Only a tagged extension admits a rate change.
+const uint AUDIO_RATE_TAG = 0x42524131u;
+const uint AUDIO_RATE_IDLE = 0u;
+const uint AUDIO_RATE_PREPARE = 1u;
+const uint AUDIO_RATE_READY = 2u;
+const uint AUDIO_RATE_REJECTED = 3u;
+const uint AUDIO_RATE_COMMIT = 4u;
+const uint AUDIO_RATE_CANCEL = 5u;
+
+struct AudioPipelineRate {
+	uint32_t tag;
+	AudioPipelineAtomic32 phase;
+	AudioPipelineAtomic32 previous;
+	AudioPipelineAtomic32 requested;
+};

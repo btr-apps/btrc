@@ -605,10 +605,20 @@ class Parser:
         return end is not None and self._token_kind_at(end) == TokenKind.DOT
 
     def _is_generic_call_start(self, position: int) -> bool:
-        """Whether the ``<`` at *position* opens a generic argument list before ``(``."""
-
+        """Require a type list, so comparisons like a.x < b && c > (d) stay expressions."""
         end = self._scan_angle_group(position)
-        return end is not None and self._token_kind_at(end) == TokenKind.LPAREN
+        if end is None or self._token_kind_at(end) != TokenKind.LPAREN:
+            return False
+        while True:
+            position = self._scan_type_expr(position + 1)
+            if position is None:
+                return False
+            if self._token_kind_at(position) != TokenKind.COMMA:
+                break
+        # A nested type can consume both closing brackets as a single token.
+        return (position == end - 1 and self._token_kind_at(position) == TokenKind.GT) or (
+            position == end and self._token_kind_at(end - 1) == TokenKind.GT_GT
+        )
 
     def _scan_integer_base(self, position: int) -> int | None:
         token_kind = self._token_kind_at(position)
@@ -3280,7 +3290,8 @@ class Parser:
                     name_col=name_tok.col,
                 )
             ]
-        if is_gpu or is_realtime or dsp_mode or is_ui or ui_effect or has_effect or has_contract or decorators:
+        invalid_decorator = any(dec.name != "export" for dec in decorators or ())
+        if is_gpu or is_realtime or dsp_mode or is_ui or ui_effect or has_effect or has_contract or invalid_decorator:
             annotation = (
                 "@gpu"
                 if is_gpu
@@ -3306,6 +3317,10 @@ class Parser:
             )
             raise self._error(f"{annotation} cannot be applied to variables")
         declarators = self._parse_declarators(type_expr, name_tok, start, specifier=specifier)
+        if decorators:
+            if len(declarators) != 1:
+                raise self._error("@export requires a single declaration")
+            declarators[0].decorators = list(decorators)
         if is_state:
             for decl in declarators:
                 decl.is_state = True
@@ -3978,11 +3993,21 @@ class Parser:
         while True:
             tok = self._peek()
 
-            if tok.type == TokenKind.LPAREN:
-                self._advance()
+            if tok.type == TokenKind.LPAREN or (
+                tok.type == TokenKind.LT and isinstance(expr, FieldAccessExpr) and self._is_generic_call_start(self.pos)
+            ):
+                type_args = []
+                if self._match(TokenKind.LT):
+                    type_args.append(self._parse_type_expr())
+                    while self._match(TokenKind.COMMA):
+                        type_args.append(self._parse_type_expr())
+                    self._expect_gt()
+                self._expect(TokenKind.LPAREN)
                 args, arg_names = self._parse_arg_list()
                 self._expect(TokenKind.RPAREN)
-                expr = CallExpr(callee=expr, args=args, arg_names=arg_names, line=expr.line, col=expr.col)
+                expr = CallExpr(
+                    callee=expr, args=args, arg_names=arg_names, generic_args=type_args, line=expr.line, col=expr.col
+                )
 
             elif tok.type == TokenKind.LBRACKET:
                 self._advance()

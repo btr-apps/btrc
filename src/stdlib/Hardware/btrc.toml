@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_hardware"
+exports = []
+children = ["Bluetooth", "Gamepad", "HID", "USB"]

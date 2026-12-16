@@ -1,0 +1,235 @@
+//! RIFF/WAVE metadata inspection. Chunk offsets and payload sizes stay
+//! in 64 bits even when the audio is larger than a single Bytes value.
+
+import Library.Core.Bytes;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.IO;
+
+/// Format and extent of one interleaved PCM or IEEE float data chunk.
+/// Extensible headers resolve to the underlying PCM or float tag.
+class WavStreamInfo {
+	public int audioFormat;
+	public int channels;
+	public int sampleRate;
+	public int bitsPerSample;
+	public long long frameCount;
+	public long long dataOffset;
+	public long long dataBytes;
+
+	public WavStreamInfo() {}
+}
+
+/// A parser requests the next structural bytes by offset. The memory
+/// reader and the file reader both skip audio, artwork and unrelated chunks.
+class WavHeader {
+	public long long offset = 0LL;
+	public int needed = 12;
+	private long long _size;
+	private long long _end;
+	private long long _next;
+	private bool _headerOnly;
+	private bool _wide = false;
+	private long long _dataSize = 0LL;
+	private long long _samples = 0LL;
+	private long long _table = 0LL;
+	private uint _entries = 0u;
+	private uint _largeId = 0u;
+	private long long _resume = 0LL;
+	private bool _haveFormat = false;
+	private bool _haveData = false;
+	private WavStreamInfo _info;
+
+	public WavHeader(long long size, bool headerOnly) {
+		if (size < 44LL) { throw f"WAV data too short: {size} bytes (minimum 44)"; }
+		self._size = size;
+		self._headerOnly = headerOnly;
+		self._info = WavStreamInfo();
+	}
+
+	private void format(Bytes bytes, int at) {
+		var info = self._info;
+		int tag = bytes.readU16LE(at);
+		info.channels = bytes.readU16LE(at + 2);
+		uint rate = bytes.readU32LE(at + 4);
+		info.bitsPerSample = bytes.readU16LE(at + 14);
+		if (tag == 65534) {
+			if (self.needed < 40 || bytes.readU16LE(at + 16) < 22) { throw "WAV WAVE_FORMAT_EXTENSIBLE fmt chunk too small"; }
+			// PCM and IEEE float use the same KSDATAFORMAT subtype suffix.
+			if (bytes.readU16LE(at + 26) != 0 || bytes.readU32LE(at + 28) != 0x00100000u ||
+				bytes.readU32BE(at + 32) != 0x800000aau || bytes.readU32BE(at + 36) != 0x00389b71u) {
+				throw "WAV unsupported extensible format";
+			}
+			tag = bytes.readU16LE(at + 24);
+		}
+		if (rate < 8000u || rate > 768000u) { throw f"WAV sample rate out of supported range: {rate}"; }
+		if (info.channels < 1 || info.channels > 64) { throw f"WAV channel count out of range: {info.channels}"; }
+		if (tag == 1) {
+			if (info.bitsPerSample != 16 && info.bitsPerSample != 24) { throw "WAV PCM unsupported bit depth"; }
+		} else if (tag == 3) {
+			if (info.bitsPerSample != 32) { throw "WAV IEEE float unsupported bit depth"; }
+		} else { throw f"WAV unsupported audio format tag: {tag}"; }
+		info.audioFormat = tag;
+		info.sampleRate = (int)rate;
+		int stride = info.channels * (info.bitsPerSample / 8);
+		if (bytes.readU16LE(at + 12) != stride) { throw "WAV blockAlign mismatch"; }
+		if (bytes.readU32LE(at + 8) != rate * (uint)stride) { throw "WAV byte rate mismatch"; }
+		self._haveFormat = true;
+	}
+
+	private void nextChunk() {
+		self.offset = self._next;
+		if (self.offset == self._end || (self._headerOnly && self._haveData && self._haveFormat)) {
+			self.needed = 0;
+		} else {
+			if (self.offset > self._end - 8LL) { throw "Truncated RIFF chunk header"; }
+			self.needed = 8;
+		}
+	}
+
+	private class long long length64(Bytes bytes, int at) {
+		var size = bytes.readU64LE(at);
+		if (size > 9223372036854775807ULL) { throw "RF64 length exceeds the file offset limit"; }
+		return (long long)size;
+	}
+
+	private void extent(long long size) {
+		if (size < 36LL || size > 9223372036854775799LL) { throw "Invalid WAV container length"; }
+		self._end = size + 8LL;
+		if (!self._headerOnly && self._end > self._size) { throw "Truncated WAV container"; }
+	}
+
+	// The first RF64 chunk is always ds64. Read only its fixed portion.
+	// Resolve other extended chunks one table entry at a time in file
+	// order, even for repeated IDs, without allocating from a file count.
+	private void sizes(Bytes bytes, int at) {
+		if (bytes.readU32BE(at) != 0x64733634u) { throw "Missing RF64 ds64 chunk"; }
+		long long size = (long long)bytes.readU32LE(at + 4);
+		self.extent(WavHeader.length64(bytes, at + 8));
+		self._dataSize = WavHeader.length64(bytes, at + 16);
+		self._samples = WavHeader.length64(bytes, at + 24);
+		self._entries = bytes.readU32LE(at + 32);
+		if (size < 28LL + (long long)self._entries * 12LL || size > self._end - 20LL) { throw "Invalid RF64 size table"; }
+		self._table = 48LL;
+		self._next = 20LL + size + (size & 1LL);
+		self.nextChunk();
+	}
+
+	/// Supply exactly the requested prefix at the current offset.
+	public void consume(Bytes bytes, int at) {
+		if (self.offset == 0LL) {
+			uint signature = bytes.readU32BE(at);
+			self._wide = signature == 0x52463634u;
+			if (!self._wide && signature != 0x52494646u) { throw "WAV header missing RIFF signature"; }
+			if (bytes.readU32BE(at + 8) != 0x57415645u) { throw "WAV header missing WAVE signature"; }
+			uint length = bytes.readU32LE(at + 4);
+			if (self._wide) {
+				if (length != 0xffffffffu) { throw "Invalid RF64 size marker"; }
+				self.offset = 12LL;
+				self.needed = 36;
+				return;
+			}
+			self.extent((long long)length);
+			self._next = 12LL;
+		} else if (self.needed == 36) {
+			self.sizes(bytes, at);
+			return;
+		} else if (self.needed == 8 || self.needed == 12) {
+			uint id = bytes.readU32BE(at);
+			long long size = 0LL;
+			if (self.needed == 12) {
+				if (id != self._largeId) { throw "Unexpected RF64 size table entry"; }
+				size = WavHeader.length64(bytes, at + 4);
+				self.offset = self._resume;
+			} else {
+				size = (long long)bytes.readU32LE(at + 4);
+				self.offset += 8LL;
+				if (self._wide && id == 0x64733634u) { throw "Duplicate RF64 ds64 chunk"; }
+				if (self._wide && id == 0x64617461u) {
+					if (size != 4294967295LL && size != self._dataSize) { throw "Conflicting RF64 audio lengths"; }
+					size = self._dataSize;
+				} else if (self._wide && size == 4294967295LL) {
+					if (self._entries == 0u) { throw "Missing RF64 size table entry"; }
+					self._largeId = id;
+					self._resume = self.offset;
+					self.offset = self._table;
+					self.needed = 12;
+					self._table += 12LL;
+					self._entries--;
+					return;
+				}
+			}
+			if (size > self._end - self.offset) { throw "WAV chunk extends past end of RIFF container"; }
+			self._next = self.offset + size;
+			// Some writers omit the pad byte after a final odd-sized chunk.
+			if ((size & 1LL) != 0LL && self._next < self._end) { self._next++; }
+			if (id == 0x666d7420u) {
+				if (self._haveFormat || size < 16LL) { throw "Invalid WAV fmt chunk"; }
+				self.needed = size >= 40LL ? 40 : 16;
+				return;
+			}
+			if (id == 0x64617461u) {
+				if (self._haveData) { throw "Multiple WAV data chunks"; }
+				self._info.dataOffset = self.offset;
+				self._info.dataBytes = size;
+				self._haveData = true;
+			}
+		} else { self.format(bytes, at); }
+		self.nextChunk();
+	}
+
+	public WavStreamInfo finish() {
+		if (!self._haveFormat) { throw "WAV file missing fmt chunk"; }
+		if (!self._haveData) { throw "WAV file missing data chunk"; }
+		var info = self._info;
+		long long stride = (long long)info.channels * (long long)(info.bitsPerSample / 8);
+		if (info.dataBytes % stride != 0LL) { throw "WAV data size is not aligned to frame width"; }
+		info.frameCount = info.dataBytes / stride;
+		if (self._wide && self._samples != 0LL && self._samples != info.frameCount) { throw "RF64 sample count does not match the data size"; }
+		if (!self._headerOnly && self._entries != 0u) { throw "Unused RF64 size table entries"; }
+		return info;
+	}
+}
+
+class WavDecoder {
+	/// With headerOnly, the bytes may end just after the data chunk header.
+	/// The declared audio must still fit inside the declared RIFF extent.
+	class WavStreamInfo inspectBytes(Bytes raw, bool headerOnly = false) {
+		var parser = WavHeader((long long)raw.length, headerOnly);
+		while (parser.needed != 0) {
+			if (parser.offset > (long long)raw.length - (long long)parser.needed) { throw "Truncated RIFF WAV header"; }
+			parser.consume(raw, (int)parser.offset);
+		}
+		return parser.finish();
+	}
+
+	/// Inspect the exact handle without taking ownership or moving its
+	/// file cursor. A changed revision invalidates the parsed layout.
+	@blocking(io)
+	class WavStreamInfo inspectHandle(FileHandle handle) {
+		var snapshot = handle.openedSnapshot();
+		var parser = WavHeader(snapshot.size(), false);
+		var data = Bytes.zeros(40);
+		while (parser.needed != 0) {
+			if (handle.readExactInto(parser.offset, data, parser.needed) != null) { throw "Cannot read RIFF WAV header"; }
+			parser.consume(data, 0);
+		}
+		var current = handle.snapshot();
+		if (!current.ok() || !snapshot.sameVersion(current.value())) { throw "WAV source changed during read"; }
+		return parser.finish();
+	}
+
+	/// Read only structural bytes, then confirm the path still identifies
+	/// the same file revision before returning its audio extent.
+	@blocking(io)
+	class WavStreamInfo inspectFile(string path) {
+		var opened = FileHandle.openExact(path);
+		if (!opened.ok()) { throw f"Cannot open WAV source: {path}"; }
+		var file = opened.value();
+		try {
+			var info = WavDecoder.inspectHandle(file);
+			var current = FileHandle.inspectExact(path);
+			if (!current.ok() || !file.openedSnapshot().sameVersion(current.value())) { throw "WAV source changed during read"; }
+			return info;
+		} finally { file.close(); }
+	}
+}

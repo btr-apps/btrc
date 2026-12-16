@@ -1,0 +1,9 @@
+//! Standalone workers can still request realtime scheduling on platforms
+//! without a device workgroup. Never report membership there.
+class AudioThreadGroup {
+	public AudioThreadGroup() {}
+	public void prepare(string uid) {}
+	public bool join() { return false; }
+	public void leave() {}
+	public void close() {}
+}

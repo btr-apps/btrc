@@ -1,5 +1,5 @@
-/* `@export("symbol")` functions: what a shared library exports under a fixed
- * C name. A foreign program calls them through the C ABI, so an exported
+/* A fixed C symbol for a library function or immutable data record.
+ * A foreign program calls through the C ABI, so an exported
  * function takes and returns only what C represents (numbers, bool, enums,
  * plain structs, pointers and CFunction values), has a body, and is
  * @noThrow: an error has no way across the C ABI. Mirrors exports.py's
@@ -9,20 +9,25 @@ import ../../generated/ast/Node.btrc;
 import ../../syntax/Types.btrc;
 import ../Exports.btrc;
 import ../HostedAbi.btrc;
+import ../Models.btrc;
+import ../Operators.btrc;
+import ../Types.btrc;
 import ./Types.btrc;
 
-/// Checks every `@export` function and the symbol it names.
+/// Checks all C exports in a single symbol namespace.
 class ExportValidator {
 	private TypeValidator types;
 	private HostedAbiRepository hostedAbi;
+	private Analyzed analyzed;
 
 	/// Creates a validator that reads types through `types`.
-	public ExportValidator(TypeValidator types, HostedAbiRepository hostedAbi) {
+	public ExportValidator(TypeValidator types, HostedAbiRepository hostedAbi, Analyzed analyzed) {
 		self.types = types;
 		self.hostedAbi = hostedAbi;
+		self.analyzed = analyzed;
 	}
 
-	/// Fails at the first `@export` function, in program order, that C cannot call as written.
+	/// Fails at the first invalid export in program order.
 	public void validate(Node program) {
 		Vector<Node> declarations = [];
 		for declaration in program.declarations() {
@@ -30,17 +35,19 @@ class ExportValidator {
 		}
 		Map<string, string> exported = {};
 		for decl in declarations {
-			if (decl.kind != NK_FUNCTION_DECL) { continue; }
+			if (decl.kind != NK_FUNCTION_DECL && decl.kind != NK_VAR_DECL_STMT) { continue; }
+			if (decl.decoratorsStorage == null) { continue; }
 			Vector<Node> decorators = [];
-			for decorator in decl.decorators() {
+			for decorator in decl.decoratorsStorage {
 				if (decorator.name == "export") { decorators.push(decorator); }
 			}
 			if (decorators.length == 0) { continue; }
 			string symbol = self.check(decl, decorators);
 			if (exported.has(symbol)) {
-				TypeValidator.fail(f"@export symbol '{symbol}' is already exported by function '{exported.get(symbol)}'", decl);
+				TypeValidator.fail(f"@export symbol '{symbol}' is already exported by {exported.get(symbol)}", decl);
 			}
-			exported.put(symbol, decl.name);
+			string kind = decl.kind == NK_FUNCTION_DECL ? "function" : "data";
+			exported.put(symbol, f"{kind} '{decl.name}'");
 			if (symbol == decl.name) { continue; }
 			for other in declarations {
 				if (ExportValidator.topLevelName(other) == symbol) {
@@ -58,11 +65,12 @@ class ExportValidator {
 		return "";
 	}
 
-	/* Returns the symbol of one exported function that passes every check. */
+	/* Validate the symbol before checking the particular kind of export. */
 	private string check(Node decl, Vector<Node> decorators) {
 		Node decorator = decorators.get(0);
 		if (decorators.length > 1) {
-			TypeValidator.fail(f"function '{decl.name}' is exported twice", decorators.get(1));
+			string kind = decl.kind == NK_FUNCTION_DECL ? "function" : "data";
+			TypeValidator.fail(f"{kind} '{decl.name}' is exported twice", decorators.get(1));
 		}
 		Node? literal = null;
 		if (decorator.args().length == 2 && decorator.argNames().get(0).isEmpty() && decorator.argNames().get(1) == "name") {
@@ -94,6 +102,15 @@ class ExportValidator {
 		if (self.hostedAbi.ownedName(symbol)) {
 			TypeValidator.fail(f"@export symbol '{symbol}' names a C library function", decorator);
 		}
+		if (decl.kind == NK_VAR_DECL_STMT) {
+			if (decl.name != symbol) { TypeValidator.fail("@export data must use its declared name", decl); }
+			Node? declared = self.types.resolveAliases(decl.type);
+			if (declared == null || !declared.isConst || declared.isStatic || declared.isExtern ||
+				decl.isWeak || decl.isState || decl.name == "main" || !self.dataField(declared, decl.initializer, true)) {
+				TypeValidator.fail(f"@export data '{decl.name}' requires a const struct with a complete positional initializer of C scalars, records and matching named @noThrow callbacks", decl);
+			}
+			return symbol;
+		}
 		if (decl.name == "main" || decl.gpu != null || decl.bodyNode == null) {
 			TypeValidator.fail(f"@export function '{decl.name}' must be an ordinary function with a body", decl);
 		}
@@ -112,6 +129,35 @@ class ExportValidator {
 			TypeValidator.fail(f"@export function '{decl.name}': its return type has no C type", decl);
 		}
 		return symbol;
+	}
+
+	/* Static storage already requires constant leaves. For a callback word,
+	 * also require a concrete target and its exact nonthrowing signature. */
+	private bool dataField(Node? declared, Node? value, bool recordRequired) {
+		if (declared == null || declared.pointerDepth != 0 || declared.isArray || declared.isNullable || declared.isVolatile) { return false; }
+		string name = SemanticTypeSystem.recordTagName(declared.base);
+		if (self.analyzed.structTable.has(name)) {
+			Node record = self.analyzed.structTable.get(name);
+			if (record.isUnion || record.isForward || record.fields().length == 0 ||
+				value == null || value.kind != NK_BRACE_INITIALIZER || value.entries().length != 0 ||
+				value.elements().length != record.fields().length) { return false; }
+			for index in range(record.fields().length) {
+				Node field = record.fields().get(index);
+				if (field.kind != NK_FIELD_DEF || field.valueNode != null) { return false; }
+				/* Preserve typedef const placement inside callback signatures. */
+				Node? fieldType = SemanticTypeSystem.resolveOuterTypedefType(field.type, self.analyzed.typedefTable);
+				if (!self.dataField(fieldType, value.elements().get(index), false)) { return false; }
+			}
+			return true;
+		}
+		if (recordRequired) { return false; }
+		if (declared.base != "__fn_ptr") { return NumericSemantics.isType(declared, self.analyzed) || declared.base == "bool"; }
+		if (value == null || value.kind != NK_IDENTIFIER || !self.analyzed.funcTable.has(value.name)) { return false; }
+		Node target = self.analyzed.funcTable.get(value.name);
+		Node signature = CallableSignature.sourceFunctionPointer(target);
+		return target.bodyNode != null && target.gpu == null && target.name != "main" &&
+			(target.isNothrow || target.isRealtime) && self.cType(declared, false) &&
+			self.types.overrideTypesSame(declared, signature) && self.types.callableConstLayersMatch(declared, signature);
 	}
 
 	/* Whether C represents a value of this type the way btrc stores it. */

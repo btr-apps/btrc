@@ -341,8 +341,7 @@ class ConcurrencyLowerer {
 		}
 		string callee = self.runtimeHelpers.intrinsicCallee("Atomic", method);
 		if (callee == "") {
-			fprintf(stderr, "internal compiler error: unsupported Atomic method '%s'\n", method);
-			exit(1);
+			throw f"internal compiler error: unsupported Atomic method '{method}'";
 		}
 		IRNode call = IRNode.call(callee, callArgs);
 		if (self.runtimeHelpers.intrinsicRealtimeEffect("Atomic", method) == "safe") {
@@ -385,9 +384,7 @@ class ConcurrencyLowerer {
 			return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 		}
 		if (method == "destroy") {
-			fprintf(stderr, "error: Mutex.destroy() must be a standalone expression statement\n");
-			exit(1);
-			return IRNode.literal("0");
+			throw "error: Mutex.destroy() must be a standalone expression statement";
 		}
 		/* Unknown Mutex method: fall back to __btrc_mutex_val_<method>(obj, ...). */
 		Vector<IRNode> fargs = [];
@@ -420,8 +417,7 @@ class ConcurrencyLowerer {
 			argType = node.type.genericArgs().get(0);
 		}
 		if (argType == null) {
-			fprintf(stderr, "internal compiler error: Mutex value at %d:%d has no resolved type\n", node.line, node.col);
-			exit(1);
+			throw f"internal compiler error: Mutex value at {node.line}:{node.col} has no resolved type";
 		}
 		Node concreteType = argType;
 		IRNode boxed = self.boxExactValue(args.get(0), concreteType, "__btrc_mutex");

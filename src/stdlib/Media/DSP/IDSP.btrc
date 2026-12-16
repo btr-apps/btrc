@@ -1,7 +1,15 @@
 //! Composable cross-platform signal processing interface shared by CPU, GPU, and hybrid DSP backends.
 
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Media.DSP.Signal;
+
+/// Backend access to a StudioBatch. Keep the signal interface independent
+/// of host worker and effect implementations so kernels remain portable.
+interface IStudioBatch {
+	Array<float>? settledGains(SignalSpec spec, int bank);
+	@blocking(gpuWait, compute) void renderHost(SignalBuffer input, SignalBuffer output, SignalBuffer? sidechain, int bank, int first, int frames, int workerThreads);
+}
 
 /// Composable parallel DSP execution contract over planar `SignalBuffer` tensors.
 ///
@@ -20,11 +28,16 @@ interface IDSP {
 	/// Returns a snapshot of cumulative dispatch counters and backend identity.
 	DspStats stats();
 
+	/// Process a prepared studio insert in place or into a matching tensor.
+	/// Only the requested range advances history. Use `frames = -1` for the
+	/// remaining buffer. Bank changes take effect at the first selected frame.
+	@blocking(gpuWait, compute) void processStudioBatch(SignalBuffer input, SignalBuffer output, IStudioBatch voices, SignalBuffer? sidechain = null, int bank = 0, int first = 0, int frames = -1);
+
 	/// Releases any GPU device handles, pooled buffers, and cached resources.
 	@blocking(gpuWait) void close();
 
 	/// Begins a single-submit GPU command recording batch (nestable; no-op on CPUDSP).
-	/// All dispatches recorded between `beginBatch()` and the matching `endBatch()` share one command buffer.
+	/// A host stage flushes pending GPU writes before reading its inputs.
 	void beginBatch();
 
 	/// Ends a command recording batch and flushes pending GPU dispatches with a single submission barrier when depth reaches zero.

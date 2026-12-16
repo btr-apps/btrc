@@ -2,7 +2,10 @@
 //! Keep descriptors on the control thread. Only the numeric values and ramps
 //! cross into the audio callback.
 
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
 
 /// A pair of audio samples at one instant.
 struct EffectStereoFrame {
@@ -11,6 +14,168 @@ struct EffectStereoFrame {
 	/// Right channel.
 	float right;
 };
+
+/// Caller-owned sample peaks for one measurement window. Zero-initialize
+/// one per tap. The host decides when to publish and reset the window.
+struct EffectMeter {
+	/// Absolute sample amplitudes. Full scale is 1.0, overs are preserved.
+	float leftPeak;
+	float rightPeak;
+	/// Largest gain reduction in positive dB, independent of signal level.
+	float reductionDb;
+};
+
+/// One peak display, prepared at the device rate. Keep a separate value
+/// per tap and publish only the linear peak to readers.
+struct EffectPeakHold {
+	float peak;
+	float _origin;
+	long long _remaining;
+	long long _duration;
+	long long _releaseFrames;
+	double _inverseRelease;
+};
+
+/// A recommendation for a dry input, relative to its current level.
+/// Unusable measurements leave the gain at unity.
+struct InputCalibration {
+	bool enoughTime;
+	bool signal;
+	bool clipped;
+	float peakDbfs;
+	float gainDb;
+	float gain;
+};
+
+/// Accumulate through block splits without losing earlier peaks.
+class EffectMeters {
+	// For nonnegative floats the bit patterns are ordered. Values at
+	// or above the positive infinity pattern cannot be valid peaks.
+	@realtime
+	private class float peak(float previous, float value) {
+		return value > previous && floatBitsToUint(value) < 2139095040u ? value : previous;
+	}
+
+	/// Prepare a hold followed by a linear fall to zero. A zero release
+	/// drops immediately after the hold. Recreate on sample-rate changes.
+	class struct EffectPeakHold peakHold(int sampleRate, int holdMs, int releaseMs) {
+		if (sampleRate <= 0 || holdMs < 0 || releaseMs < 0) { throw "Invalid peak meter timing"; }
+		struct EffectPeakHold state = {};
+		long long holdFrames = ((long long)sampleRate * (long long)holdMs + 500LL) / 1000LL;
+		state._releaseFrames = ((long long)sampleRate * (long long)releaseMs + 500LL) / 1000LL;
+		state._duration = holdFrames + state._releaseFrames;
+		if (state._releaseFrames > 0LL) { state._inverseRelease = 1.0 / (double)state._releaseFrames; }
+		return state;
+	}
+
+	/// Advance by elapsed frames, then accept the peak observed at the
+	/// end of that interval. For sample-accurate attacks pass one frame.
+	/// Derive the level from the original peak to avoid accumulating
+	/// rounding error across short or irregular callbacks.
+	@realtime
+	class struct EffectPeakHold advance(struct EffectPeakHold state, float blockPeak, int frames) {
+		if (frames <= 0) { return state; }
+		if ((long long)frames >= state._remaining) {
+			state._remaining = 0LL;
+			state.peak = 0.0f;
+		} else {
+			state._remaining -= (long long)frames;
+			if (state._remaining < state._releaseFrames) {
+				state.peak = (float)((double)state._origin * ((double)state._remaining * state._inverseRelease));
+			}
+		}
+		float observed = EffectMeters.peak(0.0f, blockPeak);
+		if (observed > 0.0f && observed >= state.peak) {
+			state._origin = observed;
+			state.peak = observed;
+			state._remaining = state._duration;
+		}
+		return state;
+	}
+
+	@realtime
+	class void reset(struct EffectMeter* meter) {
+		if (meter == null) { return; }
+		meter->leftPeak = 0.0f;
+		meter->rightPeak = 0.0f;
+		meter->reductionDb = 0.0f;
+	}
+
+	/// Pass the same sample twice for mono. Ignore nonfinite samples
+	/// independently so a bad channel cannot hide the opposite peak.
+	@realtime
+	class void observe(struct EffectMeter* meter, float left, float right) {
+		if (meter == null) { return; }
+		meter->leftPeak = EffectMeters.peak(meter->leftPeak, Math.fabs(left));
+		meter->rightPeak = EffectMeters.peak(meter->rightPeak, Math.fabs(right));
+	}
+
+	/// Measure interleaved mono or stereo PCM. Reject an invalid span
+	/// before changing the window. No samples are written.
+	@realtime
+	class bool observeBlock(struct EffectMeter* meter, Span<float> samples, int channels, int frames) {
+		if (meter == null || !samples.isValid() || (channels != 1 && channels != 2) || frames < 0 || (size_t)frames * (size_t)channels > samples.length()) { return false; }
+		for (int i = 0; i < frames; i++) {
+			size_t index = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			samples.tryGet(index, &left);
+			float right = left;
+			if (channels == 2) { samples.tryGet(index + (size_t)1, &right); }
+			EffectMeters.observe(meter, left, right);
+		}
+		return true;
+	}
+
+	/// Record a processor's reduction in dB directly, without converting to linear gain.
+	@realtime
+	class void reduction(struct EffectMeter* meter, float positiveDb) {
+		if (meter != null) { meter->reductionDb = EffectMeters.peak(meter->reductionDb, positiveDb); }
+	}
+
+	/// Convert a linear sample peak for display. Silence uses the host's
+	/// meter floor and a sample over full scale reads above zero dBFS.
+	class float dbfs(float linearPeak, float floorDb) {
+		if (!Math.isFiniteFloat(floorDb) || floorDb > 0.0f) { throw "Invalid dBFS floor"; }
+		if (!Math.isFiniteFloat(linearPeak) || linearPeak <= 0.0f) { return floorDb; }
+		float db = 20.0f * Math.log10(linearPeak);
+		return db < floorDb ? floorDb : db;
+	}
+
+	/// Use the maximum dry peak and elapsed frames from one input route,
+	/// before monitoring gain or limiting. A clipped take needs a fresh
+	/// measurement at lower hardware gain. This never changes a device.
+	class struct InputCalibration calibration(float dryPeak, long long frames, int sampleRate, float targetDbfs, float minimumDbfs, int minimumMs, float maximumGainDb) {
+		if (frames < 0LL || sampleRate <= 0 || minimumMs < 0) { throw "Invalid calibration duration"; }
+		if (!Math.isFiniteFloat(targetDbfs) || !Math.isFiniteFloat(minimumDbfs) || !Math.isFiniteFloat(maximumGainDb)
+			|| minimumDbfs < -144.0f || minimumDbfs >= targetDbfs || targetDbfs > 0.0f || maximumGainDb < 0.0f) {
+			throw "Invalid input calibration range";
+		}
+		struct InputCalibration result = {};
+		float peak = EffectMeters.peak(0.0f, dryPeak);
+		result.peakDbfs = EffectMeters.dbfs(peak, -144.0f);
+		result.enoughTime = frames >= ((long long)sampleRate * (long long)minimumMs + 999LL) / 1000LL;
+		result.signal = peak > 0.0f && peak >= Math.pow(10.0f, minimumDbfs * 0.05f);
+		result.clipped = peak >= 1.0f;
+		result.gain = 1.0f;
+		if (result.enoughTime && result.signal && !result.clipped) {
+			float adjustment = targetDbfs - result.peakDbfs;
+			result.gainDb = adjustment > maximumGainDb ? maximumGainDb : adjustment;
+			result.gain = Math.pow(10.0f, result.gainDb * 0.05f);
+		}
+		return result;
+	}
+}
+
+/// One selectable value. The numeric code is stable across label changes.
+class EffectControlChoice {
+	public int value;
+	public string label;
+
+	public EffectControlChoice(int value, string label) {
+		self.value = value;
+		self.label = label;
+	}
+}
 
 /// A stable control identity and the mapping between knob travel and preset values.
 class EffectControl {
@@ -26,7 +191,7 @@ class EffectControl {
 	public float maximum;
 	/// Initial stored value.
 	public float defaultValue;
-	/// One-pole smoothing time constant in milliseconds.
+	/// Default ramp duration or one-pole time constant in milliseconds.
 	public float smoothingMs;
 	/// Whether knob position varies with the logarithm of the value.
 	public bool logarithmic;
@@ -48,14 +213,33 @@ class EffectControl {
 		self.step = step;
 	}
 
+	/// Build a detached list when binding an editor. Continuous controls
+	/// and numeric steps such as whole hertz have no named choices.
+	public Vector<EffectControlChoice> choices() {
+		return EffectControls.choices(self.unit, self.minimum, self.maximum);
+	}
+
+	/// Keep fractional automation between discrete choices until render time.
+	public float clamped(float value) {
+		if (!Math.isFinite(value)) { return self.defaultValue; }
+		return value < self.minimum ? self.minimum : (value > self.maximum ? self.maximum : value);
+	}
+
+	/// Reject invalid saved values before rounding to a discrete setting.
+	/// Check stepped limits before narrowing the JSON number. Continuous
+	/// ranges use the stored precision so decimal endpoints still round-trip.
+	public float checkedValue(double value) {
+		if (!Math.isFinite(value) || Math.absDouble(value) > Math.maximumFiniteFloat()) { throw f"Invalid number for control {self.id}"; }
+		float stored = (float)value;
+		double compared = self.step > 0.0f ? value : (double)stored;
+		if (compared < (double)self.minimum || compared > (double)self.maximum) { throw f"Value outside the range for control {self.id}"; }
+		return stored;
+	}
+
 	/// Clamps and snaps a value in preset units. Invalid numbers restore the default.
 	public float bounded(float value) {
 		if (!Math.isFinite(value)) { return self.defaultValue; }
-		if (value <= self.minimum) { return self.minimum; }
-		if (value >= self.maximum) { return self.maximum; }
-		if (self.step <= 0.0f) { return value; }
-		float snapped = self.minimum + floorf((value - self.minimum) / self.step + 0.5f) * self.step;
-		return snapped > self.maximum ? self.maximum : snapped;
+		return EffectControls.snap(value, self.minimum, self.maximum, self.step);
 	}
 
 	/// Converts a stored value to a position from zero through one.
@@ -73,6 +257,266 @@ class EffectControl {
 		if (self.logarithmic) { return self.bounded(self.minimum * Math.pow(self.maximum / self.minimum, position)); }
 		return self.bounded(self.minimum + position * (self.maximum - self.minimum));
 	}
+
+	/// A detached descriptor for a control editor.
+	public EffectControl copy() { return EffectControl(self.id, self.name, self.unit, self.minimum, self.maximum, self.defaultValue, self.smoothingMs, self.logarithmic, self.step); }
+}
+
+/// Stable preset keys shared by the catalog and individual processors.
+/// A studio and pedal effect can use different units or signal paths even
+/// when an editor gives them the same display name.
+class EffectModels {
+	class string studioDrive() { return "studio.drive"; }
+	class string studioEq() { return "studio.eq"; }
+	class string studioReverb() { return "studio.reverb"; }
+	class string studioDelay() { return "studio.delay"; }
+	class string studioModulation() { return "studio.modulation"; }
+	class string studioGate() { return "studio.gate"; }
+	class string studioDeEsser() { return "studio.de_esser"; }
+	class string studioCompressor() { return "studio.compressor"; }
+	class string studioLimiter() { return "studio.limiter"; }
+	class string studioGainPan() { return "studio.gain_pan"; }
+	class string studioNeuralAmp() { return "studio.neural_amp"; }
+	class string studioTape() { return "studio.tape"; }
+	class string pedalDrive() { return "pedal.drive"; }
+	class string pedalEq() { return "pedal.eq"; }
+	class string pedalCabinet() { return "pedal.cabinet"; }
+	class string pedalReverb() { return "pedal.reverb"; }
+	class string pedalDelay() { return "pedal.delay"; }
+	class string pedalChorus() { return "pedal.chorus"; }
+	class string pedalFlanger() { return "pedal.flanger"; }
+	class string pedalTremolo() { return "pedal.tremolo"; }
+	class string pedalPhaser() { return "pedal.phaser"; }
+	class string pedalVibrato() { return "pedal.vibrato"; }
+	class string pedalRotary() { return "pedal.rotary"; }
+	class string pedalGate() { return "pedal.gate"; }
+	class string pedalCompressor() { return "pedal.compressor"; }
+	class string pedalLimiter() { return "pedal.limiter"; }
+}
+
+/// One model's editor and preset values, owned by the control thread.
+/// EffectCatalog.toJson saves model, values and bypass. Control order
+/// affects the editor only.
+/// Build the processor's numeric parameters before publishing a snapshot.
+class EffectPreset {
+	private string _model;
+	private int _stageId = -1;
+	private Vector<EffectControl> _controls;
+	private Map<string, int> _indices;
+	private Vector<float> _values;
+	/// Desired bypass state. The audio thread applies the change at an
+	/// edit boundary with the processor's own bypass ramp.
+	public bool bypassed = false;
+
+	public EffectPreset(string model, Vector<EffectControl> controls) {
+		if (model == null || model.isEmpty() || controls == null || controls.isEmpty()) { throw "Missing effect model or controls"; }
+		self._model = model;
+		self._controls = [];
+		self._indices = {};
+		self._values = [];
+		for control in controls {
+			if (control == null || self._indices.has(control.id)) { throw "Missing or duplicate effect control"; }
+			self._indices.put(control.id, self._controls.length);
+			self._controls.push(control.copy());
+			self._values.push(control.defaultValue);
+		}
+	}
+
+	public string model() { return self._model; }
+
+	/// Position-independent identity in an ordered chain. A standalone
+	/// preset has no binding and may be used in more than one slot.
+	public int stageId() { return self._stageId; }
+
+	/// Attach the stable identity once. Editing or reordering the stage
+	/// must never silently redirect an existing automation lane.
+	public void bindStage(int id) {
+		if (id < 0 || (self._stageId >= 0 && self._stageId != id)) { throw "Invalid effect stage binding"; }
+		self._stageId = id;
+	}
+
+	public void requireModel(string model) {
+		if (model != self._model) { throw f"Expected {model}, got {self._model}"; }
+	}
+
+	public int controlCount() { return self._controls.length; }
+
+	public EffectControl controlAt(int index) { return self._controls.get(index).copy(); }
+
+	/// Stable keys identify automation targets even when preset order changes.
+	public int indexOf(string id) { return self._indices.getOrDefault(id, -1); }
+
+	private int requireIndex(string id) {
+		int index = self.indexOf(id);
+		if (index < 0) { throw f"Unknown control {id} for {self._model}"; }
+		return index;
+	}
+
+	/// Set a saved or automated value without rounding discrete choices.
+	public void setParameter(string id, float value) {
+		int index = self.requireIndex(id);
+		self._values.set(index, self._controls.get(index).clamped(value));
+	}
+
+	/// Read an untrusted command or preset value without silently clamping it.
+	public void loadParameter(string id, double value) {
+		int index = self.requireIndex(id);
+		self._values.set(index, self._controls.get(index).checkedValue(value));
+	}
+
+	/// Set a normalized knob position, snapping to any discrete step.
+	public void setPosition(string id, float position) {
+		int index = self.requireIndex(id);
+		self._values.set(index, self._controls.get(index).mapped(position));
+	}
+
+	/// Stored value, including any fractional position between choices.
+	public float getParameter(string id) { return self._values.get(self.requireIndex(id)); }
+
+	/// Value to pass to the effect's parameter preparation function.
+	public float rendered(string id) {
+		int index = self.requireIndex(id);
+		return self._controls.get(index).bounded(self._values.get(index));
+	}
+
+	/// Integer preset units or a numbered choice, rounded only for rendering.
+	public int integer(string id) { return Math.round(self.rendered(id)); }
+
+	/// Return an independent snapshot for session storage or undo.
+	public Map<string, float> values() {
+		Map<string, float> saved = {};
+		for id, index in self._indices { saved.put(id, self._values.get(index)); }
+		return saved;
+	}
+
+	/// A sparse preset restores omitted controls to their defaults. Reject
+	/// incompatible models and unknown keys before changing any value.
+	/// Strict recall also rejects nonfinite and out-of-range values. Keep
+	/// fractional automation even when the rendered control is discrete.
+	public void recall(string model, Map<string, float> saved, bool strict = false) {
+		self.requireModel(model);
+		if (saved == null) { throw "Missing effect preset values"; }
+		for id, value in saved {
+			int index = self.requireIndex(id);
+			if (strict && self._controls.get(index).clamped(value) != value) { throw f"Invalid value for {self._model} control {id}"; }
+		}
+		for id, index in self._indices {
+			var control = self._controls.get(index);
+			self._values.set(index, control.clamped(saved.getOrDefault(id, control.defaultValue)));
+		}
+	}
+}
+
+/// A run of frames with no edits inside it. Apply snapshot before the first
+/// frame when nonnegative, then carry cursor into the next call.
+struct EffectSlice {
+	int frames;
+	int snapshot;
+	int cursor;
+};
+
+/// Zero-initialize one cursor per renderer. A transport discontinuity
+/// requires fresh processor history. A new edit bank alone preserves it.
+struct EffectAutomationCursor {
+	long long nextFrame;
+	int generation;
+	int nextIndex;
+	bool active;
+	/// True on the first run, a seek or a loop wrap.
+	bool discontinuity;
+	/// Reload the initial controls when no snapshot covers this position.
+	bool restoreInitial;
+	/// Frames already rendered since the returned snapshot took effect.
+	long long elapsed;
+};
+
+/// The host publishes a sorted frame span beside its precomputed parameter
+/// snapshots. Keep both alive and unchanged until the callback releases them.
+/// Each snapshot contains every control, so the last edit at a frame wins.
+class EffectAutomation {
+	/// Validate the parallel arrays once, before publication.
+	class bool valid(Span<long long> starts, int snapshots) {
+		if (!starts.isValid() || snapshots < 0 || starts.length() != (size_t)snapshots) { return false; }
+		long long previous = 0LL;
+		for (int i = 0; i < snapshots; i++) {
+			long long frame = 0LL;
+			if (!starts.tryGet((size_t)i, &frame) || frame < previous) { return false; }
+			previous = frame;
+		}
+		return true;
+	}
+
+	// The cursor usually points to the next edit or the one due now.
+	// Search only on seeks or when edits share the same frame.
+	@realtime
+	private class int firstAfter(Span<long long> starts, int cursor, long long start) {
+		long long frame = 0LL;
+		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
+		cursor++;
+		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
+		int end = (int)starts.length();
+		// A span indexed by a signed int has at most 31 bits to resolve.
+		for (int bit = 0; bit < 31; bit++) {
+			if (cursor >= end) { break; }
+			int mid = cursor + ((end - cursor) >> 1);
+			starts.tryGet((size_t)mid, &frame);
+			if (frame <= start) { cursor = mid + 1; }
+			else { end = mid; }
+		}
+		return cursor;
+	}
+
+	/// Start with cursor zero on a new timeline or seek. Pass the number
+	/// of frames still available. A zero-length block consumes no edits.
+	@realtime
+	class struct EffectSlice next(Span<long long> starts, int cursor, long long start, int frames) {
+		struct EffectSlice result = {0, -1, cursor};
+		if (!starts.isValid() || starts.length() > (size_t)2147483647 || cursor < 0 || (size_t)cursor > starts.length() || start < 0LL || frames <= 0) { return result; }
+		result.cursor = EffectAutomation.firstAfter(starts, cursor, start);
+		if (result.cursor > cursor) { result.snapshot = result.cursor - 1; }
+		// The last representable frame can be consumed once.
+		result.frames = frames;
+		if (start > 9223372036854775807LL - (long long)(frames - 1)) {
+			result.frames = (int)(9223372036854775807LL - start) + 1;
+		}
+		long long frame = 0LL;
+		if (starts.tryGet((size_t)result.cursor, &frame) && frame - start < (long long)result.frames) { result.frames = (int)(frame - start); }
+		return result;
+	}
+
+	/// Resolve a run from an absolute source frame, independent of callback
+	/// size. Split at the host's loop end and pass the wrapped frame next.
+	/// Change generation when publishing another validated snapshot bank.
+	/// Copy a returned snapshot before its first sample and advance any
+	/// prepared ramps by cursor.elapsed. A reapplied bank before its first
+	/// edit sets restoreInitial. An empty run leaves the cursor untouched.
+	@realtime
+	class struct EffectSlice follow(Span<long long> starts, struct EffectAutomationCursor* cursor, int generation, long long start, int frames) {
+		struct EffectSlice run = {0, -1, 0};
+		if (cursor == null || frames <= 0 || !starts.isValid() || starts.length() > (size_t)2147483647) { return run; }
+		bool jumped = !cursor->active || cursor->nextFrame != start;
+		bool reload = jumped || cursor->generation != generation;
+		if (start < 0LL) {
+			// Authored starts are nonnegative. Stop preroll exactly at zero.
+			run.frames = start <= -(long long)frames ? frames : (int)(-start);
+		} else {
+			run = EffectAutomation.next(starts, reload ? 0 : cursor->nextIndex, start, frames);
+			if (run.frames <= 0) { return run; }
+		}
+		cursor->discontinuity = jumped;
+		cursor->restoreInitial = reload && run.snapshot < 0;
+		cursor->elapsed = 0LL;
+		if (run.snapshot >= 0 && reload) {
+			long long first = 0LL;
+			starts.tryGet((size_t)run.snapshot, &first);
+			cursor->elapsed = start - first;
+		}
+		cursor->nextIndex = run.cursor;
+		cursor->generation = generation;
+		cursor->active = start <= 9223372036854775807LL - (long long)run.frames;
+		if (cursor->active) { cursor->nextFrame = start + (long long)run.frames; }
+		return run;
+	}
 }
 
 /// Caller-owned linear transition. Advance once per frame, shared by both channels.
@@ -81,20 +525,95 @@ struct EffectRamp {
 	float value;
 	/// Exact end value.
 	float target;
-	/// Change per frame while the ramp is active.
-	float step;
+	/// Double precision keeps small steps on long ramps and permits a
+	/// finite difference between opposite full-range float values.
+	double step;
 	/// Frames before the target is reached.
 	int remaining;
 };
 
+/// Recent input and output at one stereo boundary. Discrete routing changes
+/// need only this history, even when a voice contains many delay lines.
+struct EffectTransition {
+	struct EffectStereoFrame input;
+	struct EffectStereoFrame output;
+	struct EffectStereoFrame prior;
+	struct EffectStereoFrame correction;
+	struct EffectStereoFrame peak;
+	struct EffectRamp fade;
+	int pending;
+};
+
 /// Sample-accurate linear ramps and one-pole smoothing for automated controls.
 class EffectControls {
+	/// Decode the unit metadata carried by a parameter across plugin boundaries.
+	/// Only complete numbered lists are selectors. A label can contain spaces
+	/// and numerals, for example "Full range" or "2x12". Unknown or malformed
+	/// metadata leaves the numeric control usable.
+	class Vector<EffectControlChoice> choices(string unit, float minimum, float maximum) {
+		if (unit == null || minimum != 0.0f || maximum < 1.0f || !Math.isFiniteFloat(maximum)) { return []; }
+		if (unit == "bool" && maximum == 1.0f) { return [EffectControlChoice(0, "Off"), EffectControlChoice(1, "On")]; }
+		if (!unit.startsWith("0:") || maximum > (float)unit.length) { return []; }
+		Vector<EffectControlChoice> entries = [];
+		int start = 2;
+		for (int i = start; i < unit.length; i++) {
+			if (unit[i] != ':') { continue; }
+			int number = i;
+			while (number > start && unit[number - 1] >= '0' && unit[number - 1] <= '9') { number--; }
+			if (number <= start + 1 || unit[number - 1] != ' ' || unit.substring(number, i - number) != f"{entries.length + 1}") { return []; }
+			string label = unit.substring(start, number - start - 1).trim();
+			if (label.isEmpty()) { return []; }
+			entries.push(EffectControlChoice(entries.length, label));
+			start = i + 1;
+		}
+		if ((float)entries.length != maximum || start == unit.length) { return []; }
+		string last = unit.substring(start, unit.length - start).trim();
+		if (last.isEmpty()) { return []; }
+		entries.push(EffectControlChoice(entries.length, last));
+		return entries;
+	}
+
+	/// Snap a finite value relative to the lower bound. Keep the subtraction
+	/// in double precision so an EQ range starting at -24000 mdB does not
+	/// erase the difference between 0.5 and the float just below it.
+	@realtime
+	class float snap(float value, float minimum, float maximum, float step) {
+		if (value <= minimum) { return minimum; }
+		if (value >= maximum) { return maximum; }
+		if (step <= 0.0f) { return value; }
+		double index = Math.roundDouble(((double)value - (double)minimum) / (double)step);
+		double snapped = (double)minimum + index * (double)step;
+		return snapped > (double)maximum ? maximum : (float)snapped;
+	}
+
+	/// Default live edit length, 12 ms rounded to the nearest frame.
+	/// Return -1 for rates outside the supported audio range.
+	@realtime
+	class int rampFrames(int sampleRate) {
+		if (sampleRate < 8000 || sampleRate > 768000) { return -1; }
+		return (int)((double)(sampleRate * 12 + 500) / 1000.0);
+	}
+
+	/// Fill two disjoint tables on the control thread. The square-root
+	/// curve keeps the sum of the squared gains at unity and includes both
+	/// endpoints. Unequal lengths or fewer than two frames leave both alone.
+	class bool preparePowerFade(Span<float> fadeIn, Span<float> fadeOut) {
+		if (!fadeIn.isValid() || !fadeOut.isValid() || fadeIn.length() != fadeOut.length() || fadeIn.length() < (size_t)2) { return false; }
+		size_t frames = fadeIn.length();
+		for (size_t i = 0; i < frames; i++) {
+			float mix = (float)i / (float)(frames - (size_t)1);
+			fadeIn.trySet(i, Math.sqrt(mix));
+			fadeOut.trySet(i, Math.sqrt(1.0f - mix));
+		}
+		return true;
+	}
+
 	/// Sets an initial value without a transition.
 	@realtime
 	class void reset(struct EffectRamp* ramp, float value) {
 		ramp->value = value;
 		ramp->target = value;
-		ramp->step = 0.0f;
+		ramp->step = 0.0;
 		ramp->remaining = 0;
 	}
 
@@ -102,21 +621,91 @@ class EffectControls {
 	/// deadline intact. Zero frames applies the value immediately.
 	@realtime
 	class void setTarget(struct EffectRamp* ramp, float value, int frames) {
+		if (frames > 0 && value == ramp->target && ramp->remaining > 0) { return; }
 		if (frames <= 0 || value == ramp->value) { EffectControls.reset(ramp, value); return; }
-		if (value == ramp->target && ramp->remaining > 0) { return; }
 		ramp->target = value;
-		ramp->step = (value - ramp->value) / (float)frames;
+		ramp->step = ((double)value - (double)ramp->value) / (double)frames;
 		ramp->remaining = frames;
+	}
+
+	/// Move directly into a prepared transition after a seek. The value
+	/// depends only on the remaining frames, so partitioning never changes it.
+	@realtime
+	class float advance(struct EffectRamp* ramp, long long frames) {
+		if (ramp->remaining > 0 && frames > 0LL) {
+			ramp->remaining = frames >= (long long)ramp->remaining ? 0 : ramp->remaining - (int)frames;
+			ramp->value = ramp->remaining == 0 ? ramp->target : (float)((double)ramp->target - (double)ramp->remaining * ramp->step);
+		}
+		return ramp->value;
 	}
 
 	/// Advances one frame and lands exactly on the target at the end.
 	@realtime
-	class float next(struct EffectRamp* ramp) {
-		if (ramp->remaining > 0) {
-			ramp->remaining--;
-			ramp->value = ramp->remaining == 0 ? ramp->target : ramp->value + ramp->step;
+	class float next(struct EffectRamp* ramp) { return EffectControls.advance(ramp, 1LL); }
+
+	/// Bound a live signal-path handoff to one millisecond. An explicit
+	/// zero-frame switch takes effect immediately.
+	@realtime
+	class int transitionFrames(int sampleRate, int frames = -1) {
+		int limit = (int)(((double)sampleRate + 500.0) / 1000.0);
+		return frames >= 0 && frames < limit ? frames : limit;
+	}
+
+	/// Limit correction of a discontinuous edit to the first millisecond.
+	@realtime
+	class void beginTransition(struct EffectTransition* t, int sampleRate, int frames = -1) {
+		t->pending = EffectControls.transitionFrames(sampleRate, frames);
+		t->fade.remaining = 0;
+	}
+
+	// Leave a dry attack, a first echo and an ordinary waveform slope
+	// intact. Only compensate movement beyond the local input/output slope.
+	@realtime
+	private class float excessStep(float input, float previousInput, float previous, float prior, float sample) {
+		float attack = dspAbs(input - previousInput);
+		if (previous == 0.0f || (attack > 0.0f && attack >= dspAbs(previousInput))) { return 0.0f; }
+		float slope = dspAbs(previous - prior);
+		if (attack > slope) { slope = attack; }
+		float jump = previous - sample;
+		return jump > slope ? jump - slope : (jump < -slope ? jump + slope : 0.0f);
+	}
+
+	// Correct the step additively so the incoming signal's early detail passes
+	// at full gain. Never introduce a peak above both signals.
+	@realtime
+	private class float offsetSample(float sample, float offset, float peak) {
+		float bound = dspAbs(sample);
+		if (peak > bound) { bound = peak; }
+		float value = sample + offset;
+		return value > bound ? bound : (value < -bound ? -bound : value);
+	}
+
+	/// Feed every sample, including between changes. A new edit uses the last
+	/// two delivered samples even when the preceding correction is unfinished.
+	@realtime
+	class struct EffectStereoFrame joinTransition(struct EffectTransition* t, float left, float right, struct EffectStereoFrame out) {
+		if (t->pending > 0) {
+			t->correction.left = EffectControls.excessStep(left, t->input.left, t->output.left, t->prior.left, out.left);
+			t->correction.right = EffectControls.excessStep(right, t->input.right, t->output.right, t->prior.right, out.right);
+			if (t->correction.left != 0.0f || t->correction.right != 0.0f) {
+				t->peak.left = dspAbs(t->output.left);
+				t->peak.right = dspAbs(t->output.right);
+				EffectControls.reset(&t->fade, 1.0f);
+				EffectControls.setTarget(&t->fade, 0.0f, t->pending);
+			}
+			t->pending = 0;
 		}
-		return ramp->value;
+		if (t->fade.remaining > 0) {
+			float x = EffectControls.next(&t->fade);
+			float gain = x * x * (3.0f - 2.0f * x);
+			out.left = EffectControls.offsetSample(out.left, t->correction.left * gain, t->peak.left);
+			out.right = EffectControls.offsetSample(out.right, t->correction.right * gain, t->peak.right);
+		}
+		t->input.left = left;
+		t->input.right = right;
+		t->prior = t->output;
+		t->output = out;
+		return out;
 	}
 
 	/// Computes the sample-rate-adjusted pole for a time constant in milliseconds.
@@ -127,11 +716,13 @@ class EffectControls {
 		return expf(-1.0f / (milliseconds * 0.001f * (float)sampleRate));
 	}
 
-	/// Advances a one-pole smoother. Values within rounding distance settle exactly.
+	/// Advances a one-pole smoother. The studio block processor's inclusive
+	/// threshold also snaps at an exact 1e-7 difference. Live controls
+	/// preserve a final weighted step at that boundary.
 	@realtime
-	class float smooth(float current, float target, float pole) {
-		float delta = target - current;
-		if (!(pole > 0.0f && pole < 1.0f) || (delta > -1.0e-7f && delta < 1.0e-7f)) { return target; }
-		return pole * current + (1.0f - pole) * target;
+	class float smooth(float current, float target, float pole, bool inclusive = false) {
+		float distance = dspAbs(target - current);
+		if (!(pole > 0.0f && pole < 1.0f) || (inclusive ? distance <= 1.0e-7f : distance < 1.0e-7f)) { return target; }
+		return dspPoleStep(current, target, pole);
 	}
 }

@@ -10,6 +10,7 @@
 import Library.Core.Collections.Array;
 import Library.Core.Math;
 import Library.Media.Image.Pixels;
+import ./LinearResample.btrc;
 
 /// The difference between two float images, channel by channel, for tests.
 ///
@@ -126,9 +127,7 @@ class FloatImage {
 	/// @param c an sRGB-encoded value, normally 0 to 1
 	/// @returns the linear value; 0 for 0 or less, and above 1 for a value above 1
 	class float srgbToLinear(float c) {
-		if (c <= 0.0f) { return 0.0f; }
-		if (c <= 0.04045f) { return c / 12.92f; }
-		return (float)pow(((double)c + 0.055) / 1.055, 2.4);
+		return (float)LinearResample.decodeSRGB((double)c);
 	}
 
 	/// Applies the sRGB transfer curve to one linear value, clamping it to 0..1.
@@ -139,6 +138,27 @@ class FloatImage {
 		if (c >= 1.0f) { return 1.0f; }
 		if (c <= 0.0031308f) { return c * 12.92f; }
 		return (float)(1.055 * pow((double)c, 1.0 / 2.4) - 0.055);
+	}
+
+	/// Decode device samples before averaging them. Allocate only the
+	/// requested output, retaining negative and over-range linear values.
+	/// Curves and a matrix select a linear destination. A nonlinear profile
+	/// instead supplies its complete device-to-linear transform.
+	class FloatImage fromDeviceRGBA8(Image image, int maxEdge, Array<float>? red = null,
+			Array<float>? green = null, Array<float>? blue = null, Array<float>? matrix = null,
+			ILinearRGBTransform? transform = null) {
+		if (image == null || image.isEmpty()) { throw "Missing device image"; }
+		int width = image.width;
+		int height = image.height;
+		int edge = width > height ? width : height;
+		if (maxEdge > 0 && maxEdge < edge) {
+			width = (int)(((long long)width * maxEdge + edge / 2) / edge);
+			height = (int)(((long long)height * maxEdge + edge / 2) / edge);
+		}
+		var result = FloatImage(width > 0 ? width : 1, height > 0 ? height : 1);
+		if (!LinearResample.apply(image.data, image.width, image.height, null, result.width, result.height,
+				red, green, blue, matrix, transform, null, result.pixels)) { throw "Invalid device color transform"; }
+		return result;
 	}
 
 	/// Converts an 8-bit image to float.
@@ -227,9 +247,22 @@ class FloatImage {
 	/// 0 and the other is not
 	public Image toRGBA8(bool encodeSRGB = true) {
 		Image out = Image(self.width, self.height);
+		self.writeRGBA8(out, 0, 1, encodeSRGB);
+		return out;
+	}
+
+	/// Quantize directly into an existing raster. The starting position
+	/// and stride are in pixels, so a row can also fill a rotated column.
+	public void writeRGBA8(Image out, int first, int step, bool encodeSRGB = true) {
 		int count = self.width * self.height;
+		if (count == 0) { return; }
+		int capacity = out.width * out.height;
+		if (first < 0 || first >= capacity || step <= 0 || count - 1 > (capacity - 1 - first) / step) {
+			throw "RGBA destination does not fit the supplied pixels";
+		}
 		for (int i = 0; i < count; i++) {
 			int off = i * 4;
+			int dst = (first + i * step) * 4;
 			float r = self.pixels.get(off);
 			float g = self.pixels.get(off + 1);
 			float b = self.pixels.get(off + 2);
@@ -239,16 +272,15 @@ class FloatImage {
 				g = FloatImage.linearToSrgb(g);
 				b = FloatImage.linearToSrgb(b);
 			}
-			if (r < 0.0f) { r = 0.0f; } else if (r > 1.0f) { r = 1.0f; }
-			if (g < 0.0f) { g = 0.0f; } else if (g > 1.0f) { g = 1.0f; }
-			if (b < 0.0f) { b = 0.0f; } else if (b > 1.0f) { b = 1.0f; }
-			if (a < 0.0f) { a = 0.0f; } else if (a > 1.0f) { a = 1.0f; }
-			out.data[off] = (unsigned char)(r * 255.0f + 0.5f);
-			out.data[off + 1] = (unsigned char)(g * 255.0f + 0.5f);
-			out.data[off + 2] = (unsigned char)(b * 255.0f + 0.5f);
-			out.data[off + 3] = (unsigned char)(a * 255.0f + 0.5f);
+			if (!(r > 0.0f)) { r = 0.0f; } else if (r > 1.0f) { r = 1.0f; }
+			if (!(g > 0.0f)) { g = 0.0f; } else if (g > 1.0f) { g = 1.0f; }
+			if (!(b > 0.0f)) { b = 0.0f; } else if (b > 1.0f) { b = 1.0f; }
+			if (!(a > 0.0f)) { a = 0.0f; } else if (a > 1.0f) { a = 1.0f; }
+			out.data[dst] = (unsigned char)(r * 255.0f + 0.5f);
+			out.data[dst + 1] = (unsigned char)(g * 255.0f + 0.5f);
+			out.data[dst + 2] = (unsigned char)(b * 255.0f + 0.5f);
+			out.data[dst + 3] = (unsigned char)(a * 255.0f + 0.5f);
 		}
-		return out;
 	}
 
 	/// The pixels as 16-bit integers, each value clamped to 0..1 and scaled to

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from src.compiler.codegen.runtime import _hosted_sections
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from tests.harness.runner import BTRC_TRANSPILE_TIMEOUT
 from tests.harness.toolchains import HOST_C_COMPILERS, requires_host_c_compiler
@@ -17,6 +18,8 @@ from tests.harness.toolchains import HOST_C_COMPILERS, requires_host_c_compiler
 ROOTS = {
     "__btrc_arc_abandon",
     "__btrc_arc_reverse_proves_live",
+    "__btrc_cycle_release_index",
+    "__btrc_cycle_release_path",
     "__btrc_collect_cycles_once",
     "__btrc_suspect",
 }
@@ -61,22 +64,33 @@ def test_cycle_allocations_compute_checked_bytes_before_use() -> None:
         is None
     )
 
-    checked_helpers = {
-        "__btrc_arc_graph_primitives": "__btrc_cycle_capacity_bytes",
-        "__btrc_arc_reverse_proves_live": "__btrc_reverse_capacity_bytes",
-        "__btrc_suspect_locked": "__btrc_suspect_capacity_bytes",
-    }
-    for helper_name, checked_atom in checked_helpers.items():
+    for helper_name in (
+        "__btrc_arc_graph_primitives", "__btrc_cycle_grow_index",
+        "__btrc_cycle_reverse_add", "__btrc_suspect_locked",
+    ):
         helper = CYCLES[helper_name]
-        assert checked_atom in helper.c_source
-        assert "__btrc_safe_calloc" in helper.depends_on
+        assert "__btrc_cycle_capacity_bytes" in helper.c_source
+        assert "__btrc_cycle_capacity_bytes" in helper.depends_on
+        if "__btrc_safe_calloc" in helper.c_source:
+            assert "__btrc_safe_calloc" in helper.depends_on
         assert "__btrc_safe_realloc" in helper.depends_on
 
-    abandon = CYCLES["__btrc_arc_abandon"].c_source
-    assert abandon.index("__btrc_tls.abandon_cap > INT_MAX / 2") < abandon.index(
-        "(size_t)cap > SIZE_MAX / sizeof(void*)"
+    enqueue = CYCLES["__btrc_cycle_defer_root"]
+    assert "__btrc_cycle_defer_root" in CYCLES["__btrc_arc_abandon"].depends_on
+    assert "__btrc_cycle_insert" in enqueue.depends_on
+    assert enqueue.c_source.index("__btrc_btrcBoundedSize") < enqueue.c_source.index("__btrc_safe_realloc")
+    assert "__btrc_cycle_release_index" in CYCLES["__btrc_cycle_take_roots"].depends_on
+
+
+def _failure_batch_driver() -> str:
+    provider = Path(__file__).resolve().parents[3] / "src/runtime/core/CyclePolicy.btrc"
+    driver = provider.parents[3] / "tests/unit/btrc/fixtures/CycleFailureBatch.btrc"
+    (section,) = _hosted_sections(
+        str(driver), provider.read_text() + "\n" + driver.read_text(),
+        ("btrcBoundedSize", "runtime_fatal", "safe_calloc", "safe_realloc"),
+        frozenset({"__btrc_exercise_failure_batch"}),
     )
-    assert abandon.index("(size_t)cap > SIZE_MAX / sizeof(void*)") < abandon.index("__btrc_safe_realloc")
+    return section.source
 
 
 def test_selfhost_capacity_dependencies_match_checked_allocators() -> None:
@@ -85,8 +99,10 @@ def test_selfhost_capacity_dependencies_match_checked_allocators() -> None:
         "__btrc_arc_reverse_proves_live",
         "__btrc_suspect_locked",
     ):
-        assert "__btrc_safe_calloc" in CYCLES[helper_name].depends_on
-        assert "__btrc_safe_realloc" in CYCLES[helper_name].depends_on
+        required = {
+            helper.name for helper in RUNTIME_CATALOG.definitions_for({helper_name})
+        }
+        assert {"__btrc_safe_calloc", "__btrc_safe_realloc", "__btrc_cycle_capacity_bytes"} <= required
 
 
 @requires_host_c_compiler
@@ -99,7 +115,7 @@ def test_cycle_capacity_boundaries_are_strict_c11(
     assert fixture.count(MARKER) == 1
     source = tmp_path / "cycle-capacity.c"
     executable = tmp_path / f"cycle-capacity-{Path(c_compiler).name}"
-    source.write_text(fixture.replace(MARKER, RUNTIME))
+    source.write_text(fixture.replace(MARKER, RUNTIME + "\n" + _failure_batch_driver()))
     environment = _compiler_environment(c_compiler)
     build = subprocess.run(
         [

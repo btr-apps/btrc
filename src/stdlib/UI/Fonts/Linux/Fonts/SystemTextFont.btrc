@@ -14,15 +14,16 @@ import Library.UI.Fonts.IFontFace;
 import ../../OpenType/BitmapStrike.btrc;
 import ../../OpenType/CFFMeasuredFace.btrc;
 import ../../OpenType/ColorGlyphFace.btrc;
+import ../../OpenType/FontContainer.btrc;
 import ../../OpenType/HintedTrueTypeFace.btrc;
 import ../../OpenType/Layout/GlyphRun.btrc;
 import ../../OpenType/Layout/OpenTypeShaper.btrc;
 import ../../OpenType/OpenTypeData.btrc;
+import ../../OpenType/OpenTypeLineMetrics.btrc;
 import ../../OpenType/SFNTDirectory.btrc;
-import ../../OpenType/WOFF2Font.btrc;
-import ../../OpenType/WOFFFont.btrc;
 import ./DefaultTextFont.btrc;
 import ./InstalledFont.btrc;
+import ./InstalledFontCatalog.btrc;
 
 /// Places a painted glyph bitmap at an offset within a shaped run.
 class SystemPaintedGlyph {
@@ -92,6 +93,11 @@ class SystemInkRun {
 class SystemTextFace {
 	/// The face's shaper.
 	public OpenTypeShaper shaper;
+	/// File-backed faces share the exact collection bytes with their siblings.
+	public Bytes fileBytes;
+	public string filePath = "";
+	public int fileIndex;
+	public bool used = true;
 	private HintedTrueTypeFace? outlines = null;
 	private CFFMeasuredFace? postscript = null;
 	private ColorGlyphFace? colors = null;
@@ -104,6 +110,8 @@ class SystemTextFace {
 	/// bitmaps when `color` is set, else TrueType or CFF outlines. A variable
 	/// CFF2 face is drawn at `weight` (400 regular, 700 bold).
 	public SystemTextFace(Bytes sfnt, int faceIndex, int ppem, bool color, int weight = 400) {
+		self.fileBytes = sfnt;
+		self.fileIndex = faceIndex;
 		var data = OpenTypeData(sfnt);
 		int offset = SFNTDirectory.faceOffset(data, faceIndex);
 		self.shaper = OpenTypeShaper(data, offset);
@@ -204,47 +212,68 @@ class SystemShapedRun {
 /// }
 /// ```
 class SystemTextFont {
-	/// Font files read for fallback faces, shared by every font object.
-	class Map<string, Bytes>? files = null;
-	/// The fallback face chosen for each cluster text, "" when none covers it.
-	class Map<string, string>? choices = null;
+	// Each shaper owns the choices its worker has resolved. Explicit private
+	// faces never consult the host's font catalog.
+	private Map<string, InstalledFont> choices = {};
+	private InstalledFontCatalog? catalog = null;
 	private Vector<SystemTextFace> faces = [];
-	private Vector<string> faceKeys = [];
+	private int weight;
 	private bool desktopPositions;
+	private bool selectedFace;
 	private bool bold;
 	private int ppem;
 	private double scale;
 	private double descent;
 	private FontMetrics lineMetrics;
 
-	/// Opens a system font by path at a logical size and backing scale.
-	public SystemTextFont(string path, double logicalSize, double scale, bool desktopPositions = false, bool bold = false) {
+	/// Opens a desktop font by path, or a specific face from unpacked SFNT
+	/// bytes. Pass the original catalog for an installed face. Packaged
+	/// fonts use only the private faces attached with appendFallback.
+	public SystemTextFont(string path, double logicalSize, double scale, bool desktopPositions = false, bool bold = false, Bytes? sfnt = null, int faceIndex = 0, int weight = 0, InstalledFontCatalog? catalog = null) {
+		if (faceIndex < 0) { throw "Invalid system font face index"; }
+		self.selectedFace = sfnt != null;
+		self.catalog = catalog;
+		self.weight = weight > 0 ? weight : (bold ? 700 : 400);
 		self.desktopPositions = desktopPositions;
 		self.bold = bold;
 		if (path == null || !(scale > 0.0 && scale <= 16.0 && logicalSize > 0.0 && logicalSize <= 512.0)) { throw "Invalid system font size"; }
 		self.scale = scale;
 		self.ppem = (int)(logicalSize * scale + 0.5);
 		if (self.ppem < 1 || self.ppem > 1024) { throw "Unsupported system font backing size"; }
-		var bytes = SystemTextFont.read(path, 16777216LL);
+		var bytes = sfnt == null ? SystemTextFont.read(path, 16777216LL) : sfnt;
 		unsigned int format = bytes.readU32BE(0);
 		if (format == 0x774f4632U || format == 0x774f4646U) {
 			if (bytes.readU32BE(16) > 33554432U) { throw "System font exceeds decoded limit"; }
-			bytes = format == 0x774f4632U ? WOFF2Font().unpack(bytes) : WOFFFont().unpack(bytes);
+			var source = FontContainer(bytes, faceIndex);
+			bytes = source.bytes;
+			faceIndex = source.faceIndex;
 		}
 		var data = OpenTypeData(bytes);
-		var dir = SFNTDirectory(data, SFNTDirectory.faceOffset(data, 0));
+		var dir = SFNTDirectory(data, SFNTDirectory.faceOffset(data, faceIndex), self.selectedFace);
 		var head = dir.required(0x68656164LL, 54);
-		var os2 = dir.required(0x4f532f32LL, 78);
+		var os2 = self.selectedFace ? dir.find(0x4f532f32LL, 78) : dir.required(0x4f532f32LL, 78);
 		var hhea = dir.required(0x68686561LL, 36);
-		int below = (data.u16(os2.offset + 62) & 128) != 0 ? data.s16(os2.offset + 70) : data.s16(hhea.offset + 6);
+		int below = data.s16(hhea.offset + 6);
+		if (os2 != null && (data.u16(os2.offset + 62) & 128) != 0) { below = data.s16(os2.offset + 70); }
 		long long factor = OpenTypeFixed.div((long long)self.ppem * 64LL, (long long)data.u16(head.offset + 18));
 		self.descent = (double)OpenTypeFixed.pixelCeil(OpenTypeFixed.mul((long long)(-below), factor)) / (64.0 * scale);
-		var primary = new SystemTextFace(bytes, 0, self.ppem, false, self.bold ? 700 : 400);
+		var primary = SystemTextFace(bytes, faceIndex, self.ppem, self.selectedFace && self.bitmapOnly(dir), self.weight);
+		primary.filePath = path;
 		var metrics = primary.metrics();
-		if (metrics == null) { throw "System font has no outlines"; }
-		self.lineMetrics = metrics;
+		self.lineMetrics = metrics == null ? OpenTypeLineMetrics.scaled(data, dir, hhea, factor) : metrics;
 		self.faces.push(primary);
-		self.faceKeys.push(path);
+	}
+
+	private bool bitmapOnly(SFNTDirectory dir) {
+		return dir.find(0x676c7966LL, 0) == null && dir.find(0x43424c43LL, 8) != null && dir.find(0x43424454LL, 4) != null;
+	}
+
+	/// Append a private face in order. No global registration or file access.
+	public void appendFallback(Bytes bytes, int index) {
+		if (!self.selectedFace || self.catalog != null) { throw "Expected a packaged primary face"; }
+		var data = OpenTypeData(bytes);
+		var dir = SFNTDirectory(data, SFNTDirectory.faceOffset(data, index), true);
+		self.faces.push(SystemTextFace(bytes, index, self.ppem, self.bitmapOnly(dir), self.weight));
 	}
 
 	private class Bytes read(string path, long long limit) {
@@ -313,48 +342,58 @@ class SystemTextFont {
 		}
 		if (text) { emoji = false; }
 		if (needed.isEmpty()) { return 0; }
-		var primary = self.faces.get(0).shaper;
-		bool covered = true;
-		for cp in needed { if (!primary.covers(cp)) { covered = false; break; } }
-		if (covered && !emoji) { return 0; }
-		string key = f"{self.bold ? 1 : 0}{emoji ? 1 : 0}{cluster}";
-		if (SystemTextFont.choices == null) { SystemTextFont.choices = {}; }
-		var choices = SystemTextFont.choices;
-		string chosen = "";
-		if (choices.contains(key)) { chosen = choices.get(key); }
-		else {
-			try {
-				var found = DefaultTextFont.fallback(needed, self.bold, emoji);
-				if (found != null) { chosen = f"{found.faceIndex}:{found.fallback == INSTALLED_FALLBACK_COLOR ? 1 : 0}:{found.path}"; }
-			} catch (string error) { chosen = ""; }
-			if (choices.length < 4096) { choices.set(key, chosen); }
-		}
-		if (chosen.isEmpty()) { return 0; }
-		int known = self.faceKeys.indexOf(chosen);
-		if (known >= 0) { return known; }
-		try {
-			int first = chosen.indexOf(":");
-			int index = chosen.substring(0, first).toInt();
-			bool color = chosen.substring(first + 1, 1) == "1";
-			string path = chosen.substring(first + 3, chosen.length - first - 3);
-			if (SystemTextFont.files == null) { SystemTextFont.files = {}; }
-			var files = SystemTextFont.files;
-			Bytes? bytes = null;
-			if (files.contains(path)) { bytes = files.get(path); }
-			else {
-				var loaded = SystemTextFont.read(path, 67108864LL);
-				files.set(path, loaded);
-				bytes = loaded;
+		if (self.selectedFace && self.catalog == null) {
+			// A combining sequence or emoji group changes face as a unit.
+			for (int i = 0; i < self.faces.length; i++) {
+				if (self.covers(self.faces.get(i), needed)) { return i; }
 			}
-			var face = new SystemTextFace(bytes, index, self.ppem, color, self.bold ? 700 : 400);
+			return 0;
+		}
+		var primary = self.faces.get(0);
+		if ((!emoji || primary.isColor()) && self.covers(primary, needed)) { return 0; }
+		try {
+			var choice = self.resolve(cluster, needed, emoji);
+			if (choice == null) { return 0; }
+			Bytes? bytes = null;
+			for (int i = 0; i < self.faces.length; i++) {
+				var face = self.faces.get(i);
+				if (face.filePath != choice.path) { continue; }
+				if (face.fileIndex == choice.faceIndex) { face.used = true; return i; }
+				bytes = face.fileBytes;
+			}
+			if (bytes == null) { bytes = FontContainer(SystemTextFont.read(choice.path, 67108864LL)).bytes; }
+			var face = SystemTextFace(bytes, choice.faceIndex, self.ppem, choice.fallback == INSTALLED_FALLBACK_COLOR, self.weight);
+			face.filePath = choice.path;
 			self.faces.push(face);
-			self.faceKeys.push(chosen);
 			return self.faces.length - 1;
 		} catch (string error) {
-			// An unreadable fallback face is not chosen again by this font.
-			self.faces.push(self.faces.get(0));
-			self.faceKeys.push(chosen);
+			// A font removed since discovery cannot replace a valid primary.
 			return 0;
+		}
+	}
+
+	private bool covers(SystemTextFace face, Vector<int> needed) {
+		for cp in needed { if (!face.shaper.covers(cp)) { return false; } }
+		return true;
+	}
+
+	private InstalledFont? resolve(string cluster, Vector<int> needed, bool emoji) {
+		if (self.choices.has(cluster)) { return self.choices.get(cluster); }
+		var catalog = self.catalog;
+		var face = catalog == null ? DefaultTextFont.fallback(needed, self.bold, emoji)
+			: catalog.fallbackFor([], self.weight, needed, emoji);
+		if (face != null && self.choices.length < 4096) { self.choices.set(cluster, face); }
+		return face;
+	}
+
+	// Drop cold fallback faces before layout. Keep the last line's faces so
+	// consecutive labels in the same scripts reuse shaping and glyph caches.
+	private void beginLine() {
+		if (self.selectedFace && self.catalog == null) { return; }
+		for (int i = self.faces.length - 1; i > 0; i--) {
+			var face = self.faces.get(i);
+			if (face.used) { face.used = false; }
+			else { self.faces.remove(i); }
 		}
 	}
 
@@ -417,16 +456,18 @@ class SystemTextFont {
 		// A line with no real script (symbols, emoji and their joiners) is
 		// one common run, so a ZWJ sequence reaches the font whole.
 		for (int i = 0; i < scripts.length; i++) { if (scripts.get(i) <= 2) { scripts.set(i, 0); } }
-		// One face per grapheme cluster.
-		Vector<int> edges = [];
-		if (clusters != null) { edges = clusters.boundaries(); }
-		else { for offset in offsets { edges.push(offset); } }
-		int scalar = 0;
-		for (int c = 0; c + 1 < edges.length; c++) {
-			int face = self.faceFor(text.substring(edges.get(c), edges.get(c + 1) - edges.get(c)));
-			while (scalar < scripts.length && offsets.get(scalar) < edges.get(c + 1)) {
-				faceOf.set(scalar, face);
-				scalar++;
+		// A single private face needs no per-cluster fallback lookup.
+		if (!self.selectedFace || self.catalog != null || self.faces.length > 1) {
+			Vector<int> edges = [];
+			if (clusters != null) { edges = clusters.boundaries(); }
+			else { for offset in offsets { edges.push(offset); } }
+			int scalar = 0;
+			for (int c = 0; c + 1 < edges.length; c++) {
+				int face = self.faceFor(text.substring(edges.get(c), edges.get(c + 1) - edges.get(c)));
+				while (scalar < scripts.length && offsets.get(scalar) < edges.get(c + 1)) {
+					faceOf.set(scalar, face);
+					scalar++;
+				}
 			}
 		}
 		for level in bidi.visualRuns() {
@@ -570,11 +611,14 @@ class SystemTextFont {
 		return new FontGlyph((long long)advancePixels * 64LL, advancePixels / 8 > 1 ? advancePixels / 8 : 1, rows, width, rows, width, FONT_PIXEL_GRAY, 256, mask);
 	}
 
-	/// Shapes the text with the selected face and its fallbacks and returns its metrics, ink and caret stops.
-	public SystemInkRun shape(string text, double maximumWidth, int overflow) {
+	/// Shape once, returning full line metrics and positioned glyphs without
+	/// allocating a bitmap as wide as the line. Output must start empty.
+	public SystemInkRun position(string text, double maximumWidth, int overflow, bool caretStops, Vector<SystemPaintedGlyph> glyphs) {
+		if (!glyphs.isEmpty()) { throw "Positioned glyph output must be empty"; }
 		if (text == null) { throw "Invalid system text"; }
 		if (overflow != 0 && overflow != 1) { throw "Unsupported text overflow mode"; }
 		if (overflow == 1 && !(maximumWidth >= 0.0)) { throw "Invalid text width"; }
+		self.beginLine();
 		var clusters = self.graphemes(text);
 		var runs = self.layout(text, clusters);
 		bool truncated = false;
@@ -605,12 +649,11 @@ class SystemTextFont {
 		}
 		var result = SystemInkRun();
 		result.advance = self.logicalAdvance(runs);
-		if (!truncated) { self.placeCarets(result, text, clusters, runs); }
+		if (caretStops && !truncated) { self.placeCarets(result, text, clusters, runs); }
 		result.ascent = (double)self.lineMetrics.ascenderFixed() / (64.0 * self.scale);
 		result.descent = self.descent;
 		result.lineHeight = (double)self.lineMetrics.heightFixed() / (64.0 * self.scale);
 		if (self.desktopPositions && result.lineHeight < result.ascent + result.descent) { result.lineHeight = result.ascent + result.descent; }
-		Vector<SystemPaintedGlyph> glyphs = [];
 		bool color = false;
 		long long origin = 0LL;
 		int pixelPen = 0;
@@ -660,6 +703,16 @@ class SystemTextFont {
 		}
 		result.width = right - result.left;
 		result.height = bottom - result.top;
+		result.format = color ? 3 : 1;
+		return result;
+	}
+
+	/// Shapes the text and returns its metrics and ink. Pass false for
+	/// caretStops when drawing a line that needs no editing positions.
+	public SystemInkRun shape(string text, double maximumWidth, int overflow, bool caretStops = true) {
+		Vector<SystemPaintedGlyph> glyphs = [];
+		var result = self.position(text, maximumWidth, overflow, caretStops, glyphs);
+		bool color = result.format == 3;
 		if (result.width > 8192 || result.height > 4096 || (long long)result.width * (long long)result.height > 16777216LL) { throw "Text raster exceeds the run limit"; }
 		if (result.width > 0 && result.height > 0) {
 			int plane = result.width * result.height;
@@ -698,7 +751,6 @@ class SystemTextFont {
 				}
 			}
 			result.pixels = pixels;
-			result.format = color ? 3 : 1;
 		}
 		return result;
 	}

@@ -1,0 +1,508 @@
+//! Batched surfaces, ribbons and point-sized annotations on a scene object.
+
+import Library.Core.Collections.Array;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUFrameStream;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Game.Scene.Camera;
+import Library.Game.Scene.Transform;
+
+const float SCENE_QUAD = 0.0f;
+const float SCENE_STROKE = 1.0f;
+const float SCENE_MARKER = 2.0f;
+const float SCENE_PATH = 3.0f;
+const float SCENE_RADIAL = 4.0f;
+
+/// A curve sampled synchronously over the requested interval. Keep one
+/// sampler and change its parameters between paths. The batch retains only
+/// the samples. Sampling must not modify the destination batch.
+interface ISceneRibbon {
+	/// Position in the owning object's local space.
+	Float3 center(float t);
+
+	/// Local distance from the center to each edge along X. Zero forms a tip.
+	float halfWidth(float t);
+
+	/// Straight-alpha RGBA interpolated between samples.
+	Float4 color(float t);
+
+	/// Shift in viewport clip units after projection. Return zero for a
+	/// surface attached to the object with no screen-space adjustment.
+	Float2 offset(float t);
+}
+
+/// One instance in submission order. Quads use four corners, strokes and
+/// paths two endpoints, markers one center. A path packs its endpoint
+/// offsets and widths into c and d and its depth override into b.w.
+struct SceneGeometryItem {
+	Float4 a;
+	Float4 b;
+	Float4 c;
+	Float4 d;
+	Float4 startColor;
+	Float4 endColor;
+};
+
+/// Shared by every primitive in the batch, including anchored overlays.
+struct SceneGeometryFrame {
+	Float4 origin;
+	Float4 axisX;
+	Float4 axisY;
+	Float4 axisZ;
+	Float4 lens;
+	Float4 viewport;
+	Float4 pixels;
+};
+
+/// A fixed pool of visible geometry. Attach it to a scene object and call
+/// clear() before replacing its visible set. Appending past capacity fails
+/// without discarding earlier items. Colors are straight-alpha RGBA.
+/// Submit translucent items from back to front. Coplanar items retain order.
+///
+/// @example Replace visible geometry without growing its pool
+/// ```btrc
+/// import Library.Game.Render.SceneGeometry;
+///
+/// var batch = SceneGeometry(1);
+/// if (!batch.disc2d(Float2(0.0f), 4.0f, Float4(1.0f))) { return 1; }
+/// if (batch.disc2d(Float2(0.0f), 4.0f, Float4(1.0f))) { return 2; }
+/// if (batch.count() != 1 || batch.rejected() != 1) { return 3; }
+/// batch.clear();
+/// if (batch.count() != 0 || batch.rejected() != 0) { return 4; }
+/// ```
+class SceneGeometry {
+	private Array<SceneGeometryItem> _items;
+	private int _count = 0;
+	private int _rejected = 0;
+	private bool _projected = false;
+	private unsigned long long _revision = 0ULL;
+	private Float4 _viewport = Float4(0.0f, 0.0f, 1.0f, 1.0f);
+
+	/// Reserves one slot per visible primitive, including any overscan.
+	public SceneGeometry(int capacity) {
+		if (capacity < 1) { throw "A scene geometry batch needs at least one slot"; }
+		self._items = Array(capacity);
+	}
+
+	/// Reuses all slots and keeps the viewport.
+	public void clear() {
+		self._count = 0;
+		self._rejected = 0;
+		self._projected = false;
+		self._revision++;
+	}
+
+	/// Number of active instances.
+	public int count() { return self._count; }
+
+	/// Number of available slots, including active instances.
+	public int capacity() { return self._items.length; }
+
+	/// Invalid or over-capacity requests since the last clear.
+	public int rejected() { return self._rejected; }
+
+	/// Places the projected rectangle in scene clip coordinates. The center
+	/// and positive half-extents default to (0, 0) and (1, 1). The viewport
+	/// clips the result and leaves marker sizes and stroke widths in points.
+	public void viewport(float centerX, float centerY, float scaleX, float scaleY) {
+		if (!isfinite(centerX) || !isfinite(centerY) || !(scaleX > 0.0f) || !(scaleY > 0.0f) || !isfinite(scaleX) || !isfinite(scaleY)) { throw "Invalid scene geometry viewport"; }
+		self._viewport = Float4(centerX, centerY, scaleX, scaleY);
+	}
+
+	private bool reject() {
+		self._rejected++;
+		return false;
+	}
+
+	private class bool finitePoint(Float3 point) {
+		return isfinite(point.x) && isfinite(point.y) && isfinite(point.z);
+	}
+
+	private class bool finiteColor(Float4 color) {
+		return isfinite(color.x) && isfinite(color.y) && isfinite(color.z) && isfinite(color.w);
+	}
+
+	private bool append(float shape, bool anchored, Float3 a, Float3 b, Float3 c, Float3 d, float size, Float4 startColor, Float4 endColor) {
+		if (self._count >= self._items.length || (anchored && !(a.z >= 0.0f && a.z <= 1.0f))) { return self.reject(); }
+		if (!SceneGeometry.finitePoint(a) || !SceneGeometry.finiteColor(startColor)) { return self.reject(); }
+		if (shape != SCENE_MARKER && !SceneGeometry.finitePoint(b)) { return self.reject(); }
+		if (shape == SCENE_QUAD && (!SceneGeometry.finitePoint(c) || !SceneGeometry.finitePoint(d))) { return self.reject(); }
+		if ((shape == SCENE_QUAD || shape == SCENE_RADIAL) && !SceneGeometry.finiteColor(endColor)) { return self.reject(); }
+		SceneGeometryItem item;
+		item.a = Float4(a, shape);
+		item.b = Float4(b, anchored ? 1.0f : 0.0f);
+		item.c = Float4(c, size);
+		item.d = Float4(d, 0.0f);
+		item.startColor = startColor;
+		item.endColor = endColor;
+		self._items.set(self._count, item);
+		self._count++;
+		if (!anchored) { self._projected = true; }
+		return true;
+	}
+
+	/// A convex local-space surface. Supply the corners in perimeter order,
+	/// for example bottom left, bottom right, top right, top left.
+	public bool quad(Float3 a, Float3 b, Float3 c, Float3 d, Float4 color) {
+		return self.gradient(a, b, c, d, color, color);
+	}
+
+	/// Interpolates from the AB edge to the DC edge in perspective.
+	public bool gradient(Float3 a, Float3 b, Float3 c, Float3 d, Float4 startColor, Float4 endColor) {
+		return self.append(SCENE_QUAD, false, a, b, c, d, 0.0f, startColor, endColor);
+	}
+
+	/// A strip extending halfWidth local units either side along local X.
+	/// Use quad() when the two ends need different widths.
+	public bool ribbon(Float3 start, Float3 end, float halfWidth, Float4 color) {
+		if (!(halfWidth > 0.0f) || !isfinite(halfWidth)) { return self.reject(); }
+		Float3 offset = Float3(halfWidth, 0.0f, 0.0f);
+		return self.quad(start - offset, start + offset, end + offset, end - offset, color);
+	}
+
+	/// Samples a local-X ribbon from start through end. Use one segment
+	/// for a straight taper or more for curves. Each segment uses one slot.
+	/// A layer in [0, 1] overrides projected depth. The default keeps depth.
+	/// Invalid samples or insufficient room leave the entire path out.
+	public bool path(ISceneRibbon curve, float start, float end, int segments = 1, float layer = -1.0f) {
+		if (segments <= 0 || segments > self._items.length - self._count) { return self.reject(); }
+		if (!isfinite(start) || !isfinite(end) || !isfinite(end - start) || !(layer == -1.0f || (layer >= 0.0f && layer <= 1.0f))) { return self.reject(); }
+		/* The unwritten suffix is the scratch area. Advance count only when
+		 * both ends of every segment are valid. Shared edges use identical
+		 * samples, even when a curve is expensive to evaluate. */
+		int base = self._count;
+		var revision = self._revision;
+		Float3 previous = Float3(0.0f);
+		Float4 previousEdge = Float4(0.0f);
+		Float4 previousColor = Float4(0.0f);
+		for (int index = 0; ; index++) {
+			float t = index == segments ? end : mix(start, end, (float)index / (float)segments);
+			Float3 point = curve.center(t);
+			float width = curve.halfWidth(t);
+			Float4 color = curve.color(t);
+			Float2 offset = curve.offset(t);
+			if (self._count != base || self._revision != revision) { throw "A ribbon sampler changed the destination geometry"; }
+			if (!(width >= 0.0f) || !isfinite(width) || !isfinite(offset.x) || !isfinite(offset.y) || !SceneGeometry.finitePoint(point) || !SceneGeometry.finiteColor(color)) { return self.reject(); }
+			Float4 edge = Float4(offset, width, 0.0f);
+			if (index > 0) {
+				SceneGeometryItem item;
+				item.a = Float4(previous, SCENE_PATH);
+				item.b = Float4(point, layer);
+				item.c = previousEdge;
+				item.d = edge;
+				item.startColor = previousColor;
+				item.endColor = color;
+				self._items.set(base + (index - 1), item);
+			}
+			if (index == segments) { break; }
+			previous = point;
+			previousEdge = edge;
+			previousColor = color;
+		}
+		self._count += segments;
+		self._projected = true;
+		return true;
+	}
+
+	private bool line(bool anchored, Float3 start, Float3 end, float widthPoints, Float4 color) {
+		if (!(widthPoints > 0.0f) || !isfinite(widthPoints)) { return self.reject(); }
+		return self.append(SCENE_STROKE, anchored, start, end, Float3(0.0f), Float3(0.0f), widthPoints, color, color);
+	}
+
+	/// A projected line with round caps and constant full width in points.
+	public bool stroke(Float3 start, Float3 end, float widthPoints, Float4 color) {
+		return self.line(false, start, end, widthPoints, color);
+	}
+
+	private bool box(bool anchored, Float3 center, Float2 halfSize, float radius, Float4 color) {
+		if (!(halfSize.x > 0.0f) || !(halfSize.y > 0.0f) || !(radius >= 0.0f) || !isfinite(halfSize.x) || !isfinite(halfSize.y) || !isfinite(radius)) { return self.reject(); }
+		return self.append(SCENE_MARKER, anchored, center, Float3(halfSize, 0.0f), Float3(0.0f), Float3(0.0f), radius, color, color);
+	}
+
+	/// Projects the center and draws a facing rectangle. Half-extents and
+	/// corner radius stay in points at every depth. Large radii form a pill.
+	public bool marker(Float3 center, Float2 halfSizePoints, float cornerRadiusPoints, Float4 color) {
+		return self.box(false, center, halfSizePoints, cornerRadiusPoints, color);
+	}
+
+	/// A perimeter-ordered quad in viewport clip space, from -1 to +1 with
+	/// Y increasing upward. For all 2D primitives layer 0 is nearest, 1 farthest.
+	public bool quad2d(Float2 a, Float2 b, Float2 c, Float2 d, Float4 color, float layer = 0.0f) {
+		return self.gradient2d(a, b, c, d, color, color, layer);
+	}
+
+	/// An anchored gradient from edge AB to edge DC.
+	public bool gradient2d(Float2 a, Float2 b, Float2 c, Float2 d, Float4 startColor, Float4 endColor, float layer = 0.0f) {
+		return self.append(SCENE_QUAD, true, Float3(a, layer), Float3(b, layer), Float3(c, layer), Float3(d, layer), 0.0f, startColor, endColor);
+	}
+
+	/// Fills the rectangle from center - radius to center + radius in clip
+	/// coordinates. RGBA varies smoothly from the center to the ellipse
+	/// and stays at the outer color in the corners. Both radii must be positive.
+	public bool radial2d(Float2 center, Float2 radius, Float4 inner, Float4 outer, float layer = 0.0f) {
+		if (!(radius.x > 0.0f) || !(radius.y > 0.0f)) { return self.reject(); }
+		return self.append(SCENE_RADIAL, true, Float3(center, layer), Float3(radius, 0.0f), Float3(0.0f), Float3(0.0f), 0.0f, inner, outer);
+	}
+
+	/// Anchored clip endpoints with a full width in points. A zero-length
+	/// stroke draws its round cap.
+	public bool stroke2d(Float2 start, Float2 end, float widthPoints, Float4 color, float layer = 0.0f) {
+		return self.line(true, Float3(start, layer), Float3(end, layer), widthPoints, color);
+	}
+
+	/// Anchored clip center with half-extents and corner radius in points.
+	public bool marker2d(Float2 center, Float2 halfSizePoints, float cornerRadiusPoints, Float4 color, float layer = 0.0f) {
+		return self.box(true, Float3(center, layer), halfSizePoints, cornerRadiusPoints, color);
+	}
+
+	/// Anchored clip center and radius in points.
+	public bool disc2d(Float2 center, float radiusPoints, Float4 color, float layer = 0.0f) {
+		return self.marker2d(center, Float2(radiusPoints), radiusPoints, color, layer);
+	}
+
+	/// The renderer can reuse an upload while this revision and count match.
+	public unsigned long long driverRevision() { return self._revision; }
+
+	/// Copies only the active prefix into a frame-safe stream.
+	public GPUBuffer<SceneGeometryItem> driverUpload(GPUFrameStream<SceneGeometryItem> stream) {
+		return stream.upload(self._items, self._count);
+	}
+
+	/// Packs the projection once per batch. Anchored items need no camera pose.
+	public SceneGeometryFrame driverFrame(Camera camera, Transform? transform, Float4 pixels) {
+		SceneGeometryFrame frame;
+		frame.viewport = self._viewport;
+		frame.pixels = pixels;
+		frame.lens = Float4(0.0f);
+		frame.origin = Float4(0.0f);
+		Matrix3x3 basis = Matrix3x3(1.0f);
+		if (self._projected) {
+			frame.lens = Float4(camera.lens(), 0.0f);
+			if (transform != null) {
+				frame.origin = Float4(transform.worldPosition(), 0.0f);
+				basis = transform.worldBasis();
+			}
+		}
+		frame.axisX = Float4(basis[0], 0.0f);
+		frame.axisY = Float4(basis[1], 0.0f);
+		frame.axisZ = Float4(basis[2], 0.0f);
+		return frame;
+	}
+}
+
+struct SceneGeometryVertex {
+	@position Float4 position;
+	Float4 color;
+	Float4 shape;
+	Float3 bounds;
+	Float3 radial;
+	@flat float radius;
+};
+
+/* Keep W through clipping and interpolation. The near plane lies one
+ * hundredth of the eye-to-reference distance in front of the eye. Use the
+ * homogeneous form behind it, including at the projection singularity. */
+Float4 sceneGeometryProject(SceneGeometryFrame frame, Float3 point, bool anchored) {
+	Float4 placement = frame.viewport;
+	if (anchored) { return Float4(placement.xy + placement.zw * point.xy, point.z, 1.0f); }
+	Float3 world = frame.origin.xyz + frame.axisX.xyz * point.x + frame.axisY.xyz * point.y + frame.axisZ.xyz * point.z;
+	Float3 lens = frame.lens.xyz;
+	float w = 1.0f + lens.z * world.z;
+	Float2 image = world.xy + lens.xy * (w - 1.0f);
+	if (w > 0.01f) { image = sceneProject(lens, world.xy, world.z) * w; }
+	return Float4(placement.xy * w + placement.zw * image, w - 0.01f, w);
+}
+
+@gpu(vertex) SceneGeometryVertex sceneGeometryVertex(VertexContext context, SceneGeometryFrame frame, ReadBuffer<SceneGeometryItem> items) {
+	SceneGeometryItem item = items[context.instanceIndex];
+	int vertex = context.vertexIndex;
+	bool right = vertex == 1 || vertex == 2 || vertex == 4;
+	bool upper = vertex == 2 || vertex == 4 || vertex == 5;
+	bool anchored = item.b.w > 0.0f;
+	SceneGeometryVertex output;
+	output.color = upper ? item.endColor : item.startColor;
+	output.shape = Float4(0.0f);
+	output.radial = Float3(0.0f);
+	output.radius = -1.0f;
+	Float4 position = Float4(0.0f, 0.0f, -1.0f, 1.0f);
+	if (item.a.w == SCENE_QUAD) {
+		/* ABC, ACD. Keeping the four corners independent permits taper. */
+		Float3 point = upper ? (right ? item.c.xyz : item.d.xyz) : (right ? item.b.xyz : item.a.xyz);
+		position = sceneGeometryProject(frame, point, anchored);
+	} else if (item.a.w == SCENE_RADIAL) {
+		Float2 corner = Float2(right ? 1.0f : -1.0f, upper ? 1.0f : -1.0f);
+		Float2 point = item.a.xy + corner * item.b.xy;
+		position = sceneGeometryProject(frame, Float3(point.x, point.y, item.a.z), true);
+		output.color = item.startColor;
+		output.shape = item.endColor;
+		output.radial = Float3(corner.x, corner.y, 1.0f);
+	} else if (item.a.w == SCENE_PATH) {
+		Float3 center = upper ? item.b.xyz : item.a.xyz;
+		Float4 edge = upper ? item.d : item.c;
+		Float3 corner = center + Float3(right ? edge.z : -edge.z, 0.0f, 0.0f);
+		Float4 placed = sceneGeometryProject(frame, corner, false);
+		Float2 shift = frame.viewport.zw * edge.xy * placed.w;
+		float depth = item.b.w >= 0.0f && placed.z >= 0.0f ? item.b.w * placed.w : placed.z;
+		position = Float4(placed.xy + shift, depth, placed.w);
+	} else {
+		Float4 a = sceneGeometryProject(frame, item.a.xyz, anchored);
+		Float4 b = a;
+		bool line = item.a.w == SCENE_STROKE;
+		if (line) { b = sceneGeometryProject(frame, item.b.xyz, anchored); }
+		if (a.z >= 0.0f || b.z >= 0.0f) {
+			/* Clip the center line before dividing either endpoint by W. */
+			if (a.z < 0.0f) { a = a + (b - a) * (-a.z / (b.z - a.z)); }
+			if (b.z < 0.0f) { b = b + (a - b) * (-b.z / (a.z - b.z)); }
+			Float2 halfPixels = frame.pixels.xy;
+			float scale = frame.pixels.z;
+			Float2 start = a.xy / a.w;
+			Float2 finish = b.xy / b.w;
+			Float2 tangent = Float2(1.0f, 0.0f);
+			Float2 halfSize = item.b.xy * scale;
+			float radius = item.c.w * scale;
+			if (line) {
+				Float2 delta = (finish - start) * halfPixels;
+				float len = length(delta);
+				if (len > 0.0001f) { tangent = delta / len; }
+				radius *= 0.5f;
+				halfSize = Float2(len * 0.5f + radius, radius);
+			}
+			Float2 normal = Float2(-tangent.y, tangent.x);
+			Float2 corner = Float2(right ? 1.0f : -1.0f, upper ? 1.0f : -1.0f);
+			Float2 local = corner * (halfSize + Float2(1.0f));
+			Float2 offset = tangent * local.x + normal * local.y;
+			float depth = right ? b.z / b.w : a.z / a.w;
+			position = Float4((start + finish) * 0.5f + offset / halfPixels, depth, 1.0f);
+			output.shape = Float4(local.x, local.y, halfSize.x, halfSize.y);
+			output.radius = min(radius, min(halfSize.x, halfSize.y));
+		}
+	}
+	output.position = position;
+	Float2 relative = (position.xy - frame.viewport.xy * position.w) / frame.viewport.zw;
+	output.bounds = Float3(relative.x, relative.y, position.w);
+	return output;
+}
+
+@gpu(pixel) Float4 sceneGeometryPixel(SceneGeometryVertex input) {
+	/* Clip in the local viewport, including antialiasing outside the
+	 * silhouette. Discarded fragments must not occlude subsequent draws. */
+	if (abs(input.bounds.x) > input.bounds.z || abs(input.bounds.y) > input.bounds.z) { discardPixel(); }
+	Float4 color = input.color;
+	if (input.radial.z > 0.0f) {
+		float fade = smoothstep(0.0f, 1.0f, length(input.radial.xy));
+		color = mix(input.color, input.shape, fade);
+	}
+	float alpha = color.w;
+	if (input.radius >= 0.0f) {
+		Float2 q = abs(input.shape.xy) - (input.shape.zw - Float2(input.radius));
+		float distance = length(max(q, Float2(0.0f))) + min(max(q.x, q.y), 0.0f) - input.radius;
+		alpha *= clamp(0.5f - distance, 0.0f, 1.0f);
+	}
+	if (alpha <= 0.0f) { discardPixel(); }
+	return Float4(color.xyz, alpha);
+}
+
+/// Immutable pipeline state for compatible geometry streams on one surface.
+/// The streams own their instance buffers independently of this program.
+class SceneGeometryProgram {
+	public GPURenderPipeline<sceneGeometryVertex, sceneGeometryPixel> pipeline;
+	private GPUSurfaceRenderer _frame;
+	private GPUTextureFormat _format;
+	private GPUDepthFormat _depth;
+	private int _samples;
+
+	public SceneGeometryProgram(GPUSurfaceRenderer frame) {
+		self._frame = frame;
+		self._format = frame.format();
+		self._depth = frame.depthFormat();
+		self._samples = frame.sampleCount();
+		var state = frame.renderState(GPU_BLEND_ALPHA);
+		if (self._depth != GPU_DEPTH_NONE) {
+			state.depth(GPUViewConfiguration.textureFormatForDepth(self._depth), GPU_COMPARE_LESS_EQUAL, true);
+		}
+		var device = frame.device();
+		if (device.supportsRenderPreparation()) {
+			self.pipeline = GPURenderPipeline.prepareAsync(device, sceneGeometryVertex, sceneGeometryPixel, state);
+		} else {
+			self.pipeline = GPURenderPipeline.create(device, sceneGeometryVertex, sceneGeometryPixel, state);
+		}
+	}
+
+	public bool matches(GPUSurfaceRenderer frame) {
+		return self._frame == frame && self._format == frame.format() && self._depth == frame.depthFormat() && self._samples == frame.sampleCount();
+	}
+
+	public bool ready() { return self.pipeline.isPrepared(); }
+	public void close() { self.pipeline.close(); }
+}
+
+/// The scene renderer retains one stream per component. Unchanged geometry
+/// can move with its object, viewport or camera without another upload.
+class SceneGeometryRenderer {
+	private GPUFrameStream<SceneGeometryItem> _stream;
+	private SceneGeometryProgram _program;
+	private bool _ownsProgram;
+	private int _capacity;
+	private SceneGeometry? _source = null;
+	private GPUBuffer<SceneGeometryItem>? _buffer = null;
+	private int _count = 0;
+	private unsigned long long _revision = 0ULL;
+	private unsigned long long _submitted = 0ULL;
+	private bool _closed = false;
+
+	/// Reserves storage for every in-flight frame. An optional shared
+	/// program must outlive every stream that borrows it.
+	public SceneGeometryRenderer(GPUSurfaceRenderer frame, int capacity, SceneGeometryProgram? shared = null) {
+		if (shared != null && !shared.matches(frame)) { throw "Incompatible scene geometry program"; }
+		self._capacity = capacity;
+		self._ownsProgram = shared == null;
+		self._program = shared ?? SceneGeometryProgram(frame);
+		self._stream = new GPUFrameStream<SceneGeometryItem>(frame.device(), capacity);
+	}
+
+	/// Polls preparation without waiting for the GPU compiler.
+	public bool ready() { return !self._closed && self._program.ready(); }
+
+	private GPUBuffer<SceneGeometryItem> instances(SceneGeometry geometry) {
+		var previous = self._buffer;
+		if (previous != null && self._source == geometry && self._revision == geometry.driverRevision() && self._count == geometry.count()) { return previous; }
+		var buffer = geometry.driverUpload(self._stream);
+		self._buffer = buffer;
+		self._source = geometry;
+		self._revision = geometry.driverRevision();
+		self._count = geometry.count();
+		return buffer;
+	}
+
+	/// Encodes one instanced draw. False asks the scene to retry when ready.
+	public bool draw(GPUSurfaceRenderer frame, SceneGeometry geometry, Camera camera, double backingScale = 1.0, Transform? transform = null) {
+		if (self._closed || !self._program.matches(frame)) { throw "Scene geometry needs a renderer for this surface"; }
+		if (geometry.count() == 0) { return true; }
+		if (geometry.count() > self._capacity) { throw "Scene geometry exceeds its prepared stream"; }
+		if (!((float)backingScale > 0.0f) || !isfinite((float)backingScale)) { throw "Invalid scene backing scale"; }
+		if (!self.ready()) { return false; }
+		var number = frame.frameNumber();
+		if (!frame.frameActive(number) || frame.width() < 1 || frame.height() < 1) { return false; }
+		if (self._submitted == number) { throw "A scene geometry stream accepts one batch per frame"; }
+		Float4 pixels = Float4((float)frame.width() * 0.5f, (float)frame.height() * 0.5f, (float)backingScale, 0.0f);
+		var params = geometry.driverFrame(camera, transform, pixels);
+		var buffer = self.instances(geometry);
+		self._submitted = number;
+		frame.pass().draw(self._program.pipeline, 6, self._count, params, buffer);
+		return true;
+	}
+
+	/// Drops the retained upload and releases all device resources.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self._source = null;
+		self._buffer = null;
+		if (self._ownsProgram) { self._program.close(); }
+		self._stream.close();
+	}
+}

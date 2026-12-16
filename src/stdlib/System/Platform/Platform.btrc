@@ -338,3 +338,33 @@ class Environment {
 		return PlatformProvider.unsetEnv(name);
 	}
 }
+
+/// Lexical path rules shared by the loader and filesystem providers.
+class PlatformPath {
+	class bool isSeparatorFor(char value, bool windows) { return value == '/' || (windows && value == '\\'); }
+
+	/// Whether a path starts with a drive letter and a colon, as in `C:`.
+	///
+	/// @returns false whenever `windows` is false
+	class bool hasDrivePrefixFor(string path, bool windows) {
+		if (!windows || path == null || path.length < 2) { return false; }
+		char drive = path[0];
+		return ((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) && path[1] == ':';
+	}
+
+	/// Whether a path is absolute.
+	///
+	/// @returns with POSIX rules, true for a leading `/`; with Windows rules, true
+	/// for `C:\` or `C:/` and for two leading separators (a UNC path), but false for
+	/// `C:file` and `\file`, which depend on the current drive or directory; false
+	/// for null and ""
+	class bool isAbsoluteFor(string path, bool windows) {
+		if (path == null || path.isEmpty()) { return false; }
+		if (!windows) { return path[0] == '/'; }
+		int length = path.length;
+		if (PlatformPath.hasDrivePrefixFor(path, true)) {
+			return length >= 3 && PlatformPath.isSeparatorFor(path[2], true);
+		}
+		return length >= 2 && PlatformPath.isSeparatorFor(path[0], true) && PlatformPath.isSeparatorFor(path[1], true);
+	}
+}

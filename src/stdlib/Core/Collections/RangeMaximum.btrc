@@ -1,0 +1,83 @@
+//! Immutable index over signed 64-bit values in source order.
+//! Build once at ingest. Readers share the tree, never a result buffer.
+
+import Library.Core.Collections.Array;
+
+/// A complete binary tree of maxima. Each query visits O(log n) nodes
+/// without allocating, including when one early value spans the entire range.
+class RangeMaximum {
+	private Array<long long> _tree;
+	private int _base;
+	private int _count;
+
+	/// Copy the input. Every leaf beyond its end is the identity for max.
+	public RangeMaximum(Array<long long> values) {
+		self._count = values.length;
+		int width = 1;
+		while (width < self._count) {
+			if (width > 2147483647 / 4) { throw "Range maximum index exceeds array capacity"; }
+			width *= 2;
+		}
+		self._base = width;
+		self._tree = Array(width * 2);
+		if (self._count > 0) { self._tree.copyFrom(width, values, 0, self._count); }
+		for (int i = width + self._count; i < 2 * width; i++) { self._tree.set(i, -9223372036854775807LL - 1LL); }
+		for (int i = width - 1; i > 0; i--) {
+			long long left = self._tree.get(2 * i);
+			long long right = self._tree.get(2 * i + 1);
+			self._tree.set(i, left > right ? left : right);
+		}
+	}
+
+	/// Maximum in [from, endExclusive), clipped to the input. An empty
+	/// range returns the smallest signed 64-bit value.
+	@alloc(none)
+	public long long maximum(int from, int endExclusive) {
+		long long result = -9223372036854775807LL - 1LL;
+		int start = from < 0 ? 0 : from;
+		int limit = endExclusive > self._count ? self._count : endExclusive;
+		if (start >= limit) { return result; }
+		int left = self._base + start;
+		int right = self._base + limit;
+		while (left < right) {
+			if ((left & 1) != 0) {
+				long long value = self._tree.get(left);
+				if (value > result) { result = value; }
+				left++;
+			}
+			if ((right & 1) != 0) {
+				right--;
+				long long value = self._tree.get(right);
+				if (value > result) { result = value; }
+			}
+			left /= 2;
+			right /= 2;
+		}
+		return result;
+	}
+
+	/// First ordinal in [from, endExclusive) with a value >= minimum.
+	/// Return endExclusive when no such ordinal exists.
+	@alloc(none)
+	public int nextAtLeast(int from, int endExclusive, long long minimum) {
+		int start = from < 0 ? 0 : from;
+		int limit = endExclusive > self._count ? self._count : endExclusive;
+		if (start >= limit) { return endExclusive; }
+		int node = self._base + start;
+		while (true) {
+			// Ascend to the largest subtree beginning at this position.
+			while ((node & 1) == 0) { node /= 2; }
+			if (self._tree.get(node) >= minimum) {
+				while (node < self._base) {
+					node *= 2;
+					if (self._tree.get(node) < minimum) { node++; }
+				}
+				int hit = node - self._base;
+				return hit < limit ? hit : endExclusive;
+			}
+			node++;
+			// A power of two starts the next level, past the right edge.
+			if ((node & (node - 1)) == 0) { return endExclusive; }
+		}
+	}
+}

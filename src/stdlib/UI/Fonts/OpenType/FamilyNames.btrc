@@ -8,6 +8,8 @@ import ./OpenTypeData.btrc;
  * use either spelling. The strings are copied, so the font can be released. */
 class OpenTypeFamilyNames {
 	public Vector<string> values = [];
+	// Full and PostScript names identify a face, never an entire family.
+	public Vector<string> faceNames = [];
 
 	public OpenTypeFamilyNames(OpenTypeData data, OpenTypeSpan name) {
 		if (name.length < 6 || data.u16(name.offset) > 1) { throw "Invalid font name table"; }
@@ -19,12 +21,13 @@ class OpenTypeFamilyNames {
 			int id = data.u16(record + 6);
 			int platform = data.u16(record);
 			int encoding = data.u16(record + 2);
-			if ((id != 1 && id != 16) || (platform != 0 && !(platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10)))) { continue; }
+			if ((id != 1 && id != 16 && id != 4 && id != 6) || (platform != 0 && !(platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10)))) { continue; }
 			int length = data.u16(record + 8);
 			int offset = storage + data.u16(record + 10);
 			if (length == 0 || length > 4096 || (length & 1) != 0 || offset > name.length - length) { continue; }
 			string value = self.decode(data, name.offset + offset, length);
-			if (!value.isEmpty() && self.values.indexOf(value) < 0) { self.values.push(value); }
+			var aliases = id == 1 || id == 16 ? self.values : self.faceNames;
+			if (!value.isEmpty() && aliases.indexOf(value) < 0) { aliases.push(value); }
 		}
 	}
 

@@ -1,0 +1,108 @@
+//! Keep each pinned route graph paired with its prepared effects. The
+//! provider may publish routes independently of the effect rack. During
+//! a handoff, either route selects its own prepared bank. A rack-only
+//! change needs one store and leaves the route graph in place.
+
+import Library.Media.Realtime.OwnedBuffer;
+
+/// Borrowed from an initialized control buffer. Keep it alive until the
+/// last callback and any workers retaining the callback's pins retire.
+struct EffectRouteView {
+	Atomic<int>* _selector;
+	Atomic<int>* _readers;
+};
+
+/// One publisher and any number of readers. The selector is one word
+/// containing the current effect bank (bit 0), route (bit 1), and during
+/// staging an alternate-route flag (bit 2) and its effect bank (bit 3).
+/// Zero starts on route 0 and effect bank 0.
+class EffectRoutes {
+	/// Use the rack's two consecutive reader counters. Each reader adds
+	/// one, and the publisher reserves an unbound bank by changing zero
+	/// to a negative value before writing. Release the reservation once
+	/// preparation succeeds, before publishing the binding.
+	class struct EffectRouteView view(AtomicBuffer<int> owner, int selector, int firstReader) {
+		if (owner == null || !owner.opened() || selector < 0 || firstReader < 0) { throw "Missing effect routing cells"; }
+		size_t lastReader = (size_t)firstReader + (size_t)1;
+		if ((size_t)selector >= owner.length || lastReader >= owner.length || selector == firstReader || (size_t)selector == lastReader) {
+			throw "Invalid effect routing cells";
+		}
+		Atomic<int>* cells = owner.borrow();
+		struct EffectRouteView result = {};
+		result._selector = &cells[selector];
+		result._readers = &cells[firstReader];
+		return result;
+	}
+
+	/// The committed route, even while its replacement is staged.
+	@realtime
+	class int activeRoute(struct EffectRouteView view) {
+		return view._selector == null ? -1 : ((view._selector[0].load(MemoryOrder.SEQ_CST) >> 1) & 1);
+	}
+
+	/// The committed effect bank, even while its replacement is staged.
+	@realtime
+	class int activeBank(struct EffectRouteView view) {
+		return view._selector == null ? -1 : (view._selector[0].load(MemoryOrder.SEQ_CST) & 1);
+	}
+
+	@realtime
+	private class int binding(int word, int route) {
+		if (((word >> 1) & 1) == route) { return word & 1; }
+		return (word & 4) == 0 ? -1 : ((word >> 3) & 1);
+	}
+
+	private class bool publishable(struct EffectRouteView view, int route, int bank) {
+		if (view._selector == null || view._readers == null || route < 0 || route > 1 || bank < 0 || bank > 1) { return false; }
+		return view._readers[bank].load(MemoryOrder.SEQ_CST) >= 0;
+	}
+
+	/// Bind the inactive route before the provider opens it to readers.
+	/// Do not reclaim either effect bank until commit and reader drain.
+	class bool stage(struct EffectRouteView view, int route, int bank) {
+		if (!EffectRoutes.publishable(view, route, bank)) { return false; }
+		int word = view._selector[0].load(MemoryOrder.SEQ_CST);
+		if ((word & 4) != 0 || ((word >> 1) & 1) == route) { return false; }
+		view._selector[0].store(word | 4 | (bank << 3), MemoryOrder.SEQ_CST);
+		return true;
+	}
+
+	/// After publishing the route, commit its staged pair. To cancel
+	/// before publication, commit the original pair. With no staged
+	/// route, only the current route's effect bank can change.
+	class bool commit(struct EffectRouteView view, int route, int bank) {
+		if (!EffectRoutes.publishable(view, route, bank)) { return false; }
+		int word = view._selector[0].load(MemoryOrder.SEQ_CST);
+		if ((word & 4) == 0) {
+			if (((word >> 1) & 1) != route) { return false; }
+		} else if (EffectRoutes.binding(word, route) != bank) { return false; }
+		view._selector[0].store((route << 1) | bank, MemoryOrder.SEQ_CST);
+		return true;
+	}
+
+	/// Pin the provider's route first. On -1 release that route and retry
+	/// the pair within the callback's attempt budget. Never use a previous
+	/// bank as a fallback for an unrelated route.
+	@realtime
+	class int pin(struct EffectRouteView view, int route) {
+		if (view._selector == null || view._readers == null || route < 0 || route > 1) { return -1; }
+		for (int attempt = 0; attempt < 4; attempt++) {
+			int bank = EffectRoutes.binding(view._selector[0].load(MemoryOrder.SEQ_CST), route);
+			if (bank < 0) { return -1; }
+			int count = view._readers[bank].load(MemoryOrder.SEQ_CST);
+			if (count < 0 || count == 2147483647) { continue; }
+			if (!view._readers[bank].compareExchangeStrong(&count, count + 1, MemoryOrder.SEQ_CST, MemoryOrder.SEQ_CST)) { continue; }
+			// A reader may pause through two rack edits. Check the binding
+			// under the pin before reading any effect state, even its epoch.
+			if (EffectRoutes.binding(view._selector[0].load(MemoryOrder.SEQ_CST), route) == bank) { return bank; }
+			EffectRoutes.unpin(view, bank);
+		}
+		return -1;
+	}
+
+	/// Release once, after every worker using this pin has stopped.
+	@realtime
+	class void unpin(struct EffectRouteView view, int bank) {
+		if (view._readers != null && bank >= 0 && bank <= 1) { view._readers[bank].fetchSub(1, MemoryOrder.RELEASE); }
+	}
+}

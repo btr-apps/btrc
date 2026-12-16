@@ -415,14 +415,20 @@ class HostedAbiRepository {
 		}
 	}
 
-	public bool resolvedStdlibImport(string sourceFile, string rootPath, string stdlibDirectory) {
+	/* Share answers only within one resolved source graph. An SDK import
+	 * can be the explicit root of a different compiler invocation. */
+	public bool resolvedStdlibImport(string sourceFile, string rootPath, string stdlibDirectory, Map<string, bool>? owners = null) {
+		if (owners != null && owners.has(sourceFile)) { return owners.get(sourceFile); }
 		string sourceIdentity = self.sourcePaths.identity(sourceFile);
 		string rootIdentity = self.sourcePaths.identity(rootPath);
 		string stdlibIdentity = self.sourcePaths.identity(stdlibDirectory);
-		return sourceIdentity != rootIdentity && sourceIdentity.startsWith(stdlibIdentity + "/");
+		bool isImport = sourceIdentity != rootIdentity && sourceIdentity.startsWith(stdlibIdentity + "/");
+		if (owners != null) { owners.put(sourceFile, isImport); }
+		return isImport;
 	}
 
-	public void stampProgramSources(Node program, int stdlibLineCount, Vector<FeLine> userLines, string rootPath, string stdlibDirectory) {
+	public void stampProgramSources(Node program, int stdlibLineCount, Vector<FeLine> userLines, string rootPath, string stdlibDirectory, Map<string, bool>? owners = null) {
+		Map<string, bool> files = owners != null ? owners : {};
 		int index = 0;
 		while (index < program.declarations().length) {
 			Node declaration = program.declarations().get(index);
@@ -431,7 +437,7 @@ class HostedAbiRepository {
 				marker = self.stdlibMarker;
 			} else {
 				int userLine = declaration.line - stdlibLineCount;
-				if (userLine > 0 && userLine <= userLines.length && self.resolvedStdlibImport(userLines.get(userLine - 1).sourceFile, rootPath, stdlibDirectory)) {
+				if (userLine > 0 && userLine <= userLines.length && self.resolvedStdlibImport(userLines.get(userLine - 1).sourceFile, rootPath, stdlibDirectory, files)) {
 					marker = self.stdlibMarker;
 				}
 			}

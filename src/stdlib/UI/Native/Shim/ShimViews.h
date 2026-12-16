@@ -55,6 +55,8 @@ void btrcShimToolbarSetItemEnabled(BtrcShimControl* toolbar, int item, bool enab
 void btrcShimToolbarSetItemChecked(BtrcShimControl* toolbar, int item, bool checked);
 /* Replace an existing field's query, preserving its placeholder. No edit event. */
 void btrcShimToolbarSetSearchText(BtrcShimControl* toolbar, int item, const char* text);
+/* Request focus without changing the current query or sending an edit. */
+void btrcShimToolbarFocusSearch(BtrcShimControl* toolbar, int item);
 void btrcShimToolbarSetItemLabel(BtrcShimControl* toolbar, int item, const char* label);
 /* The points the bar takes from the top of the window's content. */
 double btrcShimToolbarContentInset(BtrcShimControl* toolbar);

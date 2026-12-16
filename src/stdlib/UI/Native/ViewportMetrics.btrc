@@ -62,6 +62,12 @@ class ControlMetrics {
 		return 34.0;
 	}
 
+	/// Leaves one target for each native search affordance and three for text.
+	class double searchWidth(double height) {
+		if (!Math.isFinite(height) || height < 0.0) { throw "SearchField height must be finite and non-negative"; }
+		return 5.0 * Math.maxDouble(ControlMetrics.minimumHitTarget(), height);
+	}
+
 	/// Minimum interactive hit-target size in logical points for the named platform
 	/// (`"macOS"`, `"Linux"`, `"Windows"`, `"iOS"`, `"Android"`, or `"Web"`).
 	class double minimumHitTargetForPlatform(string osName) {

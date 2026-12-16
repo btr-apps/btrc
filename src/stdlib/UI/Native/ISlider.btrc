@@ -27,16 +27,35 @@ interface ISlider extends IView {
 	void setRange(double minimum, double maximum, double step);
 	/// Replaces the range and value together after validation.
 	void setRangeValue(SliderRange range, double value);
+	/// Preferred keyboard and accessibility increment on a continuous range.
+	/// A discrete range keeps its own step. Zero restores platform behavior.
+	/// Stored values, programmatic edits and undo retain their full precision.
+	void setAdjustmentStep(double amount);
 	/// Registers a scoped receiver for intermediate slider values.
 	ICallbackRegistration onPreview(ISliderControlEventHandler handler, CallbackScope owner);
 	/// Registers a scoped receiver for committed user interactions.
 	ICallbackRegistration onCommit(ISliderControlEventHandler handler, CallbackScope owner);
 	/// Registers a scoped receiver for cancelled user interactions.
 	ICallbackRegistration onCancel(ISliderControlEventHandler handler, CallbackScope owner);
+	/// Whether this snapshot belongs to the current control and model.
+	/// Ignore obsolete previews and commits. Match cancellations by gesture
+	/// identity even if publication of a new model has superseded the event.
+	bool isCurrent(SliderControlEvent event);
+	/// Silently rolls back an active drag or refused commit. Returns false
+	/// after replacement, a newer interaction, close or a previous rollback.
+	bool restoreInteraction(SliderControlEvent event);
 	/// Numeric value at the time of the interaction.
 	double value();
-	/// Sets the value represented by this control.
+	/// Commits an absolute value through the control's accessibility input path.
+	/// Returns false when the control cannot accept input or the value is out
+	/// of range. An accepted event can arrive on the next UI dispatch.
+	bool commitValue(double value);
+	/// Sets the value represented by this control without committing an edit.
 	void setValue(double value);
+	/// Reuse this control for a different target. Retire the previous gesture
+	/// and its queued events even when both targets have the same value.
+	/// Use setValue for a refresh of the current target.
+	void bindValue(double value);
 	/// Sets the default value restored when the user double-clicks or Option/Alt-clicks the slider.
 	void setDefaultValue(double value);
 	/// Clears any configured default reset value.
@@ -59,4 +78,130 @@ interface ISlider extends IView {
 interface ISliderControlEventHandler {
 	/// Receives a snapshot of the slider interaction and the corresponding range revision.
 	@ui void sliderEvent(SliderControlEvent event);
+}
+
+/// A model editing one slider at a time. A keyboard or accessibility step
+/// can begin and commit in the same call. Return false to refuse the value.
+interface ISliderGestureHandler {
+	/// Receives an ordered preview or commit for the current target.
+	@ui bool sliderChange(SliderControlEvent event, bool first);
+	/// Withdraw the active preview without writing an undo step.
+	@ui void sliderCancelled(double initialValue);
+}
+
+/// One scoped subscription for a native slider. Retire the old target
+/// before a recycled control can send any input to its replacement.
+class SliderGesture implements ISliderControlEventHandler, ICallbackRegistration {
+	private CallbackScope _events = CallbackScope();
+	private weak ISlider? _slider;
+	private ISliderGestureHandler? _handler = null;
+	private weak ISliderGestureHandler? _active;
+	private SliderControlEvent? _last = null;
+	private bool _ended = true;
+
+	/// The interaction still has an uncommitted preview.
+	public bool previewing() { return !self._ended; }
+
+	/// Register each phase exactly once, including cancellation on unmount.
+	public void attach(ISlider slider, ISliderGestureHandler handler, CallbackScope owner) {
+		if (!self.isOpen() || self._handler != null) { throw "Slider gesture already used"; }
+		self._slider = slider;
+		self._handler = handler;
+		try {
+			slider.onPreview(self, self._events);
+			slider.onCommit(self, self._events);
+			slider.onCancel(self, self._events);
+			owner.track(self);
+		} catch (string error) {
+			self.cancel();
+			throw error;
+		}
+	}
+
+	/// Cancel a draft immediately. A later event from its native capture is inert.
+	public bool interrupt() {
+		if (self._ended) { return false; }
+		self._ended = true;
+		var event = self._last;
+		if (event == null) { return false; }
+		var slider = self._slider;
+		if (slider != null) { slider.restoreInteraction(event); }
+		var handler = self._active;
+		self._active = null;
+		if (handler != null) { handler.sliderCancelled(event.initialValue); }
+		return true;
+	}
+
+	/// End a live preview against the old target and retire queued commits,
+	/// including keyboard steps that have no preview to cancel.
+	public void bindValue(double value) {
+		var slider = self._slider;
+		if (slider == null || !slider.isOpen()) { return; }
+		self.interrupt();
+		if (self.isOpen() && slider.isOpen()) { slider.bindValue(value); }
+	}
+
+	/// Whether the subscription can receive events.
+	public bool isOpen() { return self._events.isOpen(); }
+
+	/// End a gesture even if removal drops its terminal event.
+	public CallbackCancellation cancel() {
+		var status = self._events.cancel();
+		try { self.interrupt(); }
+		finally { self._slider = null; self._handler = null; self._last = null; }
+		return status;
+	}
+
+	/// Observe in-flight callbacks without waiting.
+	public CallbackCancellation pollCompletion() { return self._events.pollCompletion(); }
+
+	/// Dispatch a provider snapshot to the attached handler.
+	public void sliderEvent(SliderControlEvent event) {
+		var handler = self._handler;
+		if (handler != null) { self.deliver(handler, event); }
+	}
+
+	/// Native and themed controls share terminal ordering. The latter may
+	/// supply plain events with no provider identity.
+	public void deliver(ISliderGestureHandler handler, SliderControlEvent event) {
+		if (!self.isOpen()) { return; }
+		var previous = self._last;
+		bool first = self._ended;
+		ControlEventContext? next = event.context;
+		if (previous != null && next != null) {
+			ControlEventContext? prior = previous.context;
+			if (prior != null) {
+				if (next.generation < prior.generation) { return; }
+				if (next.generation == prior.generation && next.interaction < prior.interaction) { return; }
+				first = next.generation != prior.generation || next.interaction != prior.interaction;
+				if (!first && (self._ended || next.sequence <= prior.sequence)) { return; }
+			}
+		}
+		var slider = self._slider;
+		if (event.phase == CONTROL_PHASE_CANCEL || (slider != null && !slider.isCurrent(event))) {
+			if (!first) { self.interrupt(); }
+			return;
+		}
+		if (first && !self._ended) {
+			self.interrupt();
+			if (!self.isOpen() || (slider != null && !slider.isCurrent(event))) { return; }
+		}
+		self._last = event;
+		self._active = handler;
+		self._ended = event.phase == CONTROL_PHASE_COMMIT;
+		// Focusing the thumb is not an edit. A drag back to its start still
+		// owns a preview and may have recorded automation. Relative intent
+		// must also survive when two adjacent values round to one double.
+		if (slider != null && first && self._ended && event.input == SLIDER_INPUT_ABSOLUTE_POINTER && event.initialValue == event.value) { return; }
+		bool accepted = false;
+		try { accepted = handler.sliderChange(event, first); }
+		finally {
+			if (!accepted && self._last == event) {
+				if (self._ended) {
+					if (slider != null) { slider.restoreInteraction(event); }
+					if (!first && event.phase == CONTROL_PHASE_COMMIT) { handler.sliderCancelled(event.initialValue); }
+				} else { self.interrupt(); }
+			}
+		}
+	}
 }

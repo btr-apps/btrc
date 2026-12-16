@@ -17,7 +17,9 @@ int main(Vector<string> args) {
 #if defined(_WIN32)
 	Expect.isTrue(ProcessStatus(-1).code() == -1);
 	Expect.isTrue(ProcessStatus(5).code() == 5);
-	string program = cli.program;
+	string program = Process.executablePath();
+	Expect.isTrue(!program.isEmpty());
+	Expect.strEq(ChildProcess.run(program, ["--worker"]).stdout(), program);
 	Expect.isTrue(ChildProcess.run(program,["--exit-0"]).code == 0);
 	Expect.isTrue(ChildProcess.run(program,["--exit-5"]).code == 5);
 	// STATUS_CONTROL_C_EXIT (0xC000013A), bit for bit.
@@ -28,6 +30,10 @@ int main(Vector<string> args) {
 	Expect.isTrue(large.capturedStdoutBytes == 9000);
 	Expect.isTrue(ChildProcess.run(program,["--hello"]).stdout() == "hello");
 #else
+	string image = Process.executablePath();
+	Expect.isTrue(image.startsWith("/"));
+	Expect.isTrue(Process.run(image, ["--worker"], cwd="/").stdout() == image);
+
 	// raw == -1 -> 127 (the documented failure code).
 	Expect.isTrue(ProcessStatus(-1).code() == 127);
 	Expect.isTrue(!ProcessStatus(-1).ok());
@@ -53,8 +59,13 @@ int main(Vector<string> args) {
 	return 0;
 }
 
-/* The modes of this program as its own child, which the Windows checks use. */
+/* Modes of this program as its own child. */
 int childProbe(string mode) {
+	if (mode == "--worker") {
+		Process.lowerPriority();
+		fputs(Process.executablePath(), stdout);
+		return 0;
+	}
 	if (mode == "--exit-5") { return 5; }
 	if (mode == "--ntstatus") { return -1073741510; }
 	if (mode == "--large") {

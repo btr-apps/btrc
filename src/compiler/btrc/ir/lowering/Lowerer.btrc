@@ -9,6 +9,7 @@ import ../../analyzer/Models.btrc;
 import ../../analyzer/Operators.btrc;
 import ../../analyzer/ownership/Cycles.btrc;
 import ../../analyzer/ownership/Values.btrc;
+import ../../analyzer/validation/Declarations.btrc;
 import ../../frontend/Models.btrc;
 import ../../generated/ast/Node.btrc;
 import ../gpu/Pipeline.btrc;
@@ -139,6 +140,8 @@ class IRLowerer {
 
 	public void setDebug(bool enabled) { self.context.debug = enabled; }
 
+	public void setShapeSelector(ITupleShapeSelector selector) { self.declarations.shapeSelector = selector; }
+
 	/* --gpu-unchecked: Stage 4 lowers no GPU bounds guards. */
 	public void setGpuUnchecked(bool enabled) { self.gpu.setUnchecked(enabled); }
 
@@ -236,16 +239,14 @@ class IRLowerer {
 	}
 
 	private void ensureGenericPlans(LoweringProgramFacts? facts) {
-		if (facts != null && facts.genericPlansComputed) { return; }
+		if (facts == null || facts.genericPlansComputed) { return; }
 		Vector<GenericClassLoweringPlan> cPlans = self.genericPlans.classPlans();
 		Vector<GenericMethodLoweringPlan> mPlans = self.genericPlans.methodPlans();
-		if (facts != null) {
-			facts.classPlans = cPlans;
-			facts.methodPlans = mPlans;
-			for cp in cPlans { facts.classPlanBySymbol.put(cp.instance.mangled, cp); }
-			for mp in mPlans { facts.methodPlanBySymbol.put(mp.symbol, mp); }
-			facts.genericPlansComputed = true;
-		}
+		facts.classPlans = cPlans;
+		facts.methodPlans = mPlans;
+		for cp in cPlans { facts.classPlanBySymbol.put(cp.instance.mangled, cp); }
+		for mp in mPlans { facts.methodPlanBySymbol.put(mp.symbol, mp); }
+		facts.genericPlansComputed = true;
 	}
 
 	public IRModule lower(Node program) {
@@ -323,9 +324,9 @@ class IRLowerer {
 		string fragKind = self.context.fragmentKind;
 		string fragSymbol = self.context.fragmentSymbol;
 		bool instanceFragment = fragKind == "class" || fragKind == "method";
-		if (!shared) { self.declarations.emitForwardDecls(program, module); }
+		if (!shared) { self.declarations.emitForwardDecls(program, module, classPlans, methodPlans); }
 		else if (modular) {
-			if (!instanceFragment && self.context.shardIndex == 0) { self.declarations.emitForwardDecls(program, module); }
+			if (!instanceFragment && self.context.shardIndex == 0) { self.declarations.emitForwardDecls(program, module, classPlans, methodPlans); }
 			else if (fragKind == "class") {
 				if (facts != null && facts.classPlanBySymbol.has(fragSymbol)) {
 					GenericClassLoweringPlan cp = facts.classPlanBySymbol.get(fragSymbol);
@@ -334,7 +335,7 @@ class IRLowerer {
 					}
 				}
 			}
-			self.declarations.emitTupleStructs(program, module);
+			self.declarations.emitTupleStructs(program, module, classPlans, methodPlans);
 		}
 		/* Span shapes are registered throughout lowering. Preserve their
 		 * declaration phase after tuples and before ordinary class layouts. */
@@ -499,8 +500,12 @@ class IRLowerer {
 		Map<string, bool> seenHeaders = {};
 		Map<string, bool> seenNativeAdapters = {};
 		Map<string, bool> seenNativeConstants = {};
+		Map<Node, string> nativeOwners = {};
 		StdlibReachability? reachability = self.context.reachability;
 		for imported in self.analyzed.nativeDeclarations {
+			if (self.context.modularHeaders && !nativeOwners.has(imported.declaration)) {
+				nativeOwners.put(imported.declaration, imported.module.isEmpty() ? "" : self.context.groupOfFilePath(imported.module));
+			}
 			if (!self.declarations.validIncludeHeader(imported.header)) { self.declarations.preprocessorFail("invalid native include header"); }
 			if ((imported.language == "c" || imported.language == "java") && !seenHeaders.has(imported.header)) {
 				seenHeaders.put(imported.header, true);
@@ -527,11 +532,17 @@ class IRLowerer {
 		}
 		Map<string, bool> gpuTypes = (self.context.modularHeaders && reachability != null) ? self.declarations.gpuReferencedTypeNames(program) : {};
 		for d in program.declarations() {
+			bool isNative = self.analyzed.isNativeDeclaration(d);
+			if (self.context.modularHeaders) {
+				string sourceOwner = isNative ? (nativeOwners.has(d) ? nativeOwners.get(d) : "") : self.context.groupOfLine(d.line);
+				if (!facts.sourceByGroup.has(sourceOwner)) { facts.sourceByGroup.put(sourceOwner, []); }
+				facts.sourceByGroup.get(sourceOwner).push(d);
+			}
 			if (d.kind == NK_INTERFACE_DECL) { facts.interfaceDecls.push(d); }
 			if (d.kind == NK_VAR_DECL_STMT && d.type != null && d.type.isExtern && self.analyzed.globalHasDefinition.has(d.name)) {
 				facts.externallyDefinedGlobals.put(d.name, true);
 			}
-			if (self.analyzed.isNativeDeclaration(d)) { continue; }
+			if (isNative) { continue; }
 			if (d.kind == NK_PREPROCESSOR_DIRECTIVE) {
 				facts.preprocessorDecls.push(d);
 				continue;
@@ -548,6 +559,19 @@ class IRLowerer {
 			if (!facts.declsByGroup.has(owner)) { facts.declsByGroup.put(owner, []); }
 			facts.declsByGroup.get(owner).push(d);
 		}
+		if (self.context.modularHeaders) {
+			/* Sort once before splitting. A by-value dependency may live in a
+			 * different group and still affect the relative order here. */
+			for sd in DeclarationValidator.orderedStructDefinitions(program, self.analyzed.structTable) {
+				if (self.analyzed.isNativeDeclaration(sd)) { continue; }
+				if (reachability != null && !reachability.reaches(sd) && !gpuTypes.has(sd.name)) { continue; }
+				string owner = self.context.groupOfLine(sd.line);
+				if (!facts.structsByGroup.has(owner)) { facts.structsByGroup.put(owner, []); }
+				facts.structsByGroup.get(owner).push(sd);
+			}
+			facts.gpuTypes = gpuTypes;
+			facts.headerIndexComputed = true;
+		}
 		Vector<GenericClassLoweringPlan> classPlans = facts.genericPlansComputed ? facts.classPlans : self.genericPlans.classPlans();
 		for (int idx = 0; idx < classPlans.length; idx++) {
 			string owner = self.context.groupOfLine(classPlans.get(idx).declaration.line);
@@ -560,6 +584,7 @@ class IRLowerer {
 			if (!facts.methodPlanIndicesByGroup.has(owner)) { facts.methodPlanIndicesByGroup.put(owner, []); }
 			facts.methodPlanIndicesByGroup.get(owner).push(idx);
 		}
+		facts.interfaceDispatch = self.declarations.interfaceDispatchIndex();
 		facts.moduleIndexComputed = true;
 	}
 
@@ -599,6 +624,7 @@ class IRLowerer {
 			global.isStatic = false;
 			if (owners.get(global.name) != owned) {
 				global.isExtern = true;
+				global.cExport = false;
 				global.init = null;
 			}
 		}

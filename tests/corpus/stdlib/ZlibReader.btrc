@@ -1,4 +1,5 @@
 import Library.Core.Compression.ZlibReader;
+import Library.Core.Compression.ZlibWriter;
 
 /* Read `count` of the 9 bytes, then finish(false); what it threw, or "". */
 string lenientFinish(Bytes bytes, int count) {
@@ -11,11 +12,52 @@ string lenientFinish(Bytes bytes, int count) {
 	return "";
 }
 
+void streamingWriter() {
+	var empty = Bytes();
+	var blank = ZlibWriter(empty);
+	blank.append(Bytes());
+	blank.finish();
+	blank.finish();
+	if (empty.toHex() != "7801030000000001") { throw "Invalid empty zlib stream"; }
+	bool rejected = false;
+	try { blank.append(Bytes.fromString("late")); }
+	catch (string error) { rejected = true; }
+	if (!rejected) { throw "Appended after zlib trailer"; }
+
+	var hello = Bytes();
+	var greeting = ZlibWriter(hello);
+	greeting.append(Bytes.fromString("he"));
+	greeting.append(Bytes.fromString("llo"));
+	greeting.finish();
+	if (hello.toHex() != "7801cb48cdc9c90700062c0215") { throw "Unexpected fixed Huffman codes or trailer"; }
+
+	// Cross several window moves with matches, literals and a short tail.
+	var raw = Bytes.zeros(196613);
+	for (int i = 0; i < raw.length; i++) { raw.set(i, (i * 37) ^ (i >> 7)); }
+	var whole = Bytes();
+	var one = ZlibWriter(whole);
+	one.append(raw);
+	one.finish();
+
+	var file = Bytes.fromString("tag");
+	var parts = ZlibWriter(file);
+	Vector<int> cuts = [0, 1, 258, 259, 65535, 65536, 65537, 98306, raw.length];
+	for (int i = 1; i < cuts.length; i++) {
+		var piece = raw.slice(cuts.get(i - 1), cuts.get(i));
+		parts.append(piece);
+		piece.set(0, piece.get(0) ^ 255);
+	}
+	parts.finish();
+	if (!whole.equals(file.slice(3, file.length))) { throw "A chunk boundary changed the zlib stream"; }
+	if (!ZlibReader.inflate(file, 3, file.length, raw.length).equals(raw)) { throw "Lost zlib history across chunks"; }
+}
+
 /* A zlib stream carrying "abcabcabc" with a backwards match. It is
  * divided between input ranges (including an empty range) and output
  * reads. Exactly-sized consumers also require the Adler trailer and
  * reject any excess compressed or decompressed bytes. */
 int main() {
+	streamingWriter();
 	var input = Bytes.fromHex("78da4b4c4a4e042300113d0373");
 	if (input == null) { throw "Invalid test stream"; }
 	Vector<int> fragments = [0, 1, 1, 1, 1, 5, 5, input.length];

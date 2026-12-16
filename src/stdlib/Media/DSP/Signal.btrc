@@ -313,6 +313,16 @@ class SignalPeakLod {
 		self.levels.push(lodLevel);
 	}
 
+	/// Allocated sample storage, including spare capacity. The per-level
+	/// descriptors and the three lookup vectors reference the same buffers.
+	public long long sampleStorageBytes() {
+		long long total = 0LL;
+		for level in self.levels {
+			total += level.minVals.storageBytes() + level.maxVals.storageBytes() + level.rmsVals.storageBytes();
+		}
+		return total;
+	}
+
 	/// Number of populated mipmap levels.
 	public int levelCount() { return self.levels.length; }
 

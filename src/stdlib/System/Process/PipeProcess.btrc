@@ -22,6 +22,57 @@ import Library.Core.Collections.Vector;
 import Library.Core.Time.Timer;
 import Library.System.Process.ChildProcess;
 
+/// Exclusive reader for a worker's redirected standard input. A partial
+/// command survives a deadline. Do not mix this with buffered terminal I/O.
+class PipeLineInput {
+	private Bytes _chunk = Bytes();
+	private Bytes _line = Bytes();
+	private int _start = 0;
+	private int _limit;
+	private bool _eof = false;
+
+	public PipeLineInput(int maxBytes = 1048576) {
+		if (maxBytes <= 0) { throw "Expected a positive command size limit"; }
+		self._limit = maxBytes;
+	}
+
+	public bool ended() { return self._eof; }
+
+	private string finish() {
+		int count = self._line.length;
+		if (count > 0 && self._line.get(count - 1) == 13) { count--; }
+		string line = self._line.slice(0, count).toStringLossy();
+		self._line.clear();
+		return line;
+	}
+
+	/// Return a complete line, or null on timeout or EOF. A zero deadline
+	/// waits without a time limit. Call ended() to distinguish EOF.
+	public string? readLine(long long deadline = 0LL) {
+		while (!self._eof) {
+			if (self._start == self._chunk.length) {
+				self._chunk.clear();
+				self._start = 0;
+				int received = ProcessHostProvider.receiveInput(self._chunk, deadline);
+				if (received < 0) { return null; }
+				if (received == 0) {
+					self._eof = true;
+					if (self._line.length > 0) { return self.finish(); }
+					return null;
+				}
+			}
+			int end = self._start;
+			while (end < self._chunk.length && self._chunk.get(end) != 10) { end++; }
+			int count = end - self._start;
+			if (count > self._limit - self._line.length) { throw "Command exceeds the input limit"; }
+			self._line.appendSlice(self._chunk, self._start, count);
+			self._start = end;
+			if (end < self._chunk.length) { self._start++; return self.finish(); }
+		}
+		return null;
+	}
+}
+
 /// A running child whose standard input and output are pipes held by the
 /// caller.
 ///

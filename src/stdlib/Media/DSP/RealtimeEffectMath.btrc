@@ -4,6 +4,57 @@
 import Library.Media.DSP.DspKernelMath;
 
 class RealtimeEffectMath {
+	/// Validate the entire interleaved block before advancing any history.
+	/// Division keeps the capacity check safe on 32-bit targets.
+	@realtime
+	class bool fitsBlock(Span<float> samples, int channels, int frames) {
+		return samples.isValid() && channels > 0 && frames >= 0 && (size_t)frames <= samples.length() / (size_t)channels;
+	}
+
+	@realtime
+	class float interpolate(float a, float b, float t) { return a + (b - a) * t; }
+
+	/// Interpolate prepared rotation steps without changing oscillator phase.
+	/// Pedals top out at 20 Hz at a minimum sample rate of 8 kHz. Even at
+	/// the midpoint the squared length differs from unity by less than
+	/// 0.000062, so two Newton steps restore it to double precision.
+	@realtime
+	class void interpolateRotation(double* dc, double* ds, double aCos, double aSin, double bCos, double bSin, float t) {
+		if (t >= 1.0f) { *dc = bCos; *ds = bSin; return; }
+		double x = aCos + (bCos - aCos) * (double)t;
+		double y = aSin + (bSin - aSin) * (double)t;
+		double norm = x * x + y * y;
+		double scale = 1.5 - 0.5 * norm;
+		scale *= 1.5 - 0.5 * norm * scale * scale;
+		*dc = x * scale;
+		*ds = y * scale;
+	}
+
+	/// The pedal chain retains quiet samples and limits the input of each stage.
+	@realtime
+	class float pedalSample(float value) {
+		if (value != value) { return 0.0f; }
+		return value < -4.0f ? -4.0f : (value > 4.0f ? 4.0f : value);
+	}
+
+	/// Advance a unit-circle oscillator by its prepared angle. One Newton
+	/// step every 512 samples limits drift without a square root.
+	@realtime
+	class void rotate(double* cosine, double* sine, int* frames, double dc, double ds) {
+		double nextCosine = *cosine * dc - *sine * ds;
+		double nextSine = *sine * dc + *cosine * ds;
+		int elapsed = *frames + 1;
+		if (elapsed == 512) {
+			double normalization = 1.5 - 0.5 * (nextCosine * nextCosine + nextSine * nextSine);
+			nextCosine *= normalization;
+			nextSine *= normalization;
+			elapsed = 0;
+		}
+		*cosine = nextCosine;
+		*sine = nextSine;
+		*frames = elapsed;
+	}
+
 	/// Log of a positive normal sample, with a floor for silent power.
 	@realtime
 	class float fastLog2(float x) {
@@ -69,11 +120,13 @@ class RealtimeEffectMath {
 		return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984 + r2 * (0.0000027557319223985893 + r2 * (-0.00000002505210838544172 + r2 * 0.00000000016059043836821613))))));
 	}
 
+	/// Live paths clip infinities to the headroom limit. Precise paths
+	/// discard them before clipping. Both flush NaNs and denormals.
 	@realtime
 	class float studioSample(float x, bool fast) {
-		if (x != x || (x > -1.0e-20f && x < 1.0e-20f)) { return 0.0f; }
-		if (!fast && (x > 3.402823466e38f || x < -3.402823466e38f)) { return 0.0f; }
-		return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
+		if (!fast) { x = dspSanitizeSample(x); }
+		float clipped = dspStudioClip(x);
+		return fast ? dspSanitizeSample(clipped) : clipped;
 	}
 
 	/// Four-point Catmull-Rom interpolation in forward time.

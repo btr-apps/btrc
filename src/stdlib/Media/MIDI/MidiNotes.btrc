@@ -1,0 +1,113 @@
+//! Note names for controls and allocation-free scale operations for editors
+//! and renderers. Resolve a scale name once when the selection changes.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Text.Strings;
+
+class MidiNotes {
+	/// C is zero. The truncated quotient keeps the intermediate product
+	/// in range even at the signed integer limits.
+	@realtime
+	class int pitchClass(int pitch) {
+		int octaves = (int)((double)pitch / 12.0);
+		int pc = pitch - 12 * octaves;
+		return pc < 0 ? pc + 12 : pc;
+	}
+
+	/// ASCII sharp spelling, independent of octave.
+	class string pitchClassName(int pitch) {
+		int pc = MidiNotes.pitchClass(pitch);
+		if (pc == 0) { return "C"; }
+		if (pc == 1) { return "C#"; }
+		if (pc == 2) { return "D"; }
+		if (pc == 3) { return "D#"; }
+		if (pc == 4) { return "E"; }
+		if (pc == 5) { return "F"; }
+		if (pc == 6) { return "F#"; }
+		if (pc == 7) { return "G"; }
+		if (pc == 8) { return "G#"; }
+		if (pc == 9) { return "A"; }
+		if (pc == 10) { return "A#"; }
+		return "B";
+	}
+
+	/// Each picker receives its own list at construction.
+	class Vector<string> pitchClassNames() {
+		Vector<string> names = [];
+		for (int pc = 0; pc < 12; pc++) { names.push(MidiNotes.pitchClassName(pc)); }
+		return names;
+	}
+
+	/// Parameter unit for a chromatic root selector. The stored values
+	/// are the same pitch classes used by scale masks and note names.
+	class string chromaticKeys() {
+		string unit = "";
+		for (int pc = 0; pc < 12; pc++) {
+			if (pc > 0) { unit += " "; }
+			unit += f"{pc}:" + MidiNotes.pitchClassName(pc);
+		}
+		return unit;
+	}
+
+	/// Scientific pitch notation. MIDI 60 is middle C (C4).
+	class string name(int pitch) {
+		int pc = MidiNotes.pitchClass(pitch);
+		int octave = (int)(((long long)pitch - (long long)pc) / 12LL) - 1;
+		return MidiNotes.pitchClassName(pc) + f"{octave}";
+	}
+
+	@realtime
+	class bool isBlackKey(int pitch) {
+		return (0x54a & (1 << MidiNotes.pitchClass(pitch))) != 0;
+	}
+
+	/// Bit zero denotes the root. Minor is natural minor and Pentatonic
+	/// is major pentatonic. Empty and unknown names allow every pitch.
+	class int scaleMask(string name) {
+		string scale = name.trim().toLower();
+		if (scale == "major") { return 0xab5; }
+		if (scale == "minor") { return 0x5ad; }
+		if (scale == "pentatonic") { return 0x295; }
+		if (scale == "dorian") { return 0x6ad; }
+		if (scale == "blues") { return 0x4e9; }
+		return 0xfff;
+	}
+
+	@realtime
+	private class int degree(int pitch, int rootPc) {
+		int relative = MidiNotes.pitchClass(pitch) - MidiNotes.pitchClass(rootPc);
+		return relative < 0 ? relative + 12 : relative;
+	}
+
+	@realtime
+	class bool inScale(int pitch, int rootPc, int mask) {
+		return (mask & (1 << MidiNotes.degree(pitch, rootPc))) != 0;
+	}
+
+	/// Snap fractional pitch without clipping the octave to a keyboard.
+	/// A tie goes to the lower scale note. Chromatic pitch uses ordinary
+	/// rounding, with halves away from zero.
+	@realtime
+	class float nearestInScale(float midi, int rootPc, int mask) {
+		int bits = mask & 0xfff;
+		if (bits == 0 || bits == 0xfff || !(midi > -2147483648.0f && midi < 2147483648.0f)) { return (float)Math.round(midi); }
+		float base = Math.floor(midi);
+		int pc = MidiNotes.degree((int)base, rootPc);
+		int below = pc;
+		int above = pc;
+		float lower = base;
+		float upper = base;
+		for (int i = 0; i < 12; i++) {
+			if ((bits & (1 << below)) != 0) { break; }
+			below = below == 0 ? 11 : below - 1;
+			lower -= 1.0f;
+		}
+		for (int i = 0; i < 12; i++) {
+			above = above == 11 ? 0 : above + 1;
+			upper += 1.0f;
+			if ((bits & (1 << above)) != 0) { break; }
+		}
+		return midi - lower <= upper - midi ? lower : upper;
+	}
+}

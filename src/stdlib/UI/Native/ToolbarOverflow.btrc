@@ -1,0 +1,168 @@
+//! Presents the displaced commands of a native toolbar. The bar chooses
+//! what moves. One owner handles tracking, resize, dismissal and delivery.
+
+import Library.Interop.Callback;
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IButton;
+import Library.UI.Native.Menu;
+
+/// A bar supplies its live menu and resolves stable item IDs against the
+/// current layout. Native tracking and cancellation belong to ToolbarOverflow.
+interface IToolbarOverflowSource {
+	/// Reads the current titles, selection and enabled state.
+	Menu overflowMenu();
+	/// Runs the original binding if the command is still displaced.
+	@ui void overflowChoice(int id);
+}
+
+/// Presents a native overflow menu for an inline group or a declarative
+/// flow bar. An unchanged layout preserves a queued click and an open menu.
+class ToolbarOverflow implements IButtonAction, IMenuHandler, ICallbackRegistration {
+	private weak IToolbarOverflowSource? _source;
+	private weak IButton? _anchor;
+	private CallbackScope? _menuScope;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private bool _visible = false;
+	private weak IToolbarButton? _returnFocus;
+	private weak IToolbarButton? _firstRestored;
+	private bool _takeFocus = false;
+	private bool _restoreFocus = false;
+
+	/// The owner retains the source and attaches the button to its bar.
+	public ToolbarOverflow(IButton anchor, IToolbarOverflowSource source) {
+		self._anchor = anchor;
+		self._source = source;
+		anchor.setVisible(false);
+	}
+
+	private void dismiss() {
+		var scope = self._menuScope;
+		self._menuScope = null;
+		if (scope != null) { scope.cancel(); }
+	}
+
+	/// End tracking and forget the focus target when the entire bar hides.
+	/// Keep the anchor's geometry and child visibility for the next layout.
+	public void suspend() {
+		self.dismiss();
+		self._returnFocus = null;
+		self._firstRestored = null;
+		self._takeFocus = false;
+		self._restoreFocus = false;
+	}
+
+	/// Call before hiding or restoring an action. A queued click on the
+	/// previous layout must not fire from a different presentation.
+	public void reflow(IButton? button, bool displaced) {
+		if (button == null || !button.isOpen()) { return; }
+		if (displaced) { button.cancelPendingActions(); }
+		var native = (IToolbarButton?)button;
+		if (native == null) { return; }
+		if (displaced && native.hasToolbarFocus()) {
+			self._returnFocus = native;
+			self._takeFocus = true;
+			self._restoreFocus = false;
+		} else if (!displaced) {
+			if (self._returnFocus == native) { self._restoreFocus = true; }
+			// Tab can land directly on More. In that case there is no
+			// previous owner to return to when the menu disappears.
+			if (self._firstRestored == null && button.isEnabled()) { self._firstRestored = native; }
+		}
+	}
+
+	/// Update the anchor's position in window coordinates. A new location
+	/// or a new set of commands invalidates the previous menu and press.
+	/// Pass the nearest enabled action for keyboard focus if every
+	/// command returning from the menu is disabled.
+	public bool update(bool visible, bool changed, double x, double y, double width, double height, IButton? adjacent = null) {
+		var anchor = self._anchor;
+		if (anchor == null || !anchor.isOpen()) { return false; }
+		if (self._visible == visible && !changed && (!visible || (self._x == x && self._y == y && self._width == width && self._height == height))) { return false; }
+		if (self._visible) {
+			self.dismiss();
+			anchor.cancelPendingActions();
+		}
+		self._visible = visible;
+		self._x = x;
+		self._y = y;
+		self._width = width;
+		self._height = height;
+		var more = (IToolbarButton?)anchor;
+		if ((self._restoreFocus || !visible) && more != null && more.hasToolbarFocus()) {
+			// Prefer the displaced action. If it became disabled while
+			// hidden or the user arrived by Tab, keep focus in this group.
+			var previous = self._returnFocus;
+			if (self._restoreFocus && previous != null) { previous.requestToolbarFocus(); }
+			if (!visible && more.hasToolbarFocus()) {
+				var first = self._firstRestored;
+				if (first == null) { first = (IToolbarButton?)adjacent; }
+				if (first != null && first != previous) { first.requestToolbarFocus(); }
+			}
+		}
+		if (self._restoreFocus || !visible) { self._returnFocus = null; }
+		self._firstRestored = null;
+		self._restoreFocus = false;
+		anchor.setVisible(visible);
+		if (visible && self._takeFocus && more != null) { more.requestToolbarFocus(); }
+		self._takeFocus = false;
+		return true;
+	}
+
+	private IToolbarOverflowSource? receiver() {
+		var anchor = self._anchor;
+		if (!self._visible || anchor == null || !anchor.isOpen() || !anchor.isVisible() || !anchor.isEnabled()) { return null; }
+		return self._source;
+	}
+
+	/// Present the menu just below the anchor's native hit target.
+	@ui
+	public void invoke() {
+		var source = self.receiver();
+		var anchor = self._anchor;
+		if (source == null || anchor == null) { return; }
+		self.dismiss();
+		var menu = source.overflowMenu();
+		if (menu.items.isEmpty()) { return; }
+		var scope = CallbackScope();
+		self._menuScope = scope;
+		try { GUIApplicationSlot.require().showContextMenu(anchor, 0.0, self._height, menu, self, scope); }
+		catch (string error) { self.dismiss(); throw error; }
+	}
+
+	/// Deliver at most once, after native tracking has finished.
+	@ui
+	public void menuItemChosen(int id) {
+		if (self._menuScope == null) { return; }
+		var source = self.receiver();
+		self.dismiss();
+		if (source != null) { source.overflowChoice(id); }
+	}
+
+	/// A recorded selection uses the same menu, eligibility and delivery.
+	public int replay(MenuRecording recording) {
+		var source = self.receiver();
+		if (source == null) { return 0; }
+		self.dismiss();
+		self._menuScope = CallbackScope();
+		try { return recording.replay(source.overflowMenu(), self); }
+		finally { self.dismiss(); }
+	}
+
+	/// Whether the owning bar still accepts menu interactions.
+	public bool isOpen() { return self._source != null; }
+
+	/// End tracking before releasing the bar's bindings.
+	public CallbackCancellation cancel() {
+		self.update(false, true, 0.0, 0.0, 0.0, 0.0);
+		self.suspend();
+		self._source = null;
+		self._anchor = null;
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// The menu stops accepting choices as soon as it is cancelled.
+	public CallbackCancellation pollCompletion() { return self.isOpen() ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}

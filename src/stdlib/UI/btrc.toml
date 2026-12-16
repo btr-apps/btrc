@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_ui"
+exports = []
+children = ["Canvas", "Collections", "Declarative", "Fonts", "Icons", "Interaction", "Layout", "Material", "Native", "Prefabs", "Render", "Scroll", "Theme"]

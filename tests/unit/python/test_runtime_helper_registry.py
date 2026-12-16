@@ -137,6 +137,17 @@ def test_runtime_assets_are_cohesive_domains_with_no_behavior_outside_markers() 
         "os.c",
         "process.c",
         "strings.c",
+        "Bootstrap.btrc",
+        "Allocation.btrc",
+        "StringPrimitives.btrc",
+        "StringRegistry.btrc",
+        "OwnedStrings.btrc",
+        "ArcMetadata.btrc",
+        "ErrorPolicy.btrc",
+        "ValueHash.btrc",
+        "CycleOwners.btrc",
+        "CyclePolicy.btrc",
+        "CycleGraph.btrc",
         "threads.c",
         "windows_os.h",
         "windows_daemon_image.h",
@@ -219,6 +230,21 @@ def test_manifest_dependencies_are_known_and_catalog_complete() -> None:
     assert python_names == btrc_names
 
 
+def test_provider_abi_must_match_across_independently_lowered_sources(tmp_path: Path) -> None:
+    runtime = tmp_path / "core"
+    shutil.copytree(RUNTIME_ROOT, runtime)
+    shutil.copytree(REPOSITORY_ROOT / "src/runtime/windows-win32", tmp_path / "windows-win32")
+    provider = runtime / "OwnedStrings.btrc"
+    # A mutable pointer converts to a read-only one at the call site. The
+    # caller can therefore compile on its own despite the wrong contract.
+    source = provider.read_text()
+    original = "void* safe_realloc(void* address, size_t bytes);"
+    assert source.count(original) == 1
+    provider.write_text(source.replace(original, "void* safe_realloc(const void* address, size_t bytes);"))
+    with pytest.raises(RuntimeManifestError, match="runtime provider ABI mismatch for __btrc_safe_realloc"):
+        RuntimeManifest.load(runtime / "manifest.toml")
+
+
 def test_manifest_rejects_an_undeclared_helper_source_reference(tmp_path: Path) -> None:
     runtime_root = tmp_path / "core"
     shutil.copytree(RUNTIME_ROOT, runtime_root)
@@ -255,10 +281,9 @@ def test_manifest_rejects_an_unreachable_provided_type(tmp_path: Path) -> None:
     with_dependency = """name = "__btrc_cycle_collector_state"
 category = "cycles"
 asset = "cycles.c"
-dependencies = ["__btrc_arc_callback_types"]"""
+dependencies = ["__btrc_arc_callback_types", "__btrc_CycleGraph_types", "__btrc_CyclePolicy_types"]"""
     without_dependency = with_dependency.replace(
-        'dependencies = ["__btrc_arc_callback_types"]',
-        "dependencies = []",
+        '"__btrc_arc_callback_types", ', "",
     )
     assert source.count(with_dependency) == 1
     manifest_path.write_text(source.replace(with_dependency, without_dependency, 1))
@@ -286,6 +311,18 @@ def test_btrc_catalog_order_is_unique_and_dependency_topological() -> None:
 def test_required_runtime_dependency_edges_live_in_the_manifest() -> None:
     rows = {row.name: row for row in RUNTIME_HELPER_ROWS}
     required_edges = {
+        "__btrc_safe_calloc": "__btrc_btrcBoundedSize",
+        "__btrc_safe_realloc": "__btrc_storage_free",
+        "__btrc_string_chain_prepare": "__btrc_safe_realloc",
+        "__btrc_string_chain_resize": "__btrc_safe_calloc",
+        "__btrc_string_slab_register": "__btrc_string_table_double",
+        "__btrc_string_large_adopt": "__btrc_string_table_double",
+        "__btrc_string_slab_allocate": "__btrc_storage_slab",
+        "__btrc_string_batch_allocate": "__btrc_string_slab_allocate",
+        "__btrc_string_batch_adopt": "__btrc_string_checked_length",
+        "__btrc_string_batch_release": "__btrc_string_large_release",
+        "__btrc_string_batch_retain": "__btrc_string_batch_header",
+        "__btrc_string_batch_length": "__btrc_string_checked_length",
         "__btrc_collect_cycles": "__btrc_arc_drain",
         "__btrc_collect_cycles_once": "__btrc_suspect_state",
         "__btrc_arc_header_of": "__btrc_arc_callback_types",
@@ -311,7 +348,10 @@ def test_required_runtime_dependency_edges_live_in_the_manifest() -> None:
         "__btrc_arc_try_retain_edge": "__btrc_arc_retain_edge_checked",
         "__btrc_arc_try_adopt_edge": "__btrc_arc_adopt_edge_checked",
         "__btrc_arc_try_replace_edge": "__btrc_arc_replace_edge_checked",
-        "__btrc_error_raise": "__btrc_copy_error_message",
+        "__btrc_error_raise": "__btrc_error_keep",
+        "__btrc_error_keep": "__btrc_copy_error_message",
+        "__btrc_error_take": "__btrc_copy_error_message",
+        "__btrc_copy_error_message": "__btrc_memmove",
         "__btrc_error_caught": "__btrc_flush_cycles",
         "__btrc_error_unhandled": "__btrc_flush_cycles",
         "__btrc_arc_hook_guard": "__btrc_error_unhandled",

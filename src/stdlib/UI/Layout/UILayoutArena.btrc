@@ -361,6 +361,9 @@ class UILayoutArena {
 		get { return self._capacity > self._solvedCapacity ? self._capacity : self._solvedCapacity; }
 	}
 
+	/// Current frame height, available before a child has a solved box.
+	public float viewportHeight { get { return self._viewportHeight; } }
+
 	/// Starts a frame for a viewport of `width` by `height` points. The root
 	/// element (index 0) is a fixed column of that size; elements opened
 	/// before any other are its children. Grows storage if the last frame

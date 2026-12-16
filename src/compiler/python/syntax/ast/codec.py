@@ -22,14 +22,19 @@ class AstCanonicalRenderer:
     def __init__(self, *, positions: bool = True, callable_body: Callable[[Any], str] | None = None) -> None:
         self._positions = positions
         self._callable_body = callable_body
+        self._template_bodies = True
 
     @classmethod
     def position_free_renderer(cls) -> AstCanonicalRenderer:
         return cls(positions=False)
 
     @classmethod
-    def interface_renderer(cls, callable_body: Callable[[Any], str]) -> AstCanonicalRenderer:
-        return cls(positions=False, callable_body=callable_body)
+    def interface_renderer(
+        cls, callable_body: Callable[[Any], str], *, template_bodies: bool = True
+    ) -> AstCanonicalRenderer:
+        renderer = cls(positions=False, callable_body=callable_body)
+        renderer._template_bodies = template_bodies
+        return renderer
 
     def render(self, value: Any) -> str:
         return self._render(value, 0)
@@ -66,7 +71,7 @@ class AstCanonicalRenderer:
                 raise TypeError(f"unsupported canonical AST value: {type(value).__name__}")
             # Another module can instantiate a generic or weave an aspect hook.
             aspect = isinstance(value, generated_ast.ClassDecl) and value.is_aspect
-            template = template or aspect or bool(getattr(value, "generic_params", None))
+            template = template or aspect or (self._template_bodies and bool(getattr(value, "generic_params", None)))
             node_fields = [item for item in fields(value) if self._renders(value, item.name)]
             if not node_fields:
                 return f"({type(value).__name__})"

@@ -1,6 +1,9 @@
 import Library.Core.Bytes;
 
-/* Both WOFF containers omit the offset table's three search fields. */
+import ./OpenTypeData.btrc;
+import ./SFNTDirectory.btrc;
+
+/* Standalone SFNT headers and checksums for unpacked font assets. */
 class SFNTHeader {
 	class Bytes create(unsigned int flavor, int count) {
 		int power = 1;
@@ -12,6 +15,58 @@ class SFNTHeader {
 		result.appendU16BE(power * 16);
 		result.appendU16BE(selector);
 		result.appendU16BE((count - power) * 16);
+		return result;
+	}
+
+	class unsigned int checksum(Bytes data) {
+		unsigned int sum = 0U;
+		int end = data.length & ~3;
+		for (int offset = 0; offset < end; offset += 4) { sum += data.readU32BE(offset); }
+		for (int i = end; i < data.length; i++) { sum += (unsigned int)data.get(i) << (24 - (i - end) * 8); }
+		return sum;
+	}
+
+	class void adjust(Bytes result, int adjustment) {
+		unsigned int value = 0xb1b0afbaU - SFNTHeader.checksum(result);
+		for (int i = 0; i < 4; i++) { result.set(adjustment + i, (int)((value >> (24 - i * 8)) & 255U)); }
+	}
+
+	/* A platform can coalesce descriptors from a collection. Select the
+	 * original directory by index and rebase just its tables before handing
+	 * the face to any provider. Shared tables in the source stay untouched. */
+	class Bytes extract(Bytes file, int index) {
+		var data = OpenTypeData(file);
+		int base = SFNTDirectory.faceOffset(data, index);
+		var directory = SFNTDirectory(data, base, true);
+		int count = directory.count;
+		if (count < 1 || count > 4095) { throw "Invalid font table count"; }
+		var result = SFNTHeader.create(file.readU32BE(base), count);
+		int output = 12 + count * 16;
+		int adjustment = -1;
+		for (int i = 0; i < count; i++) {
+			int record = base + 12 + i * 16;
+			long long length = data.u32(record + 12);
+			data.need(data.u32(record + 8), length);
+			if (length > 268435456LL - (long long)output) { throw "Selected font exceeds decoded limit"; }
+			if (directory.tag(i) == 0x68656164LL) {
+				if (length < 54LL || adjustment >= 0) { throw "Invalid font head table"; }
+				adjustment = output + 8;
+			}
+			result.appendSlice(file, record, 8);
+			result.appendU32BE((unsigned int)output);
+			result.appendU32BE((unsigned int)length);
+			output += ((int)length + 3) & ~3;
+		}
+		result.reserve(output);
+		for (int i = 0; i < count; i++) {
+			int record = base + 12 + i * 16;
+			result.appendSlice(file, (int)data.u32(record + 8), (int)data.u32(record + 12));
+			while ((result.length & 3) != 0) { result.append(0); }
+		}
+		if (adjustment >= 0) {
+			for (int i = 0; i < 4; i++) { result.set(adjustment + i, 0); }
+			SFNTHeader.adjust(result, adjustment);
+		}
 		return result;
 	}
 }

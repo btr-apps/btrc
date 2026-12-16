@@ -1,0 +1,89 @@
+//! Window-owned background commands. Replacing a request interrupts only
+//! its own producer. A retired task cannot publish into the next generation.
+
+import Library.Interop.Callback;
+import Library.System.Concurrency.BackgroundJobExecutor;
+import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Native;
+import Library.UI.Native.BackgroundDispatch;
+
+interface IBackgroundActionWork {
+	@blocking(io, threadWait) void run(BackgroundJobCancellation cancellation);
+}
+
+interface IBackgroundActionHandler {
+	@ui void actionFinished(long long generation, bool succeeded);
+}
+
+/// Each request carries its own cancellation word until the last worker
+/// releases it, even when the window has already issued the next request.
+class BackgroundActionRequest implements IBackgroundWork {
+	private IBackgroundActionWork _work;
+	public BackgroundJobCancellation cancellation = BackgroundJobCancellation();
+
+	public BackgroundActionRequest(IBackgroundActionWork work) { self._work = work; }
+
+	@blocking(io, threadWait)
+	public void run() {
+		if (!self.cancellation.requested()) { self._work.run(self.cancellation); }
+	}
+}
+
+/// One active command per owner. The application dispatcher owns the
+/// scheduler slot and delivers on the UI thread after the writer returns.
+class BackgroundAction implements IBackgroundCompletion, ICallbackRegistration {
+	private weak IBackgroundActionHandler? _handler;
+	private BackgroundDispatchHandle? _handle = null;
+	private BackgroundActionRequest? _request = null;
+	private long long _generation = 0LL;
+	private bool _closed = false;
+
+	public BackgroundAction(IBackgroundActionHandler handler, CallbackScope scope) {
+		self._handler = handler;
+		scope.track(self);
+	}
+
+	public bool isOpen() { return !self._closed; }
+
+	/// A positive generation names this request. No submission runs inline.
+	public long long submit(IBackgroundActionWork work, TaskLane lane = TASK_IO, TaskPriority priority = TASK_INTERACTIVE) {
+		if (self._closed || self._handler == null) { throw "This action has closed."; }
+		if (self._request != null) { throw "An action is already in progress."; }
+		if (work == null) { throw "Missing action input."; }
+		var request = BackgroundActionRequest(work);
+		self._handle = GUI.dispatchBackground(request, self, null, lane, priority);
+		self._request = request;
+		self._generation++;
+		return self._generation;
+	}
+
+	public void interrupt() {
+		var handle = self._handle;
+		var request = self._request;
+		self._handle = null;
+		self._request = null;
+		if (handle != null) { handle.cancel(); }
+		if (request != null) { request.cancellation.request(); }
+	}
+
+	private void finish(bool succeeded) {
+		if (self._closed || self._request == null) { return; }
+		self._handle = null;
+		self._request = null;
+		var handler = self._handler;
+		if (handler != null) { handler.actionFinished(self._generation, succeeded); }
+	}
+
+	public @ui void onComplete() { self.finish(true); }
+	public @ui void onError(string error) { self.finish(false); }
+
+	public CallbackCancellation cancel() {
+		self._closed = true;
+		self.interrupt();
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() {
+		return self._closed ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED;
+	}
+}

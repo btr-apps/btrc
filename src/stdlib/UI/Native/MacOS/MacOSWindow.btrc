@@ -1,6 +1,12 @@
+import Library.UI.Canvas.Element;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.MacOS.MacOSToolbar;
+import Library.UI.Native.MacOS.MacOSButton;
+import Library.UI.Native.MacOS.MacOSSegmentedControl;
+import Library.UI.Native.MacOS.MacOSSelect;
+import Library.UI.Native.MacOS.MacOSSlider;
+import Library.UI.Native.MacOS.MacOSSwitch;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.ControlEventQueue;
 import Library.Core.Math;
@@ -34,6 +40,7 @@ class MacOSWindowEvents implements IAppKitWindowEvents {
 	public bool inLiveResize = false;
 	public bool stateDirty = true;
 	public long long inputNs = 0LL;
+	public weak MacOSToolbar? toolbar = null;
 	private MacOSRunLoopSignal? _signal;
 	private MacOSViewContext? _context;
 	private IMacOSWindowResizeTarget? _resizeTarget = null;
@@ -43,6 +50,13 @@ class MacOSWindowEvents implements IAppKitWindowEvents {
 	public void setResizeTarget(IMacOSWindowResizeTarget target) { self._resizeTarget = target; }
 
 	public void clearResizeTarget() { self._resizeTarget = null; }
+
+	public bool trackingControl(NSWindow window) {
+		var context = self._context;
+		if (context == null) { return false; }
+		var control = context.trackingControl;
+		return control != null && control.tracksWindow(window);
+	}
 
 	public void check() {
 		if (self._failure != "") { throw self._failure; }
@@ -122,10 +136,19 @@ class MacOSWindowEvents implements IAppKitWindowEvents {
 	public void windowDidChangeScreen(NSNotification notification) { self.screenChanged = true; self.stateDirty = true; self.captured(); }
 }
 
+enum MacOSKeyOwner {
+	MAC_KEY_UNCLAIMED,
+	MAC_KEY_WINDOW,
+	MAC_KEY_CONTROL
+};
+
 class MacOSWindowKeys implements IAppKitEventMonitor {
 	private NSWindow _window;
 	private IWindowKeyHandler _handler;
 	private MacOSWindowEvents _events;
+	// The Mac virtual key space is seven bits. Track the physical key,
+	// including unmapped typing keys that all report APP_KEY_UNKNOWN.
+	private Array<MacOSKeyOwner> _owners = Array(128);
 
 	public MacOSWindowKeys(NSWindow window, IWindowKeyHandler handler, MacOSWindowEvents events) { self._window = window; self._handler = handler; self._events = events; }
 
@@ -208,6 +231,56 @@ class MacOSWindowKeys implements IAppKitEventMonitor {
 	@Watchdog("IWindowKeyHandler.key")
 	private bool invokeKeyHandler(AppKeyboardEvent event) { return self._handler.key(event); }
 
+	// Escape cancels composition or clears Find before a document can
+	// dismiss its current view. Keep editing shortcuts with the same
+	// responder, leaving other Command chords available to the window.
+	private bool searchKey(AppKeyCode key, unsigned long flags) {
+		if ((flags & NSEventModifierFlagCommand) == 0UL) { return true; }
+		return key == APP_KEY_A || key == APP_KEY_C || key == APP_KEY_V || key == APP_KEY_X || key == APP_KEY_Z ||
+			key == APP_KEY_LEFT || key == APP_KEY_RIGHT || key == APP_KEY_UP || key == APP_KEY_DOWN ||
+			key == APP_KEY_BACKSPACE || key == APP_KEY_DELETE || key == APP_KEY_HOME || key == APP_KEY_END;
+	}
+
+	private bool focusedControl(AppKeyCode key, unsigned short code, unsigned long flags) {
+		if (key == APP_KEY_ESCAPE && self._events.trackingControl(self._window)) { return true; }
+		var responder = self._window.firstResponder();
+		if (responder == null) { return false; }
+		var toolbar = self._events.toolbar;
+		if (toolbar != null && self.searchKey(key, flags)) {
+			var editor = (NSTextView?)responder;
+			if (editor != null && toolbar.ownsEditor(editor)) { return true; }
+		}
+		if (!AppKitControlKeys.plain(code, flags)) { return false; }
+		// A document can bind Escape to dismiss the entire inspector.
+		// The active field gets the first chance to cancel composition,
+		// restore its accepted value or finish the edit before moving on.
+		if (key == APP_KEY_ESCAPE || key == APP_KEY_ENTER || key == APP_KEY_TAB) {
+			var field = (NSTextView?)responder;
+			if (field != null && field.isFieldEditor() && field.isEditable()) { return true; }
+		}
+		if (key == APP_KEY_SPACE || key == APP_KEY_TAB) {
+			if ((NSButton?)responder != null || (NSSwitch?)responder != null || (NSSegmentedControl?)responder != null) { return true; }
+			return key == APP_KEY_TAB && (NSSlider?)responder != null;
+		}
+		if (MacOSSlider.keyAdjustment(code) == UI_RANGE_ADJUST_NONE) { return false; }
+		if ((NSSlider?)responder != null) { return true; }
+		bool arrow = key == APP_KEY_LEFT || key == APP_KEY_RIGHT || key == APP_KEY_UP || key == APP_KEY_DOWN;
+		return arrow && ((NSPopUpButton?)responder != null || (NSSegmentedControl?)responder != null);
+	}
+
+	// Keep repeats and releases with the original owner if an action,
+	// resize or modifier change moves focus before key-up.
+	private bool routeToControl(AppKeyCode key, AppKeyAction action, unsigned short code, unsigned long flags) {
+		int position = (int)code;
+		if (position >= self._owners.length) { return self.focusedControl(key, code, flags); }
+		var owner = self._owners[position];
+		if (action == APP_KEY_PRESSED || owner == MAC_KEY_UNCLAIMED) {
+			owner = self.focusedControl(key, code, flags) ? MAC_KEY_CONTROL : MAC_KEY_WINDOW;
+		}
+		self._owners[position] = action == APP_KEY_RELEASED ? MAC_KEY_UNCLAIMED : owner;
+		return owner == MAC_KEY_CONTROL;
+	}
+
 	private NSEvent? dispatchNative(NSEvent native) {
 		var physical = native.keyCode();
 		var key = self.keyCode(physical);
@@ -231,6 +304,7 @@ class MacOSWindowKeys implements IAppKitEventMonitor {
 		}
 		AppKeyAction action = down ? APP_KEY_PRESSED : APP_KEY_RELEASED;
 		if (type == NSEventTypeKeyDown && native.isARepeat()) { action = APP_KEY_REPEATED; }
+		if (type != NSEventTypeFlagsChanged && self.routeToControl(key, action, physical, flags)) { return native; }
 		var modifiers = AppKeyModifiers((flags & NSEventModifierFlagShift) != 0UL, (flags & NSEventModifierFlagControl) != 0UL, (flags & NSEventModifierFlagOption) != 0UL, (flags & NSEventModifierFlagCommand) != 0UL);
 		var event = AppKeyboardEvent(action, key, modifiers, AppScanCode(APP_SCAN_MAC_VIRTUAL, (int)physical));
 		var editor = (NSTextView?)self._window.firstResponder();
@@ -343,6 +417,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		var toolbar = MacOSToolbar(application, window, self.semanticContext(), self.semanticQueue());
 		try { self._callbacks.track(toolbar); }
 		catch (string error) { toolbar.close(); throw error; }
+		self._events.toolbar = toolbar;
 		return toolbar;
 	}
 
@@ -742,12 +817,10 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		else {
 			if (self._events.screenChanged) {
 				self._events.screenChanged = false;
-				var screenWindow = self._window;
-				if (self._displayLink != null && self._displayFrameActive) { btrcDisplayLinkRefreshScreen(self._displayLink); }
-				else if (screenWindow != null && self._displayFrameActive) { screenWindow.btrcRefreshDisplayFrameScreen(); }
+				if (self._displayLink != null && self.needsDisplayFrame()) { btrcDisplayLinkRefreshScreen(self._displayLink); }
 			}
 			if (self._events.closeRequested) { self._events.closeRequested = false; if (self._window != null && !self._closing) { self.requestClose(WINDOW_CLOSE_NATIVE_REQUEST); } }
-			if (self._events.stateDirty || self.hasPendingStateOrScreen()) { self.refreshViewState(); }
+			if (!self._stateInitialized || self._events.stateDirty || self.hasPendingStateOrScreen()) { self.refreshViewState(); }
 			self.dispatchModes();
 			self.dispatchDisplayFrame();
 		}
@@ -805,50 +878,38 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 
 	public ICallbackRegistration onPointerMotion(IWindowPointerMotionHandler handler, CallbackScope owner) { self.nativeWindow(); return self._modes.onPointerMotion(handler, owner, self._callbacks); }
 
-	private bool hasOpenDisplayFrameHandlers() {
-		for reg in self._displayFrameHandlers {
-			if (reg.isOpen()) { return true; }
-		}
-		return false;
+	private bool needsDisplayFrame() {
+		return DisplayFrameRegistration.needed(self._displayFrameHandlers, self._displayFrameActive);
 	}
 
 	private BtrcDisplayLinkState* ensureDisplayLink(NSWindow window) {
 		if (self._displayLink != null) { return self._displayLink; }
 		var signal = self._signal;
-		void* wakeCtx = signal != null ? signal.directWakeContext() : null;
-		if (wakeCtx != null) {
-			var state = btrcDisplayLinkFromHandle(window.btrcAttachDisplayLink());
-			if (state != null) {
-				btrcDisplayLinkSetWake(state, MacOSRunLoopState.directPerform, wakeCtx);
-				self._displayLink = state;
-			}
-		}
-		return self._displayLink;
+		void* wake = signal == null ? null : signal.directWakeContext();
+		NSString? notification = signal != null && wake == null ? signal.notificationName() : null;
+		var link = btrcDisplayLinkFromHandle(window.btrcAttachDisplayLinkWithWakeNotification(notification));
+		if (link == null) { throw "Cannot attach a display link"; }
+		if (wake != null) { btrcDisplayLinkSetWake(link, MacOSRunLoopState.directPerform, wake); }
+		self._displayLink = link;
+		return link;
+	}
+
+	private void detachDisplayLink() {
+		if (self._displayLink == null) { return; }
+		btrcDisplayLinkDetach(self._displayLink);
+		self._displayLink = null;
 	}
 
 	private void syncDisplayFrameLink() {
 		var window = self._window;
 		if (window == null) { return; }
-		bool shouldRun = self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
-		if (shouldRun && self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED) {
-			/* Uncapped frames come from the event loop's turns, not the link. */
-			if (self._displayLink != null) { btrcDisplayLinkSetActive(self._displayLink, false); }
-			else { window.btrcSetDisplayFrameActive(false, null); }
-			self._events.wake();
+		bool shouldRun = self.isOpen() && self.needsDisplayFrame();
+		if (shouldRun && self._displayFramePacing != DISPLAY_FRAME_PACING_UNCAPPED) {
+			btrcDisplayLinkSetActive(self.ensureDisplayLink(window), true);
 			return;
 		}
-		if (shouldRun) {
-			var link = self.ensureDisplayLink(window);
-			if (link != null) {
-				btrcDisplayLinkSetActive(link, true);
-			} else {
-				NSString? wakeName = self._signal != null ? self._signal.notificationName() : null;
-				window.btrcSetDisplayFrameActive(true, wakeName);
-			}
-		} else {
-			if (self._displayLink != null) { btrcDisplayLinkSetActive(self._displayLink, false); }
-			else { window.btrcSetDisplayFrameActive(false, null); }
-		}
+		if (self._displayLink != null) { btrcDisplayLinkSetActive(self._displayLink, false); }
+		if (shouldRun) { self._events.wake(); }
 	}
 
 	public void displayFrameHandlersChanged() {
@@ -861,40 +922,25 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (window == null || !self.isOpen()) { return; }
 		var event = self._displayFrameEvent;
 		if (self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED) {
-			if (!self._displayFrameActive || !self.hasOpenDisplayFrameHandlers()) { return; }
+			if (!self.needsDisplayFrame()) { return; }
 			long long now = MonotonicClock.nanoseconds();
 			unsigned long long stamp = now > 0LL ? (unsigned long long)now : 0ULL;
 			self._uncappedSequence++;
-			event.reuse(stamp, stamp, window.btrcRefreshRateMillihertz(), window.backingScaleFactor(), self._uncappedSequence);
-		} else if (self._displayLink != null) {
-			if (!btrcDisplayLinkTake(self._displayLink)) { return; }
-			if (!self._displayFrameActive) { return; }
-			event.reuse(btrcDisplayLinkTimestampNs(self._displayLink), btrcDisplayLinkTargetTimestampNs(self._displayLink), btrcDisplayLinkRefreshRateMillihertz(self._displayLink), btrcDisplayLinkDisplayScale(self._displayLink), btrcDisplayLinkSequence(self._displayLink));
+			event.reuse(stamp, stamp, self._state.refreshRateMillihertz, self._state.backingScale, self._uncappedSequence);
 		} else {
-			if (!window.btrcTakeDisplayFrame()) { return; }
-			if (!self._displayFrameActive) { return; }
-			event.reuse(window.btrcDisplayFrameTimestampNs(), window.btrcDisplayFrameTargetTimestampNs(), window.btrcDisplayFrameRefreshRateMillihertz(), window.btrcDisplayFrameDisplayScale(), window.btrcDisplayFrameSequence());
+			var link = self._displayLink;
+			if (link == null || !link->pending) { return; }
+			link->pending = false;
+			if (!self.needsDisplayFrame()) { return; }
+			event.reusePaced(link->timestampNs, link->targetNs, link->nominalMillihertz, link->scale, link->sequence);
 		}
 		var snapshot = self._displayFrameSnapshot;
-		snapshot.clear();
-		for (int i = self._displayFrameHandlers.length - 1; i >= 0; i--) {
-			var reg = self._displayFrameHandlers.get(i);
-			if (!reg.isOpen()) {
-				if (reg.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._displayFrameHandlers.remove(i); }
-				continue;
-			}
-			snapshot.push(reg);
-		}
 		long long phasesBefore = UITelemetry.framePhaseFrames();
 		long long inputNs = self._events.inputNs;
 		self._events.inputNs = 0LL;
 		self._presentations.beginDisplayFrame(event.timestampNs);
 		long long frameStart = MonotonicClock.nanoseconds();
-		for (int i = snapshot.length - 1; i >= 0; i--) {
-			if (!self.isOpen() || !self._displayFrameActive) { break; }
-			var reg = snapshot.get(i);
-			if (reg.isOpen()) { reg.invoke(event); }
-		}
+		DisplayFrameRegistration.dispatch(self, self._displayFrameHandlers, snapshot, event);
 		long long frameEnd = MonotonicClock.nanoseconds();
 		unsigned long long outId = self._state.displayId > 0LL ? (unsigned long long)self._state.displayId : 1ULL;
 		self._presentations.endDisplayFrame(frameEnd, event.targetTimestampNs, event.refreshRateMillihertz, outId);
@@ -1032,6 +1078,50 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		}
 	}
 
+	// A child window follows its parent without AppKit's synchronous
+	// beginSheet animation. Position it below the toolbar on the same display.
+	private class void placeSheet(NSWindow parent, NSWindow sheet) {
+		sheet.setAnimationBehavior(NSWindowAnimationBehaviorNone);
+		var frame = parent.frame();
+		var content = parent.contentRectForFrameRect(frame);
+		var size = sheet.frame().size;
+		CGPoint origin;
+		origin.x = frame.origin.x + (frame.size.width - size.width) * 0.5;
+		origin.y = content.origin.y + content.size.height - size.height;
+		var screen = parent.screen();
+		if (screen == null) { screen = NSScreen.mainScreen(); }
+		if (screen != null) {
+			var bounds = screen.visibleFrame();
+			double right = bounds.origin.x + bounds.size.width - size.width;
+			double top = bounds.origin.y + bounds.size.height - size.height;
+			if (origin.x > right) { origin.x = right; }
+			if (origin.x < bounds.origin.x) { origin.x = bounds.origin.x; }
+			if (origin.y > top) { origin.y = top; }
+			if (origin.y < bounds.origin.y) { origin.y = bounds.origin.y; }
+		}
+		origin.x = Math.floor(origin.x);
+		origin.y = Math.floor(origin.y);
+		sheet.setFrameOrigin(origin);
+		var previous = sheet.parentWindow();
+		if (previous != parent) {
+			if (previous != null) { previous.removeChildWindow(sheet); }
+			parent.addChildWindow(sheet, NSWindowAbove);
+		}
+		sheet.makeKeyAndOrderFront(null);
+	}
+
+	private void dismissSheet(NSWindow sheet) {
+		var parent = self._sheetParent;
+		if (parent == null) { return; }
+		if (sheet.parentWindow() == parent) { parent.removeChildWindow(sheet); }
+		if (parent.attachedSheet() == sheet) { parent.endSheet(sheet); }
+		self._sheetParent = null;
+		sheet.orderOut(null);
+		if (parent.isVisible() && !parent.isMiniaturized() && NSApplication.sharedApplication().isActive() && !parent.isKeyWindow()) {
+			parent.makeKeyWindow();
+		}
+	}
+
 	public void presentSheet(IWindow parent) {
 		var window = self.mutationWindow();
 		if (parent == null) { throw "Sheet parent window is missing"; }
@@ -1041,13 +1131,9 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (parentNative == window) { throw "A window cannot present itself as a sheet"; }
 		self._mutating = true;
 		try {
-			var previous = self._sheetParent;
-			if (previous != null) {
-				previous.btrcEndSheet(window);
-				self._sheetParent = null;
-			}
+			if (self._sheetParent != parentNative) { self.dismissSheet(window); }
 			self._sheetParent = parentNative;
-			parentNative.btrcBeginSheet(window);
+			MacOSWindow.placeSheet(parentNative, window);
 		} finally { self._mutating = false; }
 		self._requestedVisible = true;
 		self.refreshViewState();
@@ -1057,12 +1143,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		var window = self.mutationWindow();
 		self._mutating = true;
 		try {
-			var parent = self._sheetParent;
-			if (parent != null) {
-				parent.btrcEndSheet(window);
-				self._sheetParent = null;
-			}
-			window.orderOut(null);
+			if (self._sheetParent != null) { self.dismissSheet(window); }
+			else { window.orderOut(null); }
 		} finally { self._mutating = false; }
 		self._requestedVisible = false;
 		self.refreshViewState();
@@ -1175,16 +1257,21 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 
 	public string backdropLimitation() { return "the AppKit provider has no window backdrops"; }
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public void showAlert(string title, string message) {
+	private NSAlert alert(string title, string message) {
 		self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		var alert = NSAlert.new();
 		if (alert == null) { throw "Cannot create native alert"; }
 		alert.setMessageText(AppKitText.nativeValue(title));
 		alert.setInformativeText(AppKitText.nativeValue(message));
+		return alert;
+	}
+
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public void showAlert(string title, string message) {
+		var alert = self.alert(title, message);
 		alert.addButtonWithTitle(AppKitText.nativeValue("OK"));
 		alert.runModal();
 	}
@@ -1193,35 +1280,37 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	@ui(allowBlocking)
 	@blocking(threadWait)
 	public int confirm(string title, string message, Vector<string> buttons) {
-		self.nativeWindow();
-		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
-		var alert = NSAlert.new();
-		if (alert == null) { throw "Cannot create native alert"; }
-		alert.setMessageText(AppKitText.nativeValue(title));
-		alert.setInformativeText(AppKitText.nativeValue(message));
+		var alert = self.alert(title, message);
 		int count = buttons == null ? 0 : buttons.length;
-		if (count <= 0) {
+		if (count == 0) {
 			alert.addButtonWithTitle(AppKitText.nativeValue("OK"));
-			long response = alert.runModal();
-			return response == 1000L ? 0 : -1;
+			count = 1;
+		} else {
+			for label in buttons { alert.addButtonWithTitle(AppKitText.nativeValue(label)); }
 		}
-		for (int index = 0; index < count; index++) {
-			alert.addButtonWithTitle(AppKitText.nativeValue(buttons.get(index)));
-		}
-		long response = alert.runModal();
-		int chosen = (int)(response - 1000L);
-		return chosen >= 0 && chosen < count ? chosen : -1;
+		long chosen = alert.runModal() - NSAlertFirstButtonReturn;
+		return chosen >= 0L && chosen < (long)count ? (int)chosen : -1;
 	}
 
 	@AllowUIBlocking
 	@ui(allowBlocking)
 	@blocking(threadWait)
 	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
-		var window = self.nativeWindow();
-		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
-		NSString? entered = window.btrcPromptTitle(AppKitText.nativeValue(title), AppKitText.nativeValue(message), AppKitText.nativeValue(defaultValue == null ? "" : defaultValue), AppKitText.nativeValue(placeholder == null ? "" : placeholder), AppKitText.nativeValue(confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel), AppKitText.nativeValue(cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel));
-		if (entered == null) { return null; }
-		return AppKitText.ownedValue(entered);
+		var alert = self.alert(title, message);
+		alert.addButtonWithTitle(AppKitText.nativeValue(confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel));
+		alert.addButtonWithTitle(AppKitText.nativeValue(cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel));
+		var field = NSTextField.textFieldWithString(AppKitText.nativeValue(defaultValue == null ? "" : defaultValue));
+		if (field == null) { throw "Cannot create native prompt field"; }
+		if (placeholder != null && !placeholder.isEmpty()) { field.setPlaceholderString(AppKitText.nativeValue(placeholder)); }
+		var frame = field.frame();
+		frame.size.width = 280.0;
+		frame.size.height = field.fittingSize().height;
+		field.setFrame(frame);
+		alert.setAccessoryView(field);
+		alert.layout();
+		alert.window().setInitialFirstResponder(field);
+		if (alert.runModal() != NSAlertFirstButtonReturn) { return null; }
+		return AppKitText.ownedValue(field.stringValue());
 	}
 
 	public void beginBatchUpdates() {
@@ -1258,12 +1347,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (!self._closing) {
 			self._closing = true; self._events.interceptClose = false; self._events.clearResizeTarget();
 			self._displayFrameActive = false;
-			if (self._displayLink != null) {
-				btrcDisplayLinkDetach(self._displayLink);
-				self._displayLink = null;
-			} else {
-				window.btrcSetDisplayFrameActive(false, null);
-			}
+			self.detachDisplayLink();
 			/* Closing ends the window's modes without events and gives the pointer back. */
 			window.btrcEndModes();
 			var ownedScope = self._ownedScope;
@@ -1312,17 +1396,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 				self._stateEntries.clear();
 				self._screenEntries.clear();
 				self._displayFrameHandlers.clear();
-				if (self._displayLink != null) {
-					btrcDisplayLinkDetach(self._displayLink);
-					self._displayLink = null;
-				} else {
-					window.btrcSetDisplayFrameActive(false, null);
-				}
-				var sheetParent = self._sheetParent;
-				if (sheetParent != null) {
-					sheetParent.btrcEndSheet(window);
-					self._sheetParent = null;
-				}
+				self.detachDisplayLink();
+				self.dismissSheet(window);
 				if (!self._events.closed) { window.close(); }
 				self._window = null;
 				if (self._viewContext != null && self._semantic != null) { self._viewContext.retireQueue(self._semantic); self._semantic = null; }

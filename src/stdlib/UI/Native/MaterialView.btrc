@@ -27,14 +27,32 @@ import Library.UI.Native.IStack;
 /// GUI.close();
 /// ```
 class MaterialView {
+	/// Attach the system's sidebar material behind a docked inspector or
+	/// navigation pane. Place it in the same bounds as the controls that
+	/// follow. Providers without a backdrop inherit the window surface.
+	class IMaterialView? sidebar(IContainer parent) {
+		var material = MaterialView.tryCreate(MATERIAL_VIEW_SIDEBAR);
+		if (material != null) {
+			try { parent.attach(material); }
+			catch (string error) { material.close(); throw error; }
+		}
+		return material;
+	}
+
 	/// The system container used by ToolbarGroup.create().
 	class IContainer toolbarGroup() { return MaterialViewProvider.toolbarGroup(); }
 
 	/// An intrinsic toolbar row where the platform supports a material host.
 	class IStack? toolbarRow(double spacing) { return MaterialViewProvider.toolbarRow(spacing); }
 
-	/// Adopts the platform's toolbar styling, preserving the action's role and state.
-	class void toolbarAction(IButton button) { MaterialViewProvider.toolbarAction(button); }
+	/// Restore native hit feedback before the provider applies its toolbar
+	/// style. Inline, declarative and prefab actions all enter here.
+	class void toolbarAction(IButton button) {
+		button.setBordered(true);
+		button.setTransparent(false);
+		var action = (IToolbarButton?)button;
+		if (action != null) { action.useToolbarStyle(); }
+	}
 
 	/// A material view of `kind`, when this system composites one.
 	///

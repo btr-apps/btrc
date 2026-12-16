@@ -185,9 +185,12 @@ class ErrorGuardPlacement {
 			}
 			Vector<IRNode> out = [];
 			bool refused = false;
+			self.refusing = null;
 			try {
 				self.statement(statement, out);
 			} catch (string template) {
+				/* Only refuse() supplies a deferred placement diagnostic. */
+				if (self.refusing == null) { throw template; }
 				refused = true;
 				if (self.refusedTemplate == "") {
 					self.refusedTemplate = template;
@@ -1668,8 +1671,7 @@ class ExceptionLowerer {
 			string callee = "<indirect>";
 			if (refusedNode.kind == IRK_CALL && !((IRCallPayload)refusedNode.payload).callee.isEmpty()) { callee = ((IRCallPayload)refusedNode.payload).callee; }
 			string text = self.placement.refusedTemplate.replace("{function}", self.functionHolding(module, refusedNode)).replace("{callee}", callee);
-			fprintf(stderr, "error: %s\n", text);
-			exit(1);
+			throw "error: " + text;
 		}
 		Map<string, bool> defined = {};
 		Map<string, IRFunction> errorDefinitions = module.errorDefinitions;
@@ -1684,8 +1686,7 @@ class ExceptionLowerer {
 			if (unguarded != null) {
 				string callee = ((IRCallPayload)unguarded.payload).callee;
 				if (callee.isEmpty()) { callee = "<indirect>"; }
-				fprintf(stderr, "error: internal compiler error: guarded call '%s' in '%s' has no guard\n", callee, definition.name);
-				exit(1);
+				throw f"error: internal compiler error: guarded call '{callee}' in '{definition.name}' has no guard";
 			}
 		}
 	}
@@ -1731,8 +1732,7 @@ class ExceptionLowerer {
 			Vector<IRNode> calls = [];
 			if (index > 0) { ExceptionLowerer.collectGuarded(statements.get(index - 1), calls); }
 			if (calls.length != 1) {
-				fprintf(stderr, "error: internal compiler error: unpaired error guard '%s' in '%s'\n", label, definition.name);
-				exit(1);
+				throw f"error: internal compiler error: unpaired error guard '{label}' in '{definition.name}'";
 			}
 			IRNode call = calls.get(0);
 			((IRCallPayload)call.payload).unwind = label;

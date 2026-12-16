@@ -132,10 +132,21 @@ class MacOSGPUSurface {
 		layer.btrcSyncGeometryToView(view, self._backingScale, (double)self._pixelWidth, (double)self._pixelHeight);
 	}
 
+	class string displacedLayerError() { return "GPU surface no longer owns the view's installed layer"; }
+
 	public void close() {
 		self.requireMainThread();
 		var view = self._view;
-		if (view != null) { view.setLayer(null); view.removeFromSuperview(); }
+		if (view != null) {
+			var installed = view.layer();
+			if (installed != null) {
+				// A host can outlive its current surface. Never clear a layer
+				// installed by another owner, or detach that owner's view.
+				if ((CAMetalLayer?)installed != self._layer) { throw MacOSGPUSurface.displacedLayerError(); }
+				view.setLayer(null);
+			}
+			view.removeFromSuperview();
+		}
 		self._layer = null;
 		self._view = null;
 		self._host = null;

@@ -2023,23 +2023,20 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return created;
 	}
 
-	private bool hasOpenDisplayFrameHandlers() {
-		for reg in self._displayFrameHandlers {
-			if (reg.isOpen()) { return true; }
-		}
-		return false;
+	private bool needsDisplayFrame() {
+		return DisplayFrameRegistration.needed(self._displayFrameHandlers, self._displayFrameActive);
 	}
 
 	private void syncDisplayFrameLink() {
 		if (self._window == null) { return; }
-		bool shouldRun = self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
+		bool shouldRun = self.isOpen() && self.needsDisplayFrame();
 		/* Uncapped frames come from the application loop's turns instead. */
 		btrcShimWindowSetDisplayFrameActive(self._window, shouldRun && self._displayFramePacing == DISPLAY_FRAME_PACING_DISPLAY);
 	}
 
 	/// Whether an uncapped frame is due: pacing is uncapped and frames are
 	/// active with a handler. The application loop then delivers one a turn.
-	public bool uncappedFrameDue() { return self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED && self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers(); }
+	public bool uncappedFrameDue() { return self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED && self.isOpen() && self.needsDisplayFrame(); }
 
 	/// Delivers one uncapped frame, stamped now.
 	public void deliverUncappedFrame() {
@@ -2054,7 +2051,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	}
 
 	private void deliverDisplayFrame(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale, unsigned long long sequence) {
-		if (!self.isOpen() || !self._displayFrameActive) { return; }
+		if (!self.isOpen() || !self.needsDisplayFrame()) { return; }
 		unsigned long long seq = sequence > self._displayFrameSequence ? sequence : (self._displayFrameSequence + 1ULL);
 		self._displayFrameSequence = seq;
 		double scale = displayScale > 0.0 ? displayScale : self._host.scale;
@@ -2064,20 +2061,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		unsigned long long gen = (presenter != null && presenter.isOpen()) ? presenter.surfaceGeneration() : 0ULL;
 		self._presentations.beginDisplayFrame(timestampNs, gen);
 		var snapshot = self._displayFrameSnapshot;
-		snapshot.clear();
-		for (int i = self._displayFrameHandlers.length - 1; i >= 0; i--) {
-			var reg = self._displayFrameHandlers.get(i);
-			if (!reg.isOpen()) {
-				if (reg.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._displayFrameHandlers.remove(i); }
-				continue;
-			}
-			snapshot.push(reg);
-		}
-		for (int i = snapshot.length - 1; i >= 0; i--) {
-			if (!self.isOpen() || !self._displayFrameActive) { break; }
-			var reg = snapshot.get(i);
-			if (reg.isOpen()) { reg.invoke(event); }
-		}
+		DisplayFrameRegistration.dispatch(self, self._displayFrameHandlers, snapshot, event);
 		long long submittedNs = (long long)btrcShimTicksNS();
 		var stateSnap = self._state;
 		unsigned long long outId = (stateSnap != null && stateSnap.displayId > 0LL) ? (unsigned long long)stateSnap.displayId : 1ULL;
@@ -2165,7 +2149,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	public void triggerDisplayFrame(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale) {
 		self.requireOpen();
-		if (!self._displayFrameActive) { return; }
+		if (!self.needsDisplayFrame()) { return; }
 		int mhz = refreshRateMillihertz > 0 ? refreshRateMillihertz : btrcShimWindowRefreshRateMillihertz(self._window);
 		double scale = displayScale > 0.0 ? displayScale : btrcShimWindowPixelDensity(self._window);
 		unsigned long long target = targetTimestampNs > timestampNs ? targetTimestampNs : (timestampNs + (mhz > 0 ? 1000000000000ULL / (unsigned long long)mhz : 8333333ULL));

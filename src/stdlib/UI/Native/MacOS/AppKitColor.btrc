@@ -1,0 +1,13 @@
+//! Converts SDK pixel colors to immutable AppKit colors.
+
+import Library.Media.Image.Pixels;
+
+/// Native sRGB conversion for labels, panels and slider tracks.
+class AppKitColor {
+	/// Convert all four channels, preserving a translucent alpha value.
+	class NSColor nativeValue(RGBA color) {
+		var native = NSColor.colorWithSRGBRed((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0);
+		if (native == null) { throw "Cannot create an AppKit color"; }
+		return native;
+	}
+}

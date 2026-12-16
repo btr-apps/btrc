@@ -1,0 +1,41 @@
+//! Fault injection for disposable child processes in integration tests.
+//! Keep this module out of the host and production plug-ins.
+
+import Library.Core.Time.Timer;
+import Library.System.FileSystem;
+import Library.System.Platform;
+
+#include <signal.h>
+
+class WorkerProbe {
+	/// Raise the same process fault on all desktop targets. The parent
+	/// observes the worker's exit through its normal supervision path.
+	@noThrow
+	class void crash() { raise(SIGSEGV); }
+
+	/// In the test worker only, announce arrival at a specific callback.
+	/// An absent setting leaves the callback alone. The parent releases
+	/// the worker by removing the marker. Never replace an existing file.
+	@noThrow
+	class bool awaitRelease(string variable, int timeoutMillis) {
+		try {
+			string path = Environment.get(variable, "");
+			if (path.isEmpty()) { return true; }
+			long long start = MonotonicClock.milliseconds();
+			if (timeoutMillis <= 0 || start < 0LL) { return false; }
+			var marker = FileSystem.stageText(path, "", 0o600);
+			if (marker == null) { return false; }
+			try {
+				var revision = marker.publishNewVersion();
+				while (true) {
+					var current = FileSystem.inspectExact(path);
+					if (!current.ok()) { return current.error().kind() == FS_NOT_FOUND; }
+					if (!revision.sameStatusVersion(current.value())) { return false; }
+					long long now = MonotonicClock.milliseconds();
+					if (now < start || now - start >= (long long)timeoutMillis) { return false; }
+					Timer.sleepMillis(5);
+				}
+			} finally { marker.discard(); }
+		} catch (string failure) { return false; }
+	}
+}

@@ -643,23 +643,19 @@ class UITOMLDocument {
 			return canvas;
 		}
 		if (kind == "scrollable") {
-			IUINode content = UI.spacer(100.0, 100.0);
-			UITOMLWidgetSpec? sub = spec.child;
-			if (sub != null) {
-				content = self.buildWidgetNode(sub, bindings);
-			} else if (bindings != null && !spec.bind.isEmpty()) {
-				StateCell<Vector<string>>? listCell = bindings.stringListCell(spec.bind);
-				if (listCell != null) {
-					content = UI.forEach(listCell, (string item, int idx) => UI.text(item), 4.0, false);
-				}
+			var sub = spec.child;
+			StateCell<Vector<string>>? listCell = null;
+			if (sub == null && bindings != null && !spec.bind.isEmpty()) { listCell = bindings.stringListCell(spec.bind); }
+			IUINode scroll;
+			string scrollId = spec.search ? "" : spec.id;
+			if (listCell != null) {
+				// The recycler already owns a native scroll viewport.
+				scroll = UI.rows(listCell).id(scrollId);
+			} else {
+				IUINode content = sub != null ? self.buildWidgetNode(sub, bindings) : UI.spacer(100.0, 100.0);
+				scroll = UI.scrollView(content).id(scrollId);
 			}
-			UIScrollView scroll = UI.scrollView(content);
-			if (spec.search) {
-				UIStack col = UI.column([UI.textField(null, "Search"), scroll], 6.0, 8.0);
-				if (!spec.id.isEmpty()) { col.id(spec.id); }
-				return col;
-			}
-			if (!spec.id.isEmpty()) { scroll.id(spec.id); }
+			if (spec.search) { return UI.column([UI.textField(null, "Search"), scroll], 6.0, 8.0).id(spec.id); }
 			return scroll;
 		}
 		if (kind == "inspector_form") {

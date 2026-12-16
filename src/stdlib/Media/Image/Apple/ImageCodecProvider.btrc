@@ -1,181 +1,171 @@
-/* Apple ImageIO provider for ImageCodec (macOS and iOS). */
+//! ImageIO encoding and Vision foreground masks. All SDK references are
+//! local to one operation. The caller retains the raster through finalize.
 
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
 import Library.Media.Image.FloatImage;
 import Library.Media.Image.ImageCodec;
 import Library.Media.Image.Pixels;
+import ./AppleEncodedImageDecoder.btrc;
 
 class ImageCodecProvider {
 	class bool supportsHEIC() { return true; }
 
-	class BtrcAppleBuffer copyBytesToBuffer(Bytes encoded) {
-		int total = encoded.length;
-		var buf = btrcAppleBufferAlloc((size_t)total);
-		if (buf == null) { throw "Apple ImageIO failed to allocate input buffer"; }
-		if (total > 0 && btrcAppleBufferWriteRange(buf, (size_t)0, (const unsigned char*)encoded.rawPointer(), (size_t)total) == 0) {
-			throw "Apple ImageIO failed to populate input buffer";
-		}
-		return buf;
-	}
-
-	class Bytes copyBufferToBytes(BtrcAppleBuffer buf) {
-		int len = (int)btrcAppleBufferLength(buf);
-		if (len <= 0) { return Bytes(); }
-		Bytes out = Bytes.zeros(len);
-		if (btrcAppleBufferCopy(buf, (unsigned char*)out.rawPointer(), (size_t)len) == 0) {
-			throw "Apple ImageIO failed to copy encoded bytes";
-		}
-		return out;
-	}
-
 	class DecodedPhoto decodeLinear(Bytes encoded, int maxEdge, bool linearRec2020) {
-		if (encoded == null || encoded.length == 0) { throw "ImageCodec.decodeLinear received empty input"; }
-		var encodedBuf = ImageCodecProvider.copyBytesToBuffer(encoded);
-		var photo = btrcApplePhotoDecodeLinearBuffer(encodedBuf, maxEdge, linearRec2020 ? 1 : 0);
-		if (photo == null) { throw "Apple ImageIO failed to decode linear image"; }
-		int w = btrcApplePhotoWidth(photo);
-		int h = btrcApplePhotoHeight(photo);
-		if (w <= 0 || h <= 0) { throw "Apple ImageIO returned empty image dimensions"; }
-		FloatImage out = FloatImage(w, h);
-		int floatCount = w * h * 4;
-		float floatChunk[1024];
-		for (int offset = 0; offset < floatCount; offset += 1024) {
-			int count = floatCount - offset;
-			if (count > 1024) { count = 1024; }
-			if (btrcApplePhotoCopyFloatRange(photo, (size_t)offset, floatChunk, (size_t)count) == 0) {
-				throw "Apple ImageIO failed to copy decoded float pixels";
-			}
-			for (int i = 0; i < count; i++) { out.pixels.set(offset + i, floatChunk[i]); }
-		}
-		HDRGainMap? gainMap = null;
-		if (btrcApplePhotoHasGainMap(photo) != 0) {
-			int gw = btrcApplePhotoGainMapWidth(photo);
-			int gh = btrcApplePhotoGainMapHeight(photo);
-			double headroom = btrcApplePhotoGainMapHeadroom(photo);
-			int gmTotal = gw * gh;
-			Bytes gmBytes = Bytes();
-			char gmChunk[4096];
-			bool gmOk = true;
-			for (int offset = 0; offset < gmTotal; offset += 4096) {
-				int count = gmTotal - offset;
-				if (count > 4096) { count = 4096; }
-				if (btrcApplePhotoCopyGainMapRange(photo, (size_t)offset, (unsigned char*)gmChunk, (size_t)count) == 0) {
-					gmOk = false;
-					break;
-				}
-				gmBytes.appendRaw(gmChunk, count);
-			}
-			if (gmOk && gmBytes.length == gmTotal) {
-				gainMap = HDRGainMap(gw, gh, headroom, gmBytes);
-			}
-		}
-		return DecodedPhoto(out, btrcApplePhotoOriginalWidth(photo), btrcApplePhotoOriginalHeight(photo), btrcApplePhotoOrientation(photo), btrcApplePhotoIsWideGamut(photo) != 0, gainMap);
+		var photo = ImageIOPhoto(encoded, maxEdge, true);
+		var pixels = photo.linear(linearRec2020);
+		var mask = photo.gainMap();
+		HDRGainMap? gain = null;
+		if (mask != null) { gain = HDRGainMap(photo.gainWidth, photo.gainHeight, photo.headroom, mask); }
+		return DecodedPhoto(pixels, photo.originalWidth, photo.originalHeight, photo.orientation, linearRec2020, gain);
 	}
 
 	class Image decodeRGBA8(Bytes encoded, int maxEdge) {
-		if (encoded == null || encoded.length == 0) { throw "ImageCodec.decodeRGBA8 received empty input"; }
-		var encodedBuf = ImageCodecProvider.copyBytesToBuffer(encoded);
-		var photo = btrcApplePhotoDecodeRGBA8Buffer(encodedBuf, maxEdge);
-		if (photo == null) { throw "Apple ImageIO failed to decode RGBA8 image"; }
-		int w = btrcApplePhotoWidth(photo);
-		int h = btrcApplePhotoHeight(photo);
-		Image out = Image(w, h);
-		if (btrcApplePhotoCopyRGBA8(photo, out.data, (size_t)(w * h * 4)) == 0) {
-			throw "Apple ImageIO failed to copy decoded RGBA8 pixels";
+		return ImageIOPhoto(encoded, maxEdge, false).rgba();
+	}
+
+	private class string contentType(ImageExportFormat format) {
+		if (format == IMAGE_EXPORT_JPEG) { return "public.jpeg"; }
+		if (format == IMAGE_EXPORT_HEIC) { return "public.heic"; }
+		if (format == IMAGE_EXPORT_PNG) { return "public.png"; }
+		if (format == IMAGE_EXPORT_TIFF16) { return "public.tiff"; }
+		throw "Unsupported image export format";
+	}
+
+	// The caller owns the bytes until the image and provider are released.
+	private class CGImageRef? raster(const unsigned char* samples, int width, int height, bool linear, bool alpha) {
+		var space = CGColorSpaceCreateWithName(linear ? kCGColorSpaceLinearSRGB : kCGColorSpaceSRGB);
+		if (space == null) { return null; }
+		size_t bits = linear ? 16 : 8;
+		size_t row = (size_t)width * (bits / 2);
+		var data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, samples, (CFIndex)(row * (size_t)height), kCFAllocatorNull);
+		if (data == null) { return null; }
+		var provider = CGDataProviderCreateWithCFData(data);
+		if (provider == null) { return null; }
+		uint flags = (uint)(alpha ? kCGImageAlphaLast : kCGImageAlphaNoneSkipLast);
+		flags |= linear ? (uint)kCGImageByteOrder16Host : (uint)kCGBitmapByteOrder32Big;
+		return CGImageCreate((size_t)width, (size_t)height, bits, bits * 4, row, space, flags, provider, null, false, kCGRenderingIntentDefault);
+	}
+
+	private class Bytes write(const unsigned char* samples, int width, int height, ImageExportFormat format, int quality) {
+		string type = ImageCodecProvider.contentType(format);
+		bool lossy = format == IMAGE_EXPORT_JPEG || format == IMAGE_EXPORT_HEIC;
+		var image = ImageCodecProvider.raster(samples, width, height, format == IMAGE_EXPORT_TIFF16, !lossy);
+		if (image == null) { throw "Cannot create export raster"; }
+		var name = CFStringCreateWithCString(kCFAllocatorDefault, type, kCFStringEncodingUTF8);
+		var bytes = CFDataCreateMutable(kCFAllocatorDefault, 0);
+		if (name == null || bytes == null) { throw "Cannot prepare image output"; }
+		var destination = CGImageDestinationCreateWithData(bytes, name, 1, null);
+		if (destination == null) { throw "Cannot create image destination"; }
+		ImageCodecProvider.finalize(destination, image, lossy, quality);
+		CFIndex length = CFDataGetLength(bytes);
+		var data = CFDataGetBytePtr(bytes);
+		if (data == null || length <= 0 || length > 2147483646) { throw "Invalid encoded image extent"; }
+		var output = Bytes();
+		output.appendRaw((char*)data, (int)length);
+		return output;
+	}
+
+	@blocking(io)
+	class void writeJPEGPreviews(string source, Vector<JPEGPreview> levels) {
+		var image = ImageIOInput.preview(source, levels.get(0).edge);
+		if (image == null) { throw "ImageIO could not decode the preview"; }
+		var type = CFStringCreateWithCString(kCFAllocatorDefault, "public.jpeg", kCFStringEncodingUTF8);
+		if (type == null) { throw "Cannot prepare JPEG output"; }
+		for (int i = 0; i < levels.length; i++) {
+			var level = levels.get(i);
+			if (i > 0 && image != null) { image = ImageIOInput.fitWithin(image, level.edge); }
+			var url = ImageIOInput.fileURL(level.path);
+			if (url == null || image == null) { throw "Cannot prepare preview level"; }
+			var destination = CGImageDestinationCreateWithURL(url, type, 1, null);
+			if (destination == null) { throw "Cannot open JPEG preview destination"; }
+			ImageCodecProvider.finalize(destination, image, true, level.quality);
 		}
-		return out;
+	}
+
+	private class void finalize(CGImageDestinationRef destination, CGImageRef image, bool lossy, int quality) {
+		if (lossy) {
+			double factor = quality < 1 ? 0.01 : quality > 100 ? 1.0 : (double)quality / 100.0;
+			var q = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &factor);
+			var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+			if (options == null || q == null) { throw "Cannot set image quality"; }
+			CFDictionarySetValue(options, kCGImageDestinationLossyCompressionQuality, q);
+			CGImageDestinationAddImage(destination, image, options);
+		} else { CGImageDestinationAddImage(destination, image, null); }
+		if (!CGImageDestinationFinalize(destination)) { throw "ImageIO could not finish the export"; }
 	}
 
 	class Bytes encode(FloatImage image, ImageExportFormat format, int quality) {
-		if (image == null || image.isEmpty()) { throw "ImageCodec.encode requires a non-empty FloatImage"; }
-		int formatCode = 0;
-		if (format == IMAGE_EXPORT_JPEG) { formatCode = 0; }
-		else if (format == IMAGE_EXPORT_HEIC) { formatCode = 1; }
-		else if (format == IMAGE_EXPORT_PNG) { formatCode = 2; }
-		else if (format == IMAGE_EXPORT_TIFF16) { formatCode = 3; }
-		else { throw "Unsupported ImageExportFormat"; }
-		double q = (double)quality / 100.0;
-		if (q < 0.01) { q = 0.01; }
-		if (q > 1.0) { q = 1.0; }
-		int floatCount = image.width * image.height * 4;
-		var floatBuf = btrcAppleFloatBufferAlloc((size_t)floatCount);
-		if (floatBuf == null) { throw "Apple ImageIO failed to allocate float buffer"; }
-		float floatChunk[1024];
-		for (int offset = 0; offset < floatCount; offset += 1024) {
-			int count = floatCount - offset;
-			if (count > 1024) { count = 1024; }
-			for (int i = 0; i < count; i++) { floatChunk[i] = image.pixels.get(offset + i); }
-			if (btrcAppleFloatBufferWriteRange(floatBuf, (size_t)offset, floatChunk, (size_t)count) == 0) {
-				throw "Apple ImageIO failed to populate float buffer";
-			}
+		if (image == null || image.isEmpty() || !Image.validDimensions(image.width, image.height) ||
+			image.pixels == null || image.pixels.length != image.width * image.height * 4) { throw "Invalid floating-point image"; }
+		if (format == IMAGE_EXPORT_TIFF16) {
+			var bytes = Bytes();
+			bytes.appendU16Array(image.toU16Linear(), LITTLE_ENDIAN_ORDER);
+			return ImageCodecProvider.write((const unsigned char*)bytes.rawPointer(), image.width, image.height, format, quality);
 		}
-		var encoded = btrcAppleEncodeLinearBuffer(floatBuf, image.width, image.height, formatCode, q);
-		if (encoded == null) { throw "Apple ImageIO failed to encode image"; }
-		return ImageCodecProvider.copyBufferToBytes(encoded);
+		var rgba = image.toRGBA8(true);
+		return ImageCodecProvider.write(rgba.data, rgba.width, rgba.height, format, quality);
 	}
 
-	class Bytes fallbackSaliencyMask(Image image, int dstW, int dstH) {
-		Bytes out = Bytes.zeros(dstW * dstH);
-		if (image == null || image.isEmpty() || dstW <= 0 || dstH <= 0) { return out; }
-		/* Border-color contrast + center-weighted foreground saliency fallback. */
-		double br = 0.0;
-		double bg = 0.0;
-		double bb = 0.0;
-		int bCount = 0;
-		int stepX = image.width > 16 ? image.width / 16 : 1;
-		int stepY = image.height > 16 ? image.height / 16 : 1;
-		for (int x = 0; x < image.width; x += stepX) {
-			var t = image.pixel(x, 0);
-			var b = image.pixel(x, image.height - 1);
-			br += (double)t.red + (double)b.red;
-			bg += (double)t.green + (double)b.green;
-			bb += (double)t.blue + (double)b.blue;
-			bCount += 2;
-		}
-		for (int y = 0; y < image.height; y += stepY) {
-			var l = image.pixel(0, y);
-			var r = image.pixel(image.width - 1, y);
-			br += (double)l.red + (double)r.red;
-			bg += (double)l.green + (double)r.green;
-			bb += (double)l.blue + (double)r.blue;
-			bCount += 2;
-		}
-		if (bCount > 0) { br /= (double)bCount; bg /= (double)bCount; bb /= (double)bCount; }
-		for (int y = 0; y < dstH; y++) {
-			int sy = (int)((long long)y * (long long)image.height / (long long)dstH);
-			double ny = ((double)y + 0.5) / (double)dstH - 0.5;
-			for (int x = 0; x < dstW; x++) {
-				int sx = (int)((long long)x * (long long)image.width / (long long)dstW);
-				double nx = ((double)x + 0.5) / (double)dstW - 0.5;
-				var p = image.pixel(sx, sy);
-				double dr = ((double)p.red - br) / 255.0;
-				double dg = ((double)p.green - bg) / 255.0;
-				double db = ((double)p.blue - bb) / 255.0;
-				double dist = dr * dr + dg * dg + db * db;
-				double center = 1.0 - (nx * nx * 2.2 + ny * ny * 2.2);
-				if (center < 0.0) { center = 0.0; }
-				double score = (dist * 3.8 + center * 0.45);
-				double m = (score - 0.25) * 2.4;
-				if (m < 0.0) { m = 0.0; }
-				if (m > 1.0) { m = 1.0; }
-				out.set(y * dstW + x, (int)(m * 255.0 + 0.5));
+	class Bytes? subjectMask(Image image, int width, int height) {
+		var source = ImageCodecProvider.raster(image.data, image.width, image.height, false, true);
+		if (source == null) { return null; }
+		var buffer = btrcCopyVisionMask(source, 0);
+		if (buffer == null) { buffer = btrcCopyVisionMask(source, 1); }
+		if (buffer == null || CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != 0) { return null; }
+		try {
+			uint kind = CVPixelBufferGetPixelFormatType(buffer);
+			bool floating = kind == kCVPixelFormatType_OneComponent32Float;
+			if (!floating && kind != kCVPixelFormatType_OneComponent8) { return null; }
+			size_t w = CVPixelBufferGetWidth(buffer);
+			size_t h = CVPixelBufferGetHeight(buffer);
+			size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+			var data = CVPixelBufferGetBaseAddress(buffer);
+			if (data == null || w == 0 || h == 0 || w > 2147483647u || h > 2147483647u ||
+				w > stride / (floating ? 4 : 1) || h > CVPixelBufferGetDataSize(buffer) / stride) { return null; }
+			return MaskPlane.resize((const unsigned char*)data, stride, floating, (int)w, (int)h, width, height);
+		} finally { CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly); }
+	}
+}
+
+/// Sample a locked, row-padded Vision buffer into a compact byte mask.
+/// Coordinate math uses pixel centers, including when either side is one.
+class MaskPlane {
+	private class double sample(const unsigned char* row, int x, bool floating) {
+		if (!floating) { return (double)row[x] / 255.0; }
+		double value = (double)((const float*)row)[x];
+		return isfinite(value) ? value : 0.0;
+	}
+
+	class Bytes resize(const unsigned char* src, size_t stride, bool floating, int sw, int sh, int width, int height) {
+		var out = Bytes();
+		out.reserve(width * height);
+		double dx = (double)sw / (double)width;
+		double dy = (double)sh / (double)height;
+		for (int y = 0; y < height; y++) {
+			double fy = ((double)y + 0.5) * dy - 0.5;
+			if (fy < 0.0) { fy = 0.0; }
+			int y0 = (int)fy;
+			int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+			double wy = fy - (double)y0;
+			var top = src + (size_t)y0 * stride;
+			var bottom = src + (size_t)y1 * stride;
+			if (!floating && sw == width && sh == height) {
+				out.appendRaw((char*)top, width);
+				continue;
+			}
+			for (int x = 0; x < width; x++) {
+				double fx = ((double)x + 0.5) * dx - 0.5;
+				if (fx < 0.0) { fx = 0.0; }
+				int x0 = (int)fx;
+				int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+				double wx = fx - (double)x0;
+				double a = MaskPlane.sample(top, x0, floating) * (1.0 - wx) + MaskPlane.sample(top, x1, floating) * wx;
+				double b = MaskPlane.sample(bottom, x0, floating) * (1.0 - wx) + MaskPlane.sample(bottom, x1, floating) * wx;
+				double value = a * (1.0 - wy) + b * wy;
+				out.append(value <= 0.0 ? 0 : value >= 1.0 ? 255 : (int)(value * 255.0 + 0.5));
 			}
 		}
 		return out;
 	}
-
-	class ForegroundMask segmentForegroundMaskWithProvenance(Image image, int dstW, int dstH) {
-		if (image == null || image.isEmpty() || dstW <= 0 || dstH <= 0) {
-			return ForegroundMask(Bytes.zeros(0), 0, 0, MASK_PROVENANCE_BORDER_HEURISTIC);
-		}
-		var buf = btrcAppleSegmentForegroundMask(image.data, image.width, image.height, dstW, dstH);
-		if (buf != null) {
-			int len = (int)btrcAppleBufferLength(buf);
-			if (len == dstW * dstH) {
-				return ForegroundMask(ImageCodecProvider.copyBufferToBytes(buf), dstW, dstH, MASK_PROVENANCE_APPLE_VISION);
-			}
-		}
-		return ForegroundMask(ImageCodecProvider.fallbackSaliencyMask(image, dstW, dstH), dstW, dstH, MASK_PROVENANCE_BORDER_HEURISTIC);
-	}
-
-	class Bytes segmentForegroundMask(Image image, int dstW, int dstH) { return ImageCodecProvider.segmentForegroundMaskWithProvenance(image, dstW, dstH).pixels; }
 }

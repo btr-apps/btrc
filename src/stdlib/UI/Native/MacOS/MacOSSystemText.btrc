@@ -1,18 +1,175 @@
 import Library.UI.Fonts.TextRun;
-import Library.Core.Bytes;
+import Library.UI.Fonts.SelectedText;
 import Library.Media.Image;
+import Library.Core.Bytes;
 import Library.Core.Math;
 import Library.Media.Realtime.OwnedBuffer;
 
-/* System shaping for musical/GPU surfaces. Actual controls retain AppKit's
- * own text layout; this provider has no global font state or native registry. */
+// Core Text is independent of both AppKit and UIKit. Every rasterization
+// owns its line, graphics context and pixels on the calling worker.
+class TextRunProvider {
+	class TextRunRasterizer worker(TextFont? font) {
+		TextRunRasterizer provider = MacOSSystemText.rasterize;
+		return provider;
+	}
+}
+
+/* Shared Apple text shaping without application or global font state. */
 class MacOSSystemText {
-	class void rasterize(TextRasterization request) { request.complete(MacOSSystemText.raster(request.run())); }
+	class void rasterize(TextRasterization request) {
+		var run = request.run();
+		if (run == null) { throw "System text requires a run"; }
+		if (run.text().isEmpty()) { request.complete(Image.empty()); return; }
+		CoreTextRun.render(request);
+	}
 
 	class Image raster(TextRun run) {
-		if (run == null) { throw "System text requires a run"; }
-		if (run.text().isEmpty()) { return Image.empty(); }
-		return CoreTextRun.render(run);
+		var request = TextRasterization(run);
+		MacOSSystemText.rasterize(request);
+		return request.image();
+	}
+}
+
+/* One immutable face per text cache. No font manager registration or
+ * process-wide lookup table. A named family permits weight selection;
+ * a PostScript name or packaged collection index identifies a fixed face. */
+interface ICoreTextFace extends ITextFontState {
+	bool owns(TextFont source);
+	CTFontRef sized(int pixels);
+	CFStringRef? family();
+	bool replaceSubstitution(TextRasterization request, CTLineRef line, CTFontRef selected);
+}
+
+class CoreTextFace implements ICoreTextFace {
+	private TextFont _source;
+	private int _pixels;
+	private CTFontRef _face;
+	private CFStringRef? _family = null;
+	private CFMutableArrayRef? _cascade = null;
+	private ITextFontState? _portable = null;
+
+	public CoreTextFace(TextFont source, int pixels) {
+		self._source = source;
+		self._pixels = pixels;
+		if (source.data() != null) {
+			self._face = self.packaged(source, pixels);
+			return;
+		}
+		var name = CFStringCreateWithCString(kCFAllocatorDefault, source.family(), kCFStringEncodingUTF8);
+		if (name == null) { throw "Invalid installed font name"; }
+		var face = CTFontCreateWithName(name, (double)pixels, null);
+		if (face == null) { throw "Cannot create installed font"; }
+		// Core Text returns its best match even for a missing name.
+		if (CoreTextFace.matches(CTFontCopyFamilyName(face), name)) { self._family = name; }
+		else if (!CoreTextFace.matches(CTFontCopyPostScriptName(face), name) && !CoreTextFace.matches(CTFontCopyFullName(face), name)) {
+			throw f"Installed font not found: {source.family()}";
+		}
+		self._face = face;
+	}
+
+	class bool matches(CFStringRef? actual, CFStringRef requested) {
+		return actual != null && CFStringCompare(actual, requested, kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+	}
+
+	private class CFArrayRef descriptors(TextFont source) {
+		var bytes = source.data();
+		int index = source.faceIndex();
+		if (bytes == null || bytes.isEmpty() || index < 0) { throw "Invalid packaged font or face index"; }
+		// Core Text can retain the data while shaping. Copy it once, before
+		// the descriptor is created, so it never borrows the Bytes storage.
+		var data = CFDataCreate(kCFAllocatorDefault, (const UInt8*)bytes.rawPointer(), (CFIndex)bytes.length);
+		if (data == null) { throw "Cannot copy packaged font"; }
+		var faces = CTFontManagerCreateFontDescriptorsFromData(data);
+		if (faces == null || CFArrayGetCount(faces) == 0L) { throw "Invalid packaged font"; }
+		if ((CFIndex)index >= CFArrayGetCount(faces)) { throw "Packaged font face index out of range"; }
+		return faces;
+	}
+
+	private CTFontRef packaged(TextFont source, int pixels) {
+		var faces = CoreTextFace.descriptors(source);
+		var value = CFArrayGetValueAtIndex(faces, (CFIndex)source.faceIndex());
+		if (value == null) { throw "Missing packaged font face"; }
+		var descriptor = (CTFontDescriptorRef?)value;
+		if (descriptor == null) { throw "Invalid packaged font face"; }
+		var font = CTFontCreateWithFontDescriptor(descriptor, (double)pixels, null);
+		if (font == null) { throw "Cannot create packaged font"; }
+		var next = source.fallback();
+		if (next == null) { return font; }
+		// The array retains the data-backed descriptors before their parent
+		// arrays leave scope. Core Text still receives one attributed line.
+		var cascade = CFArrayCreateMutable(kCFAllocatorDefault, 0L, &kCFTypeArrayCallBacks);
+		if (cascade == null) { throw "Cannot create the packaged font cascade"; }
+		while (next != null) {
+			var alternatives = CoreTextFace.descriptors(next);
+			var fallback = (CTFontDescriptorRef?)CFArrayGetValueAtIndex(alternatives, (CFIndex)next.faceIndex());
+			if (fallback == null) { throw "Missing packaged fallback face"; }
+			CFArrayAppendValue(cascade, fallback);
+			next = next.fallback();
+		}
+		var attributes = CFDictionaryCreateMutable(kCFAllocatorDefault, 1L, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		if (attributes == null) { throw "Cannot create cascade attributes"; }
+		CFDictionarySetValue(attributes, kCTFontCascadeListAttribute, cascade);
+		var attributesDescriptor = CTFontDescriptorCreateWithAttributes(attributes);
+		if (attributesDescriptor == null) { throw "Cannot describe the packaged font cascade"; }
+		var result = CTFontCreateCopyWithAttributes(font, 0.0, null, attributesDescriptor);
+		if (result == null) { throw "Cannot create the packaged font cascade"; }
+		self._cascade = cascade;
+		return result;
+	}
+
+	// Core Text can append a system face to a private cascade. A family
+	// or PostScript name cannot prove that a run used the supplied bytes.
+	private bool permits(CTFontRef font, CTFontRef selected, int pixels) {
+		if (CFEqual(font, selected) != 0) { return true; }
+		var cascade = self._cascade;
+		if (cascade == null) { return false; }
+		for (long i = 0L; i < CFArrayGetCount(cascade); i++) {
+			var descriptor = (CTFontDescriptorRef?)CFArrayGetValueAtIndex(cascade, i);
+			if (descriptor == null) { continue; }
+			var face = CTFontCreateWithFontDescriptor(descriptor, (double)pixels, null);
+			if (face != null && CFEqual(font, face) != 0) { return true; }
+		}
+		return false;
+	}
+
+	private bool covers(CTLineRef line, CTFontRef selected, int pixels) {
+		var runs = CTLineGetGlyphRuns(line);
+		if (runs == null) { return false; }
+		for (long i = 0L; i < CFArrayGetCount(runs); i++) {
+			var part = (CTRunRef?)CFArrayGetValueAtIndex(runs, i);
+			if (part == null) { return false; }
+			var attributes = CTRunGetAttributes(part);
+			if (attributes == null) { return false; }
+			var actual = (CTFontRef?)CFDictionaryGetValue(attributes, kCTFontAttributeName);
+			if (actual == null || !self.permits(actual, selected, pixels)) { return false; }
+		}
+		return true;
+	}
+
+	// Keep the entire line together, including bidi ordering and clusters.
+	// The portable shaper uses the private cascade's own missing glyph when
+	// no supplied face covers a cluster. Keep its cache separate from ours.
+	public bool replaceSubstitution(TextRasterization request, CTLineRef line, CTFontRef selected) {
+		var run = request.run();
+		if (self.covers(line, selected, run.fontSize())) { return false; }
+		var nativeState = run.fontState;
+		run.fontState = self._portable;
+		try {
+			SelectedText.rasterize(request);
+			self._portable = run.fontState;
+		} finally { run.fontState = nativeState; }
+		return true;
+	}
+
+	public bool owns(TextFont source) { return source == self._source; }
+
+	public CFStringRef? family() { return self._family; }
+
+	public CTFontRef sized(int pixels) {
+		if (pixels == self._pixels) { return self._face; }
+		var font = CTFontCreateCopyWithAttributes(self._face, (double)pixels, null, null);
+		if (font == null) { throw "Cannot resize font"; }
+		return font;
 	}
 }
 
@@ -34,17 +191,30 @@ class CoreTextRun {
 
 	private CoreTextRun(TextRun run) { self._run = run; }
 
-	class Image render(TextRun run) { return CoreTextRun(run).raster(); }
+	class void render(TextRasterization request) { CoreTextRun(request.run()).raster(request); }
 
 	private CTLineRef prepare() {
-		var regular = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (double)self._run.fontSize(), null);
-		if (regular == null) { throw "Cannot create system font"; }
-		self._regular = regular;
+		var source = self._run.font();
+		int pixels = self._run.fontSize();
+		CFStringRef? family = null;
+		if (source.isSystem()) {
+			self._regular = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (double)pixels, null);
+		} else {
+			var cached = (ICoreTextFace?)self._run.fontState;
+			if (cached == null || !cached.owns(source)) {
+				cached = CoreTextFace(source, pixels);
+				self._run.fontState = cached;
+			}
+			self._regular = cached.sized(pixels);
+			family = cached.family();
+		}
+		var regular = self._regular;
+		if (regular == null) { throw "Cannot create text font"; }
 		var attributes = CFDictionaryCreateMutable(kCFAllocatorDefault, 2L, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 		if (attributes == null) { throw "Cannot allocate system text attributes"; }
 		self._attributes = attributes;
 		CTFontRef font = regular;
-		if (self._run.weight() != 400) {
+		if (self._run.weight() != 400 && (source.isSystem() || family != null)) {
 			double weight = self._run.weight() == 500 ? 0.23 : (self._run.weight() == 600 ? 0.30 : 0.40);
 			var number = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &weight);
 			self._weight = number;
@@ -58,17 +228,15 @@ class CoreTextRun {
 			self._descriptor = descriptor;
 			var weighted = CTFontCreateCopyWithAttributes(regular, 0.0, null, descriptor);
 			if (weighted == null) { throw "Cannot create weighted system font"; }
+			if (family != null && !CoreTextFace.matches(CTFontCopyFamilyName(weighted), family)) { throw "Requested font weight changed family"; }
 			self._font = weighted;
 			font = weighted;
 		}
 		CFDictionaryRemoveAllValues(attributes);
 		CFDictionarySetValue(attributes, kCTFontAttributeName, font);
-		var bytes = Bytes.fromString(self._run.text());
-		var raw = new OwnedBuffer<unsigned char>((size_t)(bytes.length > 0 ? bytes.length : 1));
-		if (!raw.opened()) { throw "Cannot allocate system text buffer"; }
-		var buf = raw.borrow();
-		for (int i = 0; i < bytes.length; i++) { buf[i] = (unsigned char)bytes.get(i); }
-		var text = CFStringCreateWithBytes(kCFAllocatorDefault, (const unsigned char*)buf, (long)bytes.length, kCFStringEncodingUTF8, (unsigned char)0);
+		// TextRun already guarantees NUL-free UTF-8. Core Foundation copies
+		// the borrowed string before this call returns.
+		var text = CFStringCreateWithCString(kCFAllocatorDefault, self._run.text(), kCFStringEncodingUTF8);
 		if (text == null) { throw "Cannot create system text string"; }
 		self._string = text;
 		var attributed = CFAttributedStringCreate(kCFAllocatorDefault, text, attributes);
@@ -80,8 +248,14 @@ class CoreTextRun {
 		return line;
 	}
 
-	private Image raster() {
+	private void raster(TextRasterization request) {
 		var line = self.prepare();
+		if (self._run.font().data() != null) {
+			var face = (ICoreTextFace?)self._run.fontState;
+			var selected = self._regular;
+			if (face == null || selected == null) { throw "Missing packaged face"; }
+			if (face.replaceSubstitution(request, line, selected)) { return; }
+		}
 		double ascent = 0.0;
 		double descent = 0.0;
 		double leading = 0.0;
@@ -93,28 +267,34 @@ class CoreTextRun {
 		double above = Math.maxDouble(ascent, ink.origin.y + ink.size.height);
 		double width = Math.maxDouble(1.0, Math.ceilDouble(right - left));
 		double height = Math.maxDouble((double)self._run.lineHeight(), Math.ceilDouble(above + below));
-		if (!Math.isFinite(width) || !Math.isFinite(height) || width > 4096.0 || height > 4096.0) { throw "System text exceeds raster limits"; }
-		var image = Image((int)width, (int)height);
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width > 2147483647.0 || height > 2147483647.0) { throw "Invalid shaped text bounds"; }
+		int w = request.coverageSize((int)width);
+		int h = request.coverageSize((int)height);
+		if (w > 4096 || h > 4096) { throw "System text exceeds raster limits"; }
+		var image = Image(w, h);
 		var coverage = new OwnedBuffer<unsigned char>((size_t)image.width * (size_t)image.height);
 		if (!coverage.opened()) { throw "Cannot allocate system text coverage"; }
 		self._coverage = coverage;
-		memset(coverage.borrow(), 0, (size_t)image.width * (size_t)image.height);
-		self.draw(line, coverage, image.width, image.height, -left, (height - above - below) * 0.5 + below);
+		self.draw(line, coverage, w, h, -left, (height - above - below) * 0.5 + below, (double)w / width, (double)h / height);
+		var alpha = coverage.borrow();
 		for (int index = 0; index < image.width * image.height; index++) {
 			image.data[index * 4] = 255;
 			image.data[index * 4 + 1] = 255;
 			image.data[index * 4 + 2] = 255;
-			image.data[index * 4 + 3] = coverage.borrow()[index];
+			image.data[index * 4 + 3] = alpha[index];
 		}
-		return image;
+		request.complete(image, (int)width, (int)height);
 	}
 
-	private void draw(CTLineRef line, OwnedBuffer<unsigned char> coverage, int width, int height, double x, double y) {
+	private void draw(CTLineRef line, OwnedBuffer<unsigned char> coverage, int width, int height, double x, double y, double scaleX, double scaleY) {
 		var context = CGBitmapContextCreate(coverage.borrow(), (size_t)width, (size_t)height, (size_t)8, (size_t)width, null, kCGImageAlphaOnly);
 		if (context == null) { throw "Cannot create system text bitmap"; }
 		self._context = context;
 		CGContextSetShouldAntialias(context, true);
 		CGContextSetShouldSmoothFonts(context, true);
+		// Scale the complete shaped line, including fallback fonts, advances
+		// and the baseline. A text matrix alone only scales individual glyphs.
+		if (scaleX != 1.0 || scaleY != 1.0) { CGContextScaleCTM(context, scaleX, scaleY); }
 		CGContextSetTextMatrix(context, CGAffineTransformMake(1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
 		CGContextSetTextPosition(context, x, y);
 		CTLineDraw(line, context);

@@ -167,7 +167,12 @@ class ArcFunctionFacts {
 	public int cleanupNullCount(string name) { return self.cleanupNullCounts.has(name) ? self.cleanupNullCounts.get(name) : 0; }
 }
 
+interface IArcEscapeAnalysis {
+	@blocking(io, spawn) Map<string, Vector<string>>? parameterDependencies(ArcElisionPass arc, Vector<IRFunction> functions, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses);
+}
+
 class ArcElisionPass {
+	public IArcEscapeAnalysis? escapeAnalysis = null;
 	private IRModule module;
 	private Map<string, Map<string, bool>> directFields;
 	private Map<string, Map<string, bool>> closedFields;
@@ -762,8 +767,7 @@ class ArcElisionPass {
 	/* Whether `nodes` may change `fieldName` of any object, by the summary `run` built. */
 	public bool nodesModifyField(Vector<IRNode> nodes, string fieldName) {
 		if (!self.summaryBuilt) {
-			fprintf(stderr, "internal compiler error: ARC field summary read before the pass ran\n");
-			exit(1);
+			throw "internal compiler error: ARC field summary read before the pass ran";
 		}
 		for node in nodes {
 			ArcStmtModSummary summary = self.summarizeStmtMod(node);
@@ -2444,56 +2448,76 @@ class ArcElisionPass {
 		return false;
 	}
 
-	private Map<string, bool> computeNonEscapingParams(Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses) {
-		Map<string, bool> candidates = {};
-		Map<string, Map<string, bool>> paramDeps = {};
+	/* A local proof only records the callee parameters it relies on. No
+	 * worker can decide stack promotion or return pointers into its IR. */
+	public void inspectParameters(IRFunction fn, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses, Map<int, Vector<string>> found) {
+		found.clear();
+		if (fn.body == null) { return; }
+		ArcFunctionFacts facts = self.collectVarFacts(fn);
+		Map<string, int> declCounts = {};
+		Map<string, bool> occupied = {};
+		ArcElisionPass.collectDeclCountsAndOccupied(fn, declCounts, occupied);
 		Map<IRNode, bool> emptyIgnored = {};
-		for fn in self.module.functions {
-			if (fn.body == null || self.destructorReachable.has(fn.name) || !fn.role.isEmpty()) { continue; }
-			bool hasClassPtrParam = false;
-			for param in fn.params {
-				string pCls = ArcElisionPass.stripClassPtrType(param.cType);
-				if (!pCls.isEmpty() && candidateClasses.has(pCls)) { hasClassPtrParam = true; break; }
-			}
-			if (!hasClassPtrParam) { continue; }
-			ArcFunctionFacts facts = self.collectVarFacts(fn);
-			Map<string, int> declCounts = {};
-			Map<string, bool> occupied = {};
-			ArcElisionPass.collectDeclCountsAndOccupied(fn, declCounts, occupied);
-			ArcFnEscapeIndex? fnIndex = null;
-			for (int pIdx = 0; pIdx < fn.params.length; pIdx++) {
-				IRParam param = fn.params.get(pIdx);
-				string clsName = ArcElisionPass.stripClassPtrType(param.cType);
-				if (clsName.isEmpty() || !candidateClasses.has(clsName)) { continue; }
-				string pname = param.name;
-				if (facts.escaped.has(pname) || facts.nonCleanupAssigned.has(pname) || facts.directlyReleased.has(pname) || (declCounts.has(pname) && declCounts.get(pname) > 0)) { continue; }
-				if (fnIndex == null) { fnIndex = self.buildFnEscapeIndex(fn.body, definedFns); }
-				Map<string, bool> safeAliases = self.collectSafeAliasTempsIndexed(fnIndex, pname, facts, emptyIgnored);
-				Map<string, bool> group = {};
-				group.put(pname, true);
-				for a in safeAliases.keys() { group.put(a, true); }
-				Map<string, bool> deps = {};
-				if (!self.groupEscapesIndexed(fnIndex, group, safeAliases, clsName, emptyIgnored, null, deps)) {
-					string key = f"{fn.name}#{pIdx}";
-					candidates.put(key, true);
-					paramDeps.put(key, deps);
-				}
+		ArcFnEscapeIndex? fnIndex = null;
+		for (int pIdx = 0; pIdx < fn.params.length; pIdx++) {
+			IRParam param = fn.params.get(pIdx);
+			string clsName = ArcElisionPass.stripClassPtrType(param.cType);
+			if (clsName.isEmpty() || !candidateClasses.has(clsName)) { continue; }
+			string pname = param.name;
+			if (facts.escaped.has(pname) || facts.nonCleanupAssigned.has(pname) || facts.directlyReleased.has(pname) || (declCounts.has(pname) && declCounts.get(pname) > 0)) { continue; }
+			if (fnIndex == null) { fnIndex = self.buildFnEscapeIndex(fn.body, definedFns); }
+			Map<string, bool> safeAliases = self.collectSafeAliasTempsIndexed(fnIndex, pname, facts, emptyIgnored);
+			Map<string, bool> group = {};
+			group.put(pname, true);
+			for a in safeAliases.keys() { group.put(a, true); }
+			Map<string, bool> deps = {};
+			if (!self.groupEscapesIndexed(fnIndex, group, safeAliases, clsName, emptyIgnored, null, deps)) {
+				found.put(pIdx, deps.keys());
 			}
 		}
-		bool changed = true;
-		while (changed) {
-			changed = false;
-			Vector<string> keys = candidates.keys();
-			for key in keys {
-				Map<string, bool> deps = paramDeps.get(key);
-				bool bad = false;
-				for dep in deps.keys() {
-					if (!candidates.has(dep)) { bad = true; break; }
-				}
-				if (bad) {
-					candidates.remove(key);
-					changed = true;
-				}
+	}
+
+	private Map<string, bool> computeNonEscapingParams(Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses) {
+		Vector<IRFunction> functions = [];
+		for fn in self.module.functions {
+			if (fn.body == null || self.destructorReachable.has(fn.name) || !fn.role.isEmpty()) { continue; }
+			for param in fn.params {
+				string pCls = ArcElisionPass.stripClassPtrType(param.cType);
+				if (!pCls.isEmpty() && candidateClasses.has(pCls)) { functions.push(fn); break; }
+			}
+		}
+		IArcEscapeAnalysis? runner = self.escapeAnalysis;
+		Map<string, Vector<string>>? parallelRows = runner != null ? runner.parameterDependencies(self, functions, definedFns, candidateClasses) : null;
+		Map<string, Vector<string>> paramDeps = {};
+		if (parallelRows != null) {
+			paramDeps = parallelRows;
+		} else {
+			Map<int, Vector<string>> found = {};
+			for fn in functions {
+				self.inspectParameters(fn, definedFns, candidateClasses, found);
+				for index in found.keys() { paramDeps.put(f"{fn.name}#{index}", found.get(index)); }
+			}
+		}
+
+		/* A missing fact invalidates just its reverse closure. An isolated
+		 * recursive component still has the greatest non-escaping solution. */
+		Map<string, bool> candidates = {};
+		Map<string, Vector<string>> callers = {};
+		Vector<string> rejected = [];
+		for key in paramDeps.keys() {
+			candidates.put(key, true);
+			for dep in paramDeps.get(key) {
+				if (!paramDeps.has(dep)) { rejected.push(key); break; }
+				if (!callers.has(dep)) { Vector<string> empty = []; callers.put(dep, empty); }
+				callers.get(dep).push(key);
+			}
+		}
+		while (rejected.length > 0) {
+			string key = rejected.pop();
+			if (!candidates.has(key)) { continue; }
+			candidates.remove(key);
+			if (callers.has(key)) {
+				for caller in callers.get(key) { rejected.push(caller); }
 			}
 		}
 		return candidates;
@@ -3080,7 +3104,8 @@ class ArcElisionPass {
 			if (fn.role == "foreign_entry" || fn.role == "native_adapter" || fn.cExport) { return false; }
 		}
 		for g in self.module.globalDecls {
-			if (g.isExtern) { return false; }
+			/* A foreign thread can enter through an exported callback table. */
+			if (g.isExtern || g.cExport) { return false; }
 		}
 		for fn in self.module.functions {
 			if (fn.body == null) { continue; }

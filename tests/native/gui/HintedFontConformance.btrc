@@ -1,6 +1,8 @@
 import Library.UI.Fonts.Font;
 import Library.UI.Fonts;
 import Library.UI.Fonts.IFontFace;
+import Library.UI.Fonts.TextRun;
+import Library.System.FileSystem;
 import Library.Core.Text.Strings;
 
 /* The legacy Macintosh record maps A to C; the Unicode record has
@@ -118,6 +120,35 @@ int activeVectorOutline(const char* path, int code) {
 	return 0;
 }
 
+// The same glyph checks below run on packaged TTF, WOFF and WOFF2.
+// Mutate the caller's bytes before passing the borrowed SFNT to the renderer.
+Font packagedHints(string path) {
+	var file = FileSystem.readBytes(path);
+	var source = TextFont.packaged(file);
+	file.set(0, 255);
+	var bytes = source.data();
+	if (bytes == null || source.faceIndex() != 0) { throw "Missing packaged font"; }
+	return Fonts.loadBytes(bytes, 8);
+}
+
+// Directory-only WOFF2 fixture. Two faces each select a different four-byte
+// name table from one uncompressed Brotli block. No font is registered.
+void checkCollection() {
+	var file = Bytes.fromHex("774f4632747463660000005100020000000000540000000c" +
+		"000100000000000000000000000000000000000000000000" +
+		"050405040001000002010001000000010001000001" +
+		"700010414141414242424203");
+	if (file == null) { throw "Invalid WOFF2 fixture"; }
+	var first = TextFont.packaged(file).data();
+	var second = TextFont.packaged(file, 1);
+	var bytes = second.data();
+	if (first == null || first.readU32BE(28) != 0x41414141U) { throw "Wrong first WOFF2 face"; }
+	if (bytes == null || second.faceIndex() != 0 || bytes.readU32BE(28) != 0x42424242U) { throw "Wrong second WOFF2 face"; }
+	bool refused = false;
+	try { TextFont.packaged(file, 2); } catch (string error) { refused = true; }
+	if (!refused) { throw "Missing WOFF2 face selected a fallback"; }
+}
+
 int main(int argc, char** argv) {
 	if (argc != 3) { return 2; }
 	if (strncmp(argv[2], "active", 6) == 0 && argv[2][6] >= 'B' && argv[2][6] <= 'E') { return activeVectorOutline(argv[1], (int)argv[2][6]); }
@@ -126,7 +157,7 @@ int main(int argc, char** argv) {
 	if (strcmp(argv[2], "vector9") == 0 || strcmp(argv[2], "vector10") == 0) { return inhibitedVectorInk(argv[1], argv[2][6] == '9' ? 9 : 10); }
 	if (strcmp(argv[2], "measure") == 0 || strcmp(argv[2], "render") == 0) { return legacyBMP(argv[1], argv[2][0] == 'r'); }
 	if (strcmp(argv[2], "composite8") == 0 || strcmp(argv[2], "composite13") == 0) { return compositeOffset(argv[1], argv[2][9] == '8' ? 8 : 13); }
-	var font = Fonts.load(argv[1], 8);
+	var font = argv[2][0] == '5' ? packagedHints(Strings.copy(argv[1])) : Fonts.load(argv[1], 8);
 	if (remove(argv[1]) != 0) { return 3; }
 	string interpolated = "5e2d04000000fffff8ca982dffffef912900cb630a000000";
 	string untouched = "5f2e05000000fffff9cd9b2dffffee8f2600cb6209000000";
@@ -146,6 +177,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (argv[2][0] == 'u') {
+		checkCollection();
 		// The full Unicode map supplies A at U+10000 and U+0041. The BMP
 		// table has a different glyph at U+0041.
 		var wide = font.glyph(0x10000, true);

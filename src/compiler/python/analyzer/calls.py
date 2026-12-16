@@ -39,6 +39,7 @@ from src.compiler.python.syntax.ast.generated import (
     LambdaExpr,
     ListLiteral,
     MapLiteral,
+    NullLiteral,
     SuperExpr,
     TernaryExpr,
     TypeExpr,
@@ -231,7 +232,46 @@ class CallAnalyzer:
         return GenericMethodInferencePlan(
             arguments=tuple(expression.args),
             bindings=tuple(self._bound_arguments(parameters, names)),
+            explicit=tuple(self.types.upgrade_class_type(argument) for argument in expression.generic_args),
         )
+
+    def validate_method_type_arguments(self, expr: CallExpr, active_type_params) -> bool:
+        """Check the method's own arity, including calls with no value arguments."""
+        callee = expr.callee
+        owner, _ = self._static_method_target(callee)
+        if owner is None:
+            receiver = self.types.canonical_type(self.type_of(callee.obj))
+            owner = self.index.class_table.get(receiver.base) if receiver is not None else None
+        method = owner.methods.get(callee.field) if owner is not None else None
+        if method is None or not method.generic_params:
+            self.session.error(f"Method '{callee.field}' does not take type arguments", expr.line, expr.col)
+            return False
+        if len(expr.generic_args) != len(method.generic_params):
+            self.session.error(
+                f"Generic method '{callee.field}' requires {len(method.generic_params)} type argument(s)",
+                expr.line,
+                expr.col,
+            )
+            return False
+        if method.generic_value_params:
+            self.session.error(f"Method '{callee.field}' requires a constant generic argument", expr.line, expr.col)
+            return False
+        previous_errors = len(self.session.errors)
+        for index, written in enumerate(expr.generic_args):
+            argument = self.types.upgrade_class_type(written, active_type_params)
+            expr.generic_args[index] = argument
+            self.types.validate_declared_type(
+                argument,
+                f"Type argument {index + 1} of method '{callee.field}'",
+                argument.line,
+                argument.col,
+                role="type-name",
+                active_type_params=active_type_params,
+            )
+            if len(self.session.errors) != previous_errors:
+                return False
+            self.generics.collect_type_instances(argument, active_type_params)
+        return len(self.session.errors) == previous_errors
 
     def _consumption_argument_plan(self, parameters, arguments, argument_names) -> ConsumptionArgumentPlan:
         names = self._arg_names(arguments, argument_names)
@@ -593,6 +633,55 @@ class CallAnalyzer:
             yield (positional_index, argument_index)
             positional_index += 1
 
+    def _bind_realtime_context(self, expected, callback, params, position, args, names) -> None:
+        """Check a named callback and the following opaque parameter as a pair.
+
+        Only this argument occurrence acquires the erased callback type.
+        A copy, cast or ordinary function-pointer assignment keeps its usual
+        exact signature requirement.
+        """
+        if not isinstance(callback, Identifier) or position + 1 >= len(params):
+            return
+        target = self.index.function_table.get(callback.name)
+        if target is None or not target.is_realtime or not target.params or target.body is None:
+            return
+        symbol = self.session.scope.lookup(callback.name)
+        if symbol is not None and symbol.kind != "function":
+            return
+        slot = self.types.canonical_type(expected)
+        if (
+            slot is None or slot.base != "__realtime_fn_ptr" or slot.pointer_depth
+            or slot.is_array or len(slot.generic_args) != len(target.params) + 1
+        ):
+            return
+        opaque = TypeExpr(base="void", pointer_depth=1)
+        if not self.types.types_equal(slot.generic_args[1], opaque) or not self.types.types_equal(
+            params[position + 1].type, opaque
+        ):
+            return
+        direct = self.types.function_value_type(target)
+        typed = self.types.canonical_type(direct.generic_args[1])
+        if (
+            not typed.base.startswith("struct ") or typed.pointer_depth != 1 or typed.is_array
+            or typed.is_nullable or typed.is_const or typed.is_volatile or any(p.keep for p in target.params)
+        ):
+            return
+        direct.generic_args[1] = opaque
+        if not self.types.types_compatible(slot, direct):
+            return
+        context_index = next((i for p, i in self._bound_arguments(params, names) if p == position + 1), None)
+        if context_index is None or context_index >= len(args):
+            return
+        context = args[context_index]
+        if not isinstance(context, NullLiteral) and not self.types.types_equal(typed, self.type_of(context)):
+            self.session.error(
+                f"Realtime callback '{callback.name}' requires a matching '{typed.base}*' context or null",
+                context.line,
+                context.col,
+            )
+        self.session.realtime_context_ids.add(id(callback))
+        self.session.record_node_type(callback, slot)
+
     def _validate_call_signature(
         self,
         name,
@@ -626,6 +715,7 @@ class CallAnalyzer:
             if expected.base in unresolved:
                 continue
             argument = args[arg_index]
+            self._bind_realtime_context(expected, argument, params, param_index, args, names)
             param_name = params[param_index].name
             arg_label = (
                 f"Argument '{param_name}' to '{name}()'" if param_name else f"Argument {param_index + 1} to '{name}()'"
@@ -871,6 +961,8 @@ class CallAnalyzer:
             gpu_form = self.gpu_call_form(expr)
             if gpu_form == "gpu-only":
                 return TypeExpr(base="void")
+            if gpu_form == "simd":
+                return TypeExpr(base=self.gpu.values.cpu_result(name))
             if gpu_form:
                 operation = self.gpu_value_operation(expr, gpu_form)
                 return self.gpu.values.type_expr(operation.returns) if operation is not None else None
@@ -1255,6 +1347,13 @@ class CallAnalyzer:
             self.session.error(f"'{name}' is only available in GPU code", expr.line, expr.col)
             return
         argument_types = [self.type_of(argument) for argument in expr.args]
+        if form == "simd":
+            signature = self.gpu.values.cpu_mismatch(name, argument_types, expr.args)
+            if signature:
+                self.session.error(f"'{name}()' expects {signature}", expr.line, expr.col)
+            else:
+                self.session.record_gpu_value_call(expr)
+            return
         if self.gpu_value_operation(expr, form) is not None:
             self.session.record_gpu_value_call(expr)
             return
@@ -1387,7 +1486,7 @@ class CallAnalyzer:
             argument_type = self.types.canonical_type(self.type_of(expression.args[0]))
             if argument_type is not None and not self.types.is_atomic_payload(argument_type):
                 self.session.error(
-                    "Atomic<T> payload must be bool, int, uint, or a raw pointer",
+                    f"Atomic<T> payload {TypeSystem.ATOMIC_PAYLOAD_REQUIREMENT}",
                     expression.line,
                     expression.col,
                 )
@@ -1745,6 +1844,7 @@ class CallAnalyzer:
         elif isinstance(callee, FieldAccessExpr):
             static_cls, static_owner_type = self._static_method_target(callee)
             obj_type = self.types.canonical_type(self.type_of(callee.obj))
+            method = None
             if static_cls is not None and callee.field in static_cls.methods:
                 method = static_cls.methods[callee.field]
                 params = method.params
@@ -1766,6 +1866,8 @@ class CallAnalyzer:
                 method = iface.methods.get(callee.field)
                 if method is not None:
                     params = method.params
+            if method is not None and expr.generic_args:
+                substitutions.update(zip(method.generic_params, expr.generic_args))
         elif isinstance(callee, LambdaExpr):
             params = callee.params
         pairs: list[tuple[object, object]] = []

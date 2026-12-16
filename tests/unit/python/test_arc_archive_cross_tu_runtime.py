@@ -23,13 +23,11 @@ PROGRAM_TU = FIXTURES / "arc_archive_cross_tu_program.c"
 THREAD_ARCHIVE_TU = FIXTURES / "thread_archive_cross_tu_archive.c"
 THREAD_PROGRAM_TU = FIXTURES / "thread_archive_cross_tu_program.c"
 TLS_FIELDS = (
-    "arc_deferred_head",
-    "arc_deferred_tail",
+    "arc_deferred",
+    "arc_retired",
     "arc_draining",
     "arc_topology_depth",
-    "abandon_queue",
-    "abandon_count",
-    "abandon_cap",
+    "abandon",
     "abandon_drain_callback",
     "error_pending",
     "foreign_wait",

@@ -12,7 +12,6 @@ import ../../../../src/compiler/btrc/frontend/SourceIo.btrc;
 import ../../../../src/compiler/btrc/generated/ast/Node.btrc;
 import ../../../../src/compiler/btrc/parser/Stage.btrc;
 import ../../../../src/compiler/btrc/syntax/Identity.btrc;
-import ../../../../src/compiler/btrc/ir/Model.btrc;
 
 class EmptyModuleCache implements IBtrccArtifactCache {
 	public EmptyModuleCache() {}
@@ -279,16 +278,20 @@ int main(int argc, char** argv) {
 		print(result.stringify());
 		return 0;
 	}
-	if (mode == "dependencies") {
+	if (mode == "header-scope") {
 		JSONValue input = JSONValue.parse(Path.readAll(Strings.copy(argv[2])));
-		IRModule unit = IRModule();
-		for value in input.get("declarations").elements() {
-			unit.functionDecls.push(IRFunctionDecl(value.get("name").asString(), value.get("type").asString(), false));
+		Map<string, Vector<Node>> declarations = {};
+		for row in input.get("sources").elements() {
+			declarations.put(row.at(0).asString(), ModuleInterfaceProbe.parse(row.at(1).asString()).declarations());
 		}
-		Vector<string> roots = [];
-		if (!ModuleUnitRecord.stringsFrom(input.get("roots"), roots)) { return 2; }
-		ModuleUnitDeclarations shared = ModuleUnitDeclarations(unit);
-		print(group == "table" ? shared.tableDigest() : shared.dependencyDigest(roots));
+		var renderer = GroupInterfaceWorker(declarations, false);
+		Map<string, string> digests = {};
+		Map<string, bool> visible = {};
+		Map<string, string> natives = {};
+		for owner in declarations { digests.put("group:" + owner, renderer.render(owner).digest); }
+		for root in input.get("imports").elements() { visible.put(root.asString(), true); }
+		string empty = SHA256.digest("");
+		print(ModuleUnitInterfaces.scopedInterface(visible, digests, natives, empty, empty));
 		return 0;
 	}
 	if (mode == "pipeline") {

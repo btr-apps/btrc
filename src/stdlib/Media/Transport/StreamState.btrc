@@ -1,0 +1,221 @@
+//! Stable storage shared by the streaming coordinator and its audio readers.
+//! Only the coordinator mutates the lists and the planner's span index.
+//! Readers borrow the slot addresses and use the atomic index and PCM pins.
+
+import Library.Media.Realtime.OwnedBuffer;
+
+const int STREAM_CHUNK = 32;
+const int STREAM_MAX_TASKS = 8192;
+const int STREAM_PROBES = 16;
+
+const int BTRC_STREAM_READS = 0;
+const int BTRC_STREAM_MISSES = 1;
+const int BTRC_STREAM_RESIDENT = 2;
+const int BTRC_STREAM_PINNED = 3;
+const int BTRC_STREAM_LEAD = 4;
+const int BTRC_STREAM_ERRORS = 5;
+const int BTRC_STREAM_BUDGET = 6;
+const int BTRC_STREAM_TOTAL = 7;
+const int BTRC_STREAM_DECODED = 8;
+const int BTRC_STREAM_SEEK_STARTS = 9;
+const int BTRC_STREAM_CAN_EDIT = 10;
+
+const int STREAM_CLOSED = 11;
+const int STREAM_EDIT = 12;
+const int STREAM_LOOP_PUBLICATION = 13;
+const int STREAM_LOOP_START = 14;
+const int STREAM_LOOP_END = 15;
+const int STREAM_HINT_PUBLICATION = 16;
+const int STREAM_HINT_START = 17;
+const int STREAM_HINT_END = 18;
+const int STREAM_HINT_POSITION = 19;
+const int STREAM_EPOCH = 20;
+const int STREAM_PUBLICATION = 21;
+const int STREAM_PLAYHEAD = 22;
+const int STREAM_VELOCITY = 23;
+const int STREAM_PERIOD_FIRST = 24;
+const int STREAM_PERIOD_END = 25;
+const int STREAM_PERIOD_WRAP = 26;
+const int STREAM_PERIOD_WRAP_END = 27;
+const int STREAM_GROUP_CELLS = 28;
+
+const int STREAM_IDENTITY = 0;
+const int STREAM_STAGED = 1;
+
+const int STREAM_BUDGET = 0;
+const int STREAM_CURRENT = 1;
+
+struct StreamSpan {
+	struct StreamSource* source;
+	long long start;
+	long long end;
+	long long furthestEnd;
+	long long offset;
+	double ratio;
+	long long sourceFrames;
+};
+
+struct StreamWindow {
+	struct StreamWindow* next;
+	struct StreamGroup* group;
+	int rate;
+	int frames;
+	double ahead;
+	double behind;
+	struct StreamSpan* spans;
+	int count;
+	long long* cues;
+	int cueCount;
+	long long position;
+	double speed;
+	long long periodFirst;
+	long long periodEnd;
+	long long periodWrap;
+	long long periodWrapEnd;
+	long long start;
+	long long end;
+	long long pinnedStart;
+	long long pinnedEnd;
+	long long hintStart;
+	long long hintEnd;
+	long long hintPosition;
+	long long prefetchStart;
+	long long prefetchEnd;
+	int seekCount;
+};
+
+struct StreamLease {
+	int slot;
+	int loading;
+	long long deadline;
+	unsigned long long window;
+	unsigned long long wanted;
+	unsigned long long pinned;
+	unsigned long long seek;
+	unsigned long long counted;
+};
+
+struct StreamPlan {
+	struct StreamWindow* groups;
+	int budget;
+	double share;
+	int limit;
+	int jobCount;
+	unsigned long long generation;
+	unsigned long long counted;
+};
+
+struct StreamBlock {
+	struct OwnedBufferStorage* chunk;
+	float* left;
+	float* right;
+	int older;
+	int newer;
+	struct StreamLease lease;
+	int decoder;
+	int frames;
+	long long start;
+	struct StreamSource* source;
+	struct StreamGroup* owner;
+};
+
+struct StreamCache {
+	struct OwnedBufferStorage* storage;
+	struct OwnedBufferStorage* blockStorage;
+	struct OwnedBufferStorage* jobStorage;
+	struct OwnedBufferStorage* pinStorage;
+	struct OwnedBufferStorage* linkStorage;
+	struct OwnedBufferStorage* keyStorage;
+	int frames;
+	int maximum;
+	long long maximumBytes;
+	int allocated;
+	struct StreamPlan plan;
+	int resident;
+	int stale;
+	int sweep;
+	int loading;
+	int freeHead;
+	int oldest;
+	int newest;
+	int buckets;
+	// One allocation per column. Growing the PCM budget never moves them.
+	Atomic<int>* counters;
+	Atomic<int>* heads;
+	Atomic<int>* links;
+	Atomic<long long>* identities;
+	Atomic<long long>* indices;
+	Atomic<uint>* pins;
+	struct StreamBlock* slots;
+	int* jobs;
+	bool retiring;
+	long long serial;
+	struct StreamSource* sources;
+	struct StreamGroup* groups;
+};
+
+struct StreamSource {
+	struct OwnedBufferStorage* storage;
+	struct OwnedBufferStorage* cells;
+	struct StreamCache* cache;
+	struct StreamSource* next;
+	long long frames;
+	int decoder;
+	int references;
+	int readers;
+	int loading;
+	int resident;
+	int stale;
+	Atomic<long long>* state;
+};
+
+struct StreamReader {
+	struct OwnedBufferStorage* storage;
+	struct OwnedBufferStorage* cells;
+	struct StreamReader* next;
+	struct StreamGroup* group;
+	struct StreamSource* source;
+	Atomic<int>* closed;
+	unsigned long long retired;
+};
+
+struct StreamGroup {
+	struct OwnedBufferStorage* storage;
+	struct OwnedBufferStorage* cells;
+	struct OwnedBufferStorage* activeBank;
+	struct OwnedBufferStorage* pendingBank;
+	struct OwnedBufferStorage* cueStorage;
+	struct StreamGroup* next;
+	struct StreamCache* cache;
+	struct StreamReader* readers;
+	struct StreamWindow window;
+	struct StreamSpan* pending;
+	int pendingCount;
+	int capacity;
+	int pendingCapacity;
+	bool failed;
+	bool prepared;
+	bool drained;
+	Atomic<long long>* state;
+	long long observedRequest;
+	int cueCapacity;
+	unsigned long long retired;
+	int loading;
+};
+
+/// Allocate zeroed fixed storage on the control thread. Ownership stays
+/// in a separate token so no managed object travels to the callback.
+class StreamMemory {
+	class void* allocate(struct OwnedBufferStorage** owner, size_t count, size_t width) {
+		if (OwnedBuffers.tryOpen(count, width, owner) != OWNED_BUFFER_OPENED) { return null; }
+		return OwnedBuffers.borrow(*owner, width);
+	}
+
+	class Atomic<long long>* cells(struct OwnedBufferStorage** owner, int count) {
+		Atomic<long long>* result = (Atomic<long long>*)StreamMemory.allocate(owner, (size_t)count, sizeof(Atomic<long long>));
+		if (result != null) {
+			for (int i = 0; i < count; i++) { result[i].init(0LL); }
+		}
+		return result;
+	}
+}

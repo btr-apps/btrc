@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import re
 import tomllib
+from copy import copy
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import GeneratedArtifact, GeneratedSourceStyle
+from . import GeneratedArtifact, GeneratedSourceError, GeneratedSourceStyle
+from . import simd
 from .intrinsic_effects import IntrinsicEffectManifest
 from .manifest_fields import ManifestFields
 
@@ -18,11 +21,24 @@ class RuntimeManifestError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderSignature:
+    """The lowered ABI, independent of parameter spelling or declaration order."""
+
+    name: str
+    result: str
+    parameters: tuple[str, ...]
+
+    def describe(self) -> str:
+        return f"{self.result} {self.name}({', '.join(self.parameters)})"
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeSourceSection:
-    """One byte-preserved helper body extracted from a cohesive C asset."""
+    """One runtime helper body, ready for either compiler catalog."""
 
     name: str
     source: str
+    bindings: tuple[ProviderSignature, ...] = ()
 
 
 class RuntimeSourceMarker:
@@ -391,11 +407,12 @@ class RuntimeManifest:
             "provided_objects",
             "source_visible",
             "realtime_effect",
+            "variant",
             "error_effect",
             "order",
         }
     )
-    _OPTIONAL_HELPER_KEYS = frozenset({"provided_types", "provided_objects", "realtime_effect", "error_effect"})
+    _OPTIONAL_HELPER_KEYS = frozenset({"provided_types", "provided_objects", "realtime_effect", "variant", "error_effect"})
     # What a helper can do to the calling thread's pending error
     # (docs/design/error-return-exceptions.md, section 2.2). "raise": it can
     # return with the flag set, so a call to it is followed by a guard.
@@ -429,6 +446,17 @@ class RuntimeManifest:
         "os.c",
         "process.c",
         "strings.c",
+        "Bootstrap.btrc",
+        "Allocation.btrc",
+        "StringRegistry.btrc",
+        "StringPrimitives.btrc",
+        "OwnedStrings.btrc",
+        "ArcMetadata.btrc",
+        "ErrorPolicy.btrc",
+        "ValueHash.btrc",
+        "CycleOwners.btrc",
+        "CyclePolicy.btrc",
+        "CycleGraph.btrc",
         "threads.c",
         "errors.c",
         "gpu.c",
@@ -445,7 +473,18 @@ class RuntimeManifest:
     )
 
     @classmethod
-    def load(cls, manifest_path: Path) -> RuntimeManifest:
+    def _provider_imports(cls, asset: str, helpers: list[dict[str, Any]]) -> tuple[str, ...]:
+        """A provider may only bind to helpers on its manifest boundary."""
+        local: set[str] = set()
+        dependencies: set[str] = set()
+        for row in helpers:
+            if isinstance(row, dict) and row.get("asset") == asset:
+                local.add(cls._FIELDS.string(row, "name", asset))
+                dependencies.update(cls._string_tuple(row, "dependencies", asset))
+        return tuple(sorted(name.removeprefix("__btrc_") for name in dependencies - local))
+
+    @classmethod
+    def load(cls, manifest_path: Path, *, bootstrap_header: bytes | None = None) -> RuntimeManifest:
         try:
             manifest_data = manifest_path.read_bytes()
             if b"\x00" in manifest_data or b"\r" in manifest_data:
@@ -472,6 +511,15 @@ class RuntimeManifest:
             header_data = header_path.read_bytes()
             if b"\x00" in header_data or b"\r" in header_data:
                 raise RuntimeManifestError(f"freestanding header must be NUL-free UTF-8 with LF endings: {header_path}")
+            # A freestanding compilation publishes one relocatable header.
+            # During regeneration, use the new provider in the same transaction.
+            include = b'#include "Bootstrap.h"'
+            if include in header_data:
+                if bootstrap_header is None:
+                    bootstrap_header = (asset_root / "Bootstrap.h").read_bytes()
+                if not bootstrap_header or b"\x00" in bootstrap_header or b"\r" in bootstrap_header:
+                    raise RuntimeManifestError("invalid bootstrap provider header")
+                header_data = header_data.replace(include, bootstrap_header.rstrip(b"\n"))
             header_source = header_data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise RuntimeManifestError(f"cannot read freestanding header {header_path}: {error}") from error
@@ -495,13 +543,35 @@ class RuntimeManifest:
         marker = RuntimeSourceMarker()
         sections_by_asset: dict[str, tuple[RuntimeSourceSection, ...]] = {}
         sources: dict[str, tuple[str, str]] = {}
+        contracts: dict[str, tuple[str, ProviderSignature]] = {}
         for asset_name in cls._ASSETS:
             asset_path = cls._resolve_asset_path(asset_root, asset_name)
             if not asset_path.is_file():
                 raise RuntimeManifestError(f"missing runtime asset: {asset_path}")
-            sections = marker.parse(asset_path)
+            if asset_path.suffix == ".btrc":
+                imports = cls._provider_imports(asset_name, helper_tables)
+                # The freestanding provider also serves hosted programs. Only
+                # emit the leaves explicitly requested by the hosted manifest.
+                selected = None
+                if asset_name == "Bootstrap.btrc":
+                    selected = frozenset(
+                        cls._FIELDS.string(row, "name", asset_name)
+                        for row in helper_tables if isinstance(row, dict) and row.get("asset") == asset_name
+                    )
+                sections = _hosted_sections(asset_name, asset_path.read_text(encoding="utf-8"), imports, selected)
+            else:
+                sections = marker.parse(asset_path)
             sections_by_asset[asset_name] = sections
             for section in sections:
+                # An imported helper is compiled separately. Reject drift here,
+                # before C promotions can hide a stale width or pointer type.
+                for signature in section.bindings:
+                    owner, previous = contracts.setdefault(signature.name, (asset_name, signature))
+                    if previous != signature:
+                        raise RuntimeManifestError(
+                            f"runtime provider ABI mismatch for {signature.name}: "
+                            f"{owner} has {previous.describe()}, {asset_name} has {signature.describe()}"
+                        )
                 if section.name in sources:
                     previous_asset = sources[section.name][0]
                     raise RuntimeManifestError(
@@ -537,6 +607,16 @@ class RuntimeManifest:
                 raise RuntimeManifestError(
                     f"helper {name} declares asset {asset}, but its marker is in {source_entry[0]}"
                 )
+            # Restricted providers are compiled as one module. Select their
+            # individual leaves using the same variant folding as ABI assets.
+            if "variant" in raw_helper:
+                variant = cls._FIELDS.string(raw_helper, "variant", context)
+                if not asset.endswith(".btrc") or variant not in ("batch", "standard"):
+                    raise RuntimeManifestError(f"{context}.variant requires a batch or standard btrc provider")
+                directive = "ifdef" if variant == "batch" else "ifndef"
+                source_entry = (asset, f"#{directive} BTRC_BATCH_FAST_RUNTIME\n{source_entry[1]}\n#endif")
+            if asset == "gpu.c":
+                source_entry = (asset, simd.specialize(name, source_entry[1]))
             order = cls._FIELDS.table(raw_helper, "order", context)
             cls._FIELDS.require_keys(
                 order,
@@ -597,6 +677,31 @@ class RuntimeManifest:
                 )
             )
             expected_asset_order[asset].append(name)
+
+        # Compiler-owned SIMD operations share the value ABI. Append them in
+        # the same order to both catalogs before dependency/effect validation.
+        python_end = sum(helper.python_order is not None for helper in helpers)
+        btrc_end = sum(helper.btrc_order is not None for helper in helpers)
+        for index, emitted in enumerate(simd.helpers()):
+            helpers.append(
+                RuntimeHelperSpec(
+                    name=emitted.name,
+                    category="gpu",
+                    asset="gpu.c",
+                    source=emitted.source,
+                    dependencies=emitted.dependencies,
+                    headers=emitted.headers,
+                    provided_types=emitted.provided_types,
+                    provided_objects=(),
+                    source_visible=False,
+                    python_order=python_end + index,
+                    btrc_order=btrc_end + index,
+                    realtime_effect="safe",
+                    threaded_source=emitted.source,
+                    single_threaded_source=emitted.source,
+                    batch_source=emitted.source,
+                )
+            )
 
         manifest = cls(
             schema_version=schema_version,
@@ -1024,6 +1129,118 @@ class RuntimeManifest:
     def _unique(values: tuple[str, ...], context: str) -> None:
         if len(values) != len(set(values)):
             raise RuntimeManifestError(f"{context} must not contain duplicates")
+
+
+# The btrc declarations own the ABI. A target may replace any whole capability
+# at link time without taking responsibility for the rest of the runtime.
+_BOOTSTRAP_GROUPS = {
+    "MEMORY": ("memset", "memcpy", "memmove", "memcmp"),
+    "STRINGS": ("strlen", "strcmp", "strncmp", "strcpy", "strncpy", "strchr", "strstr"),
+    "CTYPE": ("isspace", "isdigit", "isalpha", "tolower", "toupper"),
+    "ALLOCATOR": ("btrcBoundedSize", "btrcArenaReserve", "btrcArenaResize"),
+    "NUMBERS": (
+        "btrcParseReal", "btrcPut", "btrcPad", "btrcDigits", "btrcEmitInteger",
+        "btrcReadDecimal", "btrcNextField", "btrcResolveWidth", "btrcEmitText", "btrcFinishFormat",
+        "btrcNormalize", "btrcNextDigit", "btrcSignificantDigits", "btrcEmitExponent",
+        "btrcEmitFixed", "btrcEmitMagnitude", "btrcEmitReal",
+    ),
+}
+
+
+def _compile_provider(source: str, filename: str, imports: tuple[str, ...] = ()):
+    """Validate a restricted btrc provider before publishing any runtime helpers."""
+    from src.compiler.python import Compiler, CompilerOptions
+
+    result = Compiler().compile(
+        source,
+        filename,
+        CompilerOptions(bootstrap_runtime=True, runtime_imports=imports),
+    )
+    if not result.successful or not result.c_source:
+        details = "\n".join(f"{d.line}:{d.col}: {d.message}" for d in result.diagnostics)
+        raise GeneratedSourceError(f"cannot compile {filename}: {details or result.failure}")
+    return result.ir_module
+
+
+@lru_cache(maxsize=len(RuntimeManifest._ASSETS))
+def _hosted_sections(
+    filename: str, source: str, imports: tuple[str, ...], selected: frozenset[str] | None = None
+) -> tuple[RuntimeSourceSection, ...]:
+    """Expose each function separately so programs pay only for reachable helpers."""
+    from src.compiler.python.backend.c_emitter import CEmitter
+    from src.compiler.python.ir.nodes import IRCall
+
+    module = _compile_provider(source, filename, imports)
+    # Only the runtime may introduce reserved names. Bind direct calls after
+    # checking the provider, leaving parameters, literals and local names alone.
+    bindings = {
+        fn.name: ProviderSignature(
+            "__btrc_" + fn.name, fn.return_type.text, tuple(parameter.c_type.text for parameter in fn.params)
+        )
+        for fn in module.function_decls
+    }
+    unit = copy(module)
+    unit.function_defs = []
+    declarations = CEmitter().emit(unit, validated=True)
+    sections = []
+    if module.struct_defs and selected is None:
+        # Share the provider's own record layout with its native callers.
+        # Leave prototypes and includes to the runtime dependency resolver.
+        records = copy(unit)
+        records.function_decls = []
+        layout = CEmitter().emit(records, validated=True)
+        first = layout.find("typedef struct ")
+        if first < 0:
+            raise GeneratedSourceError(f"{filename}: missing provider record declarations")
+        sections.append(RuntimeSourceSection(f"__btrc_{Path(filename).stem}_types", layout[first:].strip()))
+    for fn in module.function_defs:
+        name = bindings[fn.name].name
+        if selected is not None and name not in selected:
+            continue
+        used = {fn.name: bindings[fn.name]}
+        for node in fn.body.walk():
+            if isinstance(node, IRCall) and node.callee in bindings:
+                target = bindings[node.callee]
+                if node.callee in imports:
+                    used[node.callee] = target
+                node.callee = target.name
+        unit.function_defs = [replace(fn, name=name)]
+        emitted = CEmitter().emit(unit, validated=True)
+        if not emitted.startswith(declarations):
+            raise GeneratedSourceError(f"{filename}: inconsistent declarations for {name}")
+        body = "static inline " + emitted[len(declarations):].strip()
+        sections.append(RuntimeSourceSection(name, body, tuple(used.values())))
+    return tuple(sections)
+
+
+def bootstrap_provider(repository_root: Path) -> GeneratedArtifact:
+    """Compile the target-independent leaf routines before rendering either runtime catalog."""
+    from src.compiler.python.backend.c_emitter import CEmitter
+
+    source = PurePosixPath("src/runtime/core/Bootstrap.btrc")
+    path = repository_root / source
+    module = _compile_provider(path.read_text(encoding="utf-8"), str(path))
+    functions = {fn.name: fn for fn in module.function_defs}
+    names = [name for group in _BOOTSTRAP_GROUPS.values() for name in group]
+    if len(names) != len(set(names)) or set(names) != functions.keys():
+        raise GeneratedSourceError(f"{source}: assign each bootstrap definition to exactly one capability")
+
+    # Emit prototypes once, even for a target providing every definition.
+    # Each group uses the same verified module and the same declarations.
+    # Keep the validated type order. dataclasses.replace resets the
+    # non-init layout plan and would leave only forward declarations.
+    unit = copy(module)
+    unit.function_defs = []
+    declarations = CEmitter().emit(unit, validated=True)
+    lines = [declarations.rstrip(), "", "#ifdef BTRC_FREESTANDING_IMPL"]
+    for capability, members in _BOOTSTRAP_GROUPS.items():
+        unit.function_defs = [functions[name] for name in members]
+        emitted = CEmitter().emit(unit, validated=True)
+        if not emitted.startswith(declarations):
+            raise GeneratedSourceError(f"{source}: inconsistent declarations for {capability}")
+        lines.extend((f"#ifndef BTRC_RT_EXTERNAL_{capability}", emitted[len(declarations):].strip(), "#endif"))
+    lines.append("#endif")
+    return GeneratedArtifact(source.with_suffix(".h"), ("\n".join(lines) + "\n").encode("utf-8"))
 
 
 class RuntimeCatalogGenerator:

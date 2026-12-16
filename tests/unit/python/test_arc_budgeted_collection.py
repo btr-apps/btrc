@@ -119,7 +119,7 @@ static void test_frame_resume(void) {
     store(root, 1, dependent, 1);
     CHECK(__btrc_arc_collect_idle(1) == 1);
     CHECK(root->visits == 1 && destroyed == 0 && __btrc_arc_snapshotting == 0);
-    CHECK(__btrc_cycle_scratch.scan == 32);
+    CHECK(__btrc_cycle_scratch.graph.scan == 32);
     /* Relocating slots changes no ownership counts. A saved address is stale. */
     Node** old = root->slots;
     root->slots = (Node**)__btrc_safe_calloc(4, sizeof(Node*));
@@ -135,14 +135,57 @@ static void test_frame_resume(void) {
     __btrc_arc_frame_begin();
     CHECK(__btrc_arc_collect_idle(0) == 1);
     __btrc_arc_frame_end();
-    CHECK(__btrc_cycle_scratch.scan == 32);
+    CHECK(__btrc_cycle_scratch.graph.scan == 32);
     __btrc_arc_frame_end();
-    CHECK(__btrc_cycle_scratch.scan == 64 && root->visits == 1);
-    for (int round = 0; round < 16 && __btrc_suspect_count; round++) {
+    CHECK(__btrc_cycle_scratch.graph.scan == 64 && root->visits == 1);
+    for (int round = 0; round < length && (__btrc_suspect_index.count || __btrc_tls.arc_retired.head); round++) {
         __btrc_arc_frame_begin();
         __btrc_arc_frame_end();
     }
-    CHECK(__btrc_suspect_count == 0 && destroyed == length + 4);
+    CHECK(__btrc_suspect_index.count == 0 && destroyed == length + 4);
+}
+
+static void test_retirement_boundary(void) {
+    int initial = destroyed;
+    ring(length);
+    int waiting = 0;
+    for (int step = 0; step < length && destroyed == initial; step++) {
+        waiting = __btrc_arc_collect_idle(1);
+    }
+    CHECK(destroyed > initial && destroyed < initial + length);
+    CHECK(__btrc_suspect_index.count == 0);
+    CHECK(waiting == initial + length - destroyed);
+    CHECK(__btrc_tls.arc_deferred.head == NULL);
+    CHECK(__btrc_tls.arc_retired.count == (unsigned long long)waiting);
+    void* parked = __btrc_tls.arc_retired.head;
+
+    /* Compiler flushes and unrelated synchronous destruction inside a
+     * frame must not consume the interrupted cycle's queue. */
+    __btrc_arc_frame_begin();
+    int before = destroyed;
+    __btrc_arc_release(make_node(), &node_type);
+    __btrc_flush_cycles();
+    CHECK(destroyed == before + 1);
+    CHECK(__btrc_tls.arc_retired.head == parked);
+    CHECK(__btrc_arc_collect_idle(0) == waiting);
+    __btrc_arc_frame_end();
+    CHECK(destroyed > before + 1);
+    CHECK(__btrc_arc_collect_idle(0) == 0);
+    CHECK(destroyed == initial + length + 1);
+    CHECK(!__btrc_tls.arc_retired.head && !__btrc_tls.arc_retired.tail);
+    CHECK(!__btrc_tls.arc_retired.count && !__btrc_tls.arc_retire_cleanup);
+}
+
+static void test_retirement_on_exit(void) {
+    int initial = destroyed;
+    ring(length);
+    for (int step = 0; step < length && !__btrc_tls.arc_retired.head; step++) {
+        __btrc_arc_collect_idle(1);
+    }
+    CHECK(__btrc_tls.arc_retired.head && __btrc_tls.arc_retire_cleanup);
+    __btrc_arc_thread_state_cleanup();
+    CHECK(destroyed == initial + length);
+    CHECK(!__btrc_tls.arc_retired.count && !__btrc_tls.arc_retire_cleanup);
 }
 
 static void* unlink_first(void* raw) {
@@ -202,7 +245,7 @@ static void test_deferred_request(void) {
     ring(1);
     CHECK(__btrc_arc_collect_idle(0) == 1 && destroyed == initial);
     __btrc_arc_frame_end();
-    CHECK(__btrc_suspect_count == 0 && destroyed == initial + 1);
+    CHECK(__btrc_suspect_index.count == 0 && destroyed == initial + 1);
 }
 
 static void test_temporary_root(void) {
@@ -220,11 +263,13 @@ static void test_temporary_root(void) {
 
 int main(void) {
     test_frame_resume();
+    test_retirement_boundary();
     test_deleted_frontier();
     test_new_root_and_abandon();
     test_temporary_root();
     test_batches();
     test_deferred_request();
+    test_retirement_on_exit();
     __btrc_cycle_state_cleanup();
     return 0;
 }

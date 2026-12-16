@@ -53,9 +53,60 @@ void ranges(GPUDevice device, GPUBufferStorage storage, string label) {
 	try { buffer.writeBytes(bytes, 0, 30); } catch (string error) { print(f"{label}: {error}"); }
 	buffer.clearZero();
 	print(f"{label}: cleared {join(buffer.toArray())}");
+	buffer.writeRows(source, 1, 3, 2, 2, 2);
+	buffer.writeRows(source, 6, 3, 8, 3, 0);
+	var crop = buffer.toArray();
+	if (crop[1] != 0.0f || crop[2] != 1.5f || crop[3] != 2.5f || crop[4] != 4.5f || crop[5] != 5.5f || crop[6] != 0.0f) {
+		throw "Row upload lost a boundary or copied padding";
+	}
+	bool rejected = false;
+	try { buffer.writeRows(source, 0, 2147483647, 0, 1, 2); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Row source extent wrapped"; }
+	rejected = false;
+	try { buffer.writeRows(source, 0, 3, 5, 2, 2); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Row upload exceeded the destination"; }
 	buffer.close();
 	buffer.close();
 	print(f"{label}: open after close {buffer.isOpen()}");
+}
+
+void packedRasters(GPUDevice device, GPUBufferStorage storage) {
+	var source = new Array<unsigned short>(6);
+	for (int i = 0; i < source.length; i++) { source[i] = (unsigned short)(i + 1); }
+	source[5] = (unsigned short)65535;
+	var buffer = new GPUBuffer<uint>(device, 4, storage);
+	buffer.writePacked16(source, 3, 2);
+	var odd = buffer.toArray();
+	if (odd[0] != 0x00020001u || odd[1] != 3u || odd[2] != 0x00050004u || odd[3] != 65535u) {
+		throw "Odd-width upload crossed a row or lost a sample";
+	}
+	buffer.writePacked16(source, 2, 3);
+	var even = buffer.toArray();
+	if (even[0] != 0x00020001u || even[1] != 0x00040003u || even[2] != 0xffff0005u || even[3] != odd[3]) {
+		throw "Even-width upload changed the buffer tail";
+	}
+	buffer.writePacked16(source, 2, 2, 3, 1);
+	var window = buffer.toArray();
+	if (window[0] != 0x00030002u || window[1] != 0xffff0005u) { throw "Even-width sensor crop copied padding"; }
+	buffer.writePacked16(source, 1, 2, 3, 2);
+	window = buffer.toArray();
+	if (window[0] != 3u || window[1] != 65535u) { throw "Odd-width sensor crop retained a high sample"; }
+	buffer.writePacked16(source, 2, 2, 3, 1, 2);
+	buffer.writePacked16(source, 1, 1, 3, 0, 1);
+	window = buffer.toArray();
+	if (window[0] != 3u || window[1] != 1u || window[2] != 0x00030002u || window[3] != 0xffff0005u) {
+		throw "Packed windows overwrote adjacent sensor channels";
+	}
+	bool rejected = false;
+	try { buffer.writePacked16(source, 2, 2, 3, 1, 3); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Packed window exceeded the remaining words"; }
+	rejected = false;
+	try { buffer.writePacked16(source, 1, 6); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Packed raster exceeded its destination"; }
+	rejected = false;
+	try { buffer.writePacked16(source, 2147483647, 2); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Packed raster accepted an invalid extent"; }
+	buffer.close();
 }
 
 int main() {
@@ -64,6 +115,8 @@ int main() {
 		return 77;
 	}
 	var device = GPUDevice.open();
+	packedRasters(device, GPU_BUFFER_SHARED);
+	packedRasters(device, GPU_BUFFER_DEVICE);
 	ranges(device, GPU_BUFFER_SHARED, "shared");
 	ranges(device, GPU_BUFFER_DEVICE, "device");
 

@@ -10,37 +10,34 @@ static inline unsigned long long __btrc_allocation_count(void) {
     return atomic_load_explicit(&__btrc_allocations, memory_order_relaxed);
 }
 /* btrc-runtime-helper:end __btrc_allocation_count */
-/* btrc-runtime-helper:begin __btrc_strdup */
-static inline char* __btrc_strdup(const char* s) {
-    if (!s) return NULL;
-    size_t len = strlen(s);
-    if (len == SIZE_MAX) { fprintf(stderr, "btrc: strdup size overflow\n"); exit(1); }
-    len++;
-    char* copy = (char*)malloc(len);
-    if (!copy) { fprintf(stderr, "btrc: out of memory (strdup %zu bytes)\n", len); exit(1); }
-    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
-    memcpy(copy, s, len);
-    return copy;
+/* btrc-runtime-helper:begin __btrc_runtime_fatal */
+/* Only the target's stderr and process-exit ABI live here. The provider
+ * supplies a static message, even when allocation cannot proceed. */
+static inline _Noreturn void __btrc_runtime_fatal(const char* message) {
+    fprintf(stderr, "%s\n", message);
+    exit(1);
 }
-/* btrc-runtime-helper:end __btrc_strdup */
-/* btrc-runtime-helper:begin __btrc_safe_realloc */
-static inline void* __btrc_safe_realloc(void* ptr, size_t size) {
-    if (size == 0) { free(ptr); return NULL; }
-    void* result = realloc(ptr, size);
-    if (!result) { fprintf(stderr, "btrc: out of memory (realloc %zu bytes)\n", size); exit(1); }
+/* btrc-runtime-helper:end __btrc_runtime_fatal */
+/* btrc-runtime-helper:begin __btrc_storage_free */
+#define __btrc_storage_free free
+/* btrc-runtime-helper:end __btrc_storage_free */
+/* btrc-runtime-helper:begin __btrc_storage_realloc */
+#define __btrc_storage_realloc realloc
+/* btrc-runtime-helper:end __btrc_storage_realloc */
+/* btrc-runtime-helper:begin __btrc_storage_calloc */
+#define __btrc_storage_calloc calloc
+/* btrc-runtime-helper:end __btrc_storage_calloc */
+/* btrc-runtime-helper:begin __btrc_allocation_record */
+static inline void __btrc_allocation_record(void) {
     atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
-    return result;
 }
-/* btrc-runtime-helper:end __btrc_safe_realloc */
-/* btrc-runtime-helper:begin __btrc_safe_calloc */
-static inline void* __btrc_safe_calloc(size_t count, size_t size) {
-    if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, "btrc: calloc size overflow\n"); exit(1); }
-    void* result = calloc(count, size);
-    if (!result && count != 0 && size != 0) { fprintf(stderr, "btrc: out of memory (calloc %zu bytes)\n", count * size); exit(1); }
-    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
-    return result;
+/* btrc-runtime-helper:end __btrc_allocation_record */
+/* btrc-runtime-helper:begin __btrc_allocation_failed */
+static inline _Noreturn void __btrc_allocation_failed(const char* operation, size_t bytes) {
+    fprintf(stderr, "btrc: out of memory (%s %zu bytes)\n", operation, bytes);
+    exit(1);
 }
-/* btrc-runtime-helper:end __btrc_safe_calloc */
+/* btrc-runtime-helper:end __btrc_allocation_failed */
 /* btrc-runtime-helper:begin __btrc_div */
 static inline int __btrc_div_g_int(int a, int b) {
     if (b == 0) { fprintf(stderr, "Division by zero\n"); exit(1); }
@@ -121,31 +118,6 @@ static inline int __btrc_mod_g_real(long double a, long double b) {
     float: __btrc_mod_g_real, double: __btrc_mod_g_real, \
     long double: __btrc_mod_g_real)((a), (b)))
 /* btrc-runtime-helper:end __btrc_mod */
-/* btrc-runtime-helper:begin __btrc_hash_real */
-static inline unsigned int __btrc_hash_real(long double value) {
-    if (value == 0.0L) return 0U;
-    /* Hash a canonical-width conversion, not long-double padding.
-       Equal real values convert to equal doubles; unequal values
-       may collide, which is permitted by the hash contract. */
-    double canonical = (double)value;
-    unsigned char bytes[sizeof canonical];
-    memcpy(bytes, &canonical, sizeof canonical);
-    unsigned int h = 2166136261U;
-    for (size_t i = 0; i < sizeof canonical; ++i) {
-        h ^= (unsigned int)bytes[i];
-        h *= 16777619U;
-    }
-    return h;
-}
-/* btrc-runtime-helper:end __btrc_hash_real */
-/* btrc-runtime-helper:begin __btrc_hash_str */
-static inline unsigned int __btrc_hash_str(const char* s) {
-    if (!s) return 0;
-    unsigned int h = 5381;
-    while (*s) { h = ((h << 5) + h) + (unsigned char)*s++; }
-    return h;
-}
-/* btrc-runtime-helper:end __btrc_hash_str */
 /* btrc-runtime-helper:begin __btrc_target_platform */
 static inline int __btrc_target_platform(void) {
 #if defined(BTRC_TARGET_PLATFORM_OVERRIDE)

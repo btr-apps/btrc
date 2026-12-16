@@ -1335,6 +1335,56 @@ def test_stack_promotion_and_thread_local_arc_dual_compiler_parity(
     assert btrcc_out.read_text(encoding="utf-8") == ref_compiled.c_source
 
 
+def test_optimizer_batches_keep_parameter_escape_chains_and_serial_bytes(tmp_path: Path, immutable_btrcc: Path):
+    """Every strided batch has local proofs that depend on proofs in another batch."""
+    from src.compiler.python.application.modules import ForkedFunctionMap
+
+    source = tmp_path / "ParameterEdges.btrc"
+    depth = ForkedFunctionMap.MINIMUM_FUNCTIONS_PER_WORKER
+    edges = [
+        "class Parcel { public int value; public Parcel(int v) { self.value = v; } }",
+        "Parcel? saved = null;",
+        "int read0(Parcel p) { return p.value; }",
+        "int save0(Parcel p) { saved = p; return p.value; }",
+    ]
+    for i in range(1, depth + 1):
+        # Alternate declaration order so both chains cross worker boundaries.
+        for name in (("save", "read") if i % 2 else ("read", "save")):
+            edges.append(f"int {name}{i}(Parcel p) {{ return {name}{i - 1}(p); }}")
+    edges.extend(
+        [
+            f"int useLocal() {{ Parcel p = new Parcel(3); return read{depth}(p); }}",
+            f"int useShared() {{ Parcel p = new Parcel(4); return save{depth}(p); }}",
+            "int main() { int sum = useLocal() + useShared(); if (saved == null) { return 1; } return sum - 7; }",
+        ]
+    )
+    source.write_text("\n".join(edges) + "\n")
+    root = Path(__file__).resolve().parents[3]
+    output = tmp_path / "program.c"
+    expected = None
+    for command in ([sys.executable, "-m", "src.compiler.python.main"], [str(immutable_btrcc)]):
+        for jobs in (1, 2):
+            result = subprocess.run(
+                [*command, "--no-cache", "--no-stdlib", "--jobs", str(jobs), str(source), "-o", str(output)],
+                cwd=root,
+                env={**os.environ, "BTRC_HOME": str(root / "src"), "BTRC_TIMING": "1"},
+                text=True,
+                capture_output=True,
+                timeout=120,
+            )
+            assert result.returncode == 0, result.stderr
+            if jobs == 1:
+                assert "opt-function-workers=" not in result.stderr
+            elif hasattr(os, "fork"):
+                assert "opt-function-workers=2" in result.stderr
+            emitted = output.read_bytes()
+            if expected is None:
+                expected = emitted
+                assert "Parcel_init(" in _extract_c_function(emitted.decode(), "int useLocal(")
+                assert "Parcel_new(" in _extract_c_function(emitted.decode(), "int useShared(")
+            assert emitted == expected
+
+
 def test_native_adapter_cleanup_cast_runs_even_when_destructor_reachable() -> None:
     """Destructor-reachable native adapters still cast raw native outputs (e.g. CFTypeRef)
     to `struct __btrc_native_*` when initializing cleanup temps under strict C11."""

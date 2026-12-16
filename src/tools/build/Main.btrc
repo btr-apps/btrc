@@ -47,6 +47,7 @@ class BtrcBuildCLI {
 
 		CLISpec checkCmd = CLISpec("check", "Run pure-BTRC hygiene, package-layering, class-LOC, and format checks");
 		checkCmd.flag("--format", "Run btrc-format check only");
+		checkCmd.flag("--sources", "Check the application language and SDK native source policy");
 		checkCmd.flag("--pure", "Run built-in pure-BTRC C-leakage audit only");
 		checkCmd.flag("--layers", "Run built-in [checks].layers boundary audit only");
 		checkCmd.flag("--class-loc", "Run built-in class LOC size governance audit only");
@@ -241,7 +242,7 @@ class BtrcBuildCLI {
 				return runner.cmdTask(taskNames, extraArgs, sub.flag("dry-run"), sub.flag("verbose"));
 			}
 			if (parsed.command == "check") {
-				return runner.cmdCheck(sub.flag("format"), sub.flag("pure"), sub.flag("layers"), sub.flag("class-loc"), sub.flag("strict-warnings"), sub.flag("dry-run"), sub.flag("verbose"));
+				return runner.cmdCheck(sub.flag("format"), sub.flag("pure"), sub.flag("sources"), sub.flag("layers"), sub.flag("class-loc"), sub.flag("strict-warnings"), sub.flag("dry-run"), sub.flag("verbose"));
 			}
 			if (parsed.command == "build") {
 				BuildOptions opts = BuildOptions();

@@ -18,6 +18,14 @@
 //! it computes a digest only on request, so an edit or view change does
 //! not serialize the document.
 //!
+//! An edit may return `CommandResult.deferred(plan)` before changing
+//! anything. The owner schedules preparation, hands the job back to
+//! `finishEdit` on a later turn, and can read the receipt through
+//! `commands.status`. Only successful adoption creates a history step.
+//! With `cancelOnUndo=true`, Undo cancels the pending job and preserves
+//! Redo. Clients cancelling a specific job pass its ID as `job` to
+//! `history.undo` so a delayed call cannot undo a different edit.
+//!
 //! Continuous input runs as a session (`begin`, `update`, `commit`,
 //! `cancel`) that ends as one history step. Repeats with a coalescing key
 //! join one step within the history's window. `transaction` runs several
@@ -25,7 +33,7 @@
 //! the edits already made are undone newest first.
 //!
 //! Every registry gets the built-in commands `history.undo`,
-//! `history.redo`, `history.list`, `commands.state` and, with a document,
+//! `history.redo`, `history.list`, `commands.state`, `commands.status` and, with a document,
 //! `document.digest`.
 //!
 //! @example
@@ -66,6 +74,7 @@
 //!     	return counter.value == 0 && commands.history.canRedo ? 0 : 1;
 //!     }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Arguments;
@@ -81,6 +90,14 @@ interface IDocument {
 	/// documents. Leave out view state such as zoom or selection, which
 	/// undo does not restore.
 	string digest();
+}
+
+/// Publishes one external change for a whole built-in history step.
+/// Replay and rollback of the individual edits must stay local.
+interface IHistoryCommit {
+	/// Called once after every edit succeeds, before the history cursor moves.
+	/// Throw before publishing to roll back the edits and preserve the cursor.
+	void commitHistory();
 }
 
 /// Project-owned undo and redo. Edit handlers maintain the project history
@@ -111,9 +128,9 @@ enum HistoryPreparationKind {
 	HISTORY_PREPARATION_REFUSED
 };
 
-/// What happened while preparing a step off the dispatcher thread.
+/// What happened while preparing an edit, undo or redo off the dispatcher thread.
 enum HistoryPreparationResult {
-	/// A staged result is ready for the project to validate and adopt.
+	/// A staged result is ready for the owner to validate and adopt.
 	HISTORY_PREPARATION_READY,
 	/// Preparation failed. The project still owns the old state.
 	HISTORY_PREPARATION_FAILED,
@@ -176,6 +193,39 @@ class HistoryPreparationRequest {
 		outcome.position = self.position;
 		outcome.revision = self.revision;
 		return outcome;
+	}
+}
+
+/// One deferred call. Its arguments and acceptance receipt stay private
+/// to the dispatcher even if a caller reuses its JSON or edits its reply.
+class DeferredEditRequest {
+	/// Original registration, checked again before publication.
+	public CommandEntry entry;
+	/// Validated arguments, including defaults.
+	public JSONValue arguments;
+	/// The initiating control or client.
+	public CommandSource source;
+	/// The application's staging and publication logic.
+	public IDeferredEdit plan;
+	/// The pending job and its original revision and position.
+	public CommandOutcome receipt;
+	/// Project-owned stamp when the history exposes one.
+	public long long version;
+	/// Digest when checking is enabled, unchanged by later view commands.
+	public string digest;
+	/// Before-image for a snapshot-backed command.
+	public ISnapshot? before;
+
+	/// Retains an independent copy of the arguments and acceptance state.
+	public DeferredEditRequest(CommandEntry entry, CommandArguments values, CommandSource source, IDeferredEdit plan, CommandOutcome receipt, long long version, string digest, ISnapshot? before) {
+		self.entry = entry;
+		self.arguments = values.json().snapshot();
+		self.source = source;
+		self.plan = plan;
+		self.receipt = receipt;
+		self.version = version;
+		self.digest = digest;
+		self.before = before;
 	}
 }
 
@@ -253,6 +303,14 @@ class CommandConfirmation {
 	}
 }
 
+/// Reconciles a control after its command session rolls back. The session
+/// keeps a weak reference so a view can own its live gesture.
+interface ICommandPreviewCancellation {
+	/// Called once after an abandoned session releases its preview, never
+	/// when the command successfully commits.
+	void previewCancelled(CommandSession session);
+}
+
 /// A continuous interaction (a drag, a scrub, a pinch) that ends as one
 /// history step. Previewing handlers show each update without recording
 /// it; other handlers perform each update and the session merges their
@@ -266,9 +324,10 @@ class CommandSession {
 	private ISnapshot? _before = null;
 	private ArgumentSpec? _numberField = null;
 	private string _fixedArguments = "";
-	private long long _numberRevision = 0LL;
+	private long long _previewRevision;
+	private weak ICommandPreviewCancellation? _cancellation = null;
 	private string _numberError = "";
-	private bool _updatingNumber = false;
+	private bool _dispatchingPreview = false;
 	/// Whether the session is still open.
 	public bool open = true;
 
@@ -277,7 +336,10 @@ class CommandSession {
 	/// @param commands the dispatcher
 	/// @param entry the command
 	/// @param source where the interaction comes from
-	public CommandSession(Commands commands, CommandEntry entry, CommandSource source) {
+	/// @param cancellation optional owner notified after a rollback
+	public CommandSession(Commands commands, CommandEntry entry, CommandSource source, ICommandPreviewCancellation? cancellation = null) {
+		self._cancellation = cancellation;
+		self._previewRevision = commands.revision;
 		self._commands = commands;
 		self._entry = entry;
 		self._source = source;
@@ -290,14 +352,19 @@ class CommandSession {
 		get { return self._entry.spec.name; }
 	}
 
+	/// Whether this session uses a reversible preview instead of live edits.
+	public bool previews {
+		get { return self._entry.preview != null; }
+	}
+
 	/// Whether this session owns a prepared numeric preview.
 	public bool numberPrepared {
 		get { return self.open && self._numberField != null; }
 	}
 
-	/// Whether the handler is resolving or updating a numeric preview.
+	/// Whether a preview handler is resolving a target, updating or finishing.
 	public bool numberDispatching {
-		get { return self._updatingNumber; }
+		get { return self._dispatchingPreview; }
 	}
 
 	/// Why the last numeric preparation or update failed.
@@ -335,7 +402,7 @@ class CommandSession {
 	public bool prepareNumber(JSONValue seed, string field) {
 		Commands? commands = self._commands;
 		if (!self.open || commands == null || !commands.ownsSession(self)) { return self.refuseNumber("the session has ended"); }
-		if (self._previewed || self._step != null || self._updatingNumber) { return self.refuseNumber("the session already started"); }
+		if (self._previewed || self._step != null || self._dispatchingPreview) { return self.refuseNumber("the session already started"); }
 		var handler = self._entry.numberPreview;
 		if (handler == null) { return self.refuseNumber("the edit has no numeric preview"); }
 		var spec = self._entry.spec;
@@ -352,17 +419,14 @@ class CommandSession {
 		if ((bounds.hasMinimum && !Math.isFinite(bounds.minimum)) || (bounds.hasMaximum && !Math.isFinite(bounds.maximum))) {
 			return self.refuseNumber("the preview bounds must be finite");
 		}
-		self._updatingNumber = true;
+		self._dispatchingPreview = true;
 		try {
-			var detached = JSONValue.parse(spec.complete(seed).encoded());
-			if (!detached.isObject()) { return self.refuseNumber("the preview arguments could not be copied"); }
+			var detached = spec.complete(seed).json().snapshot();
 			var values = CommandArguments(detached);
 			string fixed = self.fixedArguments(values, field);
-			var state = self._entry.availability(values);
-			if (!state.isEnabled()) { return self.refuseNumber(state.reason); }
-			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			string? refused = self.previewRefusal(commands, values);
+			if (refused != null) { return self.refuseNumber(refused); }
 			self._fixedArguments = fixed;
-			self._numberRevision = commands.revision;
 			self._numberField = bounds;
 			self._previewed = true;
 			if (!handler.prepareNumber(values, field, CommandContext(self._source, true))) {
@@ -371,7 +435,7 @@ class CommandSession {
 			if (!self.open) { return self.refuseNumber("the session has ended"); }
 			return true;
 		} catch (string error) { return self.refuseNumber(error); }
-		finally { self._updatingNumber = false; }
+		finally { self._dispatchingPreview = false; }
 	}
 
 	/// Sends one finite number to the prepared handler. The success path
@@ -384,17 +448,17 @@ class CommandSession {
 		Commands? commands = self._commands;
 		var field = self._numberField;
 		var handler = self._entry.numberPreview;
-		if (!self.open || commands == null || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
-		if (self._updatingNumber) { return self.refuseNumber("the preview is already updating"); }
-		if (commands.revision != self._numberRevision) { return self.refuseNumber("the document changed during the preview"); }
+		if (commands == null || !commands.ownsSession(self) || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
+		if (self._dispatchingPreview) { return self.refuseNumber("the preview is already updating"); }
+		if (commands.revision != self._previewRevision) { return self.refuseNumber("the document changed during the preview"); }
 		if (!self.acceptsNumber(field, value)) { return self.refuseNumber("the preview value is outside its range"); }
-		self._updatingNumber = true;
+		self._dispatchingPreview = true;
 		try {
 			if (!handler.previewNumber(value)) { return self.refuseNumber("the preview could not be applied"); }
 			if (!self.open) { return self.refuseNumber("the session has ended"); }
 			return true;
 		} catch (string error) { return self.refuseNumber(error); }
-		finally { self._updatingNumber = false; }
+		finally { self._dispatchingPreview = false; }
 	}
 
 	/// Shows the interaction at `args`.
@@ -404,34 +468,71 @@ class CommandSession {
 	public CommandOutcome update(JSONValue? args) {
 		Commands? commands = self._commands;
 		if (!self.open || commands == null) { return CommandOutcome.rejected("the session has ended"); }
-		if (self.numberPrepared || self._updatingNumber) {
+		if (self._dispatchingPreview) { return CommandOutcome.rejected("the preview is already updating"); }
+		if (self.numberPrepared) {
 			self.refuseNumber("a prepared preview requires updateNumber");
 			return CommandOutcome.rejected(self._numberError);
 		}
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
-		if (problem != null) { return CommandOutcome.rejected(problem); }
+		if (problem != null) {
+			if (self.previews) { self.cancel(); }
+			return CommandOutcome.rejected(problem);
+		}
 		var values = spec.complete(args);
 		var preview = self._entry.preview;
-		if (preview != null) {
-			preview.preview(values, CommandContext(self._source, true));
+		if (preview == null) { return self.perform(values); }
+		self._dispatchingPreview = true;
+		try {
+			string? refused = self.previewRefusal(commands, values);
+			if (refused != null) {
+				self.cancel();
+				return CommandOutcome.rejected(refused);
+			}
+			// Even the first callback may have changed the graph before throwing.
 			self._previewed = true;
+			preview.preview(values, CommandContext(self._source, true));
+			if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
 			return commands.settled(OUTCOME_DONE);
-		}
-		return self.perform(values);
+		} catch (string error) {
+			self.cancel();
+			return CommandOutcome.failed(error);
+		} finally { self._dispatchingPreview = false; }
 	}
 
-	private CommandOutcome perform(CommandArguments values) {
+	private string? previewRefusal(Commands commands, CommandArguments values) {
+		if (!commands.ownsSession(self) || commands.revision != self._previewRevision) { return "the preview target changed"; }
+		var state = self._entry.availability(values);
+		if (!state.isEnabled()) { return state.reason.isEmpty() ? "the preview is unavailable" : state.reason; }
+		if (!self.open) { return "the session has ended"; }
+		return null;
+	}
+
+	private void removePreview() {
+		var preview = self._entry.preview;
+		if (!self._previewed || preview == null) { return; }
+		self._previewed = false;
+		preview.cancelPreview(CommandContext(self._source, true));
+	}
+
+	private CommandOutcome perform(CommandArguments values, bool releasing = false) {
 		Commands? commands = self._commands;
 		if (commands == null) { return CommandOutcome.rejected("the session has ended"); }
 		var command = self._entry.command;
 		if (command == null) { return CommandOutcome.rejected(f"{self.name} cannot run"); }
 		var result = command.perform(values, CommandContext(self._source, true));
 		if (result.rejected) { return CommandOutcome.rejected(result.reason); }
-		if (self._previewed) {
-			if (!result.job.isEmpty()) { return CommandOutcome.rejected("preview promotion must finish during perform"); }
-			self._previewed = false;
+		var plan = result.preparation;
+		if (plan != null) {
+			if (!releasing || self._entry.preview == null || self._step != null || result.edit != null || !result.job.isEmpty()) {
+				return CommandOutcome.rejected("only the release of a preview can defer an edit");
+			}
+			var pending = commands.preparePreview(self, self._entry, values, self._source, plan, self._before, result.cancelOnUndo);
+			if (pending.kind == OUTCOME_PENDING) { self._previewed = false; }
+			return pending;
 		}
+		if (!result.job.isEmpty()) { return CommandOutcome.rejected("a pending edit needs a preparation"); }
+		self._previewed = false;
 		var edit = result.edit;
 		var snapshots = self._entry.spec.snapshotSource;
 		var before = self._before;
@@ -461,17 +562,15 @@ class CommandSession {
 	/// @param args the final arguments
 	/// @param promotePreview with a project history and a preview handler,
 	/// keep the live preview in place through `perform`. On success the
-	/// handler must replace the preview and record the edit synchronously.
+	/// handler replaces the preview. A deferred edit takes
+	/// ownership of the preview until adoption or discard.
 	/// On failure the session calls `cancelPreview` to restore the original.
 	/// The default removes the preview before calling `perform`.
 	/// @returns the outcome; a rejection cancels the session
 	public CommandOutcome commit(JSONValue? args, bool promotePreview = false) {
 		Commands? commands = self._commands;
 		if (!self.open || commands == null) { return CommandOutcome.rejected("the session has ended"); }
-		if (self._updatingNumber) {
-			self.refuseNumber("the preview is already updating");
-			return CommandOutcome.rejected(self._numberError);
-		}
+		if (self._dispatchingPreview) { return CommandOutcome.rejected("the preview is already updating"); }
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
 		if (problem != null) {
@@ -483,16 +582,13 @@ class CommandSession {
 			self.cancel();
 			return CommandOutcome.rejected("preview promotion requires a project history and a preview handler");
 		}
-		if (preview != null && self._previewed && !promotePreview) {
-			preview.cancelPreview(CommandContext(self._source, true));
-			self._previewed = false;
-		}
 		var outcome = CommandOutcome.failed("");
+		self._dispatchingPreview = preview != null;
 		try {
 			var values = spec.complete(args);
 			var field = self._numberField;
 			if (field != null) {
-				if (commands.revision != self._numberRevision || self.fixedArguments(values, field.name) != self._fixedArguments) {
+				if (self.fixedArguments(values, field.name) != self._fixedArguments) {
 					self.refuseNumber("the preview target changed");
 					return CommandOutcome.rejected(self._numberError);
 				}
@@ -500,17 +596,21 @@ class CommandSession {
 					self.refuseNumber("the preview needs a final value in range");
 					return CommandOutcome.rejected(self._numberError);
 				}
-				var state = self._entry.availability(values);
-				if (!state.isEnabled() || !self.open) {
-					self.refuseNumber(state.reason);
-					return CommandOutcome.rejected(self._numberError);
+			}
+			if (preview != null) {
+				string? refused = self.previewRefusal(commands, values);
+				if (refused != null) {
+					if (field != null) { self.refuseNumber(refused); }
+					else { self.cancel(); }
+					return CommandOutcome.rejected(refused);
 				}
 			}
-			outcome = self.perform(values);
+			if (!promotePreview) { self.removePreview(); }
+			outcome = self.perform(values, true);
 		} catch (string error) {
 			self.cancel();
 			return commands.report(spec.name, args, self._source, CommandOutcome.failed(error));
-		}
+		} finally { self._dispatchingPreview = false; }
 		if (!outcome.ok()) {
 			self.cancel();
 			return commands.report(spec.name, args, self._source, outcome);
@@ -519,6 +619,7 @@ class CommandSession {
 		commands.sessionEnded(self);
 		var step = self._step;
 		if (step != null) { commands.recordStep(step); }
+		if (outcome.kind == OUTCOME_PENDING) { return commands.report(spec.name, args, self._source, outcome); }
 		return commands.report(spec.name, args, self._source, commands.settled(OUTCOME_DONE));
 	}
 
@@ -527,14 +628,24 @@ class CommandSession {
 		if (!self.open) { return; }
 		self.open = false;
 		Commands? commands = self._commands;
-		if (commands != null) { commands.sessionEnded(self); }
-		var preview = self._entry.preview;
-		if (preview != null && self._previewed) { preview.cancelPreview(CommandContext(self._source, true)); }
-		var step = self._step;
-		if (step == null) { return; }
-		for (int index = step.edits.length - 1; index >= 0; index--) { step.edits.get(index).undo(); }
-		self._step = null;
-		if (commands != null) { commands.changed(); }
+		var listener = self._cancellation;
+		self._cancellation = null;
+		self._dispatchingPreview = true;
+		try {
+			self.removePreview();
+			var step = self._step;
+			if (step != null) {
+				for (int index = step.editCount - 1; index >= 0; index--) { step.editAt(index).undo(); }
+				self._step = null;
+				if (commands != null) { commands.changed(); }
+			}
+		} finally {
+			try { if (listener != null) { listener.previewCancelled(self); } }
+			finally {
+				self._dispatchingPreview = false;
+				if (commands != null) { commands.sessionEnded(self); }
+			}
+		}
 	}
 }
 
@@ -548,8 +659,14 @@ class Commands {
 	private IHistoryAuthority? _authority = null;
 	private IHistoryPreparation? _preparation = null;
 	private HistoryPreparationRequest? _pendingHistory = null;
-	private bool _dispatchingHistory = false;
-	private unsigned long long _nextHistoryJob = 0ULL;
+	private bool _dispatchingPreparation = false;
+	private unsigned long long _nextJob = 0ULL;
+	private Map<string, DeferredEditRequest> _pendingEdits = {};
+	private DeferredEditRequest? _undoEdit = null;
+	private ICommand _undoCommand;
+	private ICommand _redoCommand;
+	private Map<string, string> _editResults = {};
+	private Vector<string> _completedEdits = [];
 	private Vector<CommandOutcome> _historyResults = [];
 	/// The document, when it can give a digest; null skips the outside-change check.
 	public IDocument? document = null;
@@ -579,15 +696,33 @@ class Commands {
 		self._authority = authority;
 		self._preparation = preparation;
 		self.document = document;
-		self.registry.add(CommandSpec.edit("history.undo", "Undo").describe("Undoes the last step."), HistoryCommand(self, false));
-		self.registry.add(CommandSpec.edit("history.redo", "Redo").describe("Redoes the last undone step."), HistoryCommand(self, true));
+		self._undoCommand = HistoryCommand(self, false);
+		self._redoCommand = HistoryCommand(self, true);
+		self.addHistoryAlias("history.undo", false);
+		self.addHistoryAlias("history.redo", true);
 		self.registry.addQuery(CommandSpec.query("history.list", "History").describe("Lists the undo and redo steps, the position and whether the document is dirty."), HistoryList(self));
 		if (preparation != null) {
 			self.registry.addQuery(CommandSpec.query("history.status", "History Job").describe("Reads the pending or final result of an undo or redo.").argument(ArgumentSpec.text("job")), HistoryStatus(self));
 		}
+		self.registry.addQuery(CommandSpec.query("commands.status", "Edit Job").describe("Reads the pending or final result of a deferred edit.").argument(ArgumentSpec.text("job")), HistoryStatus(self, true));
 		self.registry.addQuery(CommandSpec.query("commands.state", "Command State").describe("Lists every command with whether it is enabled, visible and checked."), StateList(self));
 		self.registry.addQuery(CommandSpec.query("document.digest", "Document Digest").describe("A digest of the document's content and its revision; equal digests mean equal documents."), DigestQuery(self));
 		self.refreshDigest();
+	}
+
+	/// Registers another name for the built-in Undo or Redo command.
+	/// The alias shares the handler, availability and single replay guard.
+	///
+	/// @param name command ID in the application
+	/// @param redo true for Redo, false for Undo
+	/// @param title optional display title
+	/// @param summary optional description
+	public void addHistoryAlias(string name, bool redo, string title = "", string summary = "") {
+		string label = title.isEmpty() ? (redo ? "Redo" : "Undo") : title;
+		string description = summary.isEmpty() ? (redo ? "Redoes the last undone step." : "Cancels a pending edit that reserves Undo or undoes the last step.") : summary;
+		var spec = CommandSpec.edit(name, label).describe(description);
+		if (!redo) { spec.argument(ArgumentSpec.text("job").optional().describe("Cancel only this pending edit. A finished or replaced job is stale.")); }
+		self.registry.add(spec, redo ? self._redoCommand : self._undoCommand);
 	}
 
 	/// Whether edits and history belong to a project authority.
@@ -603,10 +738,30 @@ class Commands {
 		}
 	}
 
-	/// Whether the active history can undo a step.
+	/// The deferred edit reserving Undo, or an empty string. The job
+	/// belongs to commands.status, separate from history.status.
+	public string pendingUndoJob {
+		get {
+			var request = self._undoEdit;
+			return request == null ? "" : request.receipt.job;
+		}
+	}
+
+	/// Whether a job is next in line for Undo. A newer gesture takes
+	/// precedence until it ends. Publication also rechecks the project.
+	///
+	/// @param job a receipt from a pending edit
+	/// @returns true when Undo targets this exact reservation
+	public bool targetsUndoEdit(string job) {
+		return self._session == null && !job.isEmpty() && self.pendingUndoJob == job;
+	}
+
+	/// Whether Undo can cancel a preparation or undo a step.
 	public bool canUndo {
 		get {
 			if (self._pendingHistory != null) { return false; }
+			var request = self._undoEdit;
+			if (request != null) { return self._session != null || self.currentEdit(request); }
 			var authority = self._authority;
 			return authority == null ? self.history.canUndo : authority.canUndo();
 		}
@@ -615,7 +770,7 @@ class Commands {
 	/// Whether the active history can redo a step.
 	public bool canRedo {
 		get {
-			if (self._pendingHistory != null) { return false; }
+			if (self._pendingHistory != null || self._undoEdit != null) { return false; }
 			var authority = self._authority;
 			return authority == null ? self.history.canRedo : authority.canRedo();
 		}
@@ -629,16 +784,18 @@ class Commands {
 	/// saved position is null.
 	public JSONValue historyState() {
 		var authority = self._authority;
-		if (authority == null) { return self.history.toJSON(); }
-		var state = JSONValue.makeObject();
-		var position = JSONValue.makeIntegral((double)authority.position());
-		bool dirty = authority.dirty();
-		state.set("delegated", JSONValue.makeBool(true));
-		state.set("undo", JSONValue.makeArray());
-		state.set("redo", JSONValue.makeArray());
-		state.set("position", position);
-		state.set("savedPosition", dirty ? JSONValue.makeNull() : position);
-		state.set("dirty", JSONValue.makeBool(dirty));
+		var state = authority == null ? self.history.toJSON() : JSONValue.makeObject();
+		if (authority != null) {
+			var position = JSONValue.makeIntegral((double)authority.position());
+			bool dirty = authority.dirty();
+			state.set("delegated", JSONValue.makeBool(true));
+			state.set("undo", JSONValue.makeArray());
+			state.set("redo", JSONValue.makeArray());
+			state.set("position", position);
+			state.set("savedPosition", dirty ? JSONValue.makeNull() : position);
+			state.set("dirty", JSONValue.makeBool(dirty));
+		}
+		if (self._undoEdit != null) { state.set("pendingUndoJob", JSONValue.makeString(self.pendingUndoJob)); }
 		state.set("canUndo", JSONValue.makeBool(self.registry.state("history.undo").enabled));
 		state.set("canRedo", JSONValue.makeBool(self.registry.state("history.redo").enabled));
 		var pending = self._pendingHistory;
@@ -694,9 +851,12 @@ class Commands {
 
 	/// Records that the document changed through this dispatcher. Handlers never call this.
 	public void changed() {
+		self.refreshDigest();
+		// A later edit owns Undo. A late worker still receives its own
+		// stale receipt, but can no longer intercept a newer command.
+		self._undoEdit = null;
 		self._revision++;
 		self._confirmations.clear();
-		self.refreshDigest();
 	}
 
 	/// An outcome of `kind` stamped with the current position and revision.
@@ -736,7 +896,7 @@ class Commands {
 		step.revision = self._revision;
 		var open = self._transaction;
 		if (open != null) {
-			for edit in step.edits { open.edits.push(edit); }
+			for (int i = 0; i < step.editCount; i++) { open.append(step.editAt(i)); }
 			if (step.selection != null) { open.selection = step.selection; }
 			return;
 		}
@@ -755,19 +915,15 @@ class Commands {
 	/// @returns true for the session most recently begun and still open
 	public bool ownsSession(CommandSession session) { return session != null && self._session == session && session.open; }
 
-	private bool dispatchingNumber() {
+	private bool dispatchingPreview() {
 		var active = self._session;
 		return active != null && active.numberDispatching;
 	}
 
 	private string confirmationToken(string name, string args) {
 		self._confirmationCount++;
-		unsigned long long hash = 14695981039346656037ULL;
 		string material = f"{name}\n{args}\n{self._revision}\n{self._confirmationCount}";
-		for (int index = 0; index < material.length; index++) {
-			hash = hash ^ (unsigned long long)(unsigned char)material[index];
-			hash = hash * 1099511628211ULL;
-		}
+		unsigned long long hash = Fnv1a64.text(material);
 		return f"confirm-{self._confirmationCount}-{hash}";
 	}
 
@@ -783,8 +939,8 @@ class Commands {
 		var entry = self.registry.entry(name);
 		if (entry == null) { return self.report(name, args, source, CommandOutcome.rejected(f"no command named {name}")); }
 		var spec = entry.spec;
-		if (spec.kind != COMMAND_QUERY && self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
-		if (self._dispatchingHistory && spec.kind != COMMAND_QUERY) { return self.busyHistory(); }
+		if (spec.kind != COMMAND_QUERY && self.dispatchingPreview()) { return CommandOutcome.rejected("the preview is already updating"); }
+		if (self._dispatchingPreparation && spec.kind != COMMAND_QUERY) { return self.busyHistory(); }
 		if (self._pendingHistory != null && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) {
 			return self.report(name, args, source, self.busyHistory());
 		}
@@ -799,8 +955,15 @@ class Commands {
 		string? problem = spec.validate(args);
 		if (problem != null) { return self.failInTransaction(self.report(name, args, source, CommandOutcome.rejected(problem))); }
 		var values = spec.complete(args);
-		if (name == "history.undo") { return self.undo(source); }
-		if (name == "history.redo") { return self.redo(source); }
+		if (entry.command == self._undoCommand) {
+			if (values.has("job") && !self.targetsUndoEdit(values.text("job"))) {
+				var stale = self.settled(OUTCOME_STALE);
+				stale.reason = "Undo no longer targets this job";
+				return self.report(name, args, source, stale);
+			}
+			return self.undo(source);
+		}
+		if (entry.command == self._redoCommand) { return self.redo(source); }
 
 		var reader = entry.query;
 		if (reader != null) {
@@ -836,7 +999,7 @@ class Commands {
 		}
 
 		var active = self._session;
-		if (active != null && active.numberPrepared && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) { active.cancel(); }
+		if (active != null && active.previews && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) { active.cancel(); }
 		return self.run(entry, values, args, source);
 	}
 
@@ -863,13 +1026,31 @@ class Commands {
 			return self.failInTransaction(self.report(spec.name, args, source, CommandOutcome.failed(error)));
 		}
 		if (result.rejected) { return self.failInTransaction(self.report(spec.name, args, source, CommandOutcome.rejected(result.reason))); }
+		var plan = result.preparation;
+		if (plan != null) {
+			if (spec.kind != COMMAND_EDIT || self._transactionDepth > 0 || self._session != null || result.edit != null || !result.job.isEmpty()) {
+				return self.failInTransaction(self.report(spec.name, args, source, CommandOutcome.rejected("only a standalone edit can defer publication")));
+			}
+			return self.report(spec.name, args, source, self.prepareEdit(entry, values, source, plan, before, result.cancelOnUndo));
+		}
+		if (records && !result.job.isEmpty()) {
+			return self.failInTransaction(self.report(spec.name, args, source, CommandOutcome.rejected("use CommandResult.deferred to prepare an edit")));
+		}
+		var outcome = self.complete(entry, values, source, before, result, false);
+		return self.report(spec.name, args, source, outcome);
+	}
+
+	private CommandOutcome complete(CommandEntry entry, CommandArguments values, CommandSource source, ISnapshot? before, CommandResult result, bool deferred) {
+		var spec = entry.spec;
+		var snapshots = spec.snapshotSource;
 		var edit = result.edit;
 		if (edit == null && snapshots != null && before != null) { edit = SnapshotEdit(snapshots, before, snapshots.capture()); }
 
-		if (records) {
+		if (deferred && self._authority == null && edit == null) { return CommandOutcome.failed("a deferred edit must supply an undo record"); }
+		if (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE) {
 			self.changed();
 			if (self._authority == null && edit != null) {
-				self.recordEdit(spec, values, source, edit, result.selection);
+				self.recordEdit(spec, values, source, edit, result.selection, deferred);
 			} else if (self._authority == null && spec.kind == COMMAND_DESTRUCTIVE && self._transactionDepth == 0) {
 				var barrier = self.history.open(spec.title, spec.caption, spec.name);
 				barrier.barrier = true;
@@ -887,32 +1068,176 @@ class Commands {
 		var value = result.value;
 		if (value != null) { outcome.result = value; }
 		outcome.selection = result.selection;
-		return self.report(spec.name, args, source, outcome);
+		return outcome;
 	}
 
-	private void recordEdit(CommandSpec spec, CommandArguments values, CommandSource source, IEdit edit, JSONValue? selection) {
+	private void recordEdit(CommandSpec spec, CommandArguments values, CommandSource source, IEdit edit, JSONValue? selection, bool standalone) {
 		var open = self._transaction;
 		if (open != null) {
-			open.edits.push(edit);
+			open.append(edit);
 			if (selection != null) { open.selection = selection; }
 			return;
 		}
-		string key = spec.coalescingKey(values);
+		string key = standalone ? "" : spec.coalescingKey(values);
 		var last = self.history.joinable(spec.name, key);
 		if (last != null) {
-			last.absorb(edit);
+			self.history.join(last, edit);
 			last.revision = self._revision;
 			if (selection != null) { last.selection = selection; }
-			self.history.joined(last);
 			return;
 		}
 		var step = self.history.open(spec.title, spec.caption, spec.name);
 		step.key = key;
 		step.source = CommandSources.name(source);
 		step.selection = selection;
-		step.edits.push(edit);
+		step.append(edit);
 		step.revision = self._revision;
 		self.history.record(step);
+	}
+
+	/// A final preview release uses the same revision and undo reservation
+	/// as an ordinary edit. The session ends before observers see the job.
+	public CommandOutcome preparePreview(CommandSession session, CommandEntry entry, CommandArguments values, CommandSource source, IDeferredEdit plan, ISnapshot? before, bool cancelOnUndo) {
+		if (!self.ownsSession(session) || entry.spec.name != session.name || self.registry.entry(session.name) != entry ||
+			entry.spec.kind != COMMAND_EDIT || self._transactionDepth > 0 || self._dispatchingPreparation) {
+			return CommandOutcome.rejected("the preview no longer owns the edit");
+		}
+		return self.prepareEdit(entry, values, source, plan, before, cancelOnUndo);
+	}
+
+	private CommandOutcome prepareEdit(CommandEntry entry, CommandArguments values, CommandSource source, IDeferredEdit plan, ISnapshot? before, bool cancelOnUndo) {
+		self._dispatchingPreparation = true;
+		try {
+			if (cancelOnUndo && self._undoEdit != null) {
+				return CommandOutcome.rejected("an edit already reserves Undo");
+			}
+			DeferredEditRequest? registered = null;
+			var outcome = CommandOutcome(OUTCOME_PENDING);
+			try {
+				var preparation = self._preparation;
+				long long version = preparation == null ? 0LL : preparation.historyVersion();
+				string job = self.nextJob("edit");
+				var receipt = self.settled(OUTCOME_PENDING);
+				receipt.job = job;
+				var request = DeferredEditRequest(entry, values, source, plan, receipt, version, self._digest, before);
+				self._pendingEdits.put(job, request);
+				registered = request;
+				if (cancelOnUndo) { self._undoEdit = request; }
+				plan.prepare(job);
+				outcome.job = job;
+			} catch (string error) {
+				if (registered != null) { self.retireEdit(registered); }
+				outcome = CommandOutcome.failed(error);
+				self.discardEdit(plan, outcome);
+			}
+			return outcome;
+		} finally { self._dispatchingPreparation = false; }
+	}
+
+	private void retireEdit(DeferredEditRequest request) {
+		self._pendingEdits.remove(request.receipt.job);
+		if (self._undoEdit == request) { self._undoEdit = null; }
+	}
+
+	private void discardEdit(IDeferredEdit plan, CommandOutcome outcome) {
+		try { plan.discard(); }
+		catch (string cleanup) { outcome.reason = f"{outcome.reason}. {cleanup}"; }
+	}
+
+	/// Reads a pending edit or one of the last 64 completed edits.
+	/// Neither the caller nor a status query can mutate the stored receipt.
+	///
+	/// @param job the dispatcher-issued ID
+	/// @returns the outcome with its original position, revision and job
+	/// @throws when the job is unknown or has expired
+	public JSONValue editStatus(string job) {
+		if (self._pendingEdits.has(job)) { return self._pendingEdits.get(job).receipt.toJSON(); }
+		if (!self._editResults.has(job)) { throw "unknown or expired edit job"; }
+		return JSONValue.parse(self._editResults.get(job));
+	}
+
+	private bool currentEdit(DeferredEditRequest request) {
+		if (self._pendingHistory != null || self._session != null) { return false; }
+		if (request.receipt.revision != self._revision || request.receipt.position != self.position) { return false; }
+		if (self.registry.entry(request.entry.spec.name) != request.entry) { return false; }
+		var preparation = self._preparation;
+		if (preparation != null && preparation.historyVersion() != request.version) { return false; }
+		return (self._authority != null && !self.strict) || request.digest == self.digest();
+	}
+
+	private CommandOutcome? editConflict(DeferredEditRequest request) {
+		try { if (self.currentEdit(request)) { return null; } }
+		catch (string error) { return CommandOutcome.failed(error); }
+		var stale = CommandOutcome(OUTCOME_STALE);
+		stale.reason = "the document changed during edit preparation";
+		return stale;
+	}
+
+	private CommandOutcome adoptEdit(DeferredEditRequest request, JSONValue args) {
+		var entry = request.entry;
+		var conflict = self.editConflict(request);
+		if (conflict != null) { return conflict; }
+		var values = CommandArguments(args);
+		var state = entry.availability(values);
+		if (!state.isEnabled()) { return CommandOutcome.rejected(state.reason.isEmpty() ? "the edit is no longer available" : state.reason); }
+		var before = request.before;
+		try {
+			var result = request.plan.adopt();
+			if (result.rejected) {
+				if (before != null) { before.restore(); }
+				return CommandOutcome.rejected(result.reason);
+			}
+			if (result.preparation != null || !result.job.isEmpty()) { throw "a prepared edit must finish during adoption"; }
+			return self.complete(entry, values, request.source, before, result, true);
+		} catch (string error) {
+			if (before != null) { before.restore(); }
+			return CommandOutcome.failed(error);
+		}
+	}
+
+	/// Publishes a prepared edit on its dispatcher's owner thread. Recheck the
+	/// revision, authority stamp, position and availability before touching
+	/// the model. A cancelled or obsolete worker can never publish again.
+	///
+	/// @param job ID from the pending outcome
+	/// @param result whether preparation succeeded, failed or was cancelled
+	/// @param reason optional explanation of failure or cancellation
+	/// @returns the final outcome, or rejection for a job no longer pending
+	public CommandOutcome finishEdit(string job, HistoryPreparationResult result, string reason = "") {
+		if (self._dispatchingPreparation || self._transactionDepth > 0) { return CommandOutcome.rejected("an edit cannot finish during another operation"); }
+		if (!self._pendingEdits.has(job)) { return CommandOutcome.rejected("edit job is no longer pending"); }
+		var request = self._pendingEdits.get(job);
+		self._dispatchingPreparation = true;
+		try { return self.settleEdit(request, result, reason); }
+		finally { self._dispatchingPreparation = false; }
+	}
+
+	/* Both the owner turn and Undo hold the same guard through discard
+	 * and notification. Retire the exact request before calling app code. */
+	private CommandOutcome settleEdit(DeferredEditRequest request, HistoryPreparationResult result, string reason) {
+		string job = request.receipt.job;
+		var args = request.arguments;
+		var outcome = CommandOutcome(OUTCOME_CANCELLED);
+		if (result == HISTORY_PREPARATION_READY) {
+			try { outcome = self.adoptEdit(request, args); }
+			catch (string error) { outcome = CommandOutcome.failed(error); }
+		} else if (result == HISTORY_PREPARATION_CANCELLED) {
+			outcome.reason = reason.isEmpty() ? "edit preparation cancelled" : reason;
+		} else {
+			outcome = CommandOutcome.failed(reason.isEmpty() ? "edit preparation failed" : reason);
+		}
+		self.retireEdit(request);
+		if (outcome.kind != OUTCOME_DONE) { self.discardEdit(request.plan, outcome); }
+		outcome.job = job;
+		outcome.position = self.position;
+		outcome.revision = self._revision;
+		if (self._completedEdits.length == 64) {
+			self._editResults.remove(self._completedEdits.get(0));
+			self._completedEdits.remove(0);
+		}
+		self._completedEdits.push(job);
+		self._editResults.put(job, outcome.toJSON().stringify());
+		return self.report(request.entry.spec.name, args, request.source, outcome);
 	}
 
 	/// Starts a continuous interaction with `name`. Only one session is
@@ -920,17 +1245,18 @@ class Commands {
 	///
 	/// @param name the command; an edit
 	/// @param source where the interaction comes from
+	/// @param cancellation weak listener that reconciles a control after rollback
 	/// @returns the session, or null when the command is unknown, not an edit,
 	/// unavailable, or lacks a preview handler under a project authority.
 	/// Only a preview can be cancelled without editing the project's stacks.
-	public CommandSession? begin(string name, CommandSource source = COMMAND_SOURCE_GESTURE) {
-		if (self._dispatchingHistory || self._pendingHistory != null || self.dispatchingNumber()) { return null; }
+	public CommandSession? begin(string name, CommandSource source = COMMAND_SOURCE_GESTURE, ICommandPreviewCancellation? cancellation = null) {
+		if (self._dispatchingPreparation || self._pendingHistory != null || self.dispatchingPreview()) { return null; }
 		var entry = self.registry.entry(name);
 		if (entry == null || entry.spec.kind != COMMAND_EDIT || !entry.availability(null).isEnabled()) { return null; }
 		if (self._authority != null && entry.preview == null) { return null; }
 		var open = self._session;
 		if (open != null) { open.cancel(); }
-		var session = CommandSession(self, entry, source);
+		var session = CommandSession(self, entry, source, cancellation);
 		self._session = session;
 		return session;
 	}
@@ -946,6 +1272,7 @@ class Commands {
 	/// @returns done, or why it rolled back. With a project authority this
 	/// refuses the call before invoking the body. Group edits in the project.
 	public CommandOutcome transaction(string title, ITransactionBody body, CommandSource source = COMMAND_SOURCE_INTERNAL) {
+		if (self._dispatchingPreparation) { return self.busyHistory(); }
 		if (self._authority != null) { return self.report(title, null, source, CommandOutcome.rejected("the project owns history transactions")); }
 		if (self._transactionDepth > 0) {
 			self._transactionDepth++;
@@ -972,11 +1299,11 @@ class Commands {
 		string failure = self._transactionFailure;
 		self._transactionFailure = "";
 		if (!failure.isEmpty()) {
-			for (int index = open.edits.length - 1; index >= 0; index--) { open.edits.get(index).undo(); }
-			if (open.edits.length > 0) { self.changed(); }
+			for (int index = open.editCount - 1; index >= 0; index--) { open.editAt(index).undo(); }
+			if (open.editCount > 0) { self.changed(); }
 			return self.report(title, null, source, CommandOutcome.rejected(f"{title} rolled back: {failure}"));
 		}
-		if (open.edits.length > 0) {
+		if (open.editCount > 0) {
 			open.revision = self._revision;
 			self.history.record(open);
 		}
@@ -993,9 +1320,15 @@ class Commands {
 		return message;
 	}
 
+	private string nextJob(string kind) {
+		if (self._nextJob == 18446744073709551615ULL) { throw "command job IDs exhausted"; }
+		self._nextJob++;
+		return f"{kind}-{self._nextJob}";
+	}
+
 	private CommandOutcome busyHistory() {
 		var outcome = self.settled(OUTCOME_REJECTED);
-		outcome.reason = "a project history operation is in progress";
+		outcome.reason = self._pendingHistory != null ? "a project history operation is in progress" : "a prepared operation is in progress";
 		return outcome;
 	}
 
@@ -1032,9 +1365,7 @@ class Commands {
 		try {
 			available = redo ? authority.canRedo() : authority.canUndo();
 			if (available && preparation != null) {
-				if (self._nextHistoryJob == 18446744073709551615ULL) { throw "history job IDs exhausted"; }
-				self._nextHistoryJob++;
-				string job = f"history-{self._nextHistoryJob}";
+				string job = self.nextJob("history");
 				request = HistoryPreparationRequest(job, redo, source, preparation.historyVersion(), self._revision, self.position);
 				kind = preparation.prepareHistory(job, redo);
 			}
@@ -1091,7 +1422,7 @@ class Commands {
 	/// @param reason an optional explanation for cancellation or failure
 	/// @returns the terminal outcome, or rejection for a job no longer pending
 	public CommandOutcome finishHistory(string job, HistoryPreparationResult result, string reason = "") {
-		if (self._dispatchingHistory) { return self.busyHistory(); }
+		if (self._dispatchingPreparation) { return self.busyHistory(); }
 		var preparation = self._preparation;
 		var request = self._pendingHistory;
 		if (preparation == null || request == null || request.job != job) {
@@ -1099,7 +1430,7 @@ class Commands {
 			rejected.reason = "history job is no longer pending";
 			return rejected;
 		}
-		self._dispatchingHistory = true;
+		self._dispatchingPreparation = true;
 		try {
 			var outcome = self.adoptPrepared(preparation, request, result, reason);
 			self._pendingHistory = null;
@@ -1118,25 +1449,40 @@ class Commands {
 			if (self._historyResults.length == 64) { self._historyResults.remove(0); }
 			self._historyResults.push(receipt);
 			return self.reportStep(event, request.redo ? "history.redo" : "history.undo", request.source, outcome);
-		} finally { self._dispatchingHistory = false; }
+		} finally { self._dispatchingPreparation = false; }
 	}
 
-	private CommandOutcome replay(bool redo, CommandSource source) {
-		if (self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
-		if (self._dispatchingHistory || self._pendingHistory != null) { return self.busyHistory(); }
+	private CommandOutcome replay(bool redo, CommandSource source, IHistoryCommit? commit) {
+		if (commit != null && self._authority != null) { return CommandOutcome.rejected("the project owns history commits"); }
+		if (self.dispatchingPreview()) { return CommandOutcome.rejected("the preview is already updating"); }
+		if (self._dispatchingPreparation || self._pendingHistory != null) { return self.busyHistory(); }
 		var open = self._session;
-		if (open != null) {
+		// A blocked Redo must leave a newer preview alone.
+		if (open != null && (!redo || self._undoEdit == null)) {
 			open.cancel();
 			if (!redo) { return self.reportStep(COMMAND_EVENT_UNDONE, "", source, self.settled(OUTCOME_DONE)); }
 		}
 		if (self._transactionDepth > 0) { return CommandOutcome.rejected("undo and redo wait for the transaction to end"); }
+		var request = self._undoEdit;
+		if (request != null) {
+			self._dispatchingPreparation = true;
+			try {
+				if (redo) { return self.reportStep(COMMAND_EVENT_REJECTED, "history.redo", source, CommandOutcome.rejected("redo waits for the pending edit")); }
+				var conflict = self.editConflict(request);
+				if (conflict != null) { return self.reportStep(COMMAND_EVENT_REJECTED, "history.undo", source, conflict); }
+				self.settleEdit(request, HISTORY_PREPARATION_CANCELLED, "cancelled by Undo");
+				var cancelled = self.settled(OUTCOME_DONE);
+				cancelled.job = request.receipt.job;
+				return self.reportStep(COMMAND_EVENT_UNDONE, "", source, cancelled);
+			} finally { self._dispatchingPreparation = false; }
+		}
 		string? outside = self.outsideChange();
 		if (outside != null) { return self.reportStep(COMMAND_EVENT_REJECTED, "", source, CommandOutcome.rejected(outside)); }
 		var authority = self._authority;
 		if (authority != null) {
-			self._dispatchingHistory = true;
+			self._dispatchingPreparation = true;
 			try { return self.projectReplay(authority, redo, source); }
-			finally { self._dispatchingHistory = false; }
+			finally { self._dispatchingPreparation = false; }
 		}
 		if (redo ? !self.history.canRedo : !self.history.canUndo) {
 			var top = self.history.nextUndo;
@@ -1145,25 +1491,32 @@ class Commands {
 		}
 		HistoryStep? next = redo ? self.history.nextRedo : self.history.nextUndo;
 		if (next == null) { return CommandOutcome.rejected("there is no step"); }
-		HistoryStep step = next;
+		if (commit == null) { return self.replayStep(next, redo, source, null); }
+		self._dispatchingPreparation = true;
+		try { return self.replayStep(next, redo, source, commit); }
+		finally { self._dispatchingPreparation = false; }
+	}
+
+	private CommandOutcome replayStep(HistoryStep step, bool redo, CommandSource source, IHistoryCommit? commit) {
 		int done = 0;
 		try {
 			if (redo) {
-				for edit in step.edits {
-					edit.redo();
+				for (int index = 0; index < step.editCount; index++) {
+					step.editAt(index).redo();
 					done++;
 				}
 			} else {
-				for (int index = step.edits.length - 1; index >= 0; index--) {
-					step.edits.get(index).undo();
+				for (int index = step.editCount - 1; index >= 0; index--) {
+					step.editAt(index).undo();
 					done++;
 				}
 			}
+			if (commit != null) { commit.commitHistory(); }
 		} catch (string error) {
 			if (redo) {
-				for (int index = done - 1; index >= 0; index--) { step.edits.get(index).undo(); }
+				for (int index = done - 1; index >= 0; index--) { step.editAt(index).undo(); }
 			} else {
-				for (int index = step.edits.length - done; index < step.edits.length; index++) { step.edits.get(index).redo(); }
+				for (int index = step.editCount - done; index < step.editCount; index++) { step.editAt(index).redo(); }
 			}
 			return self.reportStep(COMMAND_EVENT_REJECTED, step.command, source, CommandOutcome.failed(error));
 		}
@@ -1185,17 +1538,21 @@ class Commands {
 		return outcome;
 	}
 
-	/// Undoes the last step; an open session is cancelled instead.
+	/// Cancels the open session, then a reserved preparation, otherwise
+	/// undoes one step. Each call handles at most one of these.
 	///
 	/// @param source where the call comes from
-	/// @returns done with the step's title and selection, or why not
-	public CommandOutcome undo(CommandSource source = COMMAND_SOURCE_INTERNAL) { return self.replay(false, source); }
+	/// @param commit optional final action for a built-in step, skipped on cancellation
+	/// @returns done with the cancelled job ID or the undone step's title
+	/// and selection, or the reason Undo could not run
+	public CommandOutcome undo(CommandSource source = COMMAND_SOURCE_INTERNAL, IHistoryCommit? commit = null) { return self.replay(false, source, commit); }
 
 	/// Redoes the last undone step.
 	///
 	/// @param source where the call comes from
+	/// @param commit optional final action for a built-in step
 	/// @returns done with the step's title and selection, or why not
-	public CommandOutcome redo(CommandSource source = COMMAND_SOURCE_INTERNAL) { return self.replay(true, source); }
+	public CommandOutcome redo(CommandSource source = COMMAND_SOURCE_INTERNAL, IHistoryCommit? commit = null) { return self.replay(true, source, commit); }
 
 	/// Marks the built-in history clean. A delegated project records its own saves.
 	public void markSaved() {
@@ -1218,7 +1575,8 @@ class Commands {
 	/// Forgets the built-in history and confirmations. A delegated project
 	/// resets its own history.
 	public void reset() {
-		if (self._dispatchingHistory) { throw "cannot reset during history replay"; }
+		if (self._dispatchingPreparation || self.inTransaction) { throw "cannot reset during a prepared operation or transaction"; }
+		for job in self._pendingEdits.keys() { self.finishEdit(job, HISTORY_PREPARATION_CANCELLED, "the project was reset"); }
 		var pending = self._pendingHistory;
 		if (pending != null) { self.finishHistory(pending.job, HISTORY_PREPARATION_CANCELLED, "the project was reset"); }
 		var open = self._session;
@@ -1232,6 +1590,14 @@ class Commands {
 	/// references so owners can tear down app-level command graphs deterministically
 	/// on the owning thread. Idempotent.
 	public void close() {
+		if (self._dispatchingPreparation) { throw "cannot close during a prepared operation"; }
+		self._dispatchingPreparation = true;
+		self._undoEdit = null;
+		for request in self._pendingEdits.values() { self.discardEdit(request.plan, CommandOutcome(OUTCOME_CANCELLED)); }
+		self._pendingEdits.clear();
+		self._editResults.clear();
+		self._completedEdits.clear();
+		self._dispatchingPreparation = false;
 		var open = self._session;
 		self._session = null;
 		if (open != null) { open.cancel(); }
@@ -1271,6 +1637,10 @@ class HistoryCommand implements ICommand {
 		Commands? commands = self._commands;
 		if (commands == null) { return CommandAvailability.disabled("command dispatcher is closed"); }
 		if (!commands.pendingHistoryJob.isEmpty()) { return CommandAvailability.disabled("a project history operation is in progress"); }
+		if (!self._redo && args != null && args.has("job") && !commands.targetsUndoEdit(args.text("job"))) {
+			return CommandAvailability.disabled("Undo no longer targets this job");
+		}
+		if (self._redo && !commands.pendingUndoJob.isEmpty()) { return CommandAvailability.disabled("redo waits for the pending edit"); }
 		bool can = false;
 		try { can = self._redo ? commands.canRedo : commands.canUndo; }
 		catch (string error) { return CommandAvailability.disabled(error); }
@@ -1285,22 +1655,30 @@ class HistoryCommand implements ICommand {
 	public CommandResult perform(CommandArguments args, CommandContext context) { return CommandResult.refuse("history steps are run by the dispatcher"); }
 }
 
-/// The `history.status` query of a dispatcher that can prepare replay jobs.
+/// Read-only status of a prepared edit or history operation.
 class HistoryStatus implements IQuery {
+	private bool _edit;
 	private weak Commands? _commands = null;
 
 	/// Binds the status query to its originating dispatcher.
-	public HistoryStatus(Commands commands) { self._commands = commands; }
+	///
+	/// @param commands the dispatcher that issued the job
+	/// @param edit whether to read a deferred edit instead of an undo or redo
+	public HistoryStatus(Commands commands, bool edit = false) {
+		self._commands = commands;
+		self._edit = edit;
+	}
 
 	/// Reads the job identified by the query's `job` argument.
 	///
 	/// @param args the completed arguments
-	/// @returns what `Commands.historyStatus` returns
-	/// @throws what `Commands.historyStatus` throws
+	/// @returns the pending or final receipt
+	/// @throws when the dispatcher is closed or the job is unknown or expired
 	public JSONValue read(CommandArguments args) {
 		Commands? commands = self._commands;
 		if (commands == null) { throw "command dispatcher is closed"; }
-		return commands.historyStatus(args.text("job"));
+		string job = args.text("job");
+		return self._edit ? commands.editStatus(job) : commands.historyStatus(job);
 	}
 }
 

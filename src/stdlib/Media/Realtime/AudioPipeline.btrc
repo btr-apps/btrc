@@ -1,0 +1,492 @@
+//! A stereo worker pipeline over an existing version 5 audio mapping.
+//! Keep one owner per worker. Route banks may borrow the same owner, but
+//! only one renderer may advance that worker at a time. The worker owns
+//! activation. The host owns the mapping until every borrow has drained.
+
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+const int AUDIO_PIPE_OFFSET = 0;
+const int AUDIO_PIPE_PENDING = 1;
+const int AUDIO_PIPE_LATE = 2;
+const int AUDIO_PIPE_COMPLETED = 3;
+const int AUDIO_PIPE_FAULTED = 4;
+const int AUDIO_PIPE_CELLS = 5;
+const uint AUDIO_PIPE_CONFIG_WRITING = 0x80000000u;
+
+/// A period and a complete, null-terminated device UID from one update.
+/// An empty UID leaves the worker outside the device's workgroup.
+struct AudioPipelineConfiguration {
+	uint revision;
+	uint periodUs;
+	char deviceUid[AUDIO_PIPELINE_DEVICE_UID_CAP];
+};
+
+// Fill an acknowledged slot incrementally. If both slots are still in
+// use, keep this block private until the worker returns its slot.
+struct AudioPipelineState {
+	struct AudioPipelineMapping* mapping;
+	Atomic<uint>* cells;
+	int width;
+	int node;
+	int insert;
+	unsigned long long signature;
+	int rate;
+	bool playing;
+	double tempo;
+	double beat;
+	bool priming;
+	bool resetWorker;
+	int misses;
+	uint lastRequest;
+	struct AudioPipelineSlot* input;
+	struct AudioPipelineSlot* output;
+	int pointCount;
+	int lastGroup;
+	struct AudioPipelinePoint points[AUDIO_PIPELINE_POINTS];
+	float left[AUDIO_PIPELINE_MAX_FRAMES];
+	float right[AUDIO_PIPELINE_MAX_FRAMES];
+};
+
+/// A zero-initialized view passes through the input.
+struct AudioPipelineView {
+	struct AudioPipelineState* _state;
+};
+
+/// Cumulative counters for this owner. A terminal fault counts once.
+/// Reads of individual counters are atomic. Rendering never waits.
+struct AudioPipelineStats {
+	int late;
+	int waits;
+	int completed;
+	int faulted;
+};
+
+/// Prepare one pipeline on the control thread before publishing its view.
+/// Closing releases private buffers only. Close after the last route pin
+/// and before the owner of the mapping unmaps it.
+class AudioPipeline {
+	private RealtimeVoice<struct AudioPipelineState> _storage;
+	private AtomicBuffer<uint> _cells;
+	private struct AudioPipelineRate* _rate = null;
+
+	class long long byteSize() { return 762224LL; }
+
+	class long long exchangeSize() { return AudioPipeline.byteSize() + (long long)sizeof(struct AudioPipelineRate); }
+
+	class struct AudioPipelineRate* rateControl(void* bytes, long long size) {
+		if (bytes == null || size < AudioPipeline.exchangeSize()) { return null; }
+		var rate = (struct AudioPipelineRate*)((unsigned char*)bytes + AudioPipeline.byteSize());
+		return rate->tag == AUDIO_RATE_TAG ? rate : null;
+	}
+
+	/// Check both sides of the v5 layout before initializing a new
+	/// mapping or interpreting one created by a different executable.
+	class struct AudioPipelineMapping* layout(void* bytes, long long size) {
+		if (bytes == null || size < AudioPipeline.byteSize()) { throw "Incomplete audio pipeline mapping"; }
+		struct AudioPipelineMapping* mapping = (struct AudioPipelineMapping*)bytes;
+		unsigned char* base = (unsigned char*)bytes;
+		if (sizeof(Atomic<uint>) != (size_t)4 || sizeof(Atomic<long long>) != (size_t)8 ||
+			sizeof(struct AudioPipelinePoint) != (size_t)8 || sizeof(struct AudioPipelineMidiEvent) != (size_t)24 ||
+			sizeof(struct AudioPipelineControl) != (size_t)24 || sizeof(struct AudioPipelineLatest) != (size_t)16 ||
+			sizeof(struct AudioPipelineSlot) != (size_t)329776 || sizeof(struct AudioPipelineMapping) != (size_t)762224 ||
+			(unsigned char*)&mapping->events[0] != base + 96 ||
+			(unsigned char*)&mapping->events[0].paramValue != base + 96 + 16 ||
+			(unsigned char*)&mapping->points[0] != base + 6244 ||
+			(unsigned char*)&mapping->points[0].value != base + 6244 + 4 ||
+			(unsigned char*)&mapping->control[0] != base + 73840 ||
+			(unsigned char*)&mapping->latest[0] != base + 98424 ||
+			(unsigned char*)&mapping->workgroupDeviceUid[0] != base + 102544 ||
+			(unsigned char*)&mapping->pipeSlots[0] != base + 102672 ||
+			(unsigned char*)&mapping->pipeSlots[0].points[0] != base + 102672 + 44 ||
+			(unsigned char*)&mapping->pipeSlots[0].inL[0] != base + 102672 + 264236) {
+			throw "Unsupported audio pipeline layout";
+		}
+		return mapping;
+	}
+
+	public AudioPipeline(void* bytes, long long size) {
+		var mapping = AudioPipeline.layout(bytes, size);
+		if (mapping->magic != AUDIO_PIPELINE_MAGIC || mapping->version != AUDIO_PIPELINE_VERSION) {
+			throw "Incompatible audio pipeline version";
+		}
+		self._storage = new RealtimeVoice<struct AudioPipelineState>(1);
+		self._cells = new AtomicBuffer<uint>((size_t)AUDIO_PIPE_CELLS);
+		if (!self._cells.opened()) { throw "Cannot allocate audio pipeline counters"; }
+		var state = self._storage.state();
+		state->mapping = mapping;
+		self._rate = AudioPipeline.rateControl(bytes, size);
+		state->cells = self._cells.borrow();
+		for (int i = 0; i < AUDIO_PIPE_CELLS; i++) { state->cells[i].init(0u); }
+		AudioPipelines.reset(self.view(), 128);
+	}
+
+	public struct AudioPipelineView view() {
+		struct AudioPipelineView result = {};
+		result._state = self._storage.state();
+		return result;
+	}
+
+	/// Only the serialized device worker publishes proposals. The peer
+	/// alone reopens an idle slot after disposing of the losing instance.
+	public uint ratePhase() {
+		if (self._rate == null || !AudioPipelines.active(self.view())) { return AUDIO_RATE_REJECTED; }
+		return AudioPipelines.acquire(&self._rate->phase);
+	}
+
+	public bool requestRate(int previous, int requested) {
+		if (previous <= 0 || requested <= 0 || previous == requested || self.ratePhase() != AUDIO_RATE_IDLE) { return false; }
+		AudioPipelines.publish(&self._rate->previous, (uint)previous);
+		AudioPipelines.publish(&self._rate->requested, (uint)requested);
+		AudioPipelines.publish(&self._rate->phase, AUDIO_RATE_PREPARE);
+		return true;
+	}
+
+	public void finishRate(bool commit) {
+		if (self._rate == null) { return; }
+		AudioPipelines.publish(&self._rate->phase, commit ? AUDIO_RATE_COMMIT : AUDIO_RATE_CANCEL);
+	}
+
+	/// A single control owner publishes the period and UTF-8 device UID
+	/// together. A zero period keeps the worker's current device period.
+	/// Never use a truncated UID to select another device accidentally.
+	public void configure(int periodUs, string deviceUid) {
+		var state = self._storage.state();
+		if (state == null) { return; }
+		var mapping = state->mapping;
+		if (AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) { return; }
+		char uid[AUDIO_PIPELINE_DEVICE_UID_CAP] = {};
+		int length = deviceUid.length;
+		if (length < (int)AUDIO_PIPELINE_DEVICE_UID_CAP) {
+			for (int i = 0; i < length; i++) {
+				if (deviceUid[i] == 0) { uid[0] = 0; break; }
+				uid[i] = (char)deviceUid[i];
+			}
+		}
+		// The v5 UID occupies 32 aligned words. Use atomics on both sides
+		// so even a reader that discards a racing copy never has a data race.
+		uint revision = AudioPipelines.acquire(&mapping->rtConfigSeq) & 0x7fffffffu;
+		AudioPipelines.publish(&mapping->rtConfigSeq, revision | AUDIO_PIPE_CONFIG_WRITING);
+		if (periodUs > 0) { AudioPipelines.publish(&mapping->periodUs, (uint)periodUs); }
+		for (int i = 0; i < (int)AUDIO_PIPELINE_DEVICE_UID_CAP; i += 4) {
+			uint word = 0u;
+			memcpy(&word, &uid[i], sizeof(uint));
+			AudioPipelines.publish((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i], word);
+		}
+		AudioPipelines.publish(&mapping->rtConfigSeq, (revision + 1u) & 0x7fffffffu);
+	}
+
+	public void close() {
+		self._rate = null;
+		if (self._storage != null) { self._storage.close(); }
+		if (self._cells != null) { self._cells.close(); }
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// Render operations use the borrowed view only. Control readers may
+/// inspect activity, counters, remaining frames and completion concurrently.
+class AudioPipelines {
+	@realtime
+	class uint acquire(AudioPipelineAtomic32* field) {
+		Atomic<uint>* cell = (Atomic<uint>*)field;
+		return cell[0].load(MemoryOrder.ACQUIRE);
+	}
+
+	@realtime
+	class void publish(AudioPipelineAtomic32* field, uint value) {
+		Atomic<uint>* cell = (Atomic<uint>*)field;
+		cell[0].store(value, MemoryOrder.RELEASE);
+	}
+
+	/// One attempt on the isolated worker. A concurrent update leaves the
+	/// previous configuration intact until the worker's next service turn.
+	class bool tryReadConfiguration(struct AudioPipelineMapping* mapping, struct AudioPipelineConfiguration* result) {
+		if (mapping == null || result == null) { return false; }
+		uint revision = AudioPipelines.acquire(&mapping->rtConfigSeq);
+		if ((revision & AUDIO_PIPE_CONFIG_WRITING) != 0u) { return false; }
+		struct AudioPipelineConfiguration snapshot = {};
+		snapshot.revision = revision;
+		snapshot.periodUs = AudioPipelines.acquire(&mapping->periodUs);
+		for (int i = 0; i < (int)AUDIO_PIPELINE_DEVICE_UID_CAP; i += 4) {
+			uint word = AudioPipelines.acquire((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i]);
+			memcpy(&snapshot.deviceUid[i], &word, sizeof(uint));
+		}
+		if (revision != AudioPipelines.acquire(&mapping->rtConfigSeq) ||
+			AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) { return false; }
+		if (snapshot.deviceUid[AUDIO_PIPELINE_DEVICE_UID_CAP - 1u] != 0) { snapshot.deviceUid[0] = 0; }
+		result[0] = snapshot;
+		return true;
+	}
+
+	@realtime
+	private class struct AudioPipelineSlot* slot(struct AudioPipelineMapping* mapping, uint sequence) {
+		return &mapping->pipeSlots[(sequence - 1u) & (AUDIO_PIPELINE_PIPE_SLOTS - 1u)];
+	}
+
+	/// Latency in frames for a running pipeline. The worker protocol
+	/// accepts a control quantum through one full slot.
+	@realtime
+	class int width(int pipeFrames) {
+		if (pipeFrames < AUDIO_PIPELINE_CONTROL_FRAMES) { return AUDIO_PIPELINE_CONTROL_FRAMES; }
+		return pipeFrames > AUDIO_PIPELINE_MAX_FRAMES ? AUDIO_PIPELINE_MAX_FRAMES : pipeFrames;
+	}
+
+	@realtime
+	class bool active(struct AudioPipelineView view) {
+		var state = view._state;
+		if (state == null || state->cells[AUDIO_PIPE_FAULTED].load(MemoryOrder.ACQUIRE) != 0u) { return false; }
+		var mapping = state->mapping;
+		return AudioPipelines.acquire(&mapping->liveMode) != 0u && AudioPipelines.acquire(&mapping->status) < AUDIO_PIPELINE_ERROR;
+	}
+
+	/// Return zero when the worker cannot accept a request. An offline
+	/// renderer can split at this distance, then poll idle between chunks.
+	@realtime
+	class int framesUntilSubmit(struct AudioPipelineView view, int pipeFrames) {
+		if (!AudioPipelines.active(view)) { return 0; }
+		int width = AudioPipelines.width(pipeFrames);
+		int offset = (int)view._state->cells[AUDIO_PIPE_OFFSET].load(MemoryOrder.RELAXED);
+		return offset < width ? width - offset : width;
+	}
+
+	/// Never wait for an inactive or failed worker. Completion does not
+	/// mean the mapping can be closed while another renderer has a pin.
+	@realtime
+	class bool idle(struct AudioPipelineView view) {
+		if (!AudioPipelines.active(view)) { return true; }
+		var state = view._state;
+		uint sequence = state->cells[AUDIO_PIPE_PENDING].load(MemoryOrder.ACQUIRE);
+		if (sequence == 0u) { return true; }
+		var slot = AudioPipelines.slot(state->mapping, sequence);
+		return AudioPipelines.acquire(&slot->respSeq) == sequence || AudioPipelines.acquire(&slot->status) >= AUDIO_PIPELINE_ERROR;
+	}
+
+	@realtime
+	class struct AudioPipelineStats stats(struct AudioPipelineView view) {
+		struct AudioPipelineStats result = {};
+		if (view._state == null) { return result; }
+		var cells = view._state->cells;
+		result.faulted = (int)cells[AUDIO_PIPE_FAULTED].load(MemoryOrder.ACQUIRE);
+		result.late = (int)cells[AUDIO_PIPE_LATE].load(MemoryOrder.RELAXED);
+		result.completed = (int)cells[AUDIO_PIPE_COMPLETED].load(MemoryOrder.RELAXED);
+		return result;
+	}
+
+	/// Render owner only. Drop the local cursor on seek, never the peer's
+	/// outstanding request. The next admitted buffer resets worker history.
+	@realtime
+	class void reset(struct AudioPipelineView view, int pipeFrames) {
+		var state = view._state;
+		if (state == null) { return; }
+		state->width = AudioPipelines.width(pipeFrames);
+		state->output = null;
+		state->priming = true;
+		state->resetWorker = true;
+		state->misses = 0;
+		state->cells[AUDIO_PIPE_OFFSET].store(0u, MemoryOrder.RELAXED);
+		state->cells[AUDIO_PIPE_PENDING].store(0u, MemoryOrder.RELEASE);
+	}
+
+	@realtime
+	private class bool fail(struct AudioPipelineState* state) {
+		state->cells[AUDIO_PIPE_FAULTED].store(1u, MemoryOrder.RELEASE);
+		return false;
+	}
+
+	// Take exactly one decision for this output buffer. If the worker
+	// finishes midway through a short callback, do not splice in its tail.
+	@realtime
+	private class bool collect(struct AudioPipelineState* state) {
+		state->output = null;
+		uint sequence = state->cells[AUDIO_PIPE_PENDING].load(MemoryOrder.RELAXED);
+		if (sequence == 0u) { return true; }
+		state->priming = false;
+		var slot = AudioPipelines.slot(state->mapping, sequence);
+		uint response = AudioPipelines.acquire(&slot->respSeq);
+		uint status = AudioPipelines.acquire(&slot->status);
+		if (response == sequence && status == AUDIO_PIPELINE_OK) {
+			// The next submission happens only after the last frame is
+			// consumed, even when the nonzero sequence number wraps.
+			state->output = slot;
+			state->misses = 0;
+			state->cells[AUDIO_PIPE_COMPLETED].fetchAdd(1u, MemoryOrder.RELAXED);
+			return true;
+		}
+		state->cells[AUDIO_PIPE_LATE].fetchAdd(1u, MemoryOrder.RELAXED);
+		state->misses++;
+		if (status >= AUDIO_PIPELINE_ERROR || state->misses >= 4) { return AudioPipelines.fail(state); }
+		return true;
+	}
+
+	@realtime
+	private class uint nextSequence(uint last) {
+		return last == 0xffffffffu ? 1u : last + 1u;
+	}
+
+	@realtime
+	private class bool writable(struct AudioPipelineSlot* slot) {
+		return AudioPipelines.acquire(&slot->reqSeq) == AudioPipelines.acquire(&slot->respSeq);
+	}
+
+	// Store one full, ordered parameter snapshot at each change. Adjacent
+	// pieces of the same automation quantum must not split worker processing.
+	@realtime
+	private class bool append(struct AudioPipelineState* state, int offset, int* indices, float* values, int count) {
+		if (count == 0) { return true; }
+		if (count < 0 || count > AUDIO_PIPELINE_MAX_PARAMS || indices == null || values == null) { return false; }
+		struct AudioPipelinePoint* points = &state->points[0];
+		if (state->input != null) { points = &state->input->points[0]; }
+		bool same = state->pointCount - state->lastGroup == count;
+		for (int i = 0; i < count; i++) {
+			if ((uint)indices[i] >= (uint)AUDIO_PIPELINE_MAX_PARAMS || (floatBitsToUint(values[i]) & 0x7fffffffu) >= 0x7f800000u) { return false; }
+			if (same) {
+				var previous = &points[state->lastGroup + i];
+				same = (int)previous->index == indices[i] && previous->value == values[i];
+			}
+		}
+		if (same) { return true; }
+		if (count > (int)AUDIO_PIPELINE_POINTS - state->pointCount) { return false; }
+		state->lastGroup = state->pointCount;
+		for (int i = 0; i < count; i++) {
+			var point = &points[state->pointCount + i];
+			point->offset = (unsigned short)offset;
+			point->index = (unsigned short)indices[i];
+			point->value = values[i];
+		}
+		state->pointCount += count;
+		return true;
+	}
+
+	@realtime
+	private class bool submit(struct AudioPipelineState* state) {
+		var mapping = state->mapping;
+		uint sequence = AudioPipelines.nextSequence(state->lastRequest);
+		var slot = AudioPipelines.slot(mapping, sequence);
+		if (state->input == null && !AudioPipelines.writable(slot)) {
+			// The previous response may be late too. Count both missed
+			// operations, but only one missed deadline per audio period.
+			state->cells[AUDIO_PIPE_LATE].fetchAdd(1u, MemoryOrder.RELAXED);
+			if (state->cells[AUDIO_PIPE_PENDING].load(MemoryOrder.RELAXED) == 0u) { state->misses++; }
+			state->cells[AUDIO_PIPE_PENDING].store(0u, MemoryOrder.RELEASE);
+			state->priming = false;
+			state->resetWorker = true;
+			if (state->misses >= 4) { return AudioPipelines.fail(state); }
+			return true;
+		}
+		slot->sampleRate = (uint)state->rate;
+		slot->frameCount = (uint)state->width;
+		slot->transportFlags = (state->playing ? AUDIO_PIPELINE_PLAYING : 0u) | (state->resetWorker ? AUDIO_PIPELINE_RESET_PIPE : 0u);
+		slot->tempoBpm = state->tempo;
+		slot->songPosBeats = state->beat;
+		slot->pointCount = (uint)state->pointCount;
+		if (state->input == null) {
+			for (int i = 0; i < state->pointCount; i++) { slot->points[i] = state->points[i]; }
+			for (int i = 0; i < state->width; i++) {
+				slot->inL[i] = state->left[i];
+				slot->inR[i] = state->right[i];
+			}
+		}
+		state->resetWorker = false;
+		state->lastRequest = sequence;
+		AudioPipelines.publish(&slot->reqSeq, sequence);
+		AudioPipelines.publish(&mapping->pipeNextReqSeq, sequence);
+		state->cells[AUDIO_PIPE_PENDING].store(sequence, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	@realtime
+	private class void transfer(struct AudioPipelineState* state, Span<float> stereo, int first, int offset, int frames) {
+		var output = state->output;
+		float* inL = &state->left[0];
+		float* inR = &state->right[0];
+		if (state->input != null) {
+			inL = &state->input->inL[0];
+			inR = &state->input->inR[0];
+		}
+		for (int i = 0; i < frames; i++) {
+			int source = (first + i) * 2;
+			int position = offset + i;
+			inL[position] = RealtimeSamples.at(stereo, source);
+			inR[position] = RealtimeSamples.at(stereo, source + 1);
+			if (output == null && !state->priming) { continue; }
+			float left = output == null ? 0.0f : output->outL[position];
+			float right = output == null ? 0.0f : output->outR[position];
+			if ((floatBitsToUint(left) & 0x7fffffffu) >= 0x7f800000u || (floatBitsToUint(right) & 0x7fffffffu) >= 0x7f800000u) {
+				left = 0.0f;
+				right = 0.0f;
+			}
+			stereo.trySet((size_t)source, left);
+			stereo.trySet((size_t)(source + 1), right);
+		}
+	}
+
+	/// Process an exact interleaved stereo slice. Beat refers to the first
+	/// frame. Pass the complete ordered parameter set at the slice start.
+	/// A route, signature, sample rate or period change discards local PCM.
+	/// The first period is silent for delay compensation. A missing response
+	/// leaves the dry pair unchanged for that entire period. False means an
+	/// invalid slice, an inactive worker or a terminal fault.
+	@realtime
+	class bool process(struct AudioPipelineView view, int pipeFrames, int node, int insert, int sampleRate,
+		double tempoBpm, double beat, bool playing, Span<float> stereo, int* indices, float* values, int count,
+		unsigned long long signature) {
+		var state = view._state;
+		if (state == null || !stereo.isValid() || stereo.length == (size_t)0 ||
+			stereo.length > (size_t)2147483647 || ((int)stereo.length & 1) != 0) { return false; }
+		if (state->cells[AUDIO_PIPE_FAULTED].load(MemoryOrder.RELAXED) != 0u) { return false; }
+		var mapping = state->mapping;
+		if (mapping->magic != AUDIO_PIPELINE_MAGIC || mapping->version != AUDIO_PIPELINE_VERSION ||
+			AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) {
+			return AudioPipelines.fail(state);
+		}
+		if (AudioPipelines.acquire(&mapping->liveMode) == 0u) {
+			AudioPipelines.reset(view, pipeFrames);
+			return false;
+		}
+		int width = AudioPipelines.width(pipeFrames);
+		int rate = sampleRate > 1000 ? sampleRate : 48000;
+		double tempo = tempoBpm > 1.0 ? tempoBpm : 120.0;
+		// An older bank can submit after a new owner is prepared. Start
+		// from the peer's actual sequence on first use or reactivation.
+		uint latest = AudioPipelines.acquire(&mapping->pipeNextReqSeq);
+		if (state->width != width || state->node != node || state->insert != insert ||
+			state->signature != signature || state->rate != rate || state->lastRequest != latest) {
+			AudioPipelines.reset(view, width);
+			state->lastRequest = latest;
+			state->node = node;
+			state->insert = insert;
+			state->signature = signature;
+			state->rate = rate;
+		}
+		int offset = (int)state->cells[AUDIO_PIPE_OFFSET].load(MemoryOrder.RELAXED);
+		int frames = (int)stereo.length >> 1;
+		int step = 0;
+		for (int first = 0; first < frames; first += step) {
+			if (offset == 0) {
+				if (!AudioPipelines.collect(state)) { return false; }
+				var target = AudioPipelines.slot(mapping, AudioPipelines.nextSequence(state->lastRequest));
+				state->input = AudioPipelines.writable(target) ? target : null;
+				state->pointCount = 0;
+				state->lastGroup = 0;
+				state->beat = beat;
+				if (playing && first > 0) { state->beat += (double)first * tempo / (60.0 * (double)rate); }
+				state->tempo = tempo;
+				state->playing = playing;
+			}
+			if (!AudioPipelines.append(state, offset, indices, values, count)) { return AudioPipelines.fail(state); }
+			step = frames - first;
+			if (step > width - offset) { step = width - offset; }
+			AudioPipelines.transfer(state, stereo, first, offset, step);
+			offset += step;
+			if (offset == width) {
+				if (!AudioPipelines.submit(state)) { return false; }
+				offset = 0;
+			}
+		}
+		state->cells[AUDIO_PIPE_OFFSET].store((uint)offset, MemoryOrder.RELAXED);
+		return true;
+	}
+}

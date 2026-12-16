@@ -15,7 +15,6 @@ class ShimLabel extends ShimNodeView implements ILabel {
 	private double _fontSize = 13.0;
 	private bool _bold = false;
 	private bool _secondary = false;
-	private bool _centered = false;
 	private bool _wrapping = false;
 	private bool _monospaced = false;
 	private bool _hasColor = false;
@@ -108,11 +107,7 @@ class ShimLabel extends ShimNodeView implements ILabel {
 		btrcShimLabelSetSecondary(self.control(), secondary);
 	}
 
-	public void setCentered(bool centered) {
-		if (self._centered == centered) { return; }
-		self._centered = centered;
-		btrcShimLabelSetCentered(self.control(), centered);
-	}
+	public void setCentered(bool centered) { self.setAlignment(centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEADING); }
 
 	public void setWrapping(bool wrapping) {
 		if (self._wrapping == wrapping) { return; }
@@ -149,9 +144,10 @@ class ShimLabel extends ShimNodeView implements ILabel {
 
 	public void setAlignment(TextAlignment alignment) {
 		if (alignment < TEXT_ALIGN_LEADING || alignment > TEXT_ALIGN_TRAILING) { throw "Invalid native label text alignment"; }
+		var label = self.control();
 		if (self._alignment == alignment) { return; }
 		self._alignment = alignment;
-		btrcShimLabelSetAlignment(self.control(), (int)alignment);
+		btrcShimLabelSetAlignment(label, (int)alignment);
 		self.node().invalidate();
 	}
 

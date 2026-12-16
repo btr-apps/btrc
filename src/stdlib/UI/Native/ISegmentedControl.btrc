@@ -41,6 +41,9 @@ interface ISegmentedControl extends IView {
 	int selectedIndex();
 	/// Selects segment `index` (or `-1` to clear selection) without firing `onCommit`.
 	void setSelectedIndex(int index);
+	/// Bind a different model target, retiring pending input for the old one
+	/// even when both targets have the same selected segment.
+	void bindSelectedIndex(int index);
 	/// Replaces the segment labels and initial selection without firing `onCommit`.
 	void setSegments(Vector<string> labels, int selectedIndex = 0);
 	/// Returns the label of segment `index`.

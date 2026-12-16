@@ -12,8 +12,11 @@ exports = [
 	"Linux.Fonts.SystemTextABI",
 	"Linux.Fonts.SystemTextFont",
 	"Raster",
+	"SelectedText",
 	"SystemTextBridge",
 	"TextRun",
+	"TextRunCache",
+	"TextRunIndex",
 ]
 
 [dependencies]

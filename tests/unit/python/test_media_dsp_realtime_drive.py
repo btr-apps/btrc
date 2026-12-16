@@ -23,6 +23,7 @@ int controls() {
 	var model = RealtimeDrive.ampControl(0);
 	if (model.id != "model" || model.defaultValue != 4.0f || model.mapped(0.80f) != 5.0f) { return 1; }
 	if (RealtimeDrive.ampControl(3).id != "cab_select" || RealtimeDrive.ampControl(4).id != "output_db") { return 2; }
+	if (model.smoothingMs != 12.0f || RealtimeDrive.ampControl(3).smoothingMs != 12.0f) { return 10; }
 	var f = EffectControl("hz", "Frequency", "Hz", 20.0f, 20000.0f, 200.0f, 12.0f, true);
 	if (f.mapped(-1.0f) != 20.0f || f.mapped(2.0f) != 20000.0f) { return 3; }
 	if (fabsf(f.normalized(f.mapped(0.35f)) - 0.35f) > 1.0e-6f) { return 4; }
@@ -81,6 +82,11 @@ int split(struct RealtimeDriveParams p, int channels) {
 			p.drive *= 1.25f;
 			p.mix = 0.8f;
 			p.toneG *= 0.75f;
+			RealtimeDrive.setParams(&single, p);
+			RealtimeDrive.setParams(&chunks, p);
+		}
+		if (!p.guitar && (part == 8 || part == 9)) {
+			if (part == 8) { p.cab = (p.cab + 1) % 4; }
 			RealtimeDrive.setParams(&single, p);
 			RealtimeDrive.setParams(&chunks, p);
 		}
@@ -199,6 +205,48 @@ int liveModelChanges(bool fast) {
 	return 0;
 }
 
+@realtime
+int ampAutomation(int rate, bool fast) {
+	struct RealtimeDriveParams a = RealtimeDrive.ampParams(rate, 0, 3.0f, 0.40f, 1, -4.0f, 0.8f, fast);
+	struct RealtimeDriveParams b = RealtimeDrive.ampParams(rate, 5, 3.0f, 0.40f, 3, -4.0f, 0.8f, fast);
+	struct RealtimeDriveParams c = RealtimeDrive.ampParams(rate, 3, 3.0f, 0.40f, 2, -4.0f, 0.8f, fast);
+	struct RealtimeDriveState voice = {};
+	RealtimeDrive.prepare(&voice, c);
+	RealtimeDrive.setParams(&voice, a);
+	if (voice.transition.remaining != 0) { return 51; }
+	for (int i = 0; i < 64; i++) { RealtimeDrive.processFrame(&voice, 0.2f, -0.3f); }
+	struct RealtimeDriveState old = voice;
+	struct RealtimeDriveState next = voice;
+	RealtimeDrive.setParams(&next, b, 0);
+	int frames = EffectControls.rampFrames(rate);
+	RealtimeDrive.setParams(&voice, b);
+	for (int i = 1; i <= frames; i++) {
+		// Host banks can republish an unchanged control in the middle of a fade.
+		if (i == 3) { RealtimeDrive.setParams(&voice, b); }
+		var x = RealtimeDrive.processFrame(&old, 0.1f, -0.4f);
+		var y = RealtimeDrive.processFrame(&next, 0.1f, -0.4f);
+		var z = RealtimeDrive.processFrame(&voice, 0.1f, -0.4f);
+		float t = (float)i / (float)frames;
+		if (voice.transition.remaining != frames - i) { return 52; }
+		if (fabsf(z.left - (x.left * (1.0f - t) + y.left * t)) > 0.000001f) { return 53; }
+		if (fabsf(z.right - (x.right * (1.0f - t) + y.right * t)) > 0.000001f) { return 54; }
+	}
+	// A reversal after one rendered frame needs just one more frame.
+	RealtimeDrive.setParams(&voice, a);
+	RealtimeDrive.processFrame(&voice, 0.4f, -0.3f);
+	RealtimeDrive.processFrame(&next, 0.4f, -0.3f);
+	RealtimeDrive.setParams(&voice, b);
+	var actual = RealtimeDrive.processFrame(&voice, 0.4f, -0.3f);
+	var expected = RealtimeDrive.processFrame(&next, 0.4f, -0.3f);
+	if (voice.transition.remaining != 0 || actual.left != expected.left || actual.right != expected.right) { return 55; }
+	RealtimeDrive.setParams(&voice, a);
+	RealtimeDrive.processFrame(&voice, 0.5f, -0.5f);
+	RealtimeDrive.setParams(&voice, c);
+	RealtimeDrive.reset(&voice);
+	if (voice.transition.remaining != 0 || voice.current.params.model != c.model || voice.pendingFrames != 0) { return 56; }
+	return 0;
+}
+
 int main() {
 	int code = controls();
 	if (code != 0) { return code; }
@@ -212,6 +260,10 @@ int main() {
 	if (code != 0) { return code; }
 	int rates[3] = {44100, 48000, 96000};
 	for (int i = 0; i < 3; i++) {
+		unsigned long long before = RuntimeCounters.allocations();
+		code = ampAutomation(rates[i], i == 1);
+		if (code != 0) { return code; }
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 57; }
 		for (int model = 0; model < 7; model++) {
 			for (int channels = 1; channels <= 2; channels++) {
 				struct RealtimeDriveParams amp = RealtimeDrive.ampParams(rates[i], model, 3.5f, 0.55f, model % 4, -2.0f, 1.0f, channels == 2);

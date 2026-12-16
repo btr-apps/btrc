@@ -1,0 +1,136 @@
+//! Create the hierarchy and attach components during setup. Keep the returned
+//! references for frame updates. Component lookup examines only this object.
+//!
+//! @example
+//!     import Library.Game.Scene.Scene;
+//!     import Library.Game.Scene.Camera;
+//!     import Library.Game.Scene.Transform;
+//!
+//!     var scene = Scene();
+//!     var stage = scene.create("Stage");
+//!     var eye = scene.create("Camera", stage);
+//!     eye.transform.setPosition(0.0f, 1.0f, -4.0f);
+//!     var camera = eye.addComponent(Camera(eye.transform));
+//!     if (eye.getComponent<Camera>() != camera) { return 1; }
+
+import Library.Game.Scene.Transform;
+
+/// Common storage for the typed attachments of a single object.
+interface ISceneComponent {}
+
+/// Wrapping the value lets any class be a component without inheriting a base class.
+class SceneComponent<T> implements ISceneComponent {
+	public T value;
+
+	/// Retains the component until it is detached or the object is released.
+	public SceneComponent(T value) { self.value = value; }
+}
+
+/// A persistent object with one transform and at most one component of each type.
+class GameObject {
+	private weak Scene? _scene = null;
+	private Transform _transform;
+	private GameObject? _parent;
+	private bool _visible = true;
+	private string _name;
+	private Vector<ISceneComponent> _components = [];
+
+	/// Scene.create owns the object. A parent must belong to that same scene.
+	public GameObject(Scene scene, string name, GameObject? parent = null) {
+		Transform? ancestor = null;
+		if (parent != null) {
+			if (parent._scene != scene) { throw "Parent belongs to another scene"; }
+			ancestor = parent.transform;
+		}
+		self._scene = scene;
+		self._parent = parent;
+		self._transform = Transform(ancestor);
+		self._name = name;
+	}
+
+	/// A label for inspection. Lookup never depends on names.
+	public string name { get { return self._name; } }
+	/// Local pose relative to the parent.
+	public Transform transform { get { return self._transform; } }
+
+	/// Local visibility. Hiding a parent hides the whole subtree.
+	public bool visible {
+		get { return self._visible; }
+		set {
+			if (self._visible == value) { return; }
+			self._visible = value;
+			var scene = self._scene;
+			if (scene != null) { scene.visibilityChanged(); }
+		}
+	}
+
+	/// Resolves inherited visibility without rewriting children.
+	public bool isVisible() {
+		var parent = self._parent;
+		return self.visible && (parent == null || parent.isVisible());
+	}
+
+	/// Attaches and returns a component. Duplicates must be removed explicitly.
+	public T addComponent<T>(T component) {
+		if (self.getComponent<T>() != null) { throw "Component already attached"; }
+		self._components.push(new SceneComponent<T>(component));
+		var scene = self._scene;
+		if (scene != null) { scene.componentsChanged(); }
+		return component;
+	}
+
+	/// Returns the component with the exact requested type, or null.
+	public T? getComponent<T>() {
+		for entry in self._components {
+			var slot = (SceneComponent<T>?)entry;
+			if (slot != null) { return slot.value; }
+		}
+		return null;
+	}
+
+	/// Detaches a component without affecting the other components.
+	public bool removeComponent<T>() {
+		for (int i = 0; i < self._components.length; i++) {
+			if ((SceneComponent<T>?)self._components.get(i) != null) {
+				self._components.remove(i);
+				var scene = self._scene;
+				if (scene != null) { scene.componentsChanged(); }
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// Owns a hierarchy of game objects. Repeated geometry belongs in render batches.
+class Scene {
+	private Vector<GameObject> _objects = [];
+	private unsigned long long _components = 0ULL;
+	private unsigned long long _visibility = 0ULL;
+
+	/// Membership and visibility change independently. A renderer can retain
+	/// typed components while a parent hides or reveals their subtree.
+	public unsigned long long componentRevision { get { return self._components; } }
+	public unsigned long long visibilityRevision { get { return self._visibility; } }
+
+	/// Used by GameObject when a component is attached or detached.
+	public void componentsChanged() { self._components++; }
+	/// Used by GameObject when local visibility changes.
+	public void visibilityChanged() { self._visibility++; }
+
+	/// Creates an empty scene.
+	public Scene() {}
+
+	/// Number of persistent objects.
+	public int count { get { return self._objects.length; } }
+
+	/// Creates an object under an optional parent in this scene.
+	public GameObject create(string name, GameObject? parent = null) {
+		var object = GameObject(self, name, parent);
+		self._objects.push(object);
+		return object;
+	}
+
+	/// Reads an object in creation order.
+	public GameObject objectAt(int index) { return self._objects.get(index); }
+}

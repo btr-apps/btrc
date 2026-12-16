@@ -297,8 +297,7 @@ class CycleBoundaryLowerer {
 	private bool appendBuiltinCollectionBody(GenInstance instance, Vector<IRNode> body) {
 		if (!self.cycles.isCollection(instance.base)) { return false; }
 		if ((instance.base == "Map" && instance.args.length != 2) || (instance.base != "Map" && instance.args.length != 1)) {
-			fprintf(stderr, "error: cannot safely traverse malformed %s instance\n", instance.base);
-			exit(1);
+			throw f"error: cannot safely traverse malformed {instance.base} instance";
 		}
 		if (instance.base == "List") {
 			self.appendListBody(instance.args.get(0), body);

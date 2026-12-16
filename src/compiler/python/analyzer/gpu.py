@@ -395,9 +395,7 @@ class GpuValueSemantics:
     def value_type(self, type_expr) -> GpuType | None:
         """The built-in vector or matrix type a CPU type is, or None."""
         plain = self.plain(type_expr)
-        if plain is None or not self.catalog.is_vector_or_matrix_name(plain.base):
-            return None
-        return self.catalog.value_type(plain.base)
+        return None if plain is None else self.catalog.cpu_value_type(plain.base)
 
     def is_storage(self, type_expr) -> bool:
         """Float16 or BFloat16: read as float, stored from float."""
@@ -483,21 +481,84 @@ class GpuValueSemantics:
         operands = self.arguments(argument_types, argument_nodes, name)
         return None if operands is None else self.catalog.cpu_builtin(name, operands)
 
+    @staticmethod
+    def cpu_intrinsic(name: str) -> bool:
+        return name in (
+            "loadFloat4", "storeFloat4", "shuffleFloat4",
+            "loadFloat8", "storeFloat8", "shuffleFloat8",
+            "simdFloatWidth", "simdFusedWidth", "simdArchitecture",
+        )
+
+    @staticmethod
+    def cpu_result(name: str) -> str:
+        if name.startswith("simd"):
+            return "int"
+        if name.startswith("store"):
+            return "void"
+        return "Float8" if name.endswith("8") else "Float4"
+
+    def cpu_mismatch(self, name: str, argument_types, arguments) -> str:
+        """Return the required signature, or the empty string if the operation is valid."""
+        if name.startswith("simd"):
+            return "()" if arguments else ""
+        width = 8 if name.endswith("8") else 4
+        vector = f"Float{width}"
+        if name.startswith("shuffle"):
+            count = "eight" if width == 8 else "four"
+            expected = f"two {vector} values and {count} integer literal lanes from 0 to {width * 2 - 1}"
+            if len(arguments) != 2 + width:
+                return expected
+            for argument_type in argument_types[:2]:
+                value = self.plain(argument_type)
+                if value is None or value.base != vector:
+                    return expected
+            for selector in arguments[2:]:
+                if not isinstance(selector, IntLiteral) or not 0 <= selector.value < 2 * width:
+                    return expected
+            return ""
+        # Access ordinary float-aligned storage. The caller owns its extent.
+        store = name.startswith("store")
+        expected = f"(float*, {vector})" if store else "(const float*)"
+        if len(argument_types) != (2 if store else 1) or argument_types[0] is None:
+            return expected
+        pointer = self.types.canonical_type(argument_types[0])
+        if (
+            pointer is None
+            or pointer.base != "float"
+            or pointer.pointer_depth != 1
+            or pointer.is_array
+            or pointer.array_pointer_depth
+            or pointer.is_nullable
+            or pointer.is_volatile
+            or pointer.generic_args
+            or (store and pointer.is_const)
+        ):
+            return expected
+        if store:
+            value = self.plain(argument_types[1])
+            if value is None or value.base != vector:
+                return expected
+        return ""
+
     def may_be_value_call(self, name: str, *, declared: bool) -> bool:
         """Whether a bare call to ``name`` can be a constructor or a built-in at all, before typing its arguments."""
-        return self.catalog.is_cpu_value_name(name) or (not declared and self.catalog.function(name) is not None)
+        return self.catalog.is_cpu_value_name(name) or (
+            not declared and (self.cpu_intrinsic(name) or self.catalog.function(name) is not None)
+        )
 
     def call_form(self, name: str, argument_types, *, declared: bool, hosted: bool) -> str:
         """What a bare call to ``name`` is on the CPU (section 2.4, "Resolution").
 
         "construct" for a built-in value type; "builtin" for a built-in
-        function no visible declaration takes; "gpu-only" for
+        function no visible declaration takes; "simd" for CPU lane operations; "gpu-only" for
         workgroupBarrier and discardPixel; "" otherwise. A visible source
         declaration always wins. Hosted C takes scalar calls except when
         its integer abs would truncate a float or reinterpret a uint.
         """
         if self.catalog.is_cpu_value_name(name):
             return "construct"
+        if not declared and self.cpu_intrinsic(name):
+            return "simd"
         if declared or self.catalog.function(name) is None:
             return ""
         if hosted and not self.involves_value(*argument_types):

@@ -1,0 +1,492 @@
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Menu;
+import Library.UI.Native.MacOS.AppKitEvents;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.MacOSWindow;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewInput;
+import Library.UI.Native.ToolbarGroup;
+
+class FindButtonAction implements IButtonAction {
+	public void invoke() {}
+}
+
+class FindJourney implements IApplicationWork, IToolbarHandler, IMenuHandler, IWindowKeyHandler {
+	private IWindow _window;
+	private IContainer _root;
+	private IToolbar _bar;
+	private CallbackScope _scope = CallbackScope();
+	private bool _restore = false;
+	private int _step = 0;
+	private int _changes = 0;
+	private string _query = "";
+	private int _presses = 0;
+	private int _toggles = 0;
+	private int _sort = 0;
+	private int _findCommands = 0;
+	private int _documentKeys = 0;
+	private ToolbarGroup _group;
+	private IButton _leading;
+	private IButton _middle;
+	private IButton _trailing;
+	private IButton _more;
+
+	public FindJourney(IWindow window) {
+		self._window = window;
+		var root = GUI.createContainer();
+		self._root = root;
+		window.attachRoot(root);
+		var group = ToolbarGroup(root);
+		self._group = group;
+		self._leading = group.appendAction("Play", "play.fill", "Play", FindButtonAction(), self._scope, secondary=true);
+		self._middle = group.appendAction("Pause", "pause.fill", "Pause", FindButtonAction(), self._scope, secondary=true);
+		self._trailing = group.appendAction("Stop", "stop.fill", "Stop", FindButtonAction(), self._scope, secondary=true);
+		self._more = group.appendOverflow(self._scope);
+		group.moveCentered(8.0, 60.0);
+		var bar = GUI.createToolbar(window);
+		self._bar = bar;
+		for name in ["Previous", "Next"] {
+			bar.addButton(name, name, name == "Previous" ? "chevron.left" : "chevron.right", name);
+			bar.setItemNavigation(name, true);
+		}
+		bar.addSpace(false);
+		for name in ["Mute", "Repeat", "Shuffle", "Stop", "Loop", "Solo", "Pause", "Play"] {
+			if (name == "Mute") { bar.addToggle(name, name, "speaker.slash", true); }
+			else { bar.addButton(name, name, "music.note", name); }
+		}
+		bar.addSpace(true);
+		bar.addMenu("sort", "Sort", "arrow.up.arrow.down", Menu().add(11, "Date"), self, self._scope);
+		bar.addSearch("find", "Search");
+		bar.setItemLabel("find", "Find songs");
+		bar.setItemPriority("find", TOOLBAR_PRIORITY_LOW);
+		bar.setSearchText("find", "Restored");
+		bar.onSearchChanged(self, self._scope);
+		bar.onItemPressed(self, self._scope);
+		bar.onToggleChanged(self, self._scope);
+		window.onKey(self, self._scope);
+	}
+
+	public bool key(AppKeyboardEvent event) {
+		if (event.key == APP_KEY_F && event.modifiers.primary()) {
+			if (event.action == APP_KEY_PRESSED) {
+				self._findCommands++;
+				self._bar.focusSearch("find");
+			}
+		} else { self._documentKeys++; }
+		return true;
+	}
+
+	// Local monitor and AppKit responder chain for just this window.
+	private void sendKey(unsigned short code, string characters, unsigned long kind, unsigned long flags = 0UL) {
+		var window = self.nativeWindow();
+		var location = window.frame().origin;
+		location.x = 0.0; location.y = 0.0;
+		var text = AppKitText.nativeValue(characters);
+		var event = NSEvent.keyEventWithType(kind, location, flags, 0.0, window.windowNumber(), null, text, text, false, code);
+		if (event == null) { throw "Cannot create a toolbar key event"; }
+		NSApplication.sharedApplication().sendEvent(event);
+	}
+
+	private void findShortcut() {
+		self.sendKey(kVK_ANSI_F, "f", NSEventTypeKeyDown, (unsigned long)NSEventModifierFlagCommand);
+		self.sendKey(kVK_ANSI_F, "f", NSEventTypeKeyUp, (unsigned long)NSEventModifierFlagCommand);
+	}
+
+	public void menuItemChosen(int id) { self._sort += id; }
+
+	public void toolbarEvent(ToolbarEvent event) {
+		if (event.kind == TOOLBAR_SEARCH_CHANGED) { self._changes++; self._query = event.text; }
+		if (event.kind == TOOLBAR_TOGGLE_CHANGED) { self._toggles++; }
+		if (event.kind == TOOLBAR_ITEM_PRESSED && event.itemId == "Previous") { self._presses++; }
+	}
+
+	private NSWindow nativeWindow() {
+		var host = (IMacOSWindow?)self._window;
+		if (host == null) { throw "Missing AppKit window"; }
+		return host.nativeWindow();
+	}
+
+	private NSToolbar nativeBar() {
+		var bar = self.nativeWindow().toolbar();
+		if (bar == null) { throw "Missing AppKit toolbar"; }
+		return bar;
+	}
+
+	// The toolbar lives in the window frame, outside the content view.
+	// Settle that frame before reading item visibility or the overflow list.
+	private NSArray inlineItems() {
+		var content = self.nativeWindow().contentView();
+		if (content != null) {
+			var frame = content.superview();
+			if (frame != null) { frame.layoutSubtreeIfNeeded(); }
+		}
+		var visible = self.nativeBar().visibleItems();
+		if (visible == null || visible.count() == 0UL) { throw f"Empty native toolbar at {self._window.contentWidth()} points"; }
+		return visible;
+	}
+
+	private NSToolbarItem toolbarItem(unsigned long index) {
+		var item = (NSToolbarItem?)self.nativeBar().items().objectAtIndex(index);
+		if (item == null) { throw "Missing toolbar item"; }
+		return item;
+	}
+
+	private void verifyPlacement() {
+		var previous = self.toolbarItem(0UL);
+		var mute = self.toolbarItem(3UL);
+		var ordinary = self.toolbarItem(4UL);
+		var action = previous.menuFormRepresentation();
+		if (action == null) { throw "Previous has no overflow action"; }
+		self._bar.setItemLabel("Previous", "Précédente");
+		Expect.strEq(AppKitText.ownedValue(action.title()), "Précédente", "the live navigation label follows the locale");
+		self._bar.setItemEnabled("Previous", false);
+		Expect.isTrue(previous.menuFormRepresentation() == action, "the disabled direction retains its overflow action");
+		self._bar.setItemLabel("Previous", "Previous");
+		Expect.isTrue(previous.visibilityPriority() == NSToolbarItemVisibilityPriorityHigh, "a disabled endpoint keeps the navigation pair together");
+		self._bar.setItemNavigation("Previous", false);
+		Expect.isTrue(previous.visibilityPriority() == NSToolbarItemVisibilityPriorityLow, "a disabled ordinary action makes room");
+		self._bar.setItemEnabled("Previous", true);
+		Expect.strEq(AppKitText.ownedValue(action.title()), "Previous", "reenabling navigation updates its existing overflow action");
+		Expect.isTrue(previous.visibilityPriority() == ordinary.visibilityPriority(), "normal priority returns when enabled");
+		self._bar.setItemNavigation("Previous", true);
+		self._bar.setItemNavigation("Previous", true);
+		Expect.isTrue(mute.visibilityPriority() > ordinary.visibilityPriority(), "a selected inspector stays ahead of ordinary commands");
+		self._bar.setItemEnabled("Mute", false);
+		Expect.isTrue(mute.visibilityPriority() == NSToolbarItemVisibilityPriorityLow, "a disabled selection yields space to enabled actions");
+		self._bar.setItemEnabled("Mute", true);
+		Expect.isTrue(mute.visibilityPriority() > ordinary.visibilityPriority(), "reactivating a selected item restores priority");
+		self._bar.setItemPriority("Mute", TOOLBAR_PRIORITY_LOW);
+		self._bar.setItemNavigation("Mute", true);
+		Expect.isTrue(mute.visibilityPriority() == NSToolbarItemVisibilityPriorityLow, "explicit priority wins over placement");
+		self._bar.setItemNavigation("Mute", false);
+		self._bar.setItemPriority("Mute", TOOLBAR_PRIORITY_NORMAL);
+		self._bar.setItemEnabled("Mute", false);
+		Expect.isTrue(mute.visibilityPriority() == ordinary.visibilityPriority(), "explicit normal priority survives disable");
+		self._bar.setItemEnabled("Mute", true);
+	}
+
+	private void verifyNavigation(bool requireInline = true) {
+		var visible = self.inlineItems();
+		for (unsigned long i = 0UL; i < 4UL; i++) {
+			var item = self.toolbarItem(i);
+			Expect.isTrue(item.isNavigational() == (i < 2UL), "only the leading navigation pair gets system placement");
+			if (i >= 2UL) { continue; }
+			Expect.intEq((long long)item.visibilityPriority(), (long long)NSToolbarItemVisibilityPriorityHigh, "navigation priority");
+			// AppKit can position navigation outside the normal toolbar list.
+			// The item's own visible flag reports actual overflow in either area.
+			if (item.isVisible()) { continue; }
+			bool listed = visible.indexOfObjectIdenticalTo(item) < visible.count();
+			if (requireInline) { throw f"Navigation item {i} clipped at {self._window.contentWidth()} points, listed={listed}, visible items={visible.count()}"; }
+			var menu = item.menuFormRepresentation();
+			if (menu == null) { throw "Clipped navigation needs a native overflow command"; }
+			Expect.strEq(AppKitText.ownedValue(menu.title()), i == 0UL ? "Previous" : "Next", "navigation overflow label");
+		}
+	}
+
+	private NSToolbarItem findItem() {
+		return self.toolbarItem(self.nativeBar().items().count() - 1UL);
+	}
+
+	private void verifyOverflow() {
+		var item = self.findItem();
+		var search = (NSSearchToolbarItem?)item;
+		if (search == null) { throw "The trailing toolbar item must be native Find"; }
+		var field = search.searchField();
+		Expect.isTrue(field.currentEditor() == null, "Find must be idle before collapsing");
+		Expect.intEq((long long)item.visibilityPriority(), (long long)NSToolbarItemVisibilityPriorityLow, "idle Find priority");
+		var visible = self.inlineItems();
+		Expect.isTrue(!item.isVisible() && visible.indexOfObjectIdenticalTo(item) >= visible.count(),
+			f"Find remains inline at {self._window.contentWidth()} points with {visible.count()} visible items");
+		var menu = item.menuFormRepresentation();
+		if (menu == null) { throw "Find has no overflow menu item"; }
+		Expect.strEq(AppKitText.ownedValue(menu.title()), "Find songs", "overflow title");
+		Expect.strEq(AppKitText.ownedValue(field.stringValue()), "Restored", "silent query in overflow");
+		Expect.isTrue(ToolbarProbe.searchOverflowed(), "Find has a live target and action in AppKit overflow");
+	}
+
+	private NSTextView editor() {
+		var editor = (NSTextView?)self.nativeWindow().firstResponder();
+		if (editor == null) { throw "The expected field has no AppKit editor"; }
+		return editor;
+	}
+
+	private void verifyReturnToEditor() {
+		var title = GUI.createTextField("Verse", "Title");
+		self._root.attach(title);
+		title.arrange(12.0, 110.0, 166.0, 32.0);
+		var control = (IMacOSView?)title;
+		if (control == null) { throw "Expected a native document field"; }
+		var view = control.nativeView();
+		title.focus();
+		Expect.isTrue(MacOSViewInput.viewOwnsFirstResponder(view), "the title starts with the shared editor");
+		self._bar.setItemEnabled("find", true);
+		self._bar.focusSearch("find");
+		Expect.isTrue(ToolbarProbe.searchFocused() && !MacOSViewInput.viewOwnsFirstResponder(view));
+		self._bar.setItemEnabled("find", false);
+		Expect.isTrue(MacOSViewInput.viewOwnsFirstResponder(view), "disabling Find restores a visible document editor");
+		Expect.strEq(title.text(), "Verse", "the title and the query remain independent");
+		var field = self.editor();
+		var range = field.selectedRange();
+		range.location = 0UL; range.length = field.string().length();
+		field.insertText(AppKitText.nativeValue("Draft"), range);
+		Expect.strEq(title.text(), "Draft", "the restored inspector accepts editing");
+		int before = self._documentKeys;
+		self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyDown);
+		self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyUp);
+		Expect.isTrue(self._documentKeys == before, "cancelling an inspector edit cannot dismiss the document");
+		Expect.strEq(title.text(), "Verse", "Escape restores the accepted text");
+		title.focus();
+		self._bar.setItemEnabled("find", true);
+		self._bar.focusSearch("find");
+		Expect.isTrue(ToolbarProbe.searchFocused());
+		title.setVisible(false);
+		self._bar.setItemEnabled("find", false);
+		Expect.isFalse(MacOSViewInput.viewOwnsFirstResponder(view), "a hidden editor cannot reclaim focus");
+	}
+
+	private void verifyReflow() {
+		var trailing = (IToolbarButton?)self._trailing;
+		var more = (IToolbarButton?)self._more;
+		if (trailing == null || more == null) { throw "Missing native toolbar controls"; }
+		double full = self._group.expandedWidth();
+		double pair = ToolbarGroup.width(self._group.widthFor(self._leading) + self._group.widthFor(self._more), 2);
+		double minimum = self._group.widthFitting(0.0);
+		trailing.requestToolbarFocus();
+		bool keyboard = trailing.hasToolbarFocus();
+		Expect.isTrue(self._group.widthFitting(pair) == pair && self._group.widthFitting(pair - 1.0) < pair);
+		Expect.isTrue(self._group.widthFitting(minimum - 1.0, pair, full) == pair, "prefer the first row that fits primary actions");
+		Expect.isTrue(self._group.widthFitting(minimum - 1.0, minimum - 1.0, full) == full, "a standalone row can restore all actions");
+		Expect.isTrue(self._group.fittingWidth() == full && trailing.hasToolbarFocus() == keyboard, "measuring alternate layouts keeps keyboard focus");
+		Expect.isFalse(self._group.fit(minimum - 1.0, full));
+		Expect.isTrue(trailing.hasToolbarFocus() == keyboard, "wrapping an expanded group keeps focus on its action");
+		Expect.isTrue(self._group.fit(minimum - 1.0, pair, full) && self._leading.isVisible() && !self._trailing.isVisible());
+		Expect.isTrue(self._group.fittingWidth() == pair && self._group.overflowMenu().items.length == 2);
+		Expect.isTrue(self._group.replayOverflow(MenuRecording().choose(1)) == 0, "the inline action is absent from More");
+		Expect.isTrue(self._group.replayOverflow(MenuRecording().choose(3)) == 1, "displaced actions keep their registration IDs");
+		if (keyboard) { Expect.isTrue(more.hasToolbarFocus(), "focus follows the displaced item"); }
+		Expect.isTrue(self._group.fit(pair - 1.0) && !self._leading.isVisible());
+		Expect.isTrue(self._group.fit(pair, full) && self._leading.isVisible() && self._group.expandedWidth() == full);
+		Expect.isFalse(self._group.fit(minimum - 1.0, minimum - 1.0, full));
+		if (keyboard) { Expect.isTrue(trailing.hasToolbarFocus(), "widening returns focus to the original action"); }
+
+		var leading = (IToolbarButton?)self._leading;
+		var middle = (IToolbarButton?)self._middle;
+		if (leading == null || middle == null) { throw "Missing native toolbar controls"; }
+		leading.requestToolbarFocus();
+		self._group.fit(pair);
+		more.requestToolbarFocus();
+		bool direct = more.hasToolbarFocus();
+		self._group.fit(minimum);
+		self._group.fit(pair);
+		if (direct) { Expect.isTrue(more.hasToolbarFocus(), "partial expansion keeps focus on More"); }
+		self._group.fit(full);
+		if (direct) { Expect.isTrue(middle.hasToolbarFocus(), "focus on More moves to the first restored action"); }
+
+		trailing.requestToolbarFocus();
+		self._group.fit(pair);
+		bool displaced = more.hasToolbarFocus();
+		self._middle.setEnabled(false);
+		self._trailing.setEnabled(false);
+		self._group.fit(full);
+		if (displaced) { Expect.isTrue(leading.hasToolbarFocus(), "disabled commands leave focus on the nearest enabled action"); }
+		self._middle.setEnabled(true);
+		self._trailing.setEnabled(true);
+
+		// When only one action fits beside More, an unavailable leading
+		// control must not displace the next usable command.
+		self._leading.setEnabled(false);
+		Expect.isTrue(self._group.fit(pair) && self._middle.isVisible() && !self._leading.isVisible());
+		var menu = self._group.overflowMenu();
+		Expect.isTrue(menu.items.length == 2 && !menu.items.get(0).enabled && menu.items.get(1).title == "Stop");
+		Expect.isTrue(self._group.replayOverflow(MenuRecording().choose(1)) == 0, "displaced disabled item is inert");
+		Expect.isTrue(self._group.replayOverflow(MenuRecording().choose(2)) == 0, "visible item is absent from More");
+		Expect.isTrue(self._group.replayOverflow(MenuRecording().choose(3)) == 1, "remaining command keeps its recorded identity");
+		self._leading.setEnabled(true);
+		Expect.isTrue(self._group.fit(pair) && self._leading.isVisible() && !self._middle.isVisible(), "re-enabling restores order without resizing");
+		leading.requestToolbarFocus();
+		bool pinned = leading.hasToolbarFocus();
+		self._group.setPriority(self._trailing, TOOLBAR_PRIORITY_HIGH);
+		self._group.fit(pair);
+		Expect.isTrue(self._trailing.isVisible() && !self._leading.isVisible(), "a newly active action wins the same space");
+		if (pinned) { Expect.isTrue(more.hasToolbarFocus(), "reprioritizing a focused command transfers focus to More"); }
+		self._group.setPriority(self._trailing, TOOLBAR_PRIORITY_NORMAL);
+		self._group.fit(pair);
+		if (pinned) { Expect.isTrue(leading.hasToolbarFocus(), "the original command regains focus even while More stays visible"); }
+		self._group.fit(full);
+	}
+
+	public void run() {
+		if (self._step == 0) {
+			self.verifyNavigation();
+			self.verifyPlacement();
+			self.verifyReflow();
+			bool invalid = false;
+			try { self._bar.setItemChecked("Previous", true); }
+			catch (string error) { invalid = true; }
+			Expect.isTrue(invalid, "only native toggles accept a checked state");
+			self._bar.setItemChecked("Mute", true);
+			self._bar.setItemChecked("Mute", false);
+			self._bar.setItemChecked("Mute", false);
+			// Show the live bar at its natural width before asking AppKit to
+			// collapse it. End initial key-view selection before the resize.
+			var visible = self.inlineItems();
+			Expect.isTrue(self.findItem().isVisible() && visible.indexOfObjectIdenticalTo(self.findItem()) < visible.count(), "Find is inline in the wide toolbar");
+			var leading = (IToolbarButton?)self._leading;
+			if (leading == null) { throw "Missing native button"; }
+			leading.requestToolbarFocus();
+			self._restore = leading.hasToolbarFocus();
+			if (!self._restore) { Expect.isTrue(self.nativeWindow().makeFirstResponder(null), "the document can leave the initial field editor"); }
+			self._window.setContentSize(360.0, 300.0);
+		} else if (self._step == 1) {
+			// A compact document still has space for both navigation items.
+			self.verifyNavigation();
+			self._window.setContentSize(240.0, 300.0);
+		} else if (self._step == 2) {
+			// At the smallest width, every clipped command needs a menu entry.
+			self.verifyNavigation(false);
+			self.verifyOverflow();
+			self.nativeBar().setVisible(false);
+			Expect.isFalse(self.nativeBar().isVisible(), "the window can hide its toolbar");
+			self.findShortcut();
+			Expect.isTrue(self._findCommands == 1 && self.nativeBar().isVisible(), "Command-F reveals a hidden toolbar");
+		} else if (self._step == 3) {
+			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused(), "Find reveals a usable editor with its query");
+			var search = (NSSearchToolbarItem?)self.findItem();
+			if (search == null) { throw "Missing native search field"; }
+			var field = search.searchField();
+			var editor = field.currentEditor();
+			self.sendKey(kVK_ANSI_A, "a", NSEventTypeKeyDown);
+			self.sendKey(kVK_ANSI_A, "a", NSEventTypeKeyUp);
+			var draft = AppKitText.ownedValue(field.stringValue());
+			Expect.isTrue(self._documentKeys == 0 && draft != "Restored", "typing belongs to the field editor");
+			self.findShortcut();
+			Expect.isTrue(self._findCommands == 2 && editor != null && field.currentEditor() == editor, "repeat Find keeps the same editor");
+			Expect.strEq(AppKitText.ownedValue(field.stringValue()), draft, "repeat Find preserves the draft");
+			self._bar.setSearchText("find", "Restored");
+		} else if (self._step == 4) {
+			Expect.isTrue(ToolbarProbe.searchFocused() && ToolbarProbe.queueDraft() && ToolbarProbe.press());
+			self._bar.setItemPriority("find", TOOLBAR_PRIORITY_HIGH);
+			self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyDown);
+			self._bar.setItemEnabled("find", false);
+			self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyUp);
+			Expect.isTrue(self._documentKeys == 0, "Escape stays with Find through its release after disabling the field");
+			self._bar.setItemPriority("find", TOOLBAR_PRIORITY_HIGH);
+			self._bar.focusSearch("find");
+		} else if (self._step == 5) {
+			Expect.isTrue(self._changes == 0 && self._presses == 1, "disabling Find retires only its queued edit");
+			Expect.isTrue(ToolbarProbe.searchDisabled(), "disabled Find releases priority and refuses focus");
+			self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyDown);
+			self.sendKey(kVK_Escape, "\x1b", NSEventTypeKeyUp);
+			Expect.isTrue(self._documentKeys == 2, "the next Escape returns to the document");
+			var leading = (IToolbarButton?)self._leading;
+			if (self._restore) { Expect.isTrue(leading != null && leading.hasToolbarFocus(), "leaving Find returns keyboard focus to the previous command"); }
+			self._bar.setItemEnabled("find", true);
+			Expect.intEq((long long)self.findItem().visibilityPriority(), (long long)NSToolbarItemVisibilityPriorityHigh, "reactivation restores the caller's priority");
+			self.inlineItems();
+			Expect.isTrue(self.findItem().isVisible(), "Find leaves low-priority overflow after reactivation");
+			self._bar.setItemPriority("find", TOOLBAR_PRIORITY_LOW);
+		} else if (self._step == 6) {
+			var trailing = (IToolbarButton?)self._trailing;
+			if (trailing == null) { throw "Missing native toolbar control"; }
+			trailing.requestToolbarFocus();
+			self._group.fit(self._group.widthFor(self._more));
+			self.verifyOverflow();
+			Expect.isTrue(ToolbarProbe.chooseFind(), "the native overflow action is reachable");
+		} else if (self._step == 7) {
+			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused(), "the menu focuses the same search field");
+			self._group.fit(self._group.expandedWidth());
+			Expect.isTrue(ToolbarProbe.searchFocused(), "bringing back a displaced action cannot take focus from Find");
+			Expect.isTrue(ToolbarProbe.queueDraft() && ToolbarProbe.press());
+			self._bar.setSearchText("find", "Restored");
+			self._group.fit(self._group.widthFor(self._more));
+			self._group.fit(self._group.expandedWidth());
+			self._window.setContentSize(940.0, 300.0);
+		} else if (self._step == 8) {
+			Expect.isTrue(self._changes == 0 && self._presses == 2, "replacing the model query preserves unrelated actions");
+			Expect.isTrue(ToolbarProbe.searchFocused(), "widening and reflow preserve search");
+			self.verifyNavigation();
+			Expect.isTrue(ToolbarProbe.verifySort(0));
+			self._bar.setItemEnabled("sort", false);
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Datum", true, true)));
+			bool rejected = false;
+			try { self._bar.setItemMenu("sort", Menu().add(11, "Date").add(11, "Name")); }
+			catch (string error) { rejected = true; }
+			Expect.isTrue(rejected && ToolbarProbe.verifySort(1), "invalid replacements preserve the disabled item and localized choice");
+			self._bar.setItemEnabled("sort", true);
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Datum").add(12, "Name")));
+			Expect.isTrue(ToolbarProbe.verifySort(2) && ToolbarProbe.searchFocused(), "new sort choices keep the toolbar and editor");
+			// A translation must preserve the valid pending choice.
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Date").add(12, "Name", true, true)));
+			self._window.setContentSize(360.0, 300.0);
+		} else if (self._step == 9) {
+			self.verifyNavigation();
+			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused(), "navigation and an active editor share the compact toolbar");
+			var search = (NSSearchToolbarItem?)self.findItem();
+			if (search == null) { throw "Missing native search field"; }
+			var editor = search.searchField().currentEditor();
+			self._bar.setItemLabel("Next", "Suivante");
+			self.verifyNavigation();
+			Expect.isTrue(editor != null && search.searchField().currentEditor() == editor && ToolbarProbe.searchFocused(), "a new navigation label keeps the live search editor");
+			self._bar.setItemLabel("Next", "Next");
+			self._bar.setItemEnabled("Previous", false);
+			self._bar.setItemEnabled("Next", false);
+			Expect.intEq((long long)self.toolbarItem(0UL).visibilityPriority(), (long long)NSToolbarItemVisibilityPriorityLow, "an unavailable group yields space");
+			self._bar.setItemEnabled("Next", true);
+			self.verifyNavigation();
+			Expect.isTrue(editor != null && search.searchField().currentEditor() == editor && ToolbarProbe.searchFocused(), "navigation changes preserve the live field editor and query");
+			self._bar.setItemEnabled("Previous", true);
+			self._window.setContentSize(240.0, 300.0);
+		} else if (self._step == 10) {
+			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused() && self._changes == 0, "narrowing preserves the silent query");
+			Expect.isTrue(self._toggles == 0, "restoring selection in overflow does not dispatch a user command");
+			Expect.isTrue(self._sort == 12, "the original registration delivers the new choice once");
+			var editor = self.editor();
+			var all = editor.selectedRange();
+			all.location = 0UL; all.length = editor.string().length();
+			var caret = editor.selectedRange();
+			caret.location = 1UL; caret.length = 0UL;
+			editor.setMarkedText(AppKitText.nativeValue("岬"), caret, all);
+			Expect.isTrue(editor.hasMarkedText(), "Find starts an input-method composition");
+			self._bar.setSearchText("find", "Restored");
+			self._window.setContentSize(640.0, 300.0);
+		} else if (self._step == 11) {
+			var editor = self.editor();
+			Expect.isTrue(editor.hasMarkedText() && self._changes == 0, "reflow and a model echo preserve the candidate without searching");
+			editor.insertText(AppKitText.nativeValue("岬口"), editor.markedRange());
+		} else {
+			Expect.isTrue(self._changes == 1 && self._query == "岬口", "only the committed search reaches the application");
+			var trailing = (IToolbarButton?)self._trailing;
+			if (trailing == null) { throw "Missing native button"; }
+			trailing.requestToolbarFocus();
+			bool moved = trailing.hasToolbarFocus();
+			self._bar.setItemEnabled("find", false);
+			if (moved) { Expect.isTrue(trailing.hasToolbarFocus(), "disabling an inactive search leaves another responder alone"); }
+			self.verifyReturnToEditor();
+			self._scope.cancel();
+			Expect.isFalse(self._bar.setItemMenu("sort", Menu().add(13, "Size")));
+			Expect.isTrue(ToolbarProbe.verifySort(3), "refresh cannot reactivate a closed menu");
+			GUI.requestQuit();
+			return;
+		}
+		self._step++;
+		GUI.postAfter(0.04, self);
+	}
+}
+
+int main() {
+	GUI.initialize();
+	var window = GUI.createWindow("Toolbar test", 940.0, 300.0);
+	var journey = FindJourney(window);
+	window.show();
+	GUI.postAfter(0.04, journey);
+	GUI.run();
+	GUI.close();
+	print("PASS: native Find from toolbar overflow");
+	return 0;
+}

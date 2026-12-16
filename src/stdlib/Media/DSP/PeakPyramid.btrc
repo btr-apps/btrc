@@ -21,6 +21,43 @@ struct PeakWindow {
 	long long endTile;
 };
 
+/// One stereo min/max bucket. A direct range read can reduce straight to
+/// the chosen level because quantization preserves the order of extrema.
+/// Partially decoded buckets persist across worker slices.
+class PeakBucket {
+	public int count = 0;
+	private float _lowL;
+	private float _highL;
+	private float _lowR;
+	private float _highR;
+
+	private class short quantize(float sample) {
+		if (sample >= 1.0f) { return (short)32767; }
+		if (sample <= -1.0f) { return (short)-32767; }
+		float scaled = sample * 32767.0f;
+		return (short)(scaled < 0.0f ? scaled - 0.5f : scaled + 0.5f);
+	}
+
+	public void add(float l, float r) {
+		if (l != l) { l = 0.0f; }
+		if (r != r) { r = 0.0f; }
+		if (self.count == 0 || l < self._lowL) { self._lowL = l; }
+		if (self.count == 0 || l > self._highL) { self._highL = l; }
+		if (self.count == 0 || r < self._lowR) { self._lowR = r; }
+		if (self.count == 0 || r > self._highR) { self._highR = r; }
+		self.count++;
+	}
+
+	public void flush(Array<short> data, int offset) {
+		if (self.count == 0 || offset < 0 || offset > data.length - 4) { throw "Invalid waveform bucket"; }
+		data[offset] = PeakBucket.quantize(self._lowL);
+		data[offset + 1] = PeakBucket.quantize(self._highL);
+		data[offset + 2] = PeakBucket.quantize(self._lowR);
+		data[offset + 3] = PeakBucket.quantize(self._highR);
+		self.count = 0;
+	}
+}
+
 /// A one-pass stereo peak reducer with fixed storage. Give each active
 /// ingest its own reducer. A mono input supplies a null right channel.
 class PeakPyramid {
@@ -28,11 +65,7 @@ class PeakPyramid {
 	private Array<short> _values;
 	private Array<int> _filled;
 	private Array<long long> _tiles;
-	private int _partial = 0;
-	private float _lowL;
-	private float _highL;
-	private float _lowR;
-	private float _highR;
+	private PeakBucket _partial = PeakBucket();
 	private bool _finished = false;
 	private bool _publishing = false;
 
@@ -59,13 +92,6 @@ class PeakPyramid {
 		result.firstTile = result.firstBucket / 1024LL;
 		result.endTile = (result.endBucket - 1LL) / 1024LL + 1LL;
 		return result;
-	}
-
-	private short quantize(float sample) {
-		if (sample >= 1.0f) { return (short)32767; }
-		if (sample <= -1.0f) { return (short)-32767; }
-		float scaled = sample * 32767.0f;
-		return (short)(scaled < 0.0f ? scaled - 0.5f : scaled + 0.5f);
 	}
 
 	private void publish(int level, int count) {
@@ -108,24 +134,14 @@ class PeakPyramid {
 
 	private void bucket() {
 		int index = self._filled[0] * 4;
-		self._values[index] = self.quantize(self._lowL);
-		self._values[index + 1] = self.quantize(self._highL);
-		self._values[index + 2] = self.quantize(self._lowR);
-		self._values[index + 3] = self.quantize(self._highR);
+		self._partial.flush(self._values, index);
 		self._filled[0] = self._filled[0] + 1;
-		self._partial = 0;
 		self.fold(0, false);
 	}
 
 	private void sample(float l, float r) {
-		if (l != l) { l = 0.0f; }
-		if (r != r) { r = 0.0f; }
-		if (self._partial == 0 || l < self._lowL) { self._lowL = l; }
-		if (self._partial == 0 || l > self._highL) { self._highL = l; }
-		if (self._partial == 0 || r < self._lowR) { self._lowR = r; }
-		if (self._partial == 0 || r > self._highR) { self._highR = r; }
-		self._partial++;
-		if (self._partial == 16) { self.bucket(); }
+		self._partial.add(l, r);
+		if (self._partial.count == 16) { self.bucket(); }
 	}
 
 	/// Appends planar samples. Blocks may start or end inside a bucket.
@@ -145,7 +161,7 @@ class PeakPyramid {
 		if (self._publishing) { throw "Waveform tile delivery is active or failed"; }
 		if (self._finished) { return; }
 		self._finished = true;
-		if (self._partial > 0) { self.bucket(); }
+		if (self._partial.count > 0) { self.bucket(); }
 		for (int level = 0; level < 7; level++) { self.fold(level, true); }
 	}
 }

@@ -3,6 +3,7 @@
 import Library.UI.Native.IView;
 import Library.UI.Native.IImageHandle;
 import Library.Media.Image;
+import Library.Interop.Callback;
 
 /// Aspect-preserving image presentation. Null clears the image; size changes
 /// reuse the current decoded image. Pixel limits apply when publishing it.
@@ -21,7 +22,8 @@ import Library.Media.Image;
 /// GUI.close();
 /// ```
 interface IImageView extends IView {
-	/// Updates the image view from decoded pixels.
+	/// Takes a synchronous snapshot. The caller can overwrite the source as
+	/// soon as this returns, even before the window displays its next frame.
 	void setImage(Image? pixels, int maximumPixels = 16777216);
 
 	/// Present an image already converted on another thread; null clears it.
@@ -35,4 +37,79 @@ interface IImageView extends IView {
 
 	/// Restores full-image presentation after `setSourceRect`.
 	void clearSourceRect();
+}
+
+/// UI-thread drawing surface for a single image view. The view keeps the
+/// published snapshot while the caller paints the next frame into the same
+/// scratch image. Resize replaces that one image. The scope owns the scratch
+/// lifetime, the enclosing container owns the view.
+class RasterCanvas implements ICallbackRegistration {
+	private weak IImageView? _view;
+	private Image? _pixels = null;
+	private bool _painting = false;
+	private bool _publishing = false;
+
+	/// Use the scope of the mounted control, so replacing it retires pending work.
+	public RasterCanvas(IImageView view, CallbackScope owner) {
+		if (!view.isOpen()) { throw "Raster canvas requires an open image view"; }
+		self._view = view;
+		owner.track(self);
+	}
+
+	/// Whether this canvas can still publish to its original view.
+	public bool isOpen() {
+		var view = self._view;
+		return view != null && view.isOpen();
+	}
+
+	private Image buffer(int width, int height) {
+		if (!self.isOpen()) { throw "Raster canvas is closed"; }
+		if (self._painting || self._publishing) { throw "Raster canvas already has a frame in progress"; }
+		var pixels = self._pixels;
+		if (pixels != null && pixels.width == width && pixels.height == height) { return pixels; }
+		ImagePublication.requireSize(width, height);
+		var next = Image(width, height);
+		self._pixels = next;
+		return next;
+	}
+
+	/// Reserve backing pixels at mount or resize, before the next paint.
+	public void prepare(int width, int height) { self.buffer(width, height); }
+
+	/// Borrow the writable buffer until present or discard. Paint the complete
+	/// frame, including its background. Reused pixels are deliberately not cleared.
+	public Image begin(int width, int height) {
+		var pixels = self.buffer(width, height);
+		self._painting = true;
+		return pixels;
+	}
+
+	/// Commit once. A retired view or an abandoned paint publishes nothing.
+	public bool present() {
+		if (!self._painting) { return false; }
+		self._painting = false;
+		var view = self._view;
+		var pixels = self._pixels;
+		if (view == null || !view.isOpen() || pixels == null) { self.cancel(); return false; }
+		self._publishing = true;
+		try { view.setImage(pixels); }
+		finally { self._publishing = false; }
+		return true;
+	}
+
+	/// Abandon an incomplete paint. Safe in a finally block after present.
+	public void discard() { self._painting = false; }
+
+	/// Release the scratch buffer without clearing or closing the native view.
+	public CallbackCancellation cancel() {
+		self._view = null;
+		self._pixels = null;
+		self._painting = false;
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Cancellation is synchronous on the owner thread.
+	public CallbackCancellation pollCompletion() {
+		return self._view == null ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED;
+	}
 }

@@ -155,6 +155,7 @@ class VerifyClearStep implements IApplicationWork {
 
 class VerifyDebounceStep implements IApplicationWork {
 	private LiveHarness _h;
+	private bool _disabled = false;
 
 	public VerifyDebounceStep(LiveHarness h) { self._h = h; }
 
@@ -165,6 +166,20 @@ class VerifyDebounceStep implements IApplicationWork {
 		}
 		if (!self._h.search.isClearVisible()) {
 			self._h.fail("clear button not visible for non-empty query");
+			return;
+		}
+		if (!self._disabled) {
+			// A workspace switch retires the pending notification, even if
+			// the field becomes active again before its timer would fire.
+			self._h.search.setQuery("draft", true);
+			self._h.search.setEnabled(false);
+			self._h.search.setEnabled(true);
+			self._disabled = true;
+			GUI.postAfter(0.14, self);
+			return;
+		}
+		if (self._h.search.query() != "draft") {
+			self._h.fail("disabling search dropped the draft");
 			return;
 		}
 		// Switch to immediate mode and verify immediate change + submit.

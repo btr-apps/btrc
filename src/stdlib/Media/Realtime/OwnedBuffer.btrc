@@ -34,11 +34,11 @@
 enum OwnedBufferOpenKind {
 	/// The buffer is allocated and zeroed.
 	OWNED_BUFFER_OPENED = 0,
-	/// The output pointer was null or the element size was 0.
+	/// Null output, empty element size or invalid alignment.
 	OWNED_BUFFER_INVALID_ARGUMENT = 1,
 	/// The element count was 0.
 	OWNED_BUFFER_COUNT_OUT_OF_RANGE = 2,
-	/// The count times the element size does not fit in a `size_t`.
+	/// The elements, token and alignment padding do not fit in a `size_t`.
 	OWNED_BUFFER_SIZE_OVERFLOW = 3,
 	/// An allocation failed.
 	OWNED_BUFFER_OUT_OF_MEMORY = 4
@@ -78,32 +78,37 @@ struct OwnedBufferStorage {
 class OwnedBuffers {
 	/// Allocates a zeroed buffer of `count` elements of `valueSize` bytes.
 	///
-	/// Nothing is allocated unless every allocation succeeds.
+	/// The token and its elements share one allocation.
 	///
 	/// @param count the number of elements, at least 1
 	/// @param valueSize the size of one element, such as `sizeof(float)`
 	/// @param output receives the owner token, or null on any failure
+	/// @param alignment minimum byte alignment of the first element, a
+	/// power of two or 0 for the default. Element stride stays `valueSize`.
 	/// @returns `OWNED_BUFFER_OPENED`, or the reason the buffer was not opened
-	class OwnedBufferOpenKind tryOpen(size_t count, size_t valueSize, struct OwnedBufferStorage** output) {
+	class OwnedBufferOpenKind tryOpen(size_t count, size_t valueSize, struct OwnedBufferStorage** output, size_t alignment = (size_t)0) {
 		if (output == null) { return OWNED_BUFFER_INVALID_ARGUMENT; }
 		*output = null;
 		if (count == (size_t)0) {
 			return OWNED_BUFFER_COUNT_OUT_OF_RANGE;
 		}
-		if (valueSize == (size_t)0) {
+		if (valueSize == (size_t)0 || (alignment != (size_t)0 && (alignment & (alignment - (size_t)1)) != (size_t)0)) {
 			return OWNED_BUFFER_INVALID_ARGUMENT;
 		}
-		if (count > (size_t)(-1) / valueSize) {
+		// The token keeps the original address, even when a plane
+		// needs stricter alignment than the allocator provides.
+		size_t boundary = alignment < (size_t)16 ? (size_t)16 : alignment;
+		size_t mask = boundary - (size_t)1;
+		size_t header = sizeof(struct OwnedBufferStorage);
+		if (count > ((size_t)(-1) - header - mask) / valueSize) {
 			return OWNED_BUFFER_SIZE_OVERFLOW;
 		}
 
-		struct OwnedBufferStorage* storage = (struct OwnedBufferStorage*)calloc((size_t)1, sizeof(struct OwnedBufferStorage));
+		struct OwnedBufferStorage* storage = (struct OwnedBufferStorage*)calloc((size_t)1, header + mask + count * valueSize);
 		if (storage == null) { return OWNED_BUFFER_OUT_OF_MEMORY; }
-		storage->values = (unsigned char*)calloc(count, valueSize);
-		if (storage->values == null) {
-			free(storage);
-			return OWNED_BUFFER_OUT_OF_MEMORY;
-		}
+		unsigned char* first = (unsigned char*)storage + header;
+		size_t offset = (size_t)((uintptr_t)first & (uintptr_t)mask);
+		storage->values = first + ((boundary - offset) & mask);
 		storage->count = count;
 		storage->valueSize = valueSize;
 		*output = storage;
@@ -137,6 +142,27 @@ class OwnedBuffers {
 			return (size_t)0;
 		}
 		return storage->count;
+	}
+
+	/// Touch each backing page for writing while the control thread has
+	/// exclusive access. This preserves the contents without pinning pages.
+	class void prefault(struct OwnedBufferStorage* storage, size_t expectedValueSize) {
+		size_t count = OwnedBuffers.count(storage, expectedValueSize);
+		if (count == (size_t)0) { return; }
+		size_t bytes = count * expectedValueSize;
+		volatile unsigned char* data = (volatile unsigned char*)storage->values;
+		// A 4 KiB stride covers larger pages too. The last byte may fall
+		// on a separate page because the allocation need not be page-aligned.
+		size_t stride = (size_t)4096;
+		size_t offset = (size_t)0;
+		while (true) {
+			unsigned char value = data[offset];
+			data[offset] = value;
+			if (bytes - offset <= stride) { break; }
+			offset += stride;
+		}
+		unsigned char last = data[bytes - (size_t)1];
+		data[bytes - (size_t)1] = last;
 	}
 
 	/// Finds the address of one element.
@@ -231,10 +257,6 @@ class OwnedBuffers {
 		if (owner == null || *owner == null) { return; }
 		struct OwnedBufferStorage* storage = *owner;
 		*owner = null;
-		free(storage->values);
-		storage->values = null;
-		storage->count = (size_t)0;
-		storage->valueSize = (size_t)0;
 		free(storage);
 	}
 }
@@ -269,9 +291,11 @@ class OwnedBuffer<T> {
 	/// A failed allocation does not throw: check `opened` or `status`.
 	///
 	/// @param count the number of elements, at least 1
-	public OwnedBuffer(size_t count) {
+	/// @param alignment minimum byte alignment of the first element.
+	/// Use a power of two for over-aligned types or SIMD workspaces.
+	public OwnedBuffer(size_t count, size_t alignment = (size_t)0) {
 		struct OwnedBufferStorage* openedStorage = null;
-		self._status = OwnedBuffers.tryOpen(count, sizeof(T), &openedStorage);
+		self._status = OwnedBuffers.tryOpen(count, sizeof(T), &openedStorage, alignment);
 		self._storage = openedStorage;
 	}
 
@@ -292,6 +316,11 @@ class OwnedBuffer<T> {
 	///
 	/// @returns the storage, or null when the buffer is not open
 	public T* borrow() { return (T*)OwnedBuffers.borrow(self._storage, sizeof(T)); }
+
+	/// Touch each backing page for writing before publishing to a callback.
+	/// This preserves every byte. Call from the control thread with exclusive
+	/// access. It does not pin pages or prevent later eviction by the OS.
+	public void prefault() { OwnedBuffers.prefault(self._storage, sizeof(T)); }
 
 	/// Returns a mutable zero-copy view of the buffer's elements.
 	///

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from struct import pack
+from struct import pack, unpack_from
 
 import pytest
 
@@ -596,6 +596,38 @@ def test_linux_cff_measurement_and_retained_fallback(tmp_path, request, frontend
     _run_cff_suite(executable, tmp_path, provider_environment(sanitized))
 
 
+def _installed_collection_woff2(ttc: bytes) -> bytes:
+    """Wrap installed-families.ttc with its shared tables intact and no transforms."""
+    (count,) = unpack_from(">I", ttc, 8)
+    tables = bytearray()
+    faces = bytearray(pack(">4sB", ttc[4:8], count))
+    data = bytearray()
+    indices = {}
+    for directory in unpack_from(f">{count}I", ttc, 12):
+        flavor, size = unpack_from(">IH", ttc, directory)
+        faces.extend(pack(">BI", size, flavor))
+        records = [unpack_from(">4s4xII", ttc, directory + 12 + 16 * j) for j in range(size)]
+        # WOFF2 requires adjacent glyf and loca entries, including shared pairs.
+        for record in sorted(records, key=lambda entry: entry[0] not in (b"glyf", b"loca")):
+            tag, offset, length = record
+            if record not in indices:
+                indices[record] = len(indices)
+                tables.append(255 if tag in (b"glyf", b"loca") else 63)
+                tables.extend(tag)
+                assert length < 16384
+                if length >= 128:
+                    tables.append(128 | (length >> 7))
+                tables.append(length & 127)
+                data.extend(ttc[offset : offset + length])
+            faces.append(indices[record])
+    # One uncompressed Brotli block and the final empty block.
+    assert len(indices) < 253 and 0 < len(data) <= 65536
+    block = (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, "little") + data + b"\x03"
+    body = tables + faces + block
+    body += bytes(-len(body) % 4)
+    return pack(">4s4sIHHII24x", b"wOF2", b"ttcf", 48 + len(body), len(indices), 0, len(ttc), len(block)) + body
+
+
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize("sanitized", [False, True])
 def test_linux_installed_font_catalog(tmp_path, request, gui_provider_root, frontend, sanitized):
@@ -610,18 +642,26 @@ def test_linux_installed_font_catalog(tmp_path, request, gui_provider_root, fron
     executable = build_provider_program(
         tests / "InstalledFontConformance.btrc", tmp_path, frontend, sanitized, request, data_root=gui_provider_root
     )
-    root = tmp_path / "font root"
-    root.mkdir()
-    (root / "subdir").mkdir()
-    (root / "subdir" / "collection file.ttc").write_bytes((tests / "fixtures/installed-families.ttc").read_bytes())
-    (root / "cycle").symlink_to(root, target_is_directory=True)
-    (root / "duplicate.ttc").symlink_to(root / "subdir" / "collection file.ttc")
-    (root / "invalid.otf").write_bytes(b"OTTO")
-    result = subprocess.run(
-        [executable, root], capture_output=True, text=True, env=provider_environment(sanitized), timeout=60
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "PASS: installed font collections, Unicode family fallback and XDG precedence" in result.stdout
+    ttc = (tests / "fixtures/installed-families.ttc").read_bytes()
+    for extension, collection in (("ttc", ttc), ("woff2", _installed_collection_woff2(ttc))):
+        root = tmp_path / f"font root {extension}"
+        (root / "subdir").mkdir(parents=True)
+        path = root / "subdir" / f"collection file.{extension}"
+        path.write_bytes(collection)
+        (root / "cycle").symlink_to(root, target_is_directory=True)
+        (root / f"duplicate.{extension}").symlink_to(path)
+        (root / "invalid.otf").write_bytes(b"OTTO")
+        config = tmp_path / "fonts.conf"
+        config.write_text(f"<fontconfig><dir>{root}</dir></fontconfig>")
+        result = subprocess.run(
+            [executable, root],
+            capture_output=True,
+            text=True,
+            env=provider_environment(sanitized, FONTCONFIG_FILE=str(config)),
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "PASS: installed font collections, Unicode family fallback and XDG precedence" in result.stdout
 
 
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])

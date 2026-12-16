@@ -1,0 +1,33 @@
+// Compiled alongside the restricted provider and linked to the same
+// checked allocators and index helpers as the production collector.
+@noThrow
+int exercise_failure_batch() {
+	if (cycle_next_capacity(0, "unused") != 256 || cycle_next_capacity(256, "unused") != 512
+			|| cycle_capacity_bytes(3, sizeof(int), "unused") != (size_t)3 * sizeof(int)) { return 10; }
+	if (cycle_reserve_capacity(0, 257, "unused") != 512
+			|| cycle_capacity_bytes(3, sizeof(void*), "unused") != (size_t)3 * sizeof(void*)) { return 11; }
+	if (cycle_reserve_capacity(256, 255, "unused") != 256) { return 12; }
+	struct BtrcCycleBatch batch = {0};
+	int objects[300];
+	for (int i = 0; i < 300; i++) {
+		if (cycle_defer_root(&batch, &objects[i]) != (const char*)0) { return 22; }
+		if (i < 16 && batch.members.capacity != 0) { return 23; }
+		if (cycle_defer_root(&batch, &objects[0]) == (const char*)0 || batch.count != i + 1) { return 24; }
+	}
+	if (batch.members.count != batch.count || batch.members.values != (int*)0) { return 25; }
+	void** first = cycle_take_roots(&batch);
+	if (batch.roots != (void**)0 || batch.count != 0 || batch.capacity != 0
+			|| batch.members.capacity != 0 || batch.members.count != 0) { return 26; }
+	// An immediate reuse of an address in a nested batch is not a duplicate.
+	if (cycle_defer_root(&batch, &objects[7]) != (const char*)0) { return 27; }
+	void** second = cycle_take_roots(&batch);
+	if (second == first || second[0] != &objects[7]) { return 28; }
+	for (int i = 0; i < 300; i++) {
+		if (first[i] != &objects[i]) { return 29; }
+	}
+	safe_realloc(first, (size_t)0);
+	safe_realloc(second, (size_t)0);
+	batch.count = 1;
+	if (cycle_defer_root(&batch, &objects[0]) == (const char*)0) { return 30; }
+	return 0;
+}

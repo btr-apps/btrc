@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any
 
@@ -23,7 +23,9 @@ from .native.models import NativeHeaderSource
 from .packages import IncludeResolutionError, PackageImportPolicy, ResolvedPackages
 from .sources import (
     CompilerStdlibSource,
+    ConditionedSource,
     ConditionalEnvironment,
+    PreprocessorConditionalError,
     SourceConditionals,
     SourceDependencyGraph,
     SourceDirective,
@@ -31,8 +33,42 @@ from .sources import (
     SourceDirectoryScanner,
     SourceFileReader,
     SourceReadError,
+    SourceScans,
+    SourceText,
     StdlibRepository,
 )
+
+
+@dataclass(slots=True)
+class _ScannedSource:
+    raw: str
+    conditioned: ConditionedSource
+    directives: list[SourceDirective]
+    names: set[str]
+
+
+@dataclass(slots=True)
+class _ResolutionInputs:
+    """Snapshots and conditioned facts live for exactly one target and import walk."""
+
+    conditionals: SourceConditionals
+    reader: SourceFileReader
+    scans: SourceScans | None
+    reads: dict[str, SourceText] = field(default_factory=dict)
+    prepared: dict[str, _ScannedSource] = field(default_factory=dict)
+    targets: dict[tuple[str, type, object], tuple[str, ...]] = field(default_factory=dict)
+
+    def read(self, path: str, graph: SourceDependencyGraph | None = None) -> str:
+        # Each requested spelling must keep its own observed path binding.
+        loaded = self.reads.get(path)
+        if loaded is None:
+            loaded = self.reader.read_source(path)
+            self.reads[path] = loaded
+        elif graph is not None:
+            loaded.identity.validate()
+        if graph is not None:
+            graph.record_read(loaded.identity)
+        return loaded.text
 
 
 @dataclass(slots=True)
@@ -112,6 +148,42 @@ class ImportResolver:
             )
         raise IncludeResolutionError(f"unsupported import spec: {spec!r}")
 
+    def _targets(
+        self,
+        directive: SourceDirective,
+        source_dir: str,
+        packages: ResolvedPackages,
+        inputs: _ResolutionInputs,
+    ) -> tuple[str, ...]:
+        """Share successful discovery between shadowing and ordered composition.
+
+        Library names use the resolution's stdlib snapshot. Package exports,
+        globs and includes must retain the requesting directory spelling.
+        Admission and source validation still run on each composed edge.
+        """
+        spec = directive.payload
+        key: tuple[str, type, object]
+        if directive.kind == "btrc_include":
+            key = (source_dir, str, spec)
+        elif isinstance(spec, LibraryGlob):
+            key = ("", LibraryGlob, spec.recursive)
+        elif isinstance(spec, LibraryModules):
+            key = ("", LibraryModules, tuple(spec.names))
+        elif isinstance(spec, PackagePath):
+            key = (source_dir, PackagePath, tuple(spec.segments))
+        elif isinstance(spec, (RelativePath, QuotedPath)):
+            key = (source_dir, type(spec), spec.path)
+        else:
+            raise IncludeResolutionError(f"unsupported import spec: {spec!r}")
+        paths = inputs.targets.get(key)
+        if paths is None:
+            if directive.kind == "btrc_include":
+                paths = (self._resolve_include_path(spec, source_dir),)
+            else:
+                paths = tuple(self.import_paths(spec, source_dir, packages))
+            inputs.targets[key] = paths
+        return paths
+
     def resolve_mapped(
         self,
         source: str,
@@ -123,6 +195,7 @@ class ImportResolver:
         use_cache: bool = True,
         environment: ConditionalEnvironment | None = None,
         include_prelude: bool = False,
+        source_scans: SourceScans | None = None,
     ) -> tuple[str, list[str], list[tuple[str, int]], SourceDependencyGraph]:
         """Resolve a source graph with file and original-line provenance.
 
@@ -131,7 +204,11 @@ class ImportResolver:
         ``#if`` test records in resolution order.
         """
         graph = SourceDependencyGraph()
-        conditionals = SourceConditionals(environment or ConditionalEnvironment.for_packages(packages))
+        inputs = _ResolutionInputs(
+            SourceConditionals(environment or ConditionalEnvironment.for_packages(packages)),
+            self._source_reader,
+            source_scans,
+        )
         try:
             active_included = set() if included is None else included
             traced: list[tuple[str, str, int]] = []
@@ -144,7 +221,7 @@ class ImportResolver:
                             packages,
                             active_included,
                             graph,
-                            conditionals,
+                            inputs,
                             use_cache=use_cache,
                         )
                     )
@@ -156,7 +233,7 @@ class ImportResolver:
                         active_included,
                         graph,
                         source_path if use_cache else None,
-                        conditionals,
+                        inputs,
                     )
                 )
         except IncludeResolutionError as error:
@@ -233,12 +310,42 @@ class ImportResolver:
         except ValueError:
             return False
 
+    def _prepare_siblings(
+        self,
+        siblings: list[str],
+        inputs: _ResolutionInputs,
+        seen: set[str],
+        use_cache: bool,
+    ) -> None:
+        """Speculate only on reached files. The ordered walk still owns every failure."""
+        if inputs.scans is None or len(siblings) < 2:
+            return
+        files: list[tuple[str, str, ConditionedSource]] = []
+        for path in dict.fromkeys(siblings):
+            if path in inputs.prepared or path.endswith(".c") or self._is_stdlib_path(path):
+                continue
+            if os.path.normcase(os.path.realpath(path)) in seen:
+                continue
+            try:
+                raw = inputs.read(path)
+                conditioned = inputs.conditionals.condition(raw, path)
+            except SourceReadError, PreprocessorConditionalError:
+                continue
+            files.append((path, raw, conditioned))
+        if len(files) < 2:
+            return
+        batch = [(conditioned.text, path if use_cache else None) for path, _, conditioned in files]
+        prepared = inputs.scans.scan(self._directives, self.stdlib, batch)
+        if prepared is not None:
+            for (path, raw, conditioned), (directives, names) in zip(files, prepared, strict=True):
+                inputs.prepared[path] = _ScannedSource(raw, conditioned, directives, names)
+
     def _collect_user_files_and_names(
         self,
         source: str,
         source_path: str,
         packages: ResolvedPackages,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
         access: PackageImportPolicy,
         *,
         use_cache: bool = True,
@@ -260,26 +367,30 @@ class ImportResolver:
                 raw = explicit_text
             else:
                 try:
-                    raw = self._source_reader.read(path)
+                    raw = inputs.read(path)
                 except SourceReadError:
                     continue
-            conditioned = conditionals.condition(raw, path).text
-            user_names.update(self.stdlib.defined_names(conditioned))
+            prepared = inputs.prepared.get(path)
+            if prepared is None or prepared.raw != raw:
+                conditioned = inputs.conditionals.condition(raw, path)
+                directives = self._directives.scan(
+                    conditioned.text, cache_input=path if use_cache else None
+                )
+                prepared = _ScannedSource(raw, conditioned, directives, self.stdlib.defined_names(conditioned.text))
+                inputs.prepared[path] = prepared
+            user_names.update(prepared.names)
             # A selected provider is an implicit import, as in _open_frame.
-            pending.extend((implementation, None) for implementation in access.provider_for(path))
-            for directive in self._directives.scan(
-                conditioned, cache_input=path if (use_cache and explicit_text is None) else None
-            ):
+            siblings = list(access.provider_for(path))
+            for directive in prepared.directives:
                 try:
-                    if directive.kind == "btrc_include":
-                        targets = [self._resolve_include_path(directive.payload, os.path.dirname(path))]
-                    else:
-                        targets = self.import_paths(directive.payload, os.path.dirname(path), packages)
+                    targets = self._targets(directive, os.path.dirname(path), packages, inputs)
                 except IncludeResolutionError:
                     continue
                 for target in targets:
                     if not target.endswith(".c") and not self._is_stdlib_path(target):
-                        pending.append((os.path.abspath(target), None))
+                        siblings.append(os.path.abspath(target))
+            self._prepare_siblings(siblings, inputs, seen, use_cache)
+            pending.extend((target, None) for target in siblings)
         return tuple(user_files), user_names
 
     def _prelude_closure_shadowed(
@@ -289,7 +400,7 @@ class ImportResolver:
         included: set[str],
         user_names: set[str],
         access: PackageImportPolicy,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
     ) -> bool:
         if not user_names:
             return False
@@ -302,19 +413,23 @@ class ImportResolver:
                 continue
             seen.add(identity)
             try:
-                raw = self._source_reader.read(path)
+                raw = inputs.read(path)
             except SourceReadError:
                 continue
-            conditioned = conditionals.condition(raw, path).text
-            if self.stdlib.defined_names(conditioned) & user_names:
+            prepared = inputs.prepared.get(path)
+            if prepared is None or prepared.raw != raw:
+                conditioned = inputs.conditionals.condition(raw, path)
+                names = self.stdlib.defined_names(conditioned.text)
+                if names & user_names:
+                    return True
+                prepared = _ScannedSource(raw, conditioned, self._directives.scan(conditioned.text), names)
+                inputs.prepared[path] = prepared
+            elif prepared.names & user_names:
                 return True
             pending.extend(access.provider_for(path))
-            for directive in self._directives.scan(conditioned):
+            for directive in prepared.directives:
                 try:
-                    if directive.kind == "btrc_include":
-                        pending.append(self._resolve_include_path(directive.payload, os.path.dirname(path)))
-                    else:
-                        pending.extend(self.import_paths(directive.payload, os.path.dirname(path), packages))
+                    pending.extend(self._targets(directive, os.path.dirname(path), packages, inputs))
                 except IncludeResolutionError:
                     continue
         return False
@@ -326,7 +441,7 @@ class ImportResolver:
         packages: ResolvedPackages,
         included: set[str],
         graph: SourceDependencyGraph,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
         *,
         use_cache: bool = True,
     ) -> list[tuple[str, str, int]]:
@@ -334,21 +449,25 @@ class ImportResolver:
         if not prelude_paths:
             return []
         access = PackageImportPolicy(packages.native_plan.target)
-        user_files, user_names = self._collect_user_files_and_names(
-            source, source_path, packages, conditionals, access, use_cache=use_cache
-        )
+        try:
+            user_files, user_names = self._collect_user_files_and_names(
+                source, source_path, packages, inputs, access, use_cache=use_cache
+            )
+        finally:
+            if inputs.scans is not None:
+                inputs.scans.finish()
         if not user_files:
             return []
         traced: list[tuple[str, str, int]] = []
         for prelude_path in prelude_paths:
-            if self._prelude_closure_shadowed(prelude_path, packages, included, user_names, access, conditionals):
+            if self._prelude_closure_shadowed(prelude_path, packages, included, user_names, access, inputs):
                 continue
             canonical_prelude = os.path.abspath(prelude_path)
             for user_file in user_files:
                 graph.add_import(user_file, canonical_prelude)
             identity = os.path.normcase(os.path.realpath(prelude_path))
             if identity not in included:
-                prelude_source = self._read_source(prelude_path, graph)
+                prelude_source = self._read_source(prelude_path, graph, inputs)
                 traced.extend(
                     self._resolve_traced(
                         prelude_source,
@@ -357,7 +476,7 @@ class ImportResolver:
                         included,
                         graph,
                         None,
-                        conditionals,
+                        inputs,
                     )
                 )
         return traced
@@ -379,11 +498,10 @@ class ImportResolver:
             return [candidate]
         return [self._resolve_include_path(spec, source_dir)]
 
-    def _read_source(self, path: str, graph: SourceDependencyGraph) -> str:
+    @staticmethod
+    def _read_source(path: str, graph: SourceDependencyGraph, inputs: _ResolutionInputs) -> str:
         try:
-            loaded = self._source_reader.read_source(path)
-            graph.record_read(loaded.identity)
-            return loaded.text
+            return inputs.read(path, graph)
         except SourceReadError as error:
             raise IncludeResolutionError(str(error)) from error
 
@@ -399,7 +517,7 @@ class ImportResolver:
         graph: SourceDependencyGraph,
         access: PackageImportPolicy,
         cache_input: str | None,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
     ) -> ResolutionFrame | None:
         """Register one source in the graph, condition it, and start traversing it once."""
 
@@ -409,10 +527,14 @@ class ImportResolver:
         if identity in included:
             return None
         included.add(identity)
-        conditioned = conditionals.condition(source, absolute)
+        prepared = inputs.prepared.get(absolute)
+        if prepared is not None and prepared.raw == source:
+            conditioned, directives = prepared.conditioned, prepared.directives
+        else:
+            conditioned = inputs.conditionals.condition(source, absolute)
+            directives = self._directives.scan(conditioned.text, cache_input=cache_input)
         graph.record_tests(conditioned.tests)
         source = conditioned.text
-        directives = self._directives.scan(source, cache_input=cache_input)
         return ResolutionFrame(
             absolute=absolute,
             source_dir=os.path.dirname(absolute),
@@ -428,16 +550,14 @@ class ImportResolver:
         line_number: int,
         packages: ResolvedPackages,
         graph: SourceDependencyGraph,
+        inputs: _ResolutionInputs,
     ) -> None:
         """Queue the sources one directive contributes, in resolution order."""
 
         frame.pending.clear()
         frame.pending_cursor = 0
         if directive.kind == "btrc_include":
-            target = self._resolve_include_path(
-                directive.payload,
-                frame.source_dir,
-            )
+            (target,) = self._targets(directive, frame.source_dir, packages, inputs)
             graph.add_include(frame.absolute, target)
             frame.pending.append((target, line_number, "include"))
             return
@@ -456,11 +576,7 @@ class ImportResolver:
                         )
         frame.pending.extend(
             (path, line_number, "import")
-            for path in self.import_paths(
-                directive.payload,
-                frame.source_dir,
-                packages,
-            )
+            for path in self._targets(directive, frame.source_dir, packages, inputs)
         )
 
     _DSP_ONLY_FORBIDDEN_STDLIB_PREFIXES = (
@@ -509,7 +625,7 @@ class ImportResolver:
         output: list[tuple[str, str, int]],
         access: PackageImportPolicy,
         cache_input: str | None,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
     ) -> ResolutionFrame | None:
         """Inline one dependency, returning a child frame for btrc sources."""
 
@@ -527,13 +643,13 @@ class ImportResolver:
             output.append((self.render_c_include(absolute), frame.absolute, line_number))
             return None
         return self._open_frame(
-            self._read_source(path, graph),
+            self._read_source(path, graph, inputs),
             path,
             included,
             graph,
             access,
             cache_input,
-            conditionals,
+            inputs,
         )
 
     def _resolve_traced(
@@ -544,7 +660,7 @@ class ImportResolver:
         included: set[str],
         graph: SourceDependencyGraph,
         cache_input: str | None,
-        conditionals: SourceConditionals,
+        inputs: _ResolutionInputs,
     ) -> list[tuple[str, str, int]]:
         """Compose one source graph depth-first without host recursion.
 
@@ -555,7 +671,7 @@ class ImportResolver:
 
         output: list[tuple[str, str, int]] = []
         access = PackageImportPolicy(packages.native_plan.target)
-        root = self._open_frame(source, source_path, included, graph, access, cache_input, conditionals)
+        root = self._open_frame(source, source_path, included, graph, access, cache_input, inputs)
         stack: list[ResolutionFrame] = [] if root is None else [root]
         while stack:
             frame = stack[-1]
@@ -570,7 +686,7 @@ class ImportResolver:
                     output,
                     access,
                     cache_input,
-                    conditionals,
+                    inputs,
                 )
                 if child is not None:
                     stack.append(child)
@@ -579,7 +695,7 @@ class ImportResolver:
             if directive is None:
                 stack.pop()
             else:
-                self._splice_dependencies(frame, directive, directive.start, packages, graph)
+                self._splice_dependencies(frame, directive, directive.start, packages, graph, inputs)
         return output
 
 
@@ -680,7 +796,7 @@ class ImportReferenceCollector:
     def __init__(
         self,
         generic_params: set[str],
-        known_types: frozenset[str] = frozenset(),
+        known_types: Container[str] = frozenset(),
         top_level_values: frozenset[str] = frozenset(),
     ):
         self.refs: list[ImportReference] = []
@@ -959,6 +1075,62 @@ class ImportReferenceCollector:
             pending.extend(getattr(node, member.name) for member in reversed(fields(node)))
 
 
+class GroupedOwners:
+    """Owners from modular records, indexed once and updated as each group retires."""
+
+    def __init__(self) -> None:
+        self._owners: dict[str, list[tuple[str, str]]] = {}
+
+    def replace(
+        self, group: str, names: Sequence[str], files: Sequence[str], previous: Sequence[str] = ()
+    ) -> None:
+        for name in previous:
+            rows = self._owners.get(name)
+            if rows:
+                kept = [row for row in rows if row[0] != group]
+                if kept:
+                    self._owners[name] = kept
+                else:
+                    del self._owners[name]
+        for name, path in zip(names, files, strict=True):
+            self._owners.setdefault(name, []).append((group, path))
+
+    def outside(self, name: str, reached: Set[str]) -> Iterable[str]:
+        return (path for group, path in self._owners.get(name, ()) if group not in reached)
+
+
+class _SymbolFiles:
+    """Resolve external owners only for names actually queried by this check."""
+
+    def __init__(
+        self,
+        graph: SourceDependencyGraph,
+        local: dict[str, set[str]],
+        external: Mapping[str, Iterable[str]],
+        grouped: GroupedOwners | None,
+        reached: Set[str],
+    ) -> None:
+        self.graph = graph
+        self.local = local
+        self.external = external
+        self.grouped = grouped
+        self.reached = reached
+        self.loaded: set[str] = set()
+
+    def get(self, name: str) -> set[str] | None:
+        if name not in self.loaded:
+            self.loaded.add(name)
+            for path in self.external.get(name, ()):
+                self.local.setdefault(name, set()).add(self.graph.identity(path))
+            if self.grouped is not None:
+                for path in self.grouped.outside(name, self.reached):
+                    self.local.setdefault(name, set()).add(self.graph.identity(path))
+        return self.local.get(name)
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and bool(self.get(name))
+
+
 class ImportVisibilityChecker:
     """Validate AST references against resolved dependency reachability."""
 
@@ -970,6 +1142,9 @@ class ImportVisibilityChecker:
         *,
         external_symbol_files: Mapping[str, Iterable[str]] | None = None,
         external_type_files: Mapping[str, Iterable[str]] | None = None,
+        grouped_symbols: GroupedOwners | None = None,
+        grouped_types: GroupedOwners | None = None,
+        reached: Set[str] = frozenset(),
         tag_owner_files: Iterable[str] | None = None,
         disabled_prelude_files: Iterable[str] = (),
     ) -> None:
@@ -978,17 +1153,16 @@ class ImportVisibilityChecker:
         self.graph = graph
         self.external_symbol_files = external_symbol_files or {}
         self.external_type_files = external_type_files or {}
+        self.grouped_symbols = grouped_symbols
+        self.grouped_types = grouped_types
+        self.reached = reached
         # The prelude modules --no-stdlib left out, for the failure message.
-        self.disabled_prelude_files = frozenset(
-            SourceDependencyGraph.canonical_file(path) for path in disabled_prelude_files
-        )
+        self.disabled_prelude_files = frozenset(graph.identity(path) for path in disabled_prelude_files)
         # The files whose types can own a C tag. A compiler's program is
         # exactly its sources; an editor composes the whole stdlib for
         # completion and names the files the active program really contains.
         self.tag_owner_files = (
-            None
-            if tag_owner_files is None
-            else frozenset(SourceDependencyGraph.canonical_file(path) for path in tag_owner_files)
+            None if tag_owner_files is None else frozenset(graph.identity(path) for path in tag_owner_files)
         )
         self.package_access = PackageImportPolicy()
         # Set by failures(): a program file wrote a name that nothing declares
@@ -1015,21 +1189,15 @@ class ImportVisibilityChecker:
             None,
         )
 
-    def _symbol_files(self) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    def _symbol_files(self) -> tuple[_SymbolFiles, _SymbolFiles]:
         """Map each name to its declaring files: every symbol, and separately
         the types this program declares. A C tag (`struct X`) resolves only
         among the latter: the external symbol index may name a stdlib module
         that is not in the program, and a header's own `struct Timer` is not
         the stdlib's Timer. A generic class or interface owns no C tag (its C
         names are mangled per instance), so it is never a tag's owner."""
-        types: dict[str, set[str]] = {
-            name: {SourceDependencyGraph.canonical_file(path) for path in paths}
-            for name, paths in self.external_type_files.items()
-        }
-        symbols = {
-            name: {SourceDependencyGraph.canonical_file(path) for path in paths}
-            for name, paths in self.external_symbol_files.items()
-        }
+        types: dict[str, set[str]] = {}
+        symbols: dict[str, set[str]] = {}
         for declaration in self.program.declarations:
             # SDK typedefs refine the target ABI, but must not privatize an
             # existing hosted name such as size_t to the importing module.
@@ -1050,7 +1218,7 @@ class ImportVisibilityChecker:
             source_file = self._declaration_file(declaration)
             if not source_file:
                 continue
-            canonical_file = SourceDependencyGraph.canonical_file(source_file)
+            canonical_file = self.graph.identity(source_file)
             if name:
                 symbols.setdefault(name, set()).add(canonical_file)
                 if isinstance(declaration, ast.FunctionDecl) and declaration.dsp_mode in {"elementwise", "per_track"}:
@@ -1069,7 +1237,10 @@ class ImportVisibilityChecker:
                 for variant in declaration.variants:
                     if variant.name:
                         symbols.setdefault(variant.name, set()).add(canonical_file)
-        return symbols, types
+        return (
+            _SymbolFiles(self.graph, symbols, self.external_symbol_files, self.grouped_symbols, self.reached),
+            _SymbolFiles(self.graph, types, self.external_type_files, self.grouped_types, self.reached),
+        )
 
     @staticmethod
     def _macro_references(declaration: ast.PreprocessorDirective) -> list[ImportReference]:
@@ -1097,7 +1268,7 @@ class ImportVisibilityChecker:
     def _references(
         self,
         declaration,
-        known_types: frozenset[str] = frozenset(),
+        known_types: Container[str] = frozenset(),
         top_level_values: frozenset[str] = frozenset(),
     ) -> list[ImportReference]:
         if isinstance(declaration, ast.PreprocessorDirective):
@@ -1136,15 +1307,13 @@ class ImportVisibilityChecker:
         """Return structured references hidden by missing imports."""
 
         symbol_files, type_files = self._symbol_files()
-        known_types = frozenset(type_files)
+        known_types = type_files
         top_level_values = self._top_level_value_names()
         reachable_cache: dict[str, set[str]] = {}
         failures: list[ImportVisibilityFailure] = []
-        canonical_active = SourceDependencyGraph.canonical_file(active_file) if active_file is not None else None
+        canonical_active = self.graph.identity(active_file) if active_file is not None else None
         canonical_actives = (
-            frozenset(SourceDependencyGraph.canonical_file(path) for path in active_files)
-            if active_files is not None
-            else None
+            frozenset(self.graph.identity(path) for path in active_files) if active_files is not None else None
         )
 
         for declaration in self.program.declarations:
@@ -1160,7 +1329,7 @@ class ImportVisibilityChecker:
             if source_file is None:
                 continue
             display_file = os.path.abspath(source_file)
-            canonical_file = SourceDependencyGraph.canonical_file(source_file)
+            canonical_file = self.graph.identity(source_file)
             # Every generic's marks, not only the active file's: the analyzer
             # checks the whole program, so an editor check must see them too.
             self._record_visible_type_parameters(
@@ -1230,8 +1399,11 @@ class ImportVisibilityChecker:
             if not isinstance(owner, (ast.ClassDecl, ast.InterfaceDecl, ast.MethodDecl)):
                 continue
             # Reachability is computed only for a parameter named like a symbol.
-            named = [name for name in owner.generic_params or () if name in symbol_files]
-            owner.visible_type_parameters = frozenset(name for name in named if symbol_files[name] & reachable_from())
+            owner.visible_type_parameters = frozenset(
+                name
+                for name in owner.generic_params or ()
+                if (files := symbol_files.get(name)) and files & reachable_from()
+            )
 
     def check(
         self, *, active_file: str | None = None, active_files: Iterable[str] | None = None
@@ -1314,7 +1486,7 @@ class PackageQualifiedTypes:
             self._declared.setdefault(declaration.name, []).append(
                 _QualifiedOwner(
                     declaration=declaration,
-                    file=SourceDependencyGraph.canonical_file(source_file),
+                    file=self._checker.graph.identity(source_file),
                     stdlib=CompilerStdlibSource.authenticated(origin),
                     name=declaration.name,
                 )
@@ -1459,12 +1631,12 @@ class PackageQualifiedTypes:
         if errors:
             return errors
         for source, dependency in self._checker.graph.iter_edges():
-            self._direct.setdefault(SourceDependencyGraph.canonical_file(source), set()).add(
-                SourceDependencyGraph.canonical_file(dependency.target)
+            self._direct.setdefault(self._checker.graph.identity(source), set()).add(
+                self._checker.graph.identity(dependency.target)
             )
 
         _symbol_files, type_files = self._checker._symbol_files()
-        known_types = frozenset(type_files)
+        known_types = type_files
         top_level_values = self._checker._top_level_value_names()
         reachable_cache: dict[str, set[str]] = {}
         renames: list[tuple[RenameSite, str]] = []
@@ -1479,7 +1651,7 @@ class PackageQualifiedTypes:
             source_file = self._checker._declaration_file(declaration)
             if not source_file:
                 continue
-            canonical_file = SourceDependencyGraph.canonical_file(source_file)
+            canonical_file = self._checker.graph.identity(source_file)
             reachable = self._checker._reachable(canonical_file, reachable_cache)
             collector = ImportReferenceCollector(
                 set(getattr(declaration, "generic_params", ())),

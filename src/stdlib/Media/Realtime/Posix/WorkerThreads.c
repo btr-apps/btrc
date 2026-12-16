@@ -87,10 +87,16 @@ struct BtrcRealtimePlatform {
 #endif
 };
 
-long long btrcRealtimePlatformNow(void) {
+static long long readClock(clockid_t clockId) {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) { return 0; }
+    if (clock_gettime(clockId, &now) != 0) { return 0; }
     return (long long)now.tv_sec * 1000000000LL + (long long)now.tv_nsec;
+}
+
+long long btrcRealtimePlatformNow(void) { return readClock(CLOCK_MONOTONIC); }
+long long btrcRealtimeMonotonicNanoseconds(void) { return btrcRealtimePlatformNow(); }
+long long btrcRealtimeCpuNanoseconds(int process) {
+    return readClock(process ? CLOCK_PROCESS_CPUTIME_ID : CLOCK_THREAD_CPUTIME_ID);
 }
 
 void btrcRealtimePlatformSleep(long long nanoseconds) {
@@ -185,11 +191,33 @@ static int promoteThreadFifo(void) {
     return 0;
 }
 
+#if defined(__ANDROID__)
+static _Thread_local int originalNice;
+static _Thread_local int changedNice;
+#endif
+
+int btrcRealtimeDemoteCurrentThread(void) {
+#if defined(__ANDROID__)
+    if (changedNice) {
+        if (setpriority(PRIO_PROCESS, (id_t)currentThreadId(), originalNice) != 0) return 0;
+        changedNice = 0;
+    }
+#endif
+    struct sched_param normal = {0};
+    return pthread_setschedparam(pthread_self(), SCHED_OTHER, &normal) == 0;
+}
+
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
     (void)periodNanoseconds;
     if (promoteThreadFifo()) { return 1; }
 #if defined(__ANDROID__)
-    return setpriority(PRIO_PROCESS, (id_t)currentThreadId(), ANDROID_URGENT_AUDIO) == 0 ? 1 : 0;
+    if (changedNice) return 1;
+    id_t tid = (id_t)currentThreadId();
+    errno = 0;
+    originalNice = getpriority(PRIO_PROCESS, tid);
+    if (errno || setpriority(PRIO_PROCESS, tid, ANDROID_URGENT_AUDIO) != 0) return 0;
+    changedNice = 1;
+    return 1;
 #else
     guardCpuLimit();
     int threadId = currentThreadId();

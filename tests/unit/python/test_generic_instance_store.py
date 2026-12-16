@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.modular import ModularGenerationRecord
+from src.compiler.python.application.modules import ModuleUnitCompiler, ProgramInterface
 from src.compiler.python.backend.c_emitter import FragmentPayload
+from src.compiler.python.syntax.ast.codec import AstCanonicalRenderer
+from src.compiler.python.syntax.ast.generated import FieldDef, StructDecl, TypeExpr
 from tests.harness.toolchains import configured_c_compiler
 from tests.unit.python.test_module_program_facts import _reference, _run_units, _selfhost
 from tests.unit.python.test_module_record_interchange import module_record_driver as module_record_driver
@@ -101,6 +104,82 @@ def _compile_and_run_c(units: dict[str, bytes], work_dir: Path, *, expected_exit
     assert compiled.returncode == 0, compiled.stderr
     ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
     assert (ran.returncode, ran.stderr) == (expected_exit, ""), (ran.returncode, ran.stdout, ran.stderr)
+
+
+def test_checked_queries_import_one_descriptor_per_closed_class(tmp_path, immutable_btrcc):
+    """Typed<string> is only queried. No constructor call can keep its descriptor alive."""
+    root = tmp_path.resolve()
+    package = root / "entries"
+    (package / "src").mkdir(parents=True)
+    (package / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "entries"\nexports = ["Provider"]\n'
+    )
+    (package / "src/Provider.btrc").write_text("""interface IEntry { int code(); }
+class Plain implements IEntry {
+    public Plain() {}
+    public int code() { return 3; }
+}
+class Typed<T> implements IEntry {
+    public T value;
+    public Typed(T value) { self.value = value; }
+    public int code() { return 7; }
+}
+IEntry plainEntry() { return new Plain(); }
+IEntry typedEntry() { return new Typed<int>(8); }
+""")
+    (root / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "consumer"\n[dependencies]\nentries = { path = "entries" }\n'
+    )
+    source = root / "src"
+    source.mkdir()
+    (source / "Query.btrc").write_text("""import entries.Provider;
+class Query {
+    public IEntry entry;
+    public Query(IEntry entry) { self.entry = entry; }
+    public Typed<T>? find<T>() { return (Typed<T>?)self.entry; }
+    public int result() {
+        Plain? plain = (Plain?)self.entry;
+        Typed<int>? typed = self.find<int>();
+        if (self.find<string>() != null) { return -1; }
+        if (plain != null && typed == null) { return plain.code(); }
+        if (typed != null && plain == null) { return typed.value; }
+        return -2;
+    }
+}
+""")
+    main = source / "Main.btrc"
+    main.write_text("""import entries.Provider;
+import "./Query.btrc";
+int main() {
+    Query first = new Query(plainEntry());
+    Query second = new Query(typedEntry());
+    return first.result() == 3 && second.result() == 8 ? 0 : 1;
+}
+""")
+    reference, _ = _run_cli(
+        [sys.executable, "-m", "src.compiler.python.main"],
+        main,
+        root / "reference",
+        root / "py-cache",
+        jobs=1,
+        extra_args=("--no-stdlib",),
+    )
+    units, _ = _run_cli(
+        [str(immutable_btrcc)], main, root / "selfhost", root / "cc-cache", extra_args=("--no-stdlib",)
+    )
+    assert units == reference
+    (consumer,) = [body for name, body in units.items() if name.endswith(".c") and "Query" in name]
+    for target in ("Plain", "btrc_Typed_int", "btrc_Typed_string"):
+        symbol = f"__btrc_{target}_arc_type".encode()
+        declaration = b"const __btrc_arc_type " + symbol
+        (header,) = [
+            name for name, body in units.items() if name.endswith(".h") and b"extern " + declaration + b";" in body
+        ]
+        assert f'#include "{header}"'.encode() in consumer
+        assert b"&" + symbol in consumer
+        (owner,) = [name for name, body in units.items() if name.endswith(".c") and declaration + b" =" in body]
+        assert "Provider" in owner
+    _compile_and_run_c(units, root / "run")
 
 
 def test_fragment_payload_round_trip_and_corruption_rejection():
@@ -257,6 +336,84 @@ int main() {
     _compile_and_run_c(edited_units, root / "run-edited")
 
 
+def test_generic_layout_closure_is_shared_only_for_the_same_declared_roots():
+    outer = StructDecl(name="Outer", fields=[FieldDef(name="part", type=TypeExpr(base="struct Inner"))])
+    declarations = {d.name: [d] for d in (outer, StructDecl(name="Inner"), StructDecl(name="Other"))}
+    layouts = {}
+    digests = {}
+    renderer = AstCanonicalRenderer.interface_renderer(ProgramInterface.callable_body)
+
+    def rows(*names, owners=()):
+        return ModuleUnitCompiler._type_arg_rows(
+            [TypeExpr(base=name) for name in names],
+            owners,
+            {},
+            declarations,
+            frozenset(),
+            ProgramInterface(),
+            {},
+            renderer,
+            digests,
+            layouts,
+        )
+
+    both = rows("Other", "Outer", "int")
+    assert [row.split(":")[0] for row in both] == ["Inner", "Other", "Outer"]
+    # A method adds its owner to the same root set as a class specialization.
+    assert rows("struct Outer", "long", "Outer", owners=("Other",)) is both
+    assert [row.split(":")[0] for row in rows("Outer")] == ["Inner", "Outer"]
+    assert rows("int") == []
+
+
+@pytest.mark.parametrize("owner", ["struct", "class"])
+def test_nested_record_layout_edit_invalidates_only_the_enclosing_argument(tmp_path, immutable_btrcc, owner):
+    root = tmp_path.resolve()
+    (root / "Box.btrc").write_text("""class Box<T> {
+    public T item;
+    public Box(T item) { self.item = item; }
+    public T unwrap() { return self.item; }
+}
+class Snapshot<T> {
+    public T value;
+    public Snapshot(T value) { self.value = value; }
+    public T read() { return self.value; }
+}
+""")
+    inner = root / "Coordinates.btrc"
+    inner.write_text("struct Pair { int left; int right; };\n")
+    if owner == "struct":
+        envelope = "struct Envelope { Pair point; };"
+        value = "{{3, 7}}"
+    else:
+        envelope = "class Envelope { public Pair point; public Envelope() { Pair p = {3, 7}; self.point = p; } }"
+        value = "Envelope()"
+    (root / "Envelope.btrc").write_text(f'import "./Coordinates.btrc";\n{envelope}\n')
+    main = root / "Main.btrc"
+    main.write_text(f"""import "./Box.btrc";
+import "./Envelope.btrc";
+int main() {{
+    Envelope value = {value};
+    Box<Envelope> holder = Box(value);
+    Snapshot<Envelope> snapshot = Snapshot(value);
+    Box<int> peer = Box(4);
+    return holder.unwrap().point.left + snapshot.read().point.left + peer.unwrap();
+}}
+""")
+    compiler = [str(immutable_btrcc)]
+    cache = root / "cache"
+    cold, _ = _run_cli(compiler, main, root / "cold", cache, jobs=2)
+    _compile_and_run_c(cold, root / "run-cold", expected_exit=10)
+    inner.write_text("struct Pair { int right; int left; };\n")
+    edited, log = _run_cli(compiler, main, root / "edited", cache, jobs=2, timing=True)
+    # Both templates share the Envelope layout closure. Each specialization
+    # must still bind the nested Pair, while Box<int> remains independent.
+    assert _parse_instance_store(log) == (2, 1), log
+    python = [sys.executable, "-m", "src.compiler.python.main"]
+    clean, _ = _run_cli(python, main, root / "clean", root / "fresh", jobs=2)
+    assert edited == clean
+    _compile_and_run_c(edited, root / "run-edited", expected_exit=18)
+
+
 def test_superclass_layout_edit_invalidates_only_the_derived_argument(tmp_path, monkeypatch, module_record_driver):
     root = tmp_path.resolve()
     monkeypatch.setenv("BTRC_CACHE_DIR", str(root / "cache"))
@@ -292,7 +449,12 @@ int main() {
         (generation_text,) = (row[1] for row in records.values() if row[0] == ModularGenerationRecord.RECORD_KIND)
         generation = ModularGenerationRecord.from_text(generation_text)
         assert generation is not None
-        assert str(base) in generation.type_argument_groups
+        arguments = generation.type_argument_groups[str(base)]
+        assert set(arguments) == {"BaseModel"} and len(arguments["BaseModel"]) == 64
+        replayed = ModularGenerationRecord.from_text(generation.to_text())
+        assert replayed is not None and replayed.type_argument_groups == generation.type_argument_groups
+        broken = generation.to_text().replace(arguments["BaseModel"], "truncated", 1)
+        assert ModularGenerationRecord.from_text(broken) is None
         assert any("Child" in demand for demand in generation.program_generic_instances)
         assert all("BaseModel" not in demand for demand in generation.program_generic_instances)
 
@@ -317,6 +479,204 @@ int main() {
     headers = dict(zip(edited_py.c_header_names, edited_py.c_headers, strict=True))
     assert headers == edited_cc["headers"] == clean["headers"]
     _run_units(root / "run", edited_py.c_source, edited_py.c_units, headers=headers)
+
+
+def _specializations(records):
+    return {key: row for key, row in records.items() if row[0].startswith("btrc-fragment-record\t")}
+
+
+def test_instance_headers_follow_the_argument_owner_across_apps(tmp_path, module_record_driver):
+    root = tmp_path.resolve()
+    (root / "Shared.btrc").write_text("""class Box<T> {
+    public T item;
+    public Box(T value) { self.item = value; }
+    public T get() { return self.item; }
+    public U echo<U>(U value) { return value; }
+}
+""")
+    declaration = """class Payload {
+    public int value;
+    public Payload() { self.value = 3; }
+    public int read() { return self.value + 1; }
+}
+"""
+    for name in ("First", "Second"):
+        app = root / name
+        app.mkdir()
+        (app / "Model.btrc").write_text(declaration)
+        (app / "Main.btrc").write_text("""import "../Shared.btrc";
+import "./Model.btrc";
+int main() {
+    Box<int> common = Box(2);
+    Box<Payload> local = Box(Payload());
+    Payload echo = common.echo(local.get());
+    return echo.read() + common.get() - 6;
+}
+""")
+
+    first = root / "First" / "Main.btrc"
+    second = root / "Second" / "Main.btrc"
+    producer = _selfhost(module_record_driver, first, root / "producer")["records"]
+    fresh = _selfhost(module_record_driver, second, root / "fresh")
+    reference, combined = _reference(second, root / "reference", producer)
+    first_rows = _specializations(producer)
+    second_rows = _specializations(fresh["records"])
+    # Only Box<int> is independent of the app's model. Both Box<Payload>
+    # and the generic echo method need the second app's Model header.
+    (common,) = first_rows.keys() & second_rows.keys()
+    moved = second_rows.keys() - first_rows.keys()
+    assert any("#inst:class:" in second_rows[key][0] for key in moved)
+    assert any("#inst:method:" in second_rows[key][0] for key in moved)
+    assert combined[common] is producer[common]
+    assert _specializations(combined) == {**first_rows, **second_rows}
+    assert list(reference.c_units) == fresh["units"]
+    assert dict(zip(reference.c_header_names, reference.c_headers, strict=True)) == fresh["headers"]
+    assert reference.c_source == fresh["output"]
+
+    model = second.parent / "Model.btrc"
+    model.write_text(declaration.replace("+ 1", "+ 2"))
+    private, after = _reference(second, root / "private", combined)
+    assert all(after[key] is combined[key] for key in second_rows)
+    assert list(private.c_units) == _selfhost(module_record_driver, second, root / "private-fresh")["units"]
+    model.write_text(declaration.replace("public int value;", "public int stamp; public int value;"))
+    changed = _selfhost(module_record_driver, second, root / "changed", after)
+    clean, clean_store = _reference(second, root / "changed-fresh")
+    assert _specializations(clean_store).keys() & second_rows.keys() == {common}
+    assert list(clean.c_units) == changed["units"]
+    assert dict(zip(clean.c_header_names, clean.c_headers, strict=True)) == changed["headers"]
+    model.write_text(declaration)
+    reverted, final = _reference(second, root / "reverted", changed["records"])
+    assert all(final[key] is changed["records"][key] for key in second_rows)
+    assert list(reverted.c_units) == fresh["units"]
+    assert dict(zip(reverted.c_header_names, reverted.c_headers, strict=True)) == fresh["headers"]
+
+
+def test_mixed_specializations_retain_each_program_prologue(tmp_path, module_record_driver):
+    root = tmp_path.resolve()
+    (root / "Shared.btrc").write_text("""int offset() { return 2; }
+class Cell<T> {
+    public T value;
+    public Cell(T value) { self.value = value; }
+}
+""")
+    for name, limit in (("One", 1), ("Two", 2), ("Again", 1)):
+        (root / f"{name}.btrc").write_text(
+            f'#define LOCAL_LIMIT {limit}\nimport "./Shared.btrc";\n'
+            "int main() { Cell<int> c = Cell(3); return c.value - offset() - LOCAL_LIMIT; }\n"
+        )
+    one = _selfhost(module_record_driver, root / "One.btrc", root / "one")["records"]
+    _, both = _reference(root / "Two.btrc", root / "two", one)
+    first = _specializations(one)
+    assert len(first) == 2
+    assert len(_specializations(both)) == 2 * len(first)
+    assert all(both[key] is one[key] for key in first)
+    # Force fragment lookup instead of a whole-shard hit.
+    fragments = {key: row for key, row in both.items() if row[0] == "unit-header-v1"}
+    fragments.update(_specializations(both))
+    again, replayed = _reference(root / "Again.btrc", root / "again", fragments)
+    assert all(replayed[key] is one[key] for key in first)
+    clean = _selfhost(module_record_driver, root / "Again.btrc", root / "fresh")
+    assert list(again.c_units) == clean["units"]
+    assert dict(zip(again.c_header_names, again.c_headers, strict=True)) == clean["headers"]
+
+    # A valid lookup key cannot substitute for the final set of headers
+    # after empty owners are removed from the graph.
+    (instance,) = (key for key in first if "#inst:class:" in first[key][0])
+    bad = list(first[instance])
+    bad[0], count = re.subn(r"declaration-digest\t[0-9a-f]{64}", "declaration-digest\t" + "0" * 64, bad[0])
+    assert count == 1
+    stale = {**fragments, instance: bad}
+    _, repaired = _reference(root / "Again.btrc", root / "repaired", stale)
+    assert repaired[instance] == first[instance]
+    repaired_cc = _selfhost(module_record_driver, root / "Again.btrc", root / "repaired-cc", stale)
+    assert repaired_cc["records"][instance] == first[instance]
+
+
+def test_shared_owner_reuses_only_unchanged_template_bodies(tmp_path, module_record_driver):
+    root = tmp_path.resolve()
+    library = root / "Library.btrc"
+    original = """int offset(int n = 2) { return n + 1; }
+class Cell<T> {
+    public T value;
+    public Cell(T value) { self.value = value; }
+    public int cost() { return offset() + 1; }
+    public U echo<U>(U value, U alternate) { return value; }
+}
+class Peer<T> {
+    public T item;
+    public Peer(T item) { self.item = item; }
+    public int code() { return 7; }
+}
+"""
+    library.write_text(original)
+    for name in ("First", "Second"):
+        (root / f"{name}.btrc").write_text("""import "./Library.btrc";
+int main() {
+    Cell<int> cell = Cell(1);
+    Peer<long> peer = Peer(2L);
+    try {
+        if (peer.code() < 0) { throw "negative"; }
+        return cell.cost() + peer.code() - cell.echo(11, 12);
+    }
+    catch (string err) { return 1; }
+    return 2;
+}
+""")
+    first, second = root / "First.btrc", root / "Second.btrc"
+    producer = _selfhost(module_record_driver, first, root / "producer")["records"]
+    before = _specializations(producer)
+    (base,) = (k for k, row in before.items() if "#inst:base\n" in row[0])
+    (cell,) = (k for k, row in before.items() if "#inst:class:btrc_Cell_" in row[0])
+    (peer,) = (k for k, row in before.items() if "#inst:class:btrc_Peer_" in row[0])
+    (echo,) = (k for k, row in before.items() if "#inst:method:" in row[0])
+
+    def edit(label, text, prior):
+        library.write_text(text)
+        warm, stored = _reference(second, root / label, prior)
+        clean = _selfhost(module_record_driver, second, root / f"{label}-clean")
+        assert warm.c_source == clean["output"]
+        assert list(warm.c_units) == clean["units"]
+        assert dict(zip(warm.c_header_names, warm.c_headers, strict=True)) == clean["headers"]
+        fresh = _specializations(clean["records"])
+        assert {key: stored[key] for key in fresh} == fresh
+        return stored, fresh
+
+    # A change to the body of a callable used by the template changes its
+    # base unit, but neither its signature nor its inferred effect.
+    private_text = original.replace("n + 1", "n + 2")
+    private, fresh = edit("private", private_text, producer)
+    assert base not in fresh
+    assert all(private[key] is before[key] for key in (cell, peer, echo))
+
+    sibling, fresh = edit("sibling", private_text.replace("return 7", "return 9"), private)
+    assert peer not in fresh
+    assert all(sibling[key] is before[key] for key in (cell, echo))
+    changed, fresh = edit("method", original.replace("return value;", "return alternate;"), sibling)
+    assert echo not in fresh
+    assert all(changed[key] is before[key] for key in (cell, peer))
+    ordinary, fresh = edit("ordinary", original.replace("offset() + 1", "offset() + 2"), changed)
+    assert cell not in fresh
+    assert all(ordinary[key] is before[key] for key in (echo, peer))
+
+    # Whole-owner hits must not mask the fragment lookup on revert.
+    fragments = {key: row for key, row in ordinary.items() if row[0] == "unit-header-v1"}
+    fragments.update(_specializations(ordinary))
+    reverted, fresh = edit("revert", original, fragments)
+    assert all(reverted[key] is before[key] for key in before)
+    assert fresh == before
+
+    _, fresh = edit("layout", original.replace("public T value;", "public int stamp; public T value;"), reverted)
+    assert cell not in fresh and echo not in fresh
+    _, fresh = edit("default", original.replace("n = 2", "n = 5"), reverted)
+    assert cell not in fresh
+    # Same declared signature, different inferred error propagation. The
+    # existing effect solver must reject the old fragment even on a key hit.
+    throwing = original.replace("return n + 1;", 'if (n == 2) { throw "failed"; } return n + 1;')
+    effected, fresh = edit("throwing", throwing, reverted)
+    assert effected[cell] is not before[cell]
+    assert effected[peer] is before[peer]
+    restored = _selfhost(module_record_driver, second, root / "replay", reverted)
+    assert {key: restored["records"][key] for key in fresh} == fresh
 
 
 def test_mixed_template_and_nongeneric_file_caches_base_and_instances_independently(tmp_path, immutable_btrcc):

@@ -216,7 +216,7 @@ class GpuValueLowering {
 		if (vector == null || !vector.isVector()) { return null; }
 		GpuSwizzle? found = self.catalog.swizzle(vector, field);
 		if (found == null) { return IRNode.invalidExpression("'" + self.catalog.typeName(vector) + "' has no member '" + field + "'"); }
-		if (found.letters.length == 1) { return IRNode.fieldAccess(obj, found.letters, false); }
+		if (found.letters.length == 1 || vector.rows == 8) { return IRNode.fieldAccess(obj, found.letters, false); }
 		Vector<IRNode> args = [obj];
 		for (int index = 0; index < found.letters.length; index++) {
 			int component = "xyzw".indexOf(found.letters.substring(index, 1));
@@ -263,8 +263,8 @@ class CTypeLowerer {
 	private Vector<string> functionPointerOrder;
 	private Map<string, Node> spanTypes;
 	private Vector<string> spanTypeOrder;
-	private Map<string, Node> atomicTypes;
-	private Vector<string> atomicTypeOrder;
+	private Map<string, bool> atomicTypes;
+	private Vector<IREnumDef> atomicProofs;
 	public GpuValueLowering gpuValues;
 	/* A C type of the unit names a record of btrc_gpu_driver.h
 	 * (gpu-native.md 2.10); the GPU lowering then includes the driver header. */
@@ -279,7 +279,7 @@ class CTypeLowerer {
 		self.spanTypes = {};
 		self.spanTypeOrder = [];
 		self.atomicTypes = {};
-		self.atomicTypeOrder = [];
+		self.atomicProofs = [];
 	}
 
 	private string lexicalBindingCName(string name) { return self.hostedAbi.lexicalBindingCName(name, self.hostedAbi.typedefName(name) || self.analyzed.lexicalBindingConflictsDeclaration(name)); }
@@ -337,12 +337,14 @@ class CTypeLowerer {
 		if ((base == "__fn_ptr" || base == "__realtime_fn_ptr") && concrete.genericArgs().length > 0) {
 			rendered = self.functionPointerName(concrete);
 		} else if (base == "Atomic" && concrete.genericArgs().length == 1) {
+			Node payload = concrete.genericArgs().get(0);
+			string spelling = self.lower(payload);
 			string name = TypeIdentity.mangleGenericSymbol(base, concrete.genericArgs());
 			if (!self.atomicTypes.has(name)) {
-				self.atomicTypes.put(name, concrete.genericArgs().get(0));
-				self.atomicTypeOrder.push(name);
+				self.atomicTypes.put(name, true);
+				self.atomicProofs.push(self.atomicProof(name, payload, spelling));
 			}
-			rendered = "_Atomic(" + self.lower(concrete.genericArgs().get(0)) + ")";
+			rendered = "_Atomic(" + spelling + ")";
 		} else if (base == "MemoryOrder" && concrete.genericArgs().length == 0) {
 			rendered = "memory_order";
 		} else if (base == "Span" && concrete.genericArgs().length == 1) {
@@ -476,8 +478,7 @@ class CTypeLowerer {
 	private void visitTypedef(string alias, Map<string, Node> declarations, Map<string, int> states, Vector<Node> ordered) {
 		if (states.has(alias) && states.get(alias) == 2) { return; }
 		if (states.has(alias) && states.get(alias) == 1) {
-			fprintf(stderr, "error: Cyclic typedef involving '%s'\n", alias);
-			exit(1);
+			throw f"error: Cyclic typedef involving '{alias}'";
 		}
 		states.put(alias, 1);
 		Node declaration = declarations.get(alias);
@@ -531,12 +532,20 @@ class CTypeLowerer {
 		}
 	}
 
-	private string atomicLockFreeMacro(Node payload) {
-		if (payload.pointerDepth > 0) {
-			return "ATOMIC_POINTER_LOCK_FREE";
+	private IREnumDef atomicProof(string name, Node payload, string spelling) {
+		Node? canonical = SemanticTypeSystem.resolveTypedefType(payload, self.analyzed.typedefTable);
+		string family = "";
+		if (canonical != null) {
+			family = canonical.pointerDepth > 0 ? "POINTER" : SemanticTypeSystem.atomicScalarFamily(canonical.base);
 		}
-		if (payload.base == "bool") { return "ATOMIC_BOOL_LOCK_FREE"; }
-		return "ATOMIC_INT_LOCK_FREE";
+		if (family.isEmpty()) { throw f"error: Atomic payload '{spelling}' has no lock-free proof"; }
+		IREnumDef proof = IREnumDef("");
+		proof.isPrivate = true;
+		proof.atomicPayload = spelling;
+		IRNode macro = IRNode.variable("ATOMIC_" + family + "_LOCK_FREE");
+		IRNode always = IRNode.binary(macro, "==", IRNode.literal("2"));
+		proof.values.push(IREnumValue("__btrc_atomic_lock_free_" + name, IRNode.binary(IRNode.literal("1"), "/", always)));
+		return proof;
 	}
 
 	public void emitSpanTypeDeclarations(IRModule module, int spanForwardPosition, int spanLayoutPosition) {
@@ -560,16 +569,7 @@ class CTypeLowerer {
 		/* Lock-free proofs precede every declared enum, where Python's
 		 * CTypeLowerer.atomic_lock_free_proofs places them. */
 		Vector<IREnumDef> enums = [];
-		int atomicIndex = 0;
-		while (atomicIndex < self.atomicTypeOrder.length) {
-			string name = self.atomicTypeOrder.get(atomicIndex);
-			Node payload = self.atomicTypes.get(name);
-			IREnumDef proof = IREnumDef("");
-			proof.isPrivate = true;
-			proof.values.push(IREnumValue("__btrc_atomic_lock_free_" + name, IRNode.binary(IRNode.literal("1"), "/", IRNode.binary(IRNode.variable(self.atomicLockFreeMacro(payload)), "==", IRNode.literal("2")))));
-			enums.push(proof);
-			atomicIndex = atomicIndex + 1;
-		}
+		for proof in self.atomicProofs { enums.push(proof); }
 		for definition in module.enumDefs { enums.push(definition); }
 		module.enumDefs = enums;
 	}

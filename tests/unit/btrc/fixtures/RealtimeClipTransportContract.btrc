@@ -21,6 +21,8 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 	private RealtimeClipToken? _active;
 	private long long _activeFrames;
 	private long long _frame;
+	private bool _held = false;
+	private long long _generation = 1LL;
 	private RealtimeClipPlaybackState _state;
 	private RealtimePlaybackSpeed _speed;
 	private RealtimePlaybackVolume _volume;
@@ -70,6 +72,7 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 		if (self._lifecycle != REALTIME_CLIP_TRANSPORT_ACTIVE) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
 		if (token == null || self._staged == null || self._staged != token) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
 		self._active = token;
+		self._held = false;
 		self._frame = 0LL;
 		self._state = REALTIME_CLIP_PAUSED;
 		return REALTIME_CLIP_TRANSPORT_OK;
@@ -84,12 +87,25 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 
 	public RealtimeClipTransportStatus play(RealtimeClipToken token) {
 		if (!self.hasActive(token)) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
+		self._held = false;
 		self._state = REALTIME_CLIP_PLAYING;
+		return REALTIME_CLIP_TRANSPORT_OK;
+	}
+
+	public RealtimeClipTransportStatus playHeld(RealtimeClipToken token) {
+		if (!self.hasActive(token)) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
+		if (self._loop.enabled() && (self._frame < self._loop.startFrame() || self._frame >= self._loop.endFrame())) {
+			self._frame = self._loop.startFrame();
+		}
+		self._held = true;
+		self._generation++;
+		self._state = REALTIME_CLIP_PAUSED;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}
 
 	public RealtimeClipTransportStatus pause(RealtimeClipToken token) {
 		if (!self.hasActive(token)) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
+		self._held = false;
 		self._state = REALTIME_CLIP_PAUSED;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}
@@ -97,6 +113,7 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 	public RealtimeClipTransportStatus seek(RealtimeClipToken token, long long frame) {
 		if (!self.hasActive(token)) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
 		if (frame < 0LL || frame > self._activeFrames) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+		self._held = false;
 		self._frame = frame;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}
@@ -126,7 +143,7 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 
 	public RealtimeClipClockResult clock(RealtimeClipToken token) {
 		if (!self.hasActive(token)) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_NOT_FOUND); }
-		return RealtimeClipClockResult.Available(RealtimeClipClock(token, self._state, self._frame, 0LL, 1LL, self._activeFrames, self._speed, self._volume, self._loop));
+		return RealtimeClipClockResult.Available(RealtimeClipClock(token, self._state, self._frame, 0LL, self._generation, self._activeFrames, self._speed, self._volume, self._loop, held=self._held));
 	}
 
 	public RealtimeClipTransportTelemetryResult telemetry() {
@@ -159,11 +176,23 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 }
 
 int main() {
+	var callbackClock = RealtimeDeadline(7LL, 128, 48000);
+	assert(callbackClock.advance() == 2666673LL);
+	assert(callbackClock.advance() == 5333340LL);
+	assert(callbackClock.advance() == 8000007LL);
+	var ceilingClock = RealtimeDeadline(9223372036854775806LL, 1, 44100);
+	assert(ceilingClock.advance() == 9223372036854775807LL && ceilingClock.advance() == 9223372036854775807LL);
 	bool rejected = false;
 	try { RealtimeClipOpenResult.Failed(REALTIME_CLIP_TRANSPORT_OK); } catch (string error) { rejected = error.contains("requires an error status"); }
 	assert(rejected);
 	RealtimeFrameRate deviceRate = RealtimeFrameRate(1000);
 	RealtimeFrameRate transportRate = RealtimeFrameRate(2000);
+	assert(RealtimeFrameRate.convert(44101LL, 44100, 48000) == 48001LL);
+	assert(RealtimeFrameRate.convert(9007199254740993LL, 48000, 24000) == 4503599627370497LL);
+	assert(RealtimeFrameRate.convert(9223372036854775807LL, 2, 1) == 4611686018427387904LL);
+	assert(RealtimeFrameRate.convert(9223372036854775807LL, 1, 2) == -1LL);
+	assert(RealtimeFrameRate.convert(1LL, 3, 1) == 0LL && RealtimeFrameRate.convert(2LL, 3, 1) == 1LL);
+	assert(RealtimeFrameRate.convert(-1LL, 1, 1) == -1LL && RealtimeFrameRate.convert(0LL, 0, 1) == -1LL && RealtimeFrameRate.convert(3LL, 1, 0) == -1LL);
 	RealtimeClockMapping mapping = RealtimeClockMapping(1000LL, 200LL, deviceRate, transportRate, RealtimePlaybackSpeed(1.5), 1000LL, 7LL);
 	RealtimeClockMapResult mapped = mapping.mapDeviceFrame(1010LL, 0LL, 1000LL);
 	assert(mapped.tag == RealtimeClockMapResult.Mapped && mapped.data.Mapped.frame == 230LL);
@@ -190,7 +219,10 @@ int main() {
 	assert(staged.succeeded());
 	RealtimeClipToken token = staged.token();
 	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.playHeld(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.clock(token).clock().held());
 	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(!transport.clock(token).clock().held());
 	assert(transport.seek(token, 2LL) == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.setSpeed(token, RealtimePlaybackSpeed(0.5)) == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.setVolume(token, RealtimePlaybackVolume(750)) == REALTIME_CLIP_TRANSPORT_OK);

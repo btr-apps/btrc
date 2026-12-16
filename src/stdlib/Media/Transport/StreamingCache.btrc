@@ -6,13 +6,25 @@
 //! for a mixer with preroll. The scheduler reads and decodes on its I/O
 //! lane. The control thread closes the cache after all callbacks have stopped.
 
+import Library.Core.Bytes;
+import Library.Core.Bytes.BitPattern;
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.Core.Math;
 import Library.Core.Time.Timer;
+import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Transport.StreamState;
+import Library.Media.Transport.StreamingBanks;
+import Library.Media.Transport.StreamingPool;
+import Library.Media.Transport.StreamingStore;
+import Library.Media.Transport.StreamingPlanner;
 import Library.System.Concurrency.ConcurrentQueue;
 import Library.System.Concurrency.NativeWorker;
 import Library.System.Concurrency.TaskScheduler;
 import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.IO;
 
 /// Random access to one file or decoder. Calls for the same source are serial.
@@ -48,7 +60,9 @@ interface IWaveformSource {
 	/// Whether the captured revision is still available.
 	@blocking(io) bool isCurrent();
 	/// Fills the borrowed channels and returns the frame count or -1 on error.
-	@blocking(io) int decodeInto(long long first, Span<float> left, Span<float> right);
+	/// File sources may reuse caller storage for this call. Memory sources ignore it.
+	/// Supply PcmFileRegion.makeScratch() or omit it for a single read.
+	@blocking(io) int decodeInto(long long first, Span<float> left, Span<float> right, Bytes? scratch = null);
 }
 
 /// The cache budgets resident audio independently of the number of clips.
@@ -61,13 +75,13 @@ class StreamingCacheOptions {
 	public int blockFrames = 8192;
 	/// Maximum fraction reserved for the first block of each span.
 	public double seekStartShare = 0.25;
-	/// Workers on the scheduler's I/O lane when creating a private scheduler.
+	/// Maximum simultaneous decode and recovery jobs for this cache.
 	public int decodeWorkers = 2;
-	/// Shared prioritized scheduler to submit decode work on, or null to start
-	/// a dedicated scheduler. Must be constructed with `shared = true`.
+	/// Defaults to TaskScheduler.shared(). A supplied scheduler must be
+	/// shared across threads. Closing the cache leaves the scheduler running.
 	public TaskScheduler? scheduler = null;
 
-	/// Starts with a 512 MiB pool and two workers.
+	/// Starts with a 512 MiB pool and up to two concurrent jobs.
 	public StreamingCacheOptions() {}
 }
 
@@ -89,14 +103,15 @@ class StreamingGroupOptions {
 
 /// Borrowed until the group closes. Take the view on the control thread.
 struct StreamingGroupView {
-	/// Opaque timeline handle.
-	void* storage;
+	/// Timeline owned by the group.
+	struct StreamGroup* storage;
+	Atomic<uint>* _opening;
 };
 
 /// Borrowed until the reader, its source or its group closes.
 struct StreamingReaderView {
-	/// Opaque source and timeline handle.
-	void* storage;
+	/// Registration owned by the reader.
+	struct StreamReader* storage;
 	/// Length of the source, excluding any silence around it.
 	long long frames;
 	/// Frames sharing one residency decision.
@@ -107,7 +122,16 @@ struct StreamingReaderView {
 class StreamingGroups {
 	/// Publishes the frame and signed playback speed once per period.
 	@realtime
-	class void setPlayhead(struct StreamingGroupView group, long long songFrame, double velocity) { btrcStreamSetPlayhead((BtrcStreamGroupRef)group.storage, songFrame, velocity); }
+	class void setPlayhead(struct StreamingGroupView group, long long songFrame, double velocity) { StreamBanks.setPlayhead(group.storage, songFrame, velocity); }
+
+	/// Call after the first complete period has finished all stream reads.
+	/// A timed-out period may retain the reservation through worker drain.
+	@realtime
+	class void releaseWindow(struct StreamingGroupView group) {
+		if (group._opening != null && group._opening[0].load(MemoryOrder.RELAXED) != 0u) {
+			group._opening[0].store(0u, MemoryOrder.RELEASE);
+		}
+	}
 }
 
 /// A whole source frame and its interpolation fraction.
@@ -123,17 +147,17 @@ class StreamingReaders {
 	/// Converts a frame number between sample rates without floating-point
 	/// rounding. Saturates on overflow and returns zero for invalid rates.
 	@realtime
-	class long long scale(long long frame, int fromRate, int toRate, bool roundUp) { return btrcStreamScale(frame, fromRate, toRate, roundUp ? 1 : 0, null); }
+	class long long scale(long long frame, int fromRate, int toRate, bool roundUp) { return StreamingPlanner.scale(frame, fromRate, toRate, roundUp, null); }
 
 	/// Returns the whole source frame and its interpolation fraction.
 	@realtime
-	class long long locate(long long frame, int fromRate, int toRate, float* fraction) { return btrcStreamScale(frame, fromRate, toRate, 0, fraction); }
+	class long long locate(long long frame, int fromRate, int toRate, float* fraction) { return StreamingPlanner.scale(frame, fromRate, toRate, false, fraction); }
 
 	/// Returns the whole source frame and its interpolation fraction without raw pointers.
 	@realtime
 	class struct StreamingSamplePosition locatePosition(long long frame, int fromRate, int toRate) {
 		float fraction = 0.0f;
-		long long index = btrcStreamScale(frame, fromRate, toRate, 0, &fraction);
+		long long index = StreamingPlanner.scale(frame, fromRate, toRate, false, &fraction);
 		struct StreamingSamplePosition result = {index, fraction};
 		return result;
 	}
@@ -142,53 +166,18 @@ class StreamingReaders {
 	///
 	/// @returns the number of leading frames copied
 	@realtime
-	class int read(struct StreamingReaderView reader, long long frame, float* left, float* right, int frames) { return btrcStreamRead((BtrcStreamReaderRef)reader.storage, frame, left, right, frames); }
+	class int read(struct StreamingReaderView reader, long long frame, float* left, float* right, int frames) {
+		if (frames <= 0 || left == null || right == null) { return 0; }
+		return StreamingReaders.readInto(reader, frame, Span(left, (size_t)frames), Span(right, (size_t)frames));
+	}
 
-	/// Copies the resident prefix into stereo spans and clears the rest.
+	/// Copies the resident prefix and clears the remaining stereo frames.
+	/// The longer channel's extra samples are left untouched.
 	///
 	/// @returns the number of leading frames copied
 	@realtime
 	class int readInto(struct StreamingReaderView reader, long long frame, Span<float> left, Span<float> right) {
-		if (!left.isValid() || !right.isValid()) { return 0; }
-		size_t requested = left.length < right.length ? left.length : right.length;
-		if (requested == (size_t)0 || requested > (size_t)2147483647) { return 0; }
-		int total = (int)requested;
-		unsigned long long version = btrcStreamReaderVersion((BtrcStreamReaderRef)reader.storage);
-		float lchunk[128];
-		float rchunk[128];
-		int resident = 0;
-		bool live = true;
-		int chunks = ((total - 1) >> 7) + 1;
-		for (int chunkIndex = 0; chunkIndex < chunks; chunkIndex++) {
-			int offset = chunkIndex << 7;
-			int chunk = total - offset;
-			if (chunk > 128) { chunk = 128; }
-			if (live) {
-				int got = btrcStreamRead((BtrcStreamReaderRef)reader.storage, frame + (long long)offset, lchunk, rchunk, chunk);
-				if (got < 0) { got = 0; }
-				for (int i = 0; i < chunk; i++) {
-					float l = i < got ? lchunk[i] : 0.0f;
-					float r = i < got ? rchunk[i] : 0.0f;
-					left.trySet((size_t)(offset + i), l);
-					right.trySet((size_t)(offset + i), r);
-				}
-				resident += got;
-				if (got < chunk) { live = false; }
-			} else {
-				for (int i = 0; i < chunk; i++) {
-					left.trySet((size_t)(offset + i), 0.0f);
-					right.trySet((size_t)(offset + i), 0.0f);
-				}
-			}
-		}
-		if (resident > 0 && version != btrcStreamReaderVersion((BtrcStreamReaderRef)reader.storage)) {
-			for (int i = 0; i < total; i++) {
-				left.trySet((size_t)i, 0.0f);
-				right.trySet((size_t)i, 0.0f);
-			}
-			return 0;
-		}
-		return resident;
+		return StreamPool.read(reader.storage, frame, left, right);
 	}
 
 	/// Reads the common length of two mixer spans. Preroll and frames past
@@ -198,52 +187,8 @@ class StreamingReaders {
 	/// @returns missing in-source frames, or -1 for invalid spans or view
 	@realtime
 	class int readRange(struct StreamingReaderView reader, long long firstFrame, Span<float> left, Span<float> right) {
-		size_t count = left.length < right.length ? left.length : right.length;
-		if (!left.isValid() || !right.isValid() || count > (size_t)2147483647 || reader.blockFrames <= 0 || reader.frames < 0LL) { return -1; }
-		int total = (int)count;
-		unsigned long long version = btrcStreamReaderVersion((BtrcStreamReaderRef)reader.storage);
-		int offset = 0;
-		int missed = 0;
-		int requested = 0;
-		long long frame = firstFrame;
-		long long index = StreamingReaders.scale(frame, reader.blockFrames, 1, false);
-		int block = frame > 0LL ? reader.blockFrames - (int)(frame - index * (long long)reader.blockFrames) : reader.blockFrames;
-		// Each run consumes at least one frame. No addition crosses EOF.
-		for (int run = 0; run < total; run++) {
-			if (offset == total) { break; }
-			int length = total - offset;
-			bool audio = frame >= 0LL && frame < reader.frames;
-			if (audio) {
-				if (length > block) { length = block; }
-				if ((long long)length > reader.frames - frame) { length = (int)(reader.frames - frame); }
-				// Account for every missing chunk in the reader's telemetry.
-				if (length > 128) { length = 128; }
-			} else if (frame < 0LL && frame > -(long long)length) { length = (int)(-frame); }
-			bool ok = false;
-			Span<float> l = left.trySlice((size_t)offset, (size_t)length, &ok);
-			if (!ok) { return -1; }
-			Span<float> r = right.trySlice((size_t)offset, (size_t)length, &ok);
-			if (!ok) { return -1; }
-			if (audio) {
-				requested += length;
-				missed += length - StreamingReaders.readInto(reader, frame, l, r);
-				block -= length;
-				if (block == 0) { block = reader.blockFrames; }
-			} else {
-				l.fill(0.0f);
-				r.fill(0.0f);
-			}
-			offset += length;
-			if (offset < total) { frame += (long long)length; }
-		}
-		if (version != btrcStreamReaderVersion((BtrcStreamReaderRef)reader.storage)) {
-			for (int i = 0; i < total; i++) {
-				left.trySet((size_t)i, 0.0f);
-				right.trySet((size_t)i, 0.0f);
-			}
-			return requested;
-		}
-		return missed;
+		if (reader.blockFrames <= 0 || reader.frames < 0LL) { return -1; }
+		return StreamPool.readRange(reader.storage, firstFrame, left, right);
 	}
 }
 
@@ -273,17 +218,17 @@ struct StreamingGroupTelemetry {
 
 /// A playback lease can follow a restored recording. Its original region
 /// remains immutable for offline work. Only a decoder worker touches the
-/// current snapshot. The planner gate protects the native registration.
+/// current snapshot. The planner gate protects the source registration.
 class StreamingPcmPlayback {
 	private PcmFileRegion _original;
 	private PcmFileRegion? _active;
 	private IPcmPlaybackProvider _provider;
 	private MutexLock _gate;
-	private BtrcStreamSourceRef _source;
+	private struct StreamSource* _source;
 	private long long _retry = 0LL;
 
 	/// Captures the expected layout without opening the file.
-	public StreamingPcmPlayback(PcmFileRegion original, IPcmPlaybackProvider provider, MutexLock gate, BtrcStreamSourceRef source) {
+	public StreamingPcmPlayback(PcmFileRegion original, IPcmPlaybackProvider provider, MutexLock gate, struct StreamSource* source) {
 		self._original = original;
 		self._active = original;
 		self._provider = provider;
@@ -291,7 +236,7 @@ class StreamingPcmPlayback {
 		self._source = source;
 	}
 
-	/// Releases the native handle under the planner gate before retirement.
+	/// Releases the playback handle under the planner gate before retirement.
 	public void detach() { self._source = null; }
 
 	/// Retire a changed revision even when every requested block was resident.
@@ -301,7 +246,7 @@ class StreamingPcmPlayback {
 		if (active == null || active.isCurrent()) { return; }
 		self._active = null;
 		self._gate.lock();
-		try { btrcStreamInvalidate(self._source); } finally { self._gate.unlock(); }
+		try { StreamStore.invalidate(self._source); } finally { self._gate.unlock(); }
 	}
 
 	/// Reparse at most once per retry interval, independent of the number of
@@ -322,12 +267,20 @@ class StreamingPcmPlayback {
 
 /// Internal decoder lease shared by registrations and outstanding jobs.
 class StreamingDecoderSlot {
+	public int index;
+	public int nextFree = -1;
 	/// Live registrations plus queued or running jobs.
 	public int references = 0;
 	/// Decoder retained while the lease is in use.
 	public IAudioBlockDecoder? decoder = null;
 	/// Optional playback-only revision policy.
 	public StreamingPcmPlayback? playback = null;
+	// An opening must still match the registered file even when an
+	// existing reader can follow a compatible replacement at that path.
+	public PcmFileRegion? registered = null;
+	public long long verifying = 0LL;
+	public long long verified = 0LL;
+	public bool unchanged = false;
 	/// Number of open registrations, excluding scheduled work.
 	public int registrations = 0;
 	/// Next background file check, in monotonic milliseconds.
@@ -337,7 +290,7 @@ class StreamingDecoderSlot {
 	private MutexLock _lock;
 
 	/// Creates an unassigned lease and its own decoder lock.
-	public StreamingDecoderSlot() { self._lock = MutexLock(); }
+	public StreamingDecoderSlot(int index) { self.index = index; self._lock = MutexLock(); }
 
 	/// Serializes a background revision check with source reads.
 	@blocking(io)
@@ -357,54 +310,29 @@ class StreamingDecoderSlot {
 	public bool isCurrent() {
 		// A recoverable registration has no immutable sidecar identity.
 		if (self.playback != null) { return false; }
-		PcmFileRegion? region = null;
-		self._lock.lock();
-		try {
-			var decoder = self.decoder;
-			if (decoder == null) { return false; }
-			region = decoder.pcmRegion();
-		} finally {
-			self._lock.unlock();
-		}
-		return region == null || region.isCurrent();
+		var region = self.registered;
+		return self.decoder != null && (region == null || region.isCurrent());
 	}
 
 	/// Serializes access to this decoder without holding the planner lock.
 	@blocking(io)
-	public int decode(long long firstFrame, int frames, float* left, float* right) {
-		if (firstFrame < 0LL || frames < 0 || (frames > 0 && (left == null || right == null))) { return -1; }
-		self._lock.lock();
-		try {
-			var decoder = self.decoder;
-			if (decoder == null) { return -1; }
-			var playback = self.playback;
-			if (playback != null) {
-				var active = playback.region();
-				if (active == null) { return -1; }
-				return active.decodeRaw(firstFrame, frames, left, right);
-			}
-			var region = decoder.pcmRegion();
-			if (region != null) { return region.decodeRaw(firstFrame, frames, left, right); }
-			return decoder.decode(firstFrame, Span(left, (size_t)frames), Span(right, (size_t)frames));
-		} finally {
-			self._lock.unlock();
-		}
+	public int decode(long long firstFrame, int frames, float* left, float* right, Bytes? scratch = null) {
+		if (frames < 0 || (frames > 0 && (left == null || right == null))) { return -1; }
+		return self.decodeInto(firstFrame, Span(left, (size_t)frames), Span(right, (size_t)frames), scratch);
 	}
 
-	/// Serializes access to this decoder into borrowed channel spans.
+	/// Serializes playback and waveform reads of the same decoder.
 	@blocking(io)
-	public int decodeInto(long long firstFrame, Span<float> left, Span<float> right) {
+	public int decodeInto(long long firstFrame, Span<float> left, Span<float> right, Bytes? scratch = null) {
 		if (firstFrame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
 		self._lock.lock();
 		try {
 			var decoder = self.decoder;
 			if (decoder == null) { return -1; }
 			var playback = self.playback;
-			if (playback != null) {
-				var active = playback.region();
-				if (active == null) { return -1; }
-				return active.decode(firstFrame, left, right);
-			}
+			var region = playback != null ? playback.region() : decoder.pcmRegion();
+			if (region != null) { return region.decodeInto(firstFrame, left, right, scratch); }
+			if (playback != null) { return -1; }
 			return decoder.decode(firstFrame, left, right);
 		} finally {
 			self._lock.unlock();
@@ -417,25 +345,64 @@ class StreamingDecoderSlot {
 		if (self.references == 0) {
 			self.decoder = null;
 			self.playback = null;
+			self.registered = null;
+			self.verified = 0LL;
 			self.nextCheck = 0LL;
 		}
 	}
 }
 
-/// Internal cache owner. Only its coordinator thread pumps the scheduler.
-class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBody {
-	/// Native storage, or null once all workers have stopped.
-	public BtrcStreamCacheRef cache;
+// The publisher links a reader's preallocated return slot, then releases
+// the previous tail. The planner alone advances the head and clears each
+// reader after closing its registration. The last slot stays empty.
+class StreamingReaderReturn {
+	public StreamingReader? reader = null;
+	public StreamingGroup? group = null;
+	private StreamingReaderReturn? _next = null;
+	private Atomic<bool> _ready;
+
+	public StreamingReaderReturn() { self._ready.init(false); }
+
+	public void link(StreamingReaderReturn next) {
+		self._next = next;
+		self._ready.store(true, MemoryOrder.RELEASE);
+	}
+
+	public StreamingReaderReturn? next() {
+		return self._ready.load(MemoryOrder.ACQUIRE) ? self._next : null;
+	}
+}
+
+// Nonnegative arguments identify preallocated decode slots.
+const int STREAM_CHECK_PLAYBACK = -1;
+const int STREAM_CHECK_OPENING = -2;
+
+/// The coordinator plans reads and collects only this cache's completions.
+class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBody, ITaskRetirementWork {
+	/// Shared playback pool, or null once all workers have stopped.
+	public struct StreamCache* cache;
 	/// Serializes control edits with planning and job publication.
 	public MutexLock gate;
 	private Vector<StreamingDecoderSlot> _decoders = [];
+	private int _freeDecoder = -1;
+	private StreamRegistrations _registrations;
+	private Vector<Bytes> _scratch = [];
 	private TaskScheduler _scheduler;
-	private bool _ownsScheduler = true;
 	private NativeWorker _coordinator;
+	private AtomicBuffer<uint> _playback;
 	private Atomic<bool> _stop;
+	private Atomic<bool> _finished;
+	private bool _reportedFailure = false;
 	private int _client;
 	private int _blockFrames;
 	private int _checkCursor = 0;
+	private StreamingReaderReturn _head;
+	private StreamingReaderReturn _tail;
+	private Atomic<uint> _publishing;
+	private struct StreamGroup* _standby = null;
+	private Atomic<uint> _warming;
+	private StreamingReservation? _openings = null;
+	private long long _validation = 0LL;
 
 	/// The immutable block width selected when the cache was opened.
 	public int blockFrames { get { return self._blockFrames; } }
@@ -443,56 +410,282 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	/// The scheduler carrying this cache's I/O decode tasks.
 	public TaskScheduler scheduler { get { return self._scheduler; } }
 
-	/// Starts a planning thread and attaches to `scheduler`, or creates one.
-	public StreamingCoordinator(BtrcStreamCacheRef cache, int workers, TaskScheduler? scheduler = null, int blockFrames = 8192) {
+	/// Starts a planning thread and registers with the shared worker pool.
+	public StreamingCoordinator(struct StreamCache* cache, int workers, TaskScheduler? scheduler = null, int blockFrames = 8192) {
 		self.cache = cache;
+		self._registrations = StreamRegistrations(cache);
 		self._blockFrames = blockFrames;
 		self.gate = MutexLock();
+		self._playback = new AtomicBuffer<uint>((size_t)1);
+		if (!self._playback.opened()) { throw "Cannot reserve streaming playback admission"; }
+		self._playback.borrow()->init(0u);
 		self._stop.init(false);
+		self._finished.init(false);
+		self._head = StreamingReaderReturn();
+		self._tail = self._head;
+		self._publishing.init(0u);
+		self._warming.init(0u);
 		self._coordinator = NativeWorker();
-		if (scheduler != null) {
-			self._scheduler = scheduler;
-			self._ownsScheduler = false;
-		} else {
-			self._scheduler = TaskScheduler(1, workers, 8192, 2, true);
-			self._ownsScheduler = true;
-		}
-		self._client = self._scheduler.addClient(self);
+		self._scheduler = scheduler ?? TaskScheduler.shared();
+		int slots = self._scheduler.workerCount;
+		if (workers > 0 && workers < slots) { slots = workers; }
+		for (int i = 0; i < slots; i++) { self._scratch.push(PcmFileRegion.makeScratch()); }
+		self._client = self._scheduler.addClient(self, workers, true);
 		if (self._coordinator.start(self) != NATIVE_WORKER_STARTED) {
-			if (self._ownsScheduler) { self._scheduler.close(); }
-			else { self._scheduler.removeClient(self._client); }
+			self._scheduler.removeClient(self._client);
 			throw "Cannot start audio stream planning";
 		}
 	}
 
+	/// One admission covers the entire lifetime of a published view.
+	/// Callback and worker threads never enter the gate per block.
+	public bool tryBorrowPlayback() { return callbackGateTryEnter(self._playback.borrow()); }
+	public void returnPlayback() { callbackGateLeave(self._playback.borrow()); }
+	public bool retiring() { return callbackGateIsClosed(self._playback.borrow()); }
+
+	/// Reserve a single speculative window per sample pool. Its spans
+	/// already carry their source ratios. It has no playback clock.
+	public struct StreamGroup* beginWarm(int rate, int capacity) {
+		uint idle = 0u;
+		if (!self._warming.compareExchangeStrong(&idle, 1u, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) { return null; }
+		self.gate.lock();
+		try {
+			if (self._standby == null && !self.retiring()) {
+				self._standby = StreamStore.groupOpen(self.cache, rate);
+				if (self._standby != null) { StreamBanks.setPlayhead(self._standby, 0LL, 0.0); }
+			}
+			if (!self.retiring() && StreamBanks.prepareSpans(self._standby, capacity) != 0 &&
+				StreamBanks.beginSpans(self._standby) != 0) { return self._standby; }
+			self.endWarm();
+			return null;
+		} finally { self.gate.unlock(); }
+	}
+
+	public void endWarm() { self._warming.store(0u, MemoryOrder.RELEASE); }
+
+	// The coordinator owns no group or reader reference. Closing a group
+	// releases its request under this same gate before the window expires.
+	private void collectOpenings(bool closing = false) {
+		StreamingReservation? previous = null;
+		var request = self._openings;
+		while (request != null) {
+			var next = request.next;
+			if (closing) { request.flag()->store(0u, MemoryOrder.RELEASE); }
+			if (request.held()) { previous = request; }
+			else {
+				if (previous == null) { self._openings = next; }
+				else { previous.next = next; }
+				request.next = null;
+				request.window = null;
+			}
+			request = next;
+		}
+	}
+
+	/// Claim one reservation on the committed arrangement. A control
+	/// slot remains independent of the callback serving the old cursor.
+	public bool requestOpening(StreamingReservation request, struct StreamGroup* group, long long first, long long end, long long second, long long secondEnd) {
+		self.collectOpenings();
+		var window = StreamBanks.prefetchWindow(group, 0LL, 0LL);
+		if (window == null || self.retiring()) { return false; }
+		if (request.window == null) {
+			request.next = self._openings;
+			self._openings = request;
+		}
+		request.window = window;
+		request.first = first;
+		request.end = end;
+		request.ahead = end;
+		request.second = second;
+		request.secondEnd = secondEnd;
+		request.admitted = false;
+		request.validation = 0LL;
+		request.flag()->store(1u, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	// Verify only sources feeding this period. One decoder can back many
+	// overlapping clips and both sides of a loop. An in-flight check for
+	// an earlier proposal cannot confirm a later request.
+	private int revisions(StreamingReservation request, long long first, long long end, bool submit) {
+		var window = request.window;
+		int index = StreamingPlanner.nextSource(window, first, end, -1);
+		int result = 1;
+		while (index >= 0) {
+			int decoder = StreamStore.decoder(window->spans[index].source);
+			var slot = self._decoders.get(decoder);
+			if (slot.registrations <= 0) { return -1; }
+			if (slot.registered != null) {
+				if (slot.verified >= request.validation) {
+					if (!slot.unchanged) { return -1; }
+				} else {
+					result = 0;
+					if (submit && slot.verifying == 0LL) {
+						if (self._scheduler.submit(self._client, TASK_NEAR, 0.0, (long long)decoder, STREAM_CHECK_OPENING, TASK_IO) < 0) { return 0; }
+						slot.verifying = self._validation;
+						slot.references++;
+					}
+				}
+			}
+			index = StreamingPlanner.nextSource(window, first, end, index);
+		}
+		return result;
+	}
+
+	/// Called under the planner gate. Only the coordinator submits work.
+	/// The waiting device worker observes completions and never opens files.
+	public int openingStatus(StreamingReservation request) {
+		if (!StreamingPlanner.admit(request)) { request.validation = 0LL; return 0; }
+		if (request.validation == 0LL) {
+			if (self._validation == 9223372036854775807LL) { return -1; }
+			self._validation++;
+			request.validation = self._validation;
+		}
+		int a = self.revisions(request, request.first, request.end, false);
+		int b = self.revisions(request, request.second, request.secondEnd, false);
+		int status = a < b ? a : b;
+		if (status != 0) { request.validation = 0LL; }
+		return status;
+	}
+
+	/// A resize must not evict a block promised to an opening callback.
+	public bool resize(long long bytes) {
+		self.gate.lock();
+		try {
+			if (self.cache == null || self.retiring()) { return false; }
+			self.collectOpenings();
+			var request = self._openings;
+			if (request != null && bytes / (8LL * (long long)self._blockFrames) < StreamBanks.metric(request.window->group, BTRC_STREAM_BUDGET)) { return false; }
+			return StreamPool.setBudget(self.cache, bytes) != 0;
+		} finally { self.gate.unlock(); }
+	}
+
+	/// Internal to StreamingGroup. A single editor submits a whole set
+	/// without entering the planner mutex. Cache shutdown cannot pass the
+	/// admission barrier between reserving a return and publishing it.
+	public bool retireReaders(StreamingGroup group, Vector<StreamingReader> readers, StreamingReaderReturn? last = null) {
+		if (readers.isEmpty() && last == null) { return true; }
+		if (!self.tryBorrowPlayback()) { return false; }
+		uint idle = 0u;
+		if (!self._publishing.compareExchangeStrong(&idle, 1u, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) {
+			self.returnPlayback();
+			return false;
+		}
+		try {
+			for reader in readers {
+				if (reader == null || !reader.belongsTo(group)) { return false; }
+			}
+			for reader in readers {
+				var slot = reader.transfer();
+				if (slot != null) {
+					self._tail.link(slot);
+					self._tail = slot;
+				}
+			}
+			// A separate final entry covers empty groups too. Readers
+			// release their source registrations before the group closes.
+			if (last != null) {
+				last.group = group;
+				self._tail.link(last);
+				self._tail = last;
+			}
+			return true;
+		} finally {
+			self._publishing.store(0u, MemoryOrder.RELEASE);
+			self.returnPlayback();
+		}
+	}
+
+	// Runs outside the gate. A close can release the last managed handle
+	// to the group, which in turn takes the gate to retire its storage.
+	private void collectReaders(bool finalDrain) {
+		var next = self._head.next();
+		if (next == null) { return; }
+		long long deadline = MonotonicClock.deadlineAfter(1LL);
+		while (next != null) {
+			var reader = next.reader;
+			if (reader != null) { reader.closeRegistration(); }
+			next.reader = null;
+			var group = next.group;
+			if (group != null) { group.closeReturned(); }
+			next.group = null;
+			self._head = next;
+			if (!finalDrain && !MonotonicClock.before(deadline)) { break; }
+			next = self._head.next();
+		}
+	}
+
+	private bool stopWhenIdle() {
+		var admission = self._playback.borrow();
+		callbackGateCloseAdmission(admission);
+		if (!callbackGateIsDrained(admission)) { return false; }
+		self._stop.store(true, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	/// Existing clips and banks keep planning until the last loan returns.
+	/// The planner drains its own scheduler client before the finalizer can
+	/// run, even on a scheduler with a single worker.
+	public bool readyToRetire() {
+		return self.stopWhenIdle() && self._finished.load(MemoryOrder.ACQUIRE);
+	}
+
+	/// Join and free the pool on the scheduler only after the planner exits.
+	public void retireOnWorker() { self.close(); }
+
 	/// Joins planning and decoding before releasing the block pool.
 	public void close() {
 		if (self.cache == null) { return; }
-		self._stop.store(true, MemoryOrder.RELEASE);
+		if (!self.stopWhenIdle()) { throw "Streaming cache is still on loan to playback"; }
 		if (!self._coordinator.join()) { throw "Cannot join audio stream planner"; }
-		if (self._ownsScheduler) { self._scheduler.close(); }
-		else { self._scheduler.removeClient(self._client); }
-		self._decoders.clear();
-		btrcStreamClose(self.cache);
+		self.collectReaders(true);
+		if (self._coordinator.workerFailed() && !self._reportedFailure) {
+			self._reportedFailure = true;
+			throw "Audio stream planner failed. Retry to release the pool";
+		}
+		if (self._client >= 0) { self._scheduler.removeClient(self._client); }
+		// A retired clip may drop its reader objects on a different
+		// worker. Serialize detachment with their final close operations.
+		self.gate.lock();
+		var storage = self.cache;
+		self.collectOpenings(true);
+		self._registrations.detach();
 		self.cache = null;
+		self.gate.unlock();
+		self._decoders.clear();
+		self._scratch.clear();
+		StreamStore.close(storage);
 	}
 
 	/// Registers or shares a source and its decoder slot.
 	public StreamingSource registerSource(string key, IAudioBlockDecoder decoder, IPcmPlaybackProvider? provider = null) {
 		long long frames = decoder.frameCount();
-		PcmFileRegion? region = provider != null ? decoder.pcmRegion() : null;
+		var region = decoder.pcmRegion();
 		if (provider != null && region == null) { throw "Playback recovery requires a PCM region"; }
 		self.gate.lock();
 		try {
-			int index = 0;
-			while (index < self._decoders.length && self._decoders.get(index).references > 0) { index++; }
-			if (index == self._decoders.length) { self._decoders.push(StreamingDecoderSlot()); }
-			var source = btrcStreamSourceOpen(self.cache, key, frames, index);
+			if (self.retiring()) { throw "Streaming cache retirement has started"; }
+			int index = self._freeDecoder >= 0 ? self._freeDecoder : self._decoders.length;
+			var source = self._registrations.open(key, frames, index);
 			if (source == null) { throw f"Cannot register streaming source {key}"; }
-			var slot = self._decoders.get(btrcStreamDecoder(source));
-			if (slot.references == 0) {
-				slot.decoder = decoder;
-				if (region != null && provider != null) { slot.playback = StreamingPcmPlayback(region, provider, self.gate, source); }
+			int active = StreamStore.decoder(source);
+			StreamingDecoderSlot slot;
+			try {
+				if (active == self._decoders.length) {
+					slot = StreamingDecoderSlot(active);
+					self._decoders.push(slot);
+					self._freeDecoder = active;
+				} else { slot = self._decoders.get(active); }
+				if (slot.references == 0) {
+					if (region != null && provider != null) { slot.playback = StreamingPcmPlayback(region, provider, self.gate, source); }
+					slot.decoder = decoder;
+					slot.registered = region;
+					self._freeDecoder = slot.nextFree;
+					slot.nextFree = -1;
+				}
+			} catch (string error) {
+				self._registrations.releaseSource(key, source);
+				throw error;
 			}
 			slot.registrations++;
 			slot.references++;
@@ -502,6 +695,25 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 		}
 	}
 
+	// The last check or decode may finish after the last registration.
+	// Recycle the index only once both sides have released the slot.
+	private void releaseDecoder(StreamingDecoderSlot slot) {
+		slot.dropReference();
+		if (slot.references == 0 && self.cache != null) {
+			slot.nextFree = self._freeDecoder;
+			self._freeDecoder = slot.index;
+		}
+	}
+
+	/// Release a registration under the coordinator gate.
+	public void unregister(string key, struct StreamSource* source, StreamingDecoderSlot slot) {
+		if (self.cache != null) { self._registrations.releaseSource(key, source); }
+		slot.registrations--;
+		var playback = slot.playback;
+		if (playback != null && slot.registrations == 0) { playback.detach(); }
+		self.releaseDecoder(slot);
+	}
+
 	/// Decodes one reserved block on an I/O worker.
 	@blocking(io)
 	public int runTask(long long subject, int argument, int worker) {
@@ -509,12 +721,16 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 		var slot = self._decoders.get((int)subject);
 		self.gate.unlock();
 		try {
+			if (argument == STREAM_CHECK_OPENING) {
+				var original = slot.registered;
+				return original != null && original.isCurrent() ? 1 : -1;
+			}
 			if (argument < 0) {
 				slot.checkPlayback();
 				return 0;
 			}
-			int frames = btrcStreamJobFrames(self.cache, argument);
-			int written = slot.decode(btrcStreamJobStart(self.cache, argument), frames, btrcStreamJobChannel(self.cache, argument, 0), btrcStreamJobChannel(self.cache, argument, 1));
+			int frames = StreamPool.jobFrames(self.cache, argument);
+			int written = slot.decode(StreamPool.jobStart(self.cache, argument), frames, StreamPool.jobChannel(self.cache, argument, 0), StreamPool.jobChannel(self.cache, argument, 1), self._scratch.get(worker));
 			return written == frames ? frames : -1;
 		} catch (string error) {
 			return -1;
@@ -524,7 +740,7 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	/// Applies an updated playback deadline or cancels a stale task.
 	public TaskRank rankTask(int task, long long subject, int argument, TaskRank current) {
 		if (argument < 0) { return current; }
-		long long deadline = btrcStreamDeadline(self.cache, argument);
+		long long deadline = StreamPool.deadline(self.cache, argument);
 		current.drop = deadline < 0LL;
 		current.score = (double)deadline;
 		return current;
@@ -535,9 +751,18 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 			var completed = self._scheduler.poll(self._client);
 			if (completed.task < 0) { break; }
 			var slot = self._decoders.get((int)completed.subject);
-			if (completed.argument < 0) { slot.checking = false; }
-			else { btrcStreamComplete(self.cache, completed.argument, completed.ran ? completed.result : 0); }
-			slot.dropReference();
+			if (completed.argument == STREAM_CHECK_OPENING) {
+				if (completed.ran) {
+					slot.verified = slot.verifying;
+					slot.unchanged = completed.result == 1;
+				}
+				slot.verifying = 0LL;
+			}
+			else if (completed.argument < 0) { slot.checking = false; }
+			else if (StreamPool.complete(self.cache, completed.argument, completed.ran ? completed.result : 0) && self._openings != null) {
+				StreamingPlanner.published(self._openings, &self.cache->slots[completed.argument], self._blockFrames);
+			}
+			self.releaseDecoder(slot);
 		}
 	}
 
@@ -549,30 +774,53 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 		int index = self._checkCursor++;
 		var slot = self._decoders.get(index);
 		if (slot.playback == null || slot.checking || slot.registrations == 0 || now < slot.nextCheck) { return; }
-		if (self._scheduler.submit(self._client, TASK_PREFETCH, 0.0, (long long)index, -1, TASK_IO) < 0) { return; }
+		if (self._scheduler.submit(self._client, TASK_PREFETCH, 0.0, (long long)index, STREAM_CHECK_PLAYBACK, TASK_IO) < 0) { return; }
 		slot.references++;
 		slot.checking = true;
 		slot.nextCheck = now + 50LL;
 	}
 
 	private void plan() {
-		int count = btrcStreamPlan(self.cache, self._scheduler.freeTasks);
+		self.collectOpenings();
+		var request = self._openings;
+		while (request != null) {
+			if (request.validation != 0LL) {
+				self.revisions(request, request.first, request.end, true);
+				self.revisions(request, request.second, request.secondEnd, true);
+			}
+			request = request.next;
+		}
+		int count = StreamingPlanner.plan(self.cache, self._scheduler.freeTasks, self._standby, self._openings);
 		self._scheduler.rescore(self._client, self);
 		for (int i = 0; i < count; i++) {
-			int slot = btrcStreamSlot(self.cache, i);
-			int decoder = btrcStreamJobDecoder(self.cache, slot);
-			long long deadline = btrcStreamDeadline(self.cache, slot);
+			int slot = StreamPool.slot(self.cache, i);
+			int decoder = StreamPool.jobDecoder(self.cache, slot);
+			long long deadline = StreamPool.deadline(self.cache, slot);
 			int task = self._scheduler.submitBy(self._client, TASK_NEAR, deadline, (long long)decoder, slot, TASK_IO);
-			if (task < 0) { btrcStreamComplete(self.cache, slot, 0); }
+			if (task < 0) { StreamPool.complete(self.cache, slot, 0); }
 			else { self._decoders.get(decoder).references++; }
 		}
 	}
 
 	/// Collects completions and schedules missing blocks until shutdown.
-	@blocking(io)
+	@blocking(io, threadWait)
 	public int workLoop() {
+		try {
+			self.planUntilStopped();
+		} finally {
+			try {
+				self._scheduler.removeClient(self._client);
+				self._client = -1;
+			} finally { self._finished.store(true, MemoryOrder.RELEASE); }
+		}
+		return 0;
+	}
+
+	@blocking(io)
+	private void planUntilStopped() {
 		long long next = 0LL;
 		while (!self._stop.load(MemoryOrder.ACQUIRE)) {
+			self.collectReaders(false);
 			self.gate.lock();
 			try {
 				self.collect();
@@ -589,7 +837,7 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 			}
 			self._scheduler.waitForCompletion(2);
 		}
-		return 0;
+		self.collectReaders(true);
 	}
 }
 
@@ -608,6 +856,44 @@ enum PcmSampleFormat {
 	/// Double-precision floating point.
 	PCM_FLOAT64 = 64
 };
+
+/// Little-endian sample conversion shared by file streaming and memory imports.
+class PcmSamples {
+	/// Bytes per channel sample, or zero for an unknown encoding.
+	class int width(PcmSampleFormat encoding) {
+		if (encoding == PCM_INT8) { return 1; }
+		if (encoding == PCM_INT16) { return 2; }
+		if (encoding == PCM_INT24) { return 3; }
+		if (encoding == PCM_INT32 || encoding == PCM_FLOAT32) { return 4; }
+		return encoding == PCM_FLOAT64 ? 8 : 0;
+	}
+
+	/// Reads one sample. Nonfinite floating-point input becomes silence.
+	class float sample(Bytes bytes, int at, PcmSampleFormat encoding) {
+		if (encoding == PCM_INT8) { return (float)(bytes.get(at) - 128) / 128.0f; }
+		if (encoding == PCM_INT16) { return (float)((bytes.loadU16LE(at) ^ 32768) - 32768) / 32768.0f; }
+		if (encoding == PCM_INT24) {
+			int bits = bytes.loadU16LE(at) | (bytes.get(at + 2) << 16);
+			return (float)((bits ^ 8388608) - 8388608) / 8388608.0f;
+		}
+		if (encoding == PCM_INT32) { return (float)BitPattern32.signedInteger(bytes.loadU32LE(at)) / 2147483648.0f; }
+		if (encoding != PCM_FLOAT32 && encoding != PCM_FLOAT64) { throw "Unsupported PCM encoding"; }
+		float value = encoding == PCM_FLOAT32 ? BitPattern32.floatingPoint(bytes.loadU32LE(at)) : (float)BitPattern64.floatingPoint(bytes.loadU64LE(at));
+		return Math.isFiniteFloat(value) ? value : 0.0f;
+	}
+
+	/// Decode a contiguous sample range in file order, preserving all channels.
+	/// Omit count to fill the rest of the destination. An invalid range leaves it untouched.
+	class bool decodeInterleaved(Bytes raw, int offset, PcmSampleFormat encoding, Array<float> output, int firstSample = 0, int count = -1) {
+		int width = PcmSamples.width(encoding);
+		if (raw == null || output == null || width == 0 || offset < 0 || offset > raw.length ||
+			firstSample < 0 || firstSample > output.length) { return false; }
+		if (count == -1) { count = output.length - firstSample; }
+		if (count < 0 || count > output.length - firstSample || count > (raw.length - offset) / width) { return false; }
+		for (int i = 0; i < count; i++) { output.set(firstSample + i, PcmSamples.sample(raw, offset + i * width, encoding)); }
+		return true;
+	}
+}
 
 /// A PCM region with an immutable file identity and selected output channels.
 /// Construct a new region to pick up edits made to the recorded file.
@@ -628,13 +914,15 @@ class PcmFileRegion implements IAudioBlockDecoder, IWaveformSource {
 		if (snapshot == null || snapshot.kind() != FILE_REGULAR || offset < 0LL || frames <= 0LL) { throw f"Cannot open PCM region in {path}"; }
 		self._path = path;
 		self._offset = offset;
+		int width = PcmSamples.width(encoding);
+		if (width == 0) { throw "Unsupported PCM encoding"; }
 		self._encoding = encoding;
 		self._format = RealtimeAudioFormat(rate, channels);
 		self._frames = frames;
 		self._a = 0;
 		self._b = channels > 1 ? 1 : 0;
 		self._snapshot = snapshot;
-		long long stride = (long long)channels * ((int)encoding / 8);
+		long long stride = (long long)channels * width;
 		if (stride <= 0LL || (snapshot.size() - offset) / stride < frames) { throw f"Truncated PCM region in {path}"; }
 	}
 
@@ -671,8 +959,10 @@ class PcmFileRegion implements IAudioBlockDecoder, IWaveformSource {
 	/// Checks for a replacement, edit or removal since the region was opened.
 	@blocking(io)
 	public bool isCurrent() {
-		var snapshot = FileSystem.inspect(self._path, true);
-		return snapshot != null && self._snapshot.sameVersion(snapshot);
+		string target = FileSystem.realPath(self._path);
+		if (target.isEmpty()) { return false; }
+		var current = FileHandle.inspectExact(target);
+		return current.ok() && self._snapshot.sameVersion(current.value());
 	}
 
 	/// Frames available from the first sample of the region.
@@ -684,59 +974,134 @@ class PcmFileRegion implements IAudioBlockDecoder, IWaveformSource {
 	/// Exposes this region to the cache's direct PCM path.
 	public PcmFileRegion? pcmRegion() { return self; }
 
-	/// Reads the requested pair directly into caller pointers with a positioned file read.
+	/// Storage shared by successive reads on one I/O worker.
+	class Bytes makeScratch() { return Bytes.zeros(32768); }
+
+	/// Import every original channel in file order into an exactly sized
+	/// sample array. Only the byte window is temporary. For long playback
+	/// and edits that need just one channel pair, use decodeInto or readStereo.
+	/// A read error or revision change clears the provisional samples.
 	@blocking(io)
-	public int decodeRaw(long long firstFrame, int frames, float* left, float* right) {
-		if (firstFrame < 0LL || frames < 0) { return -1; }
-		if (firstFrame >= self._frames || frames == 0) { return 0; }
-		long long available = self._frames - firstFrame;
-		int count = available < (long long)frames ? (int)available : frames;
-		int read = btrcStreamReadPcm(self._path, self._offset, (int)self._encoding, self._format.channels(), self._a, self._b, firstFrame, count, left, right);
-		return self.isCurrent() ? read : -1;
+	public bool readInterleaved(Array<float> output, Bytes? scratch = null) {
+		int channels = self._format.channels();
+		if (output == null || output.length % channels != 0 || (long long)(output.length / channels) != self._frames) { return false; }
+		Span<float> empty = Span((float*)null, (size_t)0);
+		if (self.readFrames(0LL, (int)self._frames, scratch, empty, empty, output, 0, true) < 0) {
+			output.fill(0.0f);
+			return false;
+		}
+		return true;
 	}
 
-	/// Decodes a waveform block without registering a playback source.
+	/// Reads the requested channel pair on the I/O lane. Reuse the supplied
+	/// scratch buffer for every batch. The region constructor bounds the
+	/// entire range against the recorded size before any offset arithmetic.
 	@blocking(io)
-	public int decodeInto(long long first, Span<float> left, Span<float> right) { return self.decode(first, left, right); }
+	public int decodeInto(long long first, Span<float> left, Span<float> right, Bytes? scratch = null) {
+		if (first < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+		size_t requested = left.length < right.length ? left.length : right.length;
+		if (requested > (size_t)2147483647) { return -1; }
+		if (first >= self._frames || requested == (size_t)0) { return 0; }
+		long long available = self._frames - first;
+		int frames = available < (long long)requested ? (int)available : (int)requested;
+		return self.readFrames(first, frames, scratch, left, right, null, 0);
+	}
+
+	/// Reads the selected pair as interleaved stereo. Negative timeline positions
+	/// and the tail past EOF are silent. Returns source frames read or -1 on
+	/// failure. A failed read never exposes a partially updated recording.
+	@blocking(io)
+	public int readStereo(long long first, Array<float> output, Bytes? scratch = null) {
+		if (output == null || (output.length & 1) != 0) { return -1; }
+		int count = output.length / 2;
+		if (count == 0) { return 0; }
+		if (first <= -(long long)count || first >= self._frames) {
+			output.fill(0.0f);
+			return 0;
+		}
+		int start = first < 0LL ? (int)(-first) : 0;
+		long long source = first + (long long)start;
+		long long available = self._frames - source;
+		int frames = count - start;
+		if (available < (long long)frames) { frames = (int)available; }
+		Span<float> empty = Span((float*)null, (size_t)0);
+		int read = self.readFrames(source, frames, scratch, empty, empty, output, start);
+		if (read < 0) { output.fill(0.0f); return -1; }
+		for (int i = 0; i < start * 2; i++) { output.set(i, 0.0f); }
+		for (int i = (start + read) * 2; i < output.length; i++) { output.set(i, 0.0f); }
+		return read;
+	}
+
+	// One checked file handle and one bounded buffer for all layouts.
+	@blocking(io)
+	private int readFrames(long long first, int frames, Bytes? scratch, Span<float> left, Span<float> right, Array<float>? output, int start, bool allChannels = false) {
+		int width = PcmSamples.width(self._encoding);
+		int channels = self._format.channels();
+		int stride = channels * width;
+		var bytes = scratch ?? PcmFileRegion.makeScratch();
+		int batch = bytes.length / stride;
+		if (batch == 0) { return -1; }
+		string target = FileSystem.realPath(self._path);
+		if (target.isEmpty()) { return -1; }
+		var opened = FileHandle.openExact(target);
+		if (!opened.ok()) { return -1; }
+		var file = opened.value();
+		try {
+			if (!self._snapshot.sameVersion(file.openedSnapshot())) { return -1; }
+			int done = 0;
+			while (done < frames) {
+				int count = frames - done < batch ? frames - done : batch;
+				long long offset = self._offset + (first + (long long)done) * (long long)stride;
+				if (file.readExactInto(offset, bytes, count * stride) != null) { return -1; }
+				if (allChannels) {
+					if (output == null || !PcmSamples.decodeInterleaved(bytes, 0, self._encoding, output, done * channels, count * channels)) { return -1; }
+					done += count;
+					continue;
+				}
+				for (int i = 0; i < count; i++) {
+					int at = i * stride;
+					float a = PcmSamples.sample(bytes, at + self._a * width, self._encoding);
+					float b = self._a == self._b ? a : PcmSamples.sample(bytes, at + self._b * width, self._encoding);
+					if (output != null) {
+						int index = (start + done + i) * 2;
+						output.set(index, a);
+						output.set(index + 1, b);
+					} else {
+						size_t index = (size_t)(done + i);
+						if (!left.trySet(index, a) || !right.trySet(index, b)) { return -1; }
+					}
+				}
+				done += count;
+			}
+			var after = file.snapshot();
+			return after.ok() && self._snapshot.sameVersion(after.value()) && self.isCurrent() ? done : -1;
+		} finally { file.close(); }
+	}
+
+	/// Decodes into caller-owned output planes on the I/O lane.
+	@blocking(io)
+	public int decodeRaw(long long first, int frames, float* left, float* right) {
+		if (frames < 0 || (frames > 0 && (left == null || right == null))) { return -1; }
+		return self.decode(first, Span(left, (size_t)frames), Span(right, (size_t)frames));
+	}
 
 	/// Reads the requested pair into stereo spans with a positioned file read.
 	@blocking(io)
-	public int decode(long long firstFrame, Span<float> left, Span<float> right) {
-		if (firstFrame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
-		size_t requested = left.length < right.length ? left.length : right.length;
-		if (requested > (size_t)2147483647) { return -1; }
-		int frames = (int)requested;
-		if (firstFrame >= self._frames || frames == 0) { return 0; }
-		long long available = self._frames - firstFrame;
-		int count = available < (long long)frames ? (int)available : frames;
-		float lchunk[512];
-		float rchunk[512];
-		int written = 0;
-		while (written < count) {
-			int chunk = count - written;
-			if (chunk > 512) { chunk = 512; }
-			int read = btrcStreamReadPcm(self._path, self._offset, (int)self._encoding, self._format.channels(), self._a, self._b, firstFrame + (long long)written, chunk, lchunk, rchunk);
-			if (read < 0) { return -1; }
-			for (int i = 0; i < read; i++) {
-				if (!left.trySet((size_t)(written + i), lchunk[i]) || !right.trySet((size_t)(written + i), rchunk[i])) { return -1; }
-			}
-			written += read;
-			if (read < chunk) { break; }
-		}
-		return self.isCurrent() ? written : -1;
-	}
+	public int decode(long long firstFrame, Span<float> left, Span<float> right) { return self.decodeInto(firstFrame, left, right); }
 }
 
 /// One registration of an audio source. A duplicate key shares all blocks.
 class StreamingSource implements IWaveformSource {
 	private StreamingCoordinator _owner;
-	private BtrcStreamSourceRef _source;
+	private struct StreamSource* _source;
+	private int _loans = 0;
+	private bool _closing = false;
 	private StreamingDecoderSlot _decoder;
 	private string _key;
 	private long long _frames;
 
 	/// The cache creates a handle for each successful registration.
-	public StreamingSource(StreamingCoordinator owner, BtrcStreamSourceRef source, StreamingDecoderSlot decoder, string key, long long frames) {
+	public StreamingSource(StreamingCoordinator owner, struct StreamSource* source, StreamingDecoderSlot decoder, string key, long long frames) {
 		self._owner = owner;
 		self._source = source;
 		self._decoder = decoder;
@@ -752,56 +1117,66 @@ class StreamingSource implements IWaveformSource {
 
 	/// Checks the registration and, for PCM, the underlying file revision.
 	@blocking(io)
-	public bool isCurrent() { return self.native() != null && self._decoder.isCurrent(); }
+	public bool isCurrent() { return self.borrowStorage() != null && self._decoder.isCurrent(); }
 
 	/// Registered sample format.
 	public RealtimeAudioFormat format() {
 		var decoder = self._decoder.decoder;
-		if (self.native() == null || decoder == null) { throw "Streaming source is closed"; }
+		if (self.borrowStorage() == null || decoder == null) { throw "Streaming source is closed"; }
 		return decoder.format();
 	}
 
 	/// Retains the same decoded blocks with an independent close operation.
 	public StreamingSource duplicate() {
 		var decoder = self._decoder.decoder;
-		if (self.native() == null || decoder == null) { throw "Streaming source is closed"; }
+		if (self.borrowStorage() == null || decoder == null) { throw "Streaming source is closed"; }
 		return self._owner.registerSource(self._key, decoder);
 	}
 
-	/// Native source for control operations. Null after close.
-	public BtrcStreamSourceRef native() { return self._owner.cache == null ? null : self._source; }
+	/// Source registration for control operations. Null after close.
+	public struct StreamSource* borrowStorage() { return self._closing || self._owner.cache == null ? null : self._source; }
 
 	/// Releases all blocks and rejects old decodes still in flight.
 	public void invalidate() {
 		self._owner.gate.lock();
-		try { btrcStreamInvalidate(self.native()); } finally { self._owner.gate.unlock(); }
+		try { StreamStore.invalidate(self.borrowStorage()); } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Runs a serialized decode off the audio thread.
 	@blocking(io)
 	public int decode(long long first, int frames, float* left, float* right) {
-		if (self.native() == null) { return -1; }
+		if (self.borrowStorage() == null) { return -1; }
 		return self._decoder.decode(first, frames, left, right);
 	}
 
 	/// Runs a serialized decode off the audio thread into stereo spans.
 	@blocking(io)
-	public int decodeInto(long long first, Span<float> left, Span<float> right) {
-		if (self.native() == null) { return -1; }
-		return self._decoder.decodeInto(first, left, right);
+	public int decodeInto(long long first, Span<float> left, Span<float> right, Bytes? scratch = null) {
+		if (self.borrowStorage() == null) { return -1; }
+		return self._decoder.decodeInto(first, left, right, scratch);
 	}
 
-	/// Releases this registration. Close its readers first.
+	/// Internal to a reader lease, under the coordinator gate.
+	public void holdReader() { self._loans++; }
+	public void dropReader() {
+		self._loans--;
+		if (self._loans == 0 && self._closing) { self.finishClose(); }
+	}
+
+	private void finishClose() {
+		self._owner.unregister(self._key, self._source, self._decoder);
+		self._source = null;
+	}
+
+	/// Refuse new readers. A borrowed edition keeps its source revision
+	/// registered until the last reader returns.
 	public void close() {
-		if (self._source == null) { return; }
+		if (self._closing || self._source == null) { return; }
 		self._owner.gate.lock();
 		try {
-			btrcStreamSourceClose(self.native());
-			self._source = null;
-			self._decoder.registrations--;
-			var playback = self._decoder.playback;
-			if (playback != null && self._decoder.registrations == 0) { playback.detach(); }
-			self._decoder.dropReference();
+			if (self._source == null || self._closing) { return; }
+			self._closing = true;
+			if (self._loans == 0) { self.finishClose(); }
 		} finally {
 			self._owner.gate.unlock();
 		}
@@ -815,74 +1190,123 @@ class StreamingReader {
 	private StreamingCoordinator _owner;
 	private StreamingSource _source;
 	private StreamingGroup _group;
-	private BtrcStreamReaderRef _reader;
+	private struct StreamReader* _reader;
+	private int _loans = 0;
+	private bool _closing = false;
+	private StreamingReaderReturn? _returnSlot = StreamingReaderReturn();
 
 	/// Obtains a reader from the group and source, which must share a cache.
 	public StreamingReader(StreamingCoordinator owner, StreamingGroup group, StreamingSource source) {
 		self._owner = owner;
 		self._source = source;
 		self._group = group;
-		self._reader = btrcStreamReaderOpen(group.native(), source.native());
+		self._reader = StreamStore.readerOpen(group.borrowStorage(), source.borrowStorage());
 		if (self._reader == null) { throw "Cannot open an audio reader for this group and source"; }
 	}
 
-	/// The pointer used by the C audio engine.
-	public BtrcStreamReaderRef native() { return self._group.native() == null || self._source.native() == null ? null : self._reader; }
+	/// Borrow the reader until this registration retires.
+	public struct StreamReader* borrowStorage() { return self._returnSlot == null || self._closing || self._group.borrowStorage() == null || self._source.borrowStorage() == null ? null : self._reader; }
+
+	/// Internal to StreamingGroup.retireReaders.
+	public bool belongsTo(StreamingGroup group) { return self._group == group; }
+
+	/// Transfer once. Previously borrowed views are protected by their
+	/// own loans, but the editor can no longer acquire another view.
+	public StreamingReaderReturn? transfer() {
+		var slot = self._returnSlot;
+		if (slot != null) {
+			self._returnSlot = null;
+			slot.reader = self;
+		}
+		return slot;
+	}
+
+	/// Called by the planner after the publisher relinquishes both handles.
+	public void closeRegistration() {
+		self.close();
+		self._source.close();
+	}
 
 	/// A borrowed handle for StreamingReaders.read.
 	public struct StreamingReaderView view() {
-		struct StreamingReaderView view = {(void*)self.native(), self._source.frames(), self._owner.blockFrames};
+		struct StreamingReaderView view = {self.borrowStorage(), self._source.frames(), self._owner.blockFrames};
 		return view;
+	}
+
+	/// Borrow all four lifetimes together. Merely retaining the managed
+	/// reader is insufficient when an editor explicitly closes its group.
+	public StreamingReaderLease lease() { return StreamingReaderLease(self); }
+
+	/// Internal to StreamingReaderLease.
+	public struct StreamingReaderView beginLoan() {
+		self._owner.gate.lock();
+		try {
+			var view = self.view();
+			if (view.storage == null || !self._owner.tryBorrowPlayback()) { throw "Streaming reader is retiring"; }
+			self._loans++;
+			self._group.holdReader();
+			self._source.holdReader();
+			return view;
+		} finally { self._owner.gate.unlock(); }
+	}
+
+	/// Internal to StreamingReaderLease. Release the reader before either
+	/// of the owners that can reclaim it.
+	public void returnLoan() {
+		self._owner.gate.lock();
+		try {
+			if (self._loans == 0) { return; }
+			self._loans--;
+			if (self._loans == 0 && (self._closing || self._source.borrowStorage() == null || self._group.borrowStorage() == null)) {
+				StreamStore.readerClose(self._reader);
+				self._reader = null;
+				self._closing = true;
+			}
+			self._source.dropReader();
+			self._group.dropReader();
+			self._owner.returnPlayback();
+		} finally { self._owner.gate.unlock(); }
 	}
 
 	/// For offline rendering. Decodes the missing suffix on the caller.
 	@blocking(io)
 	public int readBlocking(long long frame, float* left, float* right, int frames) {
-		if (self.native() == null || frame < 0LL || frames < 0 || left == null || right == null) { return -1; }
-		unsigned long long version = btrcStreamReaderVersion(self._reader);
-		int resident = btrcStreamRead(self._reader, frame, left, right, frames);
-		if (resident == frames || frame >= self._source.frames() - resident) { return resident; }
-		int decoded = self._source.decode(frame + resident, frames - resident, left + resident, right + resident);
-		return decoded < 0 || (resident > 0 && version != btrcStreamReaderVersion(self._reader)) ? -1 : resident + decoded;
+		if (frames < 0 || left == null || right == null) { return -1; }
+		return self.readBlockingInto(frame, Span(left, (size_t)frames), Span(right, (size_t)frames));
 	}
 
-	/// For offline rendering from pure BTRC. Copies the resident prefix and
-	/// decodes any missing suffix into stereo spans on the caller.
+	/// Copies the resident prefix and decodes only the missing suffix.
+	/// Pass reusable scratch for successive reads during an offline render.
 	@blocking(io)
-	public int readBlockingInto(long long frame, Span<float> left, Span<float> right) {
-		if (self.native() == null || frame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+	public int readBlockingInto(long long frame, Span<float> left, Span<float> right, Bytes? scratch = null) {
+		if (self.borrowStorage() == null || frame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
 		size_t requested = left.length < right.length ? left.length : right.length;
 		if (requested > (size_t)2147483647) { return -1; }
 		int total = (int)requested;
 		if (total == 0) { return 0; }
-		unsigned long long version = btrcStreamReaderVersion(self._reader);
+		long long version = StreamPool.readerVersion(self._reader);
 		int resident = StreamingReaders.readInto(self.view(), frame, left, right);
 		if (resident == total || frame >= self._source.frames() - (long long)resident) { return resident; }
-		float lchunk[512];
-		float rchunk[512];
-		int written = resident;
-		while (written < total) {
-			int want = total - written;
-			if (want > 512) { want = 512; }
-			int decoded = self._source.decode(frame + (long long)written, want, lchunk, rchunk);
-			if (decoded < 0) { return -1; }
-			if (version != btrcStreamReaderVersion(self._reader) && (written != 0 || decoded < total)) { return -1; }
-			for (int i = 0; i < decoded; i++) {
-				if (!left.trySet((size_t)(written + i), lchunk[i]) || !right.trySet((size_t)(written + i), rchunk[i])) { return -1; }
-			}
-			written += decoded;
-			if (decoded < want) { break; }
-		}
-		return written;
+		size_t start = (size_t)resident;
+		size_t missing = requested - start;
+		int decoded = self._source.decodeInto(frame + (long long)resident, left.slice(start, missing), right.slice(start, missing), scratch);
+		if (decoded < 0 || decoded > total - resident) { return -1; }
+		// Only an entirely fresh decode is independent of a changed prefix.
+		if (decoded != total && version != StreamPool.readerVersion(self._reader)) { return -1; }
+		return resident + decoded;
 	}
 
 	/// Retires the handle after two more callback publications.
 	public void close() {
-		if (self._reader == null) { return; }
+		if (self._closing || self._reader == null) { return; }
 		self._owner.gate.lock();
 		try {
-			btrcStreamReaderClose(self.native());
-			self._reader = null;
+			if (self._reader == null || self._closing) { return; }
+			if (self._loans == 0) {
+				if (self._group.borrowStorage() != null && self._source.borrowStorage() != null) { StreamStore.readerClose(self._reader); }
+				self._reader = null;
+			}
+			self._closing = true;
 		} finally {
 			self._owner.gate.unlock();
 		}
@@ -891,63 +1315,259 @@ class StreamingReader {
 	public void __del__() { self.close(); }
 }
 
+/// Keep on the control side of a playback bank. Lend only the view to
+/// audio and close once its final worker has drained.
+class StreamingReaderLease {
+	private StreamingReader? _reader;
+	private struct StreamingReaderView _view;
+
+	public StreamingReaderLease(StreamingReader reader) {
+		self._view = reader.beginLoan();
+		self._reader = reader;
+	}
+
+	public struct StreamingReaderView view() { return self._view; }
+
+	public void close() {
+		var reader = self._reader;
+		if (reader == null) { return; }
+		self._reader = null;
+		struct StreamingReaderView empty = {};
+		self._view = empty;
+		reader.returnLoan();
+	}
+
+	public void __del__() { self.close(); }
+}
+
+struct StreamingClipWindow {
+	long long start;
+	long long sourceEnd;
+	long long frames;
+	long long offset;
+	double ratio;
+	bool adjacent;
+};
+
+// Store the source frame at the start of the audible range. Interpolation
+// at a fractional offset can also cross into the following decode block.
+// Zero length signals a rejected clip, including overflow before song zero.
+static struct StreamingClipWindow btrcStreamingClipWindow(long long sourceFrames, long long first, long long end, long long origin, long long offset, double ratio) {
+	struct StreamingClipWindow window = {};
+	if (first < 0LL || end <= first || origin > first || (origin < 0LL && first > 9223372036854775807LL + origin) ||
+		offset < 0LL || offset >= sourceFrames || ratio <= 0.0 || !Math.isFinite(ratio)) { return window; }
+	long long local = first - origin;
+	double advance = (double)local * ratio;
+	if (ratio != 1.0 && advance >= 9223372036854775808.0) { return window; }
+	long long whole = ratio == 1.0 ? local : (long long)advance;
+	if (whole >= sourceFrames - offset) { return window; }
+	window.start = first;
+	window.sourceEnd = sourceFrames;
+	window.frames = end - first;
+	window.offset = offset + whole;
+	window.ratio = ratio;
+	window.adjacent = advance > (double)whole && window.offset + 1LL < sourceFrames;
+	return window;
+}
+
+/// Precompute one unchanged lane's read-ahead requests alongside its
+/// playback plan. Capture one record per audible interval. Stage it
+/// repeatedly into the same group's preallocated inactive bank. The
+/// caller keeps source registrations open and commits after all lanes.
+class StreamingWindows {
+	private Vector<StreamingSource> _sources = [];
+	private OwnedBuffer<struct StreamingClipWindow>? _windows = null;
+	private StreamingGroup? _group = null;
+	private int _spans = 0;
+
+	public StreamingWindows() {}
+
+	/// Number of audible intervals, before fractional interpolation.
+	public int count() { return self._sources.length; }
+
+	/// Exact number of prepared span slots required by this lane.
+	public int spanCount() { return self._spans; }
+
+	/// Record [first, end) with source offset measured at the untrimmed
+	/// origin. The optional exclusive file boundary applies to both taps.
+	public void add(StreamingSource source, long long first, long long end, long long origin, long long offset, double ratio, long long sourceEnd = 0LL) {
+		if (self._group != null) { throw "Cannot edit published streaming windows"; }
+		if (source == null || source.borrowStorage() == null) { throw "Streaming window needs an open source"; }
+		long long frames = source.frames();
+		if (sourceEnd != 0LL && sourceEnd < frames) { frames = sourceEnd; }
+		var window = btrcStreamingClipWindow(frames, first, end, origin, offset, ratio);
+		if (window.frames == 0LL) { throw "Invalid streaming clip window"; }
+		int cost = window.adjacent ? 2 : 1;
+		if (self._spans > 2147483647 - cost) { throw "Too many streaming clip windows"; }
+		int used = self._sources.length;
+		var storage = self._windows;
+		if (storage == null || (size_t)used >= storage.length) {
+			int capacity = used == 0 ? 1 : (used > 1073741823 ? 2147483647 : used * 2);
+			var next = new OwnedBuffer<struct StreamingClipWindow>((size_t)capacity);
+			if (!next.opened() || (storage != null && !next.tryCopyFromBuffer((size_t)0, storage, (size_t)0, (size_t)used))) {
+				throw "Cannot reserve streaming clip windows";
+			}
+			storage = next;
+			self._windows = next;
+		}
+		if (!storage.set((size_t)used, window)) { throw "Cannot store streaming clip window"; }
+		self._sources.push(source);
+		self._spans += cost;
+	}
+
+	/// Append to an edit claimed by tryBeginSpans or beginWarmingSpans.
+	/// Success seals the list to this group. Failure cancels the whole
+	/// edit, including any earlier lanes, without changing active spans.
+	public bool stage(StreamingGroup group) {
+		if (group == null || !group.hasPreparedSpans()) { return false; }
+		if (self._group != null && self._group != group) {
+			group.cancelSpans();
+			return false;
+		}
+		var storage = self._windows;
+		if (storage != null) {
+			for (int i = 0; i < self._sources.length; i++) {
+				var source = self._sources.get(i);
+				var window = storage.get((size_t)i);
+				if (!group.tryAddSpan(source, window.start, window.offset, window.frames, window.ratio, window.sourceEnd)) { return false; }
+				if (window.adjacent && !group.tryAddSpan(source, window.start, window.offset + 1LL, window.frames, window.ratio, window.sourceEnd)) { return false; }
+			}
+		}
+		self._group = group;
+		return true;
+	}
+}
+
 /// An arrangement of clips sharing one playback clock.
 class StreamingGroup {
 	private StreamingCoordinator _owner;
-	private BtrcStreamGroupRef _group;
+	private StreamingReservation _opening = StreamingReservation();
+	private Vector<StreamingReservation> _moves = [];
+	private StreamingCache? _cache;
+	private StreamingReaderReturn? _returnSlot = StreamingReaderReturn();
+	private struct StreamGroup* _group;
+	private int _loans = 0;
+	private bool _closing = false;
 	private bool _prepared;
-	private BtrcStreamGroupRef _edit = null;
+	private struct StreamGroup* _edit = null;
+	private int _rate;
+	private int _capacity;
+	private struct StreamGroup* _warm = null;
+	private bool _warmSealed = false;
+	private bool _returned = false;
 
 	/// The cache creates a group with the given playback rate and window.
-	public StreamingGroup(StreamingCoordinator owner, StreamingGroupOptions options) {
+	public StreamingGroup(StreamingCoordinator owner, StreamingGroupOptions options, StreamingCache? cache = null) {
 		self._owner = owner;
-		self._group = btrcStreamGroupOpen(owner.cache, options.rate);
+		self._cache = cache;
+		if (owner.retiring()) { throw "Streaming cache retirement has started"; }
+		self._rate = options.rate;
+		self._capacity = options.spanCapacity;
+		self._group = StreamStore.groupOpen(owner.cache, options.rate);
 		self._prepared = options.spanCapacity > 0;
-		if (options.spanCapacity < 0 || btrcStreamWindow(self._group, options.aheadSeconds, options.behindSeconds) == 0 || (self._prepared && btrcStreamPrepareSpans(self._group, options.spanCapacity) == 0)) {
-			btrcStreamGroupClose(self._group);
+		if (options.spanCapacity < 0 || StreamBanks.window(self._group, options.aheadSeconds, options.behindSeconds) == 0 || (self._prepared && StreamBanks.prepareSpans(self._group, options.spanCapacity) == 0)) {
+			StreamStore.groupClose(self._group, true);
 			self._group = null;
 			throw "Cannot open the streaming playback window";
 		}
 	}
 
-	/// The pointer used by the native engine.
-	public BtrcStreamGroupRef native() { return self._owner.cache == null ? null : self._group; }
+	/// The group borrowed by the streaming planner.
+	public struct StreamGroup* borrowStorage() { return self._closing || self._owner.cache == null ? null : self._group; }
 
 	/// A borrowed handle for StreamingGroups.setPlayhead.
 	public struct StreamingGroupView handle() {
-		struct StreamingGroupView view = {(void*)self.native()};
+		struct StreamingGroupView view = {};
+		if (self._returnSlot != null) { view.storage = self.borrowStorage(); }
+		if (view.storage != null) { view._opening = self._opening.flag(); }
 		return view;
 	}
 
 	/// Changes the duration of read-ahead and retained audio.
 	public bool setWindow(double aheadSeconds, double behindSeconds) {
 		self._owner.gate.lock();
-		try { return btrcStreamWindow(self.native(), aheadSeconds, behindSeconds) != 0; } finally { self._owner.gate.unlock(); }
+		try { return StreamBanks.window(self.borrowStorage(), aheadSeconds, behindSeconds) != 0; } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Grows a prepared group's banks on the control thread without changing
 	/// its readers or active arrangement. Returns false during an edit.
 	public bool reserveSpans(int capacity) {
-		if (!self._prepared || capacity <= 0) { return false; }
+		if (!self._prepared || capacity <= 0 || self._returnSlot == null || self._owner.retiring()) { return false; }
 		self._owner.gate.lock();
-		try { return btrcStreamPrepareSpans(self.native(), capacity) != 0; } finally { self._owner.gate.unlock(); }
+		try {
+			if (StreamBanks.prepareSpans(self.borrowStorage(), capacity) == 0) { return false; }
+			if (capacity > self._capacity) { self._capacity = capacity; }
+			return true;
+		} finally { self._owner.gate.unlock(); }
 	}
 
 	/// Tests readiness without claiming a bank. Always claim with
 	/// tryBeginSpans before changing the arrangement.
-	public bool canBeginSpans() { return btrcStreamMetric(self.native(), 10) != 0LL; }
+	public bool canBeginSpans() {
+		if (self._returnSlot == null || !self._owner.tryBorrowPlayback()) { return false; }
+		try { return StreamBanks.metric(self.borrowStorage(), BTRC_STREAM_CAN_EDIT) != 0LL; }
+		finally { self._owner.returnPlayback(); }
+	}
+
+	/// True while the editor owns a valid pending bank. Keep the group
+	/// and staged registrations open through the planner's adoption.
+	public bool hasPreparedSpans() { return self._edit != null && self.borrowStorage() != null; }
 
 	/// Claims a preallocated bank for a single editor without waiting.
 	/// Returns false without changing state if busy or no capacity was
 	/// reserved. Keep the group open through this call. Only the editor
-	/// calls add, commit and cancel. Finish every claimed edit, including
-	/// when the group was closed meanwhile.
+	/// calls add, commit and cancel. Each claim holds the planner alive
+	/// through commit or cancellation. Closing the group cancels its edit.
 	public bool tryBeginSpans() {
-		if (!self._prepared || self._edit != null) { return false; }
-		var group = self.native();
-		if (btrcStreamBeginSpans(group) == 0) { return false; }
+		if (!self._prepared || self._edit != null || self._returnSlot == null || !self._owner.tryBorrowPlayback()) { return false; }
+		var group = self.borrowStorage();
+		if (StreamBanks.beginSpans(group) == 0) {
+			self._owner.returnPlayback();
+			return false;
+		}
 		self._edit = group;
 		return true;
+	}
+
+	/// Begin a replacement that may need its own read-ahead before it
+	/// becomes audible. Call on a setup worker. The private planning window
+	/// shares the sample pool and has no callback, reader or advancing clock.
+	/// Ordinary edits use tryBeginSpans and allocate no additional storage.
+	public bool beginWarmingSpans() {
+		if (!self.tryBeginSpans()) { return false; }
+		self._warm = self._owner.beginWarm(self._rate, self._capacity);
+		if (self._warm != null) { return true; }
+		self.cancelSpans();
+		return false;
+	}
+
+	/// Seal the private window and prime [start, end) on a save or import
+	/// worker. Call again to follow the moving playhead. A timeout leaves the
+	/// prepared publication valid. Finish with tryCommitSpans or cancelSpans.
+	@blocking(threadWait)
+	public bool prefetchPrepared(long long start, long long end, int timeoutMs) {
+		if (self._warm == null || self._owner.cache == null || start < 0LL || end <= start || timeoutMs < 0) { return false; }
+		if (!self._warmSealed) {
+			if (StreamBanks.commitSpans(self._warm) == 0) { self.cancelSpans(); return false; }
+			self._warmSealed = true;
+		}
+		if (StreamBanks.pin(self._warm, start, end) == 0) { return false; }
+		return self.prefetchGroup(self._warm, start, end, timeoutMs);
+	}
+
+	private void finishWarming() {
+		if (self._warm == null) { return; }
+		if (self._owner.cache != null) {
+			if (self._warmSealed) {
+				StreamBanks.pin(self._warm, 0LL, 0LL);
+				// Prefetch adopted the sealed spans. Publish the empty bank to
+				// release their reachability without waiting for another pass.
+				if (StreamBanks.beginSpans(self._warm) != 0) { StreamBanks.commitSpans(self._warm); }
+			} else { StreamBanks.cancelSpans(self._warm); }
+		}
+		self._warmSealed = false;
+		self._warm = null;
+		self._owner.endWarm();
 	}
 
 	/// Begins a new arrangement without affecting current playback.
@@ -955,21 +1575,31 @@ class StreamingGroup {
 	public bool beginSpans() {
 		if (self._prepared) { return self.tryBeginSpans(); }
 		self._owner.gate.lock();
-		try { return btrcStreamBeginSpans(self.native()) != 0; } finally { self._owner.gate.unlock(); }
+		try { return StreamBanks.beginSpans(self.borrowStorage()) != 0; } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Adds one span to a claimed bank. Keep the registration open through
 	/// this call. A rejected span invalidates the whole edit.
-	public bool tryAddSpan(StreamingSource source, long long songStart, long long offset, long long frames, double ratio) {
+	public bool tryAddSpan(StreamingSource source, long long songStart, long long offset, long long frames, double ratio, long long sourceEnd = 0LL) {
 		if (self._owner.cache == null) { return false; }
-		return btrcStreamAddSpan(self._edit, source.native(), songStart, offset, frames, ratio) != 0;
+		return self.appendSpan(self._edit, source, songStart, offset, frames, ratio, sourceEnd);
+	}
+
+	private bool appendSpan(struct StreamGroup* group, StreamingSource source, long long start, long long offset, long long frames, double ratio, long long sourceEnd = 0LL) {
+		if (self._warm != null && (self._warmSealed || StreamBanks.addSpan(self._warm, source.borrowStorage(), start, offset, frames, ratio, sourceEnd) == 0)) {
+			self.cancelSpans();
+			return false;
+		}
+		if (StreamBanks.addSpan(group, source.borrowStorage(), start, offset, frames, ratio, sourceEnd) != 0) { return true; }
+		if (self._prepared) { self.cancelSpans(); }
+		return false;
 	}
 
 	/// Places a source range on the timeline. The length is in song frames.
 	public bool addSpan(StreamingSource source, long long songStart, long long offset, long long frames, double ratio) {
 		if (self._prepared) { return self.tryAddSpan(source, songStart, offset, frames, ratio); }
 		self._owner.gate.lock();
-		try { return btrcStreamAddSpan(self.native(), source.native(), songStart, offset, frames, ratio) != 0; } finally { self._owner.gate.unlock(); }
+		try { return StreamBanks.addSpan(self.borrowStorage(), source.borrowStorage(), songStart, offset, frames, ratio) != 0; } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Registers the audible interval [start, end) of a trimmed clip. Its
@@ -980,7 +1610,7 @@ class StreamingGroup {
 	public bool addClipWindow(StreamingSource source, long long start, long long end, long long clipStart, long long offset, double ratio) {
 		if (self._prepared) { return self.tryAddClipWindow(source, start, end, clipStart, offset, ratio); }
 		self._owner.gate.lock();
-		try { return self.stageClip(self.native(), source, start, end, clipStart, offset, ratio); } finally { self._owner.gate.unlock(); }
+		try { return self.stageClip(self.borrowStorage(), source, start, end, clipStart, offset, ratio); } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Adds a trimmed clip to the claimed bank without blocking or growing it.
@@ -989,54 +1619,57 @@ class StreamingGroup {
 		return self.stageClip(self._edit, source, start, end, clipStart, offset, ratio);
 	}
 
-	private bool stageClip(BtrcStreamGroupRef group, StreamingSource source, long long start, long long end, long long clipStart, long long offset, double ratio) {
-		if (start >= 0LL && end > start && clipStart <= start && (clipStart >= 0LL || start <= 9223372036854775807LL + clipStart) && offset >= 0LL && offset < source.frames() && ratio > 0.0) {
-			long long local = start - clipStart;
-			double advance = (double)local * ratio;
-			if (ratio == 1.0 || advance < 9223372036854775808.0) {
-				long long whole = ratio == 1.0 ? local : (long long)advance;
-				if (whole < source.frames() - offset) {
-					long long first = offset + whole;
-					if (btrcStreamAddSpan(group, source.native(), start, first, end - start, ratio) == 0) { return false; }
-					if (advance > (double)whole && first + 1LL < source.frames()) { return btrcStreamAddSpan(group, source.native(), start, first + 1LL, end - start, ratio) != 0; }
-					return true;
-				}
-			}
-		}
-		// Reject the entire pending edit just as addSpan does.
-		return btrcStreamAddSpan(group, source.native(), start, offset, 0LL, ratio) != 0;
+	private bool stageClip(struct StreamGroup* group, StreamingSource source, long long start, long long end, long long clipStart, long long offset, double ratio) {
+		var window = btrcStreamingClipWindow(source.frames(), start, end, clipStart, offset, ratio);
+		// A zero-length span rejects the entire pending edit.
+		if (!self.appendSpan(group, source, window.start, window.offset, window.frames, ratio)) { return false; }
+		return !window.adjacent || self.appendSpan(group, source, window.start, window.offset + 1LL, window.frames, ratio);
 	}
 
 	/// Publishes the complete bank for adoption on the next planner pass.
 	/// An unsuccessful commit also releases the editor's claim.
 	public bool tryCommitSpans() {
 		var edit = self._edit;
+		if (edit == null) { return false; }
 		self._edit = null;
-		return self._owner.cache != null && btrcStreamCommitSpans(edit) != 0;
+		try {
+			bool committed = StreamBanks.commitSpans(edit) != 0;
+			if (committed) { self.releaseWindow(); }
+			self.finishWarming();
+			return committed;
+		} finally { self._owner.returnPlayback(); }
 	}
 
 	/// Publishes all edits together. An invalid span leaves the previous set active.
 	public bool commitSpans() {
 		if (self._prepared) { return self.tryCommitSpans(); }
 		self._owner.gate.lock();
-		try { return btrcStreamCommitSpans(self.native()) != 0; } finally { self._owner.gate.unlock(); }
+		try {
+			bool committed = StreamBanks.commitSpans(self.borrowStorage()) != 0;
+			if (committed) { self.releaseWindow(); }
+			return committed;
+		} finally { self._owner.gate.unlock(); }
 	}
 
 	/// Returns a claimed bank to the planner without replacing its active spans.
 	public void cancelSpans() {
 		var edit = self._edit;
+		if (edit == null) { return; }
 		self._edit = null;
-		if (self._owner.cache != null) { btrcStreamCancelSpans(edit); }
+		try {
+			StreamBanks.cancelSpans(edit);
+			self.finishWarming();
+		} finally { self._owner.returnPlayback(); }
 	}
 
 	/// Reserves the block under a cue point.
 	public bool addCue(long long frame) {
 		self._owner.gate.lock();
-		try { return btrcStreamCue(self.native(), frame) != 0; } finally { self._owner.gate.unlock(); }
+		try { return StreamBanks.cue(self.borrowStorage(), frame) != 0; } finally { self._owner.gate.unlock(); }
 	}
 
 	/// Protects a loop from eviction without blocking on the planner.
-	public bool pin(long long start, long long end) { return btrcStreamPin(self.native(), start, end) != 0; }
+	public bool pin(long long start, long long end) { return StreamBanks.pin(self.borrowStorage(), start, end) != 0; }
 
 	/// Releases the loop reservation without blocking on the planner.
 	public void unpin() { self.pin(0LL, 0LL); }
@@ -1046,21 +1679,110 @@ class StreamingGroup {
 	/// one. The planner releases it once ready or played past. An empty range
 	/// cancels it. Keep the group open during publication. Returns false for
 	/// an invalid range, a closed group or a concurrent publisher.
-	public bool requestPrefetch(long long start, long long end) { return btrcStreamRequestPrefetch(self.native(), start, end) != 0; }
+	public bool requestPrefetch(long long start, long long end) { return StreamBanks.requestPrefetch(self.borrowStorage(), start, end) != 0; }
+
+	/// Prepare control slots before attaching a streaming clip. Keep the
+	/// independent worker opening used by a detached mix out of this ring.
+	public void prepareMoves(int slots) {
+		while (self._moves.length < slots) { self._moves.push(StreamingReservation()); }
+	}
+
+	/// Borrow a move's release word until the group is retired.
+	public Atomic<uint>* moveFlag(int index) { return self._moves.get(index).flag(); }
+
+	/// Count only newly published pages that a pending move needs.
+	/// Slot reuse preserves the count across consecutive proposals.
+	public long long moveProgress() {
+		long long total = 0LL;
+		for request in self._moves { total += request.progress(); }
+		return total;
+	}
+
+	/// Poll a proposed move without changing the active playhead. A
+	/// caller that hands a reservation to the render thread must use a
+	/// different slot until that thread releases it. A moving cursor may
+	/// reuse a larger pending request while its revision check is in flight.
+	public bool tryReserveWindow(long long start, long long end, long long ahead, long long second, long long secondEnd, int move = -1) {
+		if (start < 0LL || end <= start || ahead < end || second < 0LL || secondEnd < second ||
+			self._edit != null || self._returnSlot == null || self._owner.retiring() || !self._owner.gate.tryLock()) { return false; }
+		try {
+			if (move < -1 || move >= self._moves.length) { return false; }
+			var request = move < 0 ? self._opening : self._moves.get(move);
+			bool covered = request.held() && request.first <= start && request.ahead >= end &&
+				request.second == second && request.secondEnd == secondEnd;
+			if (!covered && !self._owner.requestOpening(request, self.borrowStorage(), start, end, second, secondEnd)) { return false; }
+			// Revision validation is per decoder. Advancing within this
+			// proposal can keep in-flight checks for overlapping sources.
+			request.first = start;
+			request.end = end;
+			request.ahead = ahead;
+			return self._owner.openingStatus(request) == 1;
+		} finally { self._owner.gate.unlock(); }
+	}
+
+	/// Prepare the first callback of a detached playback group. Both
+	/// half-open intervals must be resident together. The second interval
+	/// is optional and can cover the beginning of a loop. On failure the
+	/// worker may retry or discard the candidate without publishing it.
+	/// The I/O scheduler checks every overlapping PCM revision, including
+	/// already resident files. Allow a positive timeout for these checks.
+	///
+	/// Call on a worker after committing the spans. A subsequent request
+	/// replaces its predecessor. Committing new spans releases the old
+	/// reservation. Cancelling a span edit leaves it intact. Invalidation
+	/// of a source always takes precedence over serving stale samples.
+	@blocking(threadWait)
+	public bool reserveWindow(long long start, long long end, int timeoutMs, long long secondStart = 0LL, long long secondEnd = 0LL) {
+		if (start < 0LL || end <= start || secondStart < 0LL || secondEnd < secondStart || timeoutMs < 0 ||
+			self._edit != null || self._returnSlot == null || !self._owner.tryBorrowPlayback()) { return false; }
+		bool ready = false;
+		try {
+			long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMs);
+			bool requested = false;
+			while (true) {
+				self._owner.gate.lock();
+				try {
+					if (!requested) {
+						requested = self._owner.requestOpening(self._opening, self.borrowStorage(), start, end, secondStart, secondEnd);
+					}
+					if (!requested || !self._opening.held() || self._owner.retiring()) { return false; }
+					int status = self._owner.openingStatus(self._opening);
+					if (status < 0) { return false; }
+					ready = status == 1;
+				} finally { self._owner.gate.unlock(); }
+				if (ready || !MonotonicClock.before(deadline)) { return ready; }
+				Timer.sleepMillis(1);
+			}
+		} finally {
+			if (!ready) { self.releaseWindow(); }
+			self._owner.returnPlayback();
+		}
+	}
+
+	/// Release an unpublished opening, or release from the owner after
+	/// the first period completes. Repeated releases have no effect.
+	public void releaseWindow() {
+		self._opening.flag()->store(0u, MemoryOrder.RELEASE);
+		for request in self._moves { request.flag()->store(0u, MemoryOrder.RELEASE); }
+	}
 
 	/// Waits on a control thread for all spans in a timeline interval.
 	public bool prefetch(long long start, long long end, int timeoutMs) {
+		return self.prefetchGroup(self.borrowStorage(), start, end, timeoutMs);
+	}
+
+	private bool prefetchGroup(struct StreamGroup* group, long long start, long long end, int timeoutMs) {
 		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMs);
 		int status = 0;
 		while (true) {
 			self._owner.gate.lock();
-			status = btrcStreamPrefetch(self.native(), start, end);
+			status = StreamingPlanner.prefetch(group, start, end);
 			self._owner.gate.unlock();
 			if (status != 0 || !MonotonicClock.before(deadline)) { break; }
 			Timer.sleepMillis(1);
 		}
 		self._owner.gate.lock();
-		btrcStreamPrefetch(self.native(), 0LL, 0LL);
+		StreamingPlanner.prefetch(group, 0LL, 0LL);
 		self._owner.gate.unlock();
 		return status == 1;
 	}
@@ -1068,42 +1790,95 @@ class StreamingGroup {
 	/// Creates a reader independent of arrangement edits.
 	public StreamingReader reader(StreamingSource source) {
 		self._owner.gate.lock();
-		try { return StreamingReader(self._owner, self, source); } finally { self._owner.gate.unlock(); }
+		try {
+			if (self._owner.retiring()) { throw "Streaming cache retirement has started"; }
+			return StreamingReader(self._owner, self, source);
+		} finally { self._owner.gate.unlock(); }
+	}
+
+	/// After publishing replacement spans, transfer each obsolete reader
+	/// and its dedicated source registration to the cache planner. Remove
+	/// them from the editor's tables and stop using both handles. Existing
+	/// bank leases remain valid until their last worker finishes.
+	///
+	/// Submit from the cache's single editor before retiring the cache.
+	/// Both close and retireAsync drain accepted returns. No polling or
+	/// extra task submission is needed. False leaves all handles with the
+	/// caller if editing, shutting down, or given a reader from another group.
+	public bool retireReaders(Vector<StreamingReader> readers) {
+		return self._edit == null && self._returnSlot != null && self._owner.retireReaders(self, readers);
+	}
+
+	/// Return a detached arrangement, its dedicated readers and their
+	/// source registrations to the planner as one submission. Finish edits
+	/// and release borrowed group views first. Playback bank leases keep
+	/// their readers alive until the corresponding callbacks drain.
+	///
+	/// On false the editor still owns everything and may retry. On true
+	/// stop using the group and all submitted handles. Keep the cache
+	/// until its own close or retireAsync drains the planner.
+	public bool retireGroup(Vector<StreamingReader> readers) {
+		var slot = self._returnSlot;
+		if (slot == null) { return true; }
+		if (self._edit != null || !self._owner.retireReaders(self, readers, slot)) { return false; }
+		self.releaseWindow();
+		self._returnSlot = null;
+		return true;
 	}
 
 	/// Reads the current counters without blocking the worker threads.
 	public struct StreamingGroupTelemetry telemetry() {
-		var group = self.native();
+		var group = self.borrowStorage();
 		struct StreamingGroupTelemetry telemetry;
-		telemetry.reads = btrcStreamMetric(group, 0);
-		telemetry.misses = btrcStreamMetric(group, 1);
-		telemetry.residentBlocks = btrcStreamMetric(group, 2);
-		telemetry.pinnedBlocks = btrcStreamMetric(group, 3);
-		telemetry.leadFrames = btrcStreamMetric(group, 4);
-		telemetry.decodeErrors = btrcStreamMetric(group, 5);
-		telemetry.budgetBlocks = btrcStreamMetric(group, 6);
-		telemetry.cacheResidentBlocks = btrcStreamMetric(group, 7);
-		telemetry.decodedBlocks = btrcStreamMetric(group, 8);
-		telemetry.seekStartBlocks = btrcStreamMetric(group, 9);
+		telemetry.reads = StreamBanks.metric(group, BTRC_STREAM_READS);
+		telemetry.misses = StreamBanks.metric(group, BTRC_STREAM_MISSES);
+		telemetry.residentBlocks = StreamBanks.metric(group, BTRC_STREAM_RESIDENT);
+		telemetry.pinnedBlocks = StreamBanks.metric(group, BTRC_STREAM_PINNED);
+		telemetry.leadFrames = StreamBanks.metric(group, BTRC_STREAM_LEAD);
+		telemetry.decodeErrors = StreamBanks.metric(group, BTRC_STREAM_ERRORS);
+		telemetry.budgetBlocks = StreamBanks.metric(group, BTRC_STREAM_BUDGET);
+		telemetry.cacheResidentBlocks = StreamBanks.metric(group, BTRC_STREAM_TOTAL);
+		telemetry.decodedBlocks = StreamBanks.metric(group, BTRC_STREAM_DECODED);
+		telemetry.seekStartBlocks = StreamBanks.metric(group, BTRC_STREAM_SEEK_STARTS);
 		return telemetry;
 	}
 
-	/// Closes every reader in the group and stops scheduling its spans.
+	/// Internal to a reader lease, under the coordinator gate.
+	public void holdReader() { self._loans++; }
+	public void dropReader() {
+		self._loans--;
+		if (self._loans == 0 && self._closing) { self.finishClose(); }
+	}
+
+	private void finishClose() {
+		if (self._owner.cache != null) { StreamStore.groupClose(self._group, self._returned); }
+		self._group = null;
+	}
+
+	/// Only the retirement queue calls this after the publisher gives up
+	/// its views. Outstanding playback loans still delay finishClose.
+	public void closeReturned() {
+		self._returned = true;
+		self.close();
+	}
+
+	/// Stop accepting new borrows. Keep existing views and scheduling
+	/// active until the last playback edition retires.
 	public void close() {
-		if (self._group == null) { return; }
+		if (self._closing || self._group == null) { return; }
+		self.cancelSpans();
 		self._owner.gate.lock();
 		try {
-			btrcStreamGroupClose(self.native());
-			self._group = null;
+			if (self._group == null || self._closing) { return; }
+			self.releaseWindow();
+			self._closing = true;
+			if (self._loans == 0) { self.finishClose(); }
 		} finally {
 			self._owner.gate.unlock();
 		}
 	}
 
-	public void __del__() {
-		if (self._edit != null) { self.cancelSpans(); }
-		self.close();
-	}
+	public void __del__() { self.close(); }
 }
 
 /// Success or failure when reserving the sample pool and starting its workers.
@@ -1143,6 +1918,8 @@ static bool btrcStreamingTryEnterShared() {
 /// A budgeted cache shared by all the timelines registered with it.
 class StreamingCache {
 	private StreamingCoordinator _owner;
+	private TaskRetirement? _retirement = null;
+	private bool _shared = false;
 	/// Cached process-wide shared `StreamingCache` singleton populated by `StreamingCache.shared()`.
 	class StreamingCache? instance = null;
 
@@ -1157,16 +1934,17 @@ class StreamingCache {
 		if (sharedScheduler != null) {
 			if (!sharedScheduler.isShared) { return StreamingCacheOpenResult(null, "Streaming requires a shared TaskScheduler"); }
 			if (sharedScheduler.isClosed) { return StreamingCacheOpenResult(null, "Streaming scheduler is closed"); }
-		} else if (options.decodeWorkers < 1 || options.decodeWorkers > 64) {
+		}
+		if (options.decodeWorkers < 1 || options.decodeWorkers > 64) {
 			return StreamingCacheOpenResult(null, "Streaming needs between 1 and 64 decode workers");
 		}
-		var cache = btrcStreamOpen(options.budgetBytes, options.maximumBudgetBytes, options.blockFrames, options.seekStartShare);
+		var cache = StreamStore.open(options.budgetBytes, options.maximumBudgetBytes, options.blockFrames, options.seekStartShare);
 		if (cache == null) { return StreamingCacheOpenResult(null, "Cannot reserve the audio streaming pool"); }
 		try {
 			var owner = StreamingCoordinator(cache, options.decodeWorkers, sharedScheduler, options.blockFrames);
 			return StreamingCacheOpenResult(StreamingCache(owner), "");
 		} catch (string error) {
-			btrcStreamClose(cache);
+			StreamStore.close(cache);
 			return StreamingCacheOpenResult(null, error);
 		}
 	}
@@ -1176,10 +1954,9 @@ class StreamingCache {
 		while (!btrcStreamingTryEnterShared()) { Timer.sleepMillis(1); }
 		try {
 			var existing = StreamingCache.instance;
-			if (existing != null && existing._owner.cache != null) { return existing; }
-			var options = StreamingCacheOptions();
-			options.scheduler = TaskScheduler.shared();
-			var opened = StreamingCache.open(options).cache();
+			if (existing != null && !existing._owner.retiring()) { return existing; }
+			var opened = StreamingCache.open(StreamingCacheOptions()).cache();
+			opened._shared = true;
 			StreamingCache.instance = opened;
 			return opened;
 		} finally {
@@ -1205,20 +1982,48 @@ class StreamingCache {
 	/// Opens one arrangement in this cache.
 	public StreamingGroup openGroup(StreamingGroupOptions options) {
 		self._owner.gate.lock();
-		try { return StreamingGroup(self._owner, options); } finally { self._owner.gate.unlock(); }
+		try { return StreamingGroup(self._owner, options, self); } finally { self._owner.gate.unlock(); }
 	}
+
+	/// Internal to streaming clip assembly and transport attachment.
+	/// A successful borrow lasts until a matching returnPlayback.
+	public bool tryBorrowPlayback() { return self._owner.tryBorrowPlayback(); }
+	public void returnPlayback() { self._owner.returnPlayback(); }
 
 	/// Changes the active block budget without moving storage visible to readers.
+	/// Shrinking returns false while a first callback has reserved samples.
 	public bool setBudget(long long bytes) {
-		self._owner.gate.lock();
-		try { return btrcStreamSetBudget(self._owner.cache, bytes) != 0; } finally { self._owner.gate.unlock(); }
+		return self._owner.resize(bytes);
 	}
 
-	/// Joins the workers and frees the cache. Finish all edits and stop audio callbacks first.
-	///
-	/// @throws if the planning thread could not be joined. Keep the cache
-	/// alive and call close again before releasing any decoder state.
-	public void close() { self._owner.close(); }
+	/// Retire a private cache alongside its transport and playback banks.
+	/// Admission closes immediately. The planner continues servicing
+	/// existing loans until they drain, then exits before storage is freed.
+	/// Stop using unleased views and finish edits before handing it off.
+	/// Repeated calls return the original ticket and preserve its handler.
+	public TaskRetirement retireAsync(CallbackScope scope, TaskScheduler scheduler, ITaskRetired? handler = null) {
+		var existing = self._retirement;
+		if (existing != null) { return existing; }
+		if (self._shared) { throw "Only the owner of a private streaming cache may retire it"; }
+		ITaskRetirementWork? work = null;
+		if (self._owner.cache != null) { work = self._owner; }
+		var ticket = TaskRetirement(scope, scheduler, work, handler);
+		self._retirement = ticket;
+		ticket.cancel();
+		return ticket;
+	}
 
-	public void __del__() { self.close(); }
+	/// Retires the planner and its decode jobs, then frees the cache. Finish all edits and stop audio callbacks first.
+	///
+	/// @throws while a transport or bank still borrows playback, or if the
+	/// planner could not be joined. Retry after draining the outstanding loans.
+	public void close() {
+		var ticket = self._retirement;
+		if (ticket != null && !ticket.completed()) { throw "Streaming cache retirement is still pending"; }
+		self._owner.close();
+	}
+
+	public void __del__() {
+		if (self._retirement == null) { self.close(); }
+	}
 }

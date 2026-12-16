@@ -1,0 +1,548 @@
+//! One capture epoch, written once for all armed inputs. The producer
+//! pushes whole frames to its existing queue, then publishes the completed
+//! count with RecordingProgressMeter. No file or scheduler call belongs in
+//! the callback.
+//!
+//! The owner calls service with that count and drains nextPeak. At stop,
+//! freeze one complete report and poll ready before giving the spool to a
+//! worker. finish seals the audio. A failed export can read the same frozen
+//! samples again. Close on a worker or transfer ownership to retireAsync.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.SPSC;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+/// A queue element stamped before capture. Pass -1 is the count-in.
+/// frame includes dropped frames. previousFrames is the total length of
+/// the pass immediately before this one, even if its tail was dropped.
+struct RecordingFrame {
+	int epoch;
+	int passIndex;
+	long long frame;
+	long long previousFrames;
+	float samples[16];
+};
+
+/// One bin in a pass, aligned to a multiple of 256 sample frames.
+/// A later partial bin with the same start replaces the earlier value.
+struct RecordingPeak {
+	int passIndex;
+	long long first;
+	int frames;
+	float peak;
+};
+
+const int RECORDING_PEAK_FRAMES = 256;
+const int RECORDING_WRITE_FRAMES = 1024;
+
+/// Metadata for an observed pass. The entire performance shares one
+/// interleaved file, so reading across a pass boundary needs no splice.
+class RecordingSpan {
+	public int index;
+	public long long start;
+	public long long frames = 0LL;
+
+	public RecordingSpan(int index, long long start) {
+		self.index = index;
+		self.start = start;
+	}
+}
+
+// Each side has one bounded window. The owner only takes the worker's
+// bins after collection. A slow display loses old bins, never PCM.
+class RecordingPeakWindow {
+	private OwnedBuffer<struct RecordingPeak> _buffer;
+	private int _first = 0;
+	private int _count = 0;
+	public int capacity;
+
+	public RecordingPeakWindow(int capacity) {
+		self.capacity = capacity;
+		self._buffer = new OwnedBuffer<struct RecordingPeak>((size_t)capacity);
+		if (!self._buffer.opened()) { throw "Cannot prepare recording peaks"; }
+	}
+
+	public void push(struct RecordingPeak peak) {
+		if (peak.frames == 0 || peak.passIndex < 0) { return; }
+		var bins = self._buffer.borrow();
+		int next = (self._first + self._count) % self.capacity;
+		if (self._count > 0) {
+			int last = next == 0 ? self.capacity - 1 : next - 1;
+			if (bins[last].passIndex == peak.passIndex && bins[last].first == peak.first) {
+				bins[last] = peak;
+				return;
+			}
+		}
+		bins[next] = peak;
+		if (self._count < self.capacity) { self._count++; }
+		else { self._first = (next + 1) % self.capacity; }
+	}
+
+	public struct RecordingPeak pop() {
+		struct RecordingPeak result = {};
+		if (self._count > 0) {
+			var bins = self._buffer.borrow();
+			result = bins[self._first];
+			self._first = (self._first + 1) % self.capacity;
+			self._count--;
+		}
+		return result;
+	}
+
+	public void take(RecordingPeakWindow incoming) {
+		while (incoming._count > 0) { self.push(incoming.pop()); }
+	}
+}
+
+/// The only consumer of the capture queue for this epoch. Only one task
+/// can access the writer. The owner may inspect it between submissions.
+class RecordingSpoolWriter implements ITaskHandler, ITaskCompletionSignal {
+	private SPSCQueue<struct RecordingFrame> _queue;
+	private OwnedBuffer<struct RecordingFrame> _pending;
+	private int _first = 0;
+	private int _count = 0;
+	private Bytes _scratch = Bytes();
+	private int _epoch;
+	private int _channels;
+	private long long _limit;
+	private TemporaryDirectory? _folder = null;
+	private FileHandle? _file = null;
+	private RecordingSpan? _pass = null;
+	private struct RecordingPeak _partial;
+	private Atomic<bool> _notified;
+	public RecordingPeakWindow peaks;
+	public Vector<RecordingSpan> spans = [];
+	public long long drained = 0LL;
+	public long long frames = 0LL;
+	public string failure = "";
+	public bool sealed = false;
+
+	public RecordingSpoolWriter(SPSCQueue<struct RecordingFrame> queue, int epoch, int channels, int bins) {
+		self._queue = queue;
+		self._epoch = epoch;
+		self._notified.init(false);
+		self._pending = new OwnedBuffer<struct RecordingFrame>((size_t)RECORDING_WRITE_FRAMES);
+		if (!self._pending.opened()) { throw "Cannot prepare recording transfer"; }
+		self.peaks = RecordingPeakWindow(bins);
+		self.setChannels(channels);
+	}
+
+	public void setChannels(int channels) {
+		if (channels < 1 || channels > 16 || self.drained != 0LL || self._count != 0) { throw "Invalid recording channel layout"; }
+		self._channels = channels;
+		self._limit = 9223372036854775807LL / (long long)(channels * 4);
+		self._scratch.reserve(RECORDING_WRITE_FRAMES * channels * 4);
+	}
+
+	@blocking(io)
+	private FileHandle storage() {
+		var file = self._file;
+		if (file != null) { return file; }
+		var folder = self._folder;
+		if (folder == null) {
+			var privateDir = TemporaryDirectory.create("btrc-recording");
+			if (!privateDir.ok()) { throw privateDir.error().message(); }
+			folder = privateDir.value();
+			self._folder = folder;
+		}
+		var opened = FileHandle.openOrCreateExact(PathTools.join(folder.path(), "capture.pcm"));
+		if (!opened.ok()) { throw opened.error().message(); }
+		var output = opened.value();
+		if (output.openedSnapshot().size() != 0LL) {
+			output.close();
+			throw "Recording storage is not empty";
+		}
+		self._file = output;
+		return output;
+	}
+
+	private void beginPass(int index) {
+		var pass = RecordingSpan(index, self.frames);
+		self.spans.push(pass);
+		self._pass = pass;
+		struct RecordingPeak start = {};
+		start.passIndex = index;
+		self._partial = start;
+	}
+
+	private void finishBin() {
+		self.peaks.push(self._partial);
+		self._partial.first += (long long)self._partial.frames;
+		self._partial.frames = 0;
+		self._partial.peak = 0.0f;
+	}
+
+	// Missing samples are file holes. Keep work proportional to the
+	// visible peak window even if the entire end of a long pass is lost.
+	private void pad(RecordingSpan pass, long long through) {
+		if (through <= pass.frames) { return; }
+		if (through > self._limit - pass.start) { throw "Recording exceeds the file address range"; }
+		if (pass.index >= 0) {
+			long long window = (long long)self.peaks.capacity * (long long)RECORDING_PEAK_FRAMES;
+			if (through - self._partial.first > window) {
+				self._partial.first = ((through - 1LL) / (long long)RECORDING_PEAK_FRAMES + 1LL) * (long long)RECORDING_PEAK_FRAMES - window;
+				self._partial.frames = 0;
+				self._partial.peak = 0.0f;
+			}
+			while (through - self._partial.first >= (long long)RECORDING_PEAK_FRAMES) {
+				self._partial.frames = RECORDING_PEAK_FRAMES;
+				self.finishBin();
+			}
+			self._partial.frames = (int)(through - self._partial.first);
+		}
+		pass.frames = through;
+		self.frames = pass.start + through;
+	}
+
+	private RecordingSpan position(struct RecordingFrame* frame) {
+		int index = frame->passIndex;
+		if (index < -1 || frame->frame < 0LL || frame->previousFrames < 0LL) { throw "Invalid recording timestamp"; }
+		var pass = self._pass;
+		if (pass != null && pass.index == index) { return pass; }
+		if (pass != null && pass.index > index) { throw "Recording pass moved backwards"; }
+		// A dropped count-in still establishes the punch-in position.
+		// Never manufacture an entirely missing audible take.
+		if (pass == null && index == 0 && frame->previousFrames > 0LL) {
+			self.beginPass(-1);
+			pass = self._pass;
+		}
+		if (pass != null) {
+			if (pass.index == index - 1) { self.pad(pass, frame->previousFrames); }
+			self.finishBin();
+		}
+		self.beginPass(index);
+		return self.spans.get(self.spans.length - 1);
+	}
+
+	// Commit only after a whole positioned write succeeds. A failed or
+	// short write leaves the popped frames here for an identical retry.
+	@blocking(io)
+	private void writeRun(FileHandle file) {
+		var input = self._pending.borrow();
+		var head = &input[self._first];
+		if (head->epoch != self._epoch) { self._first++; return; }
+		var pass = self.position(head);
+		if (head->frame < pass.frames) { throw "Recording frame moved backwards"; }
+		self.pad(pass, head->frame);
+		int count = 1;
+		while (self._first + count < self._count) {
+			var next = &input[self._first + count];
+			if (next->epoch != self._epoch || next->passIndex != pass.index || next->frame != pass.frames + (long long)count) { break; }
+			count++;
+		}
+		if ((long long)count > self._limit - self.frames) { throw "Recording exceeds the file address range"; }
+		int stride = self._channels * 4;
+		self._scratch.resize(count * stride);
+		var bytes = self._scratch.rawPointer();
+		for (int i = 0; i < count; i++) {
+			memcpy(bytes + i * stride, &head[i].samples[0], (size_t)stride);
+		}
+		var error = file.writeAt(self.frames * (long long)stride, self._scratch);
+		if (error != null) { throw error.message(); }
+		if (pass.index >= 0) {
+			for (int frame = 0; frame < count; frame++) {
+				for (int c = 0; c < self._channels; c++) {
+					float sample = head[frame].samples[c];
+					float level = sample < 0.0f ? -sample : sample;
+					if (level > self._partial.peak) { self._partial.peak = level; }
+				}
+				self._partial.frames++;
+				if (self._partial.frames == RECORDING_PEAK_FRAMES) { self.finishBin(); }
+			}
+		}
+		pass.frames += (long long)count;
+		self.frames += (long long)count;
+		self.drained += (long long)count;
+		self._first += count;
+	}
+
+	/// Never consume beyond the accepted count. A callback in flight at
+	/// Stop may already have placed subsequent frames in the same queue.
+	@blocking(io)
+	public int drain(long long through) {
+		if (self.sealed || through < self.drained) { throw "Invalid recording drain boundary"; }
+		long long before = self.drained;
+		if (through == before) { return 0; }
+		var file = self.storage();
+		uint available = self._queue.length;
+		while (self.drained < through) {
+			if (self._first == self._count) {
+				long long left = through - self.drained;
+				uint count = left < (long long)RECORDING_WRITE_FRAMES ? (uint)left : (uint)RECORDING_WRITE_FRAMES;
+				if (count > available) { count = available; }
+				if (count == 0u) { throw "Recording queue ended before its published frame count"; }
+				uint received = self._queue.popMany(self._pending.borrow(), count);
+				if (received == 0u) { throw "Recording queue closed during capture"; }
+				self._count = (int)received;
+				self._first = 0;
+				available -= received;
+			}
+			self.writeRun(file);
+		}
+		self.peaks.push(self._partial);
+		long long written = through - before;
+		return written > 2147483647LL ? 2147483647 : (int)written;
+	}
+
+	public void completionReady() { self._notified.store(true, MemoryOrder.RELEASE); }
+	public bool notified() { return self._notified.load(MemoryOrder.ACQUIRE); }
+	public void prepare() { self._notified.store(false, MemoryOrder.RELEASE); }
+
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			if (argument != self._epoch) { throw "Recording epoch no longer matches"; }
+			return self.drain(subject);
+		} catch (string reason) {
+			self.failure = reason;
+			return -1;
+		}
+	}
+
+	@blocking(io)
+	public void finish(long long through, int finalPass, long long finalFrames) {
+		if (self.sealed) { return; }
+		self.drain(through);
+		var pass = self._pass;
+		if (pass != null && pass.index == finalPass) {
+			if (finalFrames < pass.frames) { throw "Recording extends beyond its frozen end"; }
+			self.pad(pass, finalFrames);
+		}
+		var file = self._file;
+		if (file != null) {
+			long long bytes = self.frames * (long long)(self._channels * 4);
+			var resized = file.resize(bytes);
+			if (resized != null) { throw resized.message(); }
+			var synced = file.sync();
+			if (synced != null) { throw synced.message(); }
+		}
+		self.peaks.push(self._partial);
+		self.sealed = true;
+	}
+
+	@blocking(io)
+	public bool readStereo(long long first, int left, int right, Array<float> output, int frames) {
+		if (!self.sealed || first < 0LL || frames < 0 || first > self.frames - (long long)frames ||
+			left < 0 || right < 0 || left >= self._channels || right >= self._channels ||
+			output == null || frames > output.length / 2) { return false; }
+		if (frames == 0) { return true; }
+		var file = self._file;
+		if (file == null) { return false; }
+		int stride = self._channels * 4;
+		int done = 0;
+		while (done < frames) {
+			int count = frames - done;
+			if (count > RECORDING_WRITE_FRAMES) { count = RECORDING_WRITE_FRAMES; }
+			self._scratch.resize(count * stride);
+			var failure = file.readExactInto((first + (long long)done) * (long long)stride, self._scratch, count * stride);
+			if (failure != null) { throw failure.message(); }
+			var samples = (float*)self._scratch.rawPointer();
+			for (int i = 0; i < count; i++) {
+				int base = i * self._channels;
+				int target = (done + i) * 2;
+				output.set(target, samples[base + left]);
+				output.set(target + 1, samples[base + right]);
+			}
+			done += count;
+		}
+		return true;
+	}
+
+	@blocking(io)
+	public void close() {
+		string failure = "";
+		var file = self._file;
+		if (file != null) {
+			var status = file.close();
+			self._file = null;
+			if (!status.ok()) { failure = status.error().message(); }
+		}
+		var folder = self._folder;
+		if (folder != null) {
+			var status = folder.close();
+			self._folder = null;
+			if (!status.ok() && failure.isEmpty()) { failure = status.error().message(); }
+		}
+		self._pending.close();
+		if (!failure.isEmpty()) { throw failure; }
+	}
+}
+
+/// One owner posts at most one writer task. Queue ownership remains with
+/// the engine. Stop its producer or switch epochs before retiring this
+/// spool, and keep the queue open until the writer has detached.
+class RecordingSpool implements ITaskRetirementWork {
+	private RecordingSpoolWriter _writer;
+	private RecordingPeakWindow _peaks;
+	private TaskScheduler _scheduler;
+	private int _client = -1;
+	private int _epoch;
+	private bool _pending = false;
+	private bool _queued = false;
+	private bool _frozen = false;
+	private bool _retiring = false;
+	private bool _closed = false;
+	private string _error = "";
+	private long long _through = 0LL;
+	private int _finalPass = -1;
+	private long long _finalFrames = 0LL;
+
+	public RecordingSpool(SPSCQueue<struct RecordingFrame> queue, int epoch, int channels, TaskScheduler? scheduler = null) {
+		if (queue == null || queue.capacity() == 0u || epoch <= 0) { throw "Recording requires an open queue and a positive epoch"; }
+		int bins = (int)(queue.capacity() / (uint)RECORDING_PEAK_FRAMES) + 2;
+		self._epoch = epoch;
+		self._peaks = RecordingPeakWindow(bins);
+		self._writer = RecordingSpoolWriter(queue, epoch, channels, bins);
+		self._scheduler = scheduler == null ? TaskScheduler.shared() : scheduler;
+		self._client = self._scheduler.addClient(self._writer, 1, false, self._writer);
+	}
+
+	/// A synthetic input may report its actual width at first delivery.
+	public void setChannels(int channels) {
+		if (self._closed || self._retiring || self._frozen || self._pending || self._through != 0LL) {
+			throw "Recording input is already in use";
+		}
+		self._writer.setChannels(channels);
+	}
+
+	private void advance(long long acceptedFrames) {
+		if (self._closed || self._retiring || self._frozen || acceptedFrames < self._through) {
+			throw "Recording boundary is no longer current";
+		}
+		self._through = acceptedFrames;
+	}
+
+	private int collect() {
+		if (!self._pending) { return 0; }
+		if (!self._queued && !self._frozen && !self._retiring && !self._writer.notified()) { return 0; }
+		var done = self._scheduler.tryCollect(self._client);
+		if (done.task < 0) { return 0; }
+		self._pending = false;
+		self._peaks.take(self._writer.peaks);
+		if (!done.ran || done.argument != self._epoch) { self._error = "Recording writer was cancelled"; }
+		else if (done.result < 0) { self._error = self._writer.failure; }
+		return done.result;
+	}
+
+	/// One nonblocking owner turn. Return newly drained frames, or -1 on
+	/// failure. Stop and retry finish on a worker after a storage failure.
+	public int service(long long acceptedFrames) {
+		self.advance(acceptedFrames);
+		int count = self.collect();
+		if (!self._error.isEmpty()) { return -1; }
+		if (self._pending || acceptedFrames == self._writer.drained) { return count; }
+		self._writer.prepare();
+		var posted = self._scheduler.tryPost(self._client, TASK_INTERACTIVE, 0.0, acceptedFrames, self._epoch, TASK_IO);
+		if (posted == TASK_POST_CLOSED) { self._error = "Recording scheduler closed"; return -1; }
+		self._pending = posted != TASK_POST_BUSY;
+		self._queued = posted == TASK_POST_QUEUED;
+		return count;
+	}
+
+	public string error() { return self._error; }
+
+	/// Synthetic input has no device clock to pace it. Instead of posting
+	/// service tasks, drain synchronously between injected blocks off the UI.
+	@blocking(io)
+	public int drainThrough(long long acceptedFrames) {
+		if (self._pending) { throw "The recording writer is still running"; }
+		self.advance(acceptedFrames);
+		int count = self._writer.drain(acceptedFrames);
+		self._peaks.take(self._writer.peaks);
+		return count;
+	}
+
+	/// A zero frame count marks an empty window.
+	public struct RecordingPeak nextPeak() { return self._peaks.pop(); }
+
+	/// Freeze the last complete producer report. The writer may still own
+	/// an earlier prefix. Do not assume a late callback belongs to this take.
+	public void freeze(long long acceptedFrames, int finalPass, long long finalPassFrames) {
+		if (self._frozen && acceptedFrames == self._through && finalPass == self._finalPass && finalPassFrames == self._finalFrames) { return; }
+		if (finalPass < -1 || finalPassFrames < 0LL) { throw "Invalid final recording position"; }
+		self.advance(acceptedFrames);
+		self._finalPass = finalPass;
+		self._finalFrames = finalPassFrames;
+		self._frozen = true;
+	}
+
+	private bool detach() {
+		if (self._client < 0) { return true; }
+		self.collect();
+		if (!self._scheduler.tryDetach(self._client, self._writer)) { return false; }
+		self._client = -1;
+		self._pending = false;
+		return true;
+	}
+
+	/// Poll on the owner. True transfers exclusive access to the stop
+	/// worker. No writer can be submitted after this point.
+	public bool ready() {
+		return self._frozen && !self._closed && !self._retiring && self.detach();
+	}
+
+	/// Drain exactly the frozen prefix and seal its file. Repeat after a
+	/// failed publication to reuse the same PCM without reacquiring input.
+	@blocking(io)
+	public void finish() {
+		if (!self._frozen || self._retiring || self._closed || self._client >= 0) { throw "Recording is not ready to finish"; }
+		self._writer.finish(self._through, self._finalPass, self._finalFrames);
+		self._peaks.take(self._writer.peaks);
+		self._error = "";
+	}
+
+	private RecordingSpoolWriter recording() {
+		if (self._client >= 0 || self._closed || self._retiring || !self._writer.sealed) { throw "Recording has not finished"; }
+		return self._writer;
+	}
+
+	public int passCount() { return self.recording().spans.length; }
+	public int passIndex(int index) { return self.recording().spans.get(index).index; }
+	public long long passStart(int index) { return self.recording().spans.get(index).start; }
+	public long long passFrames(int index) { return self.recording().spans.get(index).frames; }
+	public long long frames() { return self.recording().frames; }
+
+	/// Copy a half-open range from the frozen performance. Channel numbers
+	/// are zero-based. Use the same channel twice for a mono input.
+	@blocking(io)
+	public bool readStereo(long long first, int left, int right, Array<float> output, int frames) {
+		return self.recording().readStereo(first, left, right, output, frames);
+	}
+
+	/// No more consumer reads after this transfer. The scope owns the
+	/// cleanup until the final collection, including after a failed export.
+	public TaskRetirement retireAsync(CallbackScope scope, TaskScheduler? scheduler = null, ITaskRetired? handler = null) {
+		if (self._closed || self._retiring) { throw "Recording is already retiring"; }
+		var target = scheduler == null ? self._scheduler : scheduler;
+		var retirement = TaskRetirement(scope, target, self, handler);
+		self._retiring = true;
+		retirement.cancel();
+		return retirement;
+	}
+
+	public bool readyToRetire() { return self._retiring && self.detach(); }
+
+	@blocking(io)
+	public void retireOnWorker() {
+		if (!self._retiring || self._client >= 0) { throw "Recording retirement was not admitted"; }
+		self._writer.close();
+		self._closed = true;
+	}
+
+	/// Synchronous cleanup for the worker that owns a detached spool.
+	@blocking(io)
+	public void close() {
+		if (self._closed) { return; }
+		if (self._retiring || !self.detach()) { throw "Recording still has an active writer"; }
+		self._writer.close();
+		self._closed = true;
+	}
+}

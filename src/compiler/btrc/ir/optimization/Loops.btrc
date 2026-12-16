@@ -688,6 +688,22 @@ class LoopInvariance {
 	public bool holds(string name) { return self.facts.types.has(name) && !self.assigned.has(name) && !self.declared.has(name) && !self.facts.escaped.has(name); }
 }
 
+/* Index the reasons an object could share storage. A missing type on a
+ * load applies to every receiver. On a store it applies only to that field. */
+class LoopBufferOwnership {
+	public Map<string, bool> escaped = {};
+	public Map<string, bool> copied = {};
+	public Map<string, bool> dereferenced = {};
+	public Map<string, bool> shared = {};
+
+	public bool exclusive(string structName, string member) {
+		string pointer = structName + "*";
+		return !self.escaped.has(structName) && !self.escaped.has(pointer) &&
+			!self.copied.has(structName) && !self.dereferenced.has("") && !self.dereferenced.has(pointer) &&
+			!self.shared.has("." + member) && !self.shared.has(pointer + "." + member);
+	}
+}
+
 /* Version counted innermost loops whose element accesses provably stay in range. */
 class BoundsCheckVersioning {
 	private IRModule module;
@@ -698,7 +714,7 @@ class BoundsCheckVersioning {
 	private bool restrictAllowed;
 	private Map<string, Map<string, string>> structFields;
 	private Map<string, bool> defined;
-	private Map<string, bool> owned;
+	private LoopBufferOwnership? ownership = null;
 	public int versioned;
 	public int restricted;
 
@@ -709,7 +725,6 @@ class BoundsCheckVersioning {
 		self.restrictAllowed = restrictAllowed;
 		self.structFields = {};
 		self.defined = {};
-		self.owned = {};
 		self.versioned = 0;
 		self.restricted = 0;
 	}
@@ -1319,27 +1334,18 @@ class BoundsCheckVersioning {
 		return "";
 	}
 
-	/* Whether each object of `structName` owns its `dataField` buffer alone.
-	 *
-	 * Every function whose first parameter is `structName*` is defined here,
-	 * and every store to that field through a `structName*` (or through a
-	 * pointer of unknown type) stores null or a fresh allocation, or
-	 * reallocates the same field. Nothing takes the field's address. */
+	/* Build on demand. A module with no candidate keeps no ownership index. */
 	private bool ownsBuffer(string structName, string dataField) {
-		string key = structName + "." + dataField;
-		if (self.owned.has(key)) { return self.owned.get(key); }
-		bool result = !structName.isEmpty() && self.proveOwned(structName, dataField);
-		self.owned.put(key, result);
-		return result;
+		if (structName.isEmpty()) { return false; }
+		if (self.ownership == null) { self.ownership = self.indexOwnership(); }
+		return self.ownership.exclusive(structName, dataField);
 	}
 
-	private bool proveOwned(string structName, string dataField) {
-		string pointer = structName + "*";
+	private LoopBufferOwnership indexOwnership() {
+		var evidence = LoopBufferOwnership();
 		for declaration in self.module.functionDecls {
 			if (self.defined.has(declaration.name)) { continue; }
-			for param in declaration.params {
-				if (param.cType == pointer || param.cType == structName) { return false; }
-			}
+			for param in declaration.params { evidence.escaped.put(param.cType, true); }
 		}
 		for fn in self.module.functions {
 			if (fn.body == null) { continue; }
@@ -1369,8 +1375,28 @@ class BoundsCheckVersioning {
 			for name in copied.keys() {
 				if (name.startsWith("__btrc_") && LoopFunctionFacts.count(counts, name) == 1) { temps.put(name, copied.get(name)); }
 			}
-			if (!self.noObjectCopies(nodes, structName, types)) { return false; }
 			for node in nodes {
+				int kind = node.kind;
+				if (kind == IRK_DEREF || (kind == IRK_UNARYOP && node.op == "*")) {
+					IRNode? operand = kind == IRK_DEREF ? node.expr : ((IRUnaryPayload)node.payload).operand;
+					string readType = self.expressionType(operand, types);
+					evidence.dereferenced.put(readType, true);
+					if (readType.isEmpty()) { return evidence; }
+				} else if (kind == IRK_VAR_DECL) {
+					IRNode? init = LoopIR.declarationInit(node);
+					if (init != null && init.kind != IRK_COMPOUND_LITERAL && init.kind != IRK_INITIALIZER_LIST) {
+						evidence.copied.put(LoopIR.declarationType(node), true);
+					}
+				} else if (kind == IRK_CALL) {
+					string callee = LoopIR.callee(node);
+					if (!callee.isEmpty() && (self.defined.has(callee) || callee.startsWith("__btrc_") || callee == "free")) { continue; }
+					for argument in node.args() { evidence.escaped.put(self.expressionType(argument, types), true); }
+				} else {
+					string assigned = LoopIR.assignedVar(node);
+					if (!assigned.isEmpty() && types.has(assigned)) {
+						for cType in types.get(assigned) { evidence.copied.put(cType, true); }
+					}
+				}
 				IRNode? target = null;
 				IRNode? value = null;
 				string op = "";
@@ -1392,45 +1418,14 @@ class BoundsCheckVersioning {
 					continue;
 				}
 				IRNode? field = LoopIR.unwrap(target);
-				if (field == null || !LoopIR.isArrowField(field) || LoopIR.projectionField(field) != dataField) { continue; }
-				string owner = self.expressionType(LoopIR.projectionObject(field), types);
-				if (!owner.isEmpty() && owner != pointer) { continue; }
-				if (op != "=" || !BoundsCheckVersioning.freshBuffer(value, field, temps)) { return false; }
-			}
-		}
-		return true;
-	}
-
-	/* Whether a function cannot give a second object the buffer of an existing one.
-	 *
-	 * That would take copying an object's bytes: reading `*p` of the struct,
-	 * storing into a struct value, or handing the object to code this module
-	 * does not define (a runtime helper names `__btrc_` and copies no object
-	 * fields; `free` ends the object). */
-	private bool noObjectCopies(Vector<IRNode> nodes, string structName, Map<string, Vector<string>> types) {
-		string pointer = structName + "*";
-		for node in nodes {
-			int kind = node.kind;
-			if (kind == IRK_DEREF || (kind == IRK_UNARYOP && node.op == "*")) {
-				IRNode? operand = kind == IRK_DEREF ? node.expr : ((IRUnaryPayload)node.payload).operand;
-				string operandType = self.expressionType(operand, types);
-				if (operandType.isEmpty() || operandType == pointer) { return false; }
-			} else if (kind == IRK_VAR_DECL && LoopIR.declarationType(node) == structName) {
-				IRNode? init = LoopIR.declarationInit(node);
-				if (init != null && init.kind != IRK_COMPOUND_LITERAL && init.kind != IRK_INITIALIZER_LIST) { return false; }
-			} else if (kind == IRK_CALL) {
-				string callee = LoopIR.callee(node);
-				if (!callee.isEmpty() && (self.defined.has(callee) || callee.startsWith("__btrc_") || callee == "free")) { continue; }
-				for argument in node.args() {
-					string argumentType = self.expressionType(argument, types);
-					if (argumentType == pointer || argumentType == structName) { return false; }
+				if (field == null || !LoopIR.isArrowField(field)) { continue; }
+				if (op != "=" || !BoundsCheckVersioning.freshBuffer(value, field, temps)) {
+					string owner = self.expressionType(LoopIR.projectionObject(field), types);
+					evidence.shared.put(owner + "." + LoopIR.projectionField(field), true);
 				}
-			} else {
-				string target = LoopIR.assignedVar(node);
-				if (!target.isEmpty() && types.has(target) && types.get(target).contains(structName)) { return false; }
 			}
 		}
-		return true;
+		return evidence;
 	}
 
 	/* Null, a fresh allocation, or a reallocation of the same object's field. */

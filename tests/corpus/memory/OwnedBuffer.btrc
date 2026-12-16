@@ -33,6 +33,23 @@ int main() {
 	if (OwnedBuffers.tryOpen((size_t)1, sizeof(float), null) != OWNED_BUFFER_INVALID_ARGUMENT) {
 		return 4;
 	}
+	if (OwnedBuffers.tryOpen((size_t)1, sizeof(int), &raw, (size_t)48) != OWNED_BUFFER_INVALID_ARGUMENT || raw != null) {
+		return 23;
+	}
+	if (OwnedBuffers.tryOpen((size_t)(-1) - (size_t)32, (size_t)1, &raw, (size_t)64) != OWNED_BUFFER_SIZE_OVERFLOW || raw != null) {
+		return 24;
+	}
+	for (size_t alignment = (size_t)16; alignment <= (size_t)4096; alignment *= (size_t)2) {
+		var planar = new OwnedBuffer<float>((size_t)19, alignment);
+		float* plane = planar.borrow();
+		if (plane == null || ((uintptr_t)plane & (uintptr_t)(alignment - (size_t)1)) != (uintptr_t)0) { return 25; }
+		if (plane[0] != 0.0f || plane[18] != 0.0f || planar.length != (size_t)19) { return 26; }
+		plane[18] = 3.0f;
+		planar.prefault();
+		if (planar.get((size_t)18) != 3.0f) { return 27; }
+		planar.close();
+		planar.close();
+	}
 
 	OwnedBuffer<float> samples = OwnedBuffer((size_t)4);
 	if (!samples.opened() || samples.status() != OWNED_BUFFER_OPENED || samples.length != (size_t)4) {

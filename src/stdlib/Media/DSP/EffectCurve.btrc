@@ -1,0 +1,175 @@
+//! Sparse automation in integer timeline units. Build in order on the
+//! control thread. Keep the owner alive until the last reading bank retires.
+
+import Library.Core.Math;
+import Library.Core.Memory.Arena;
+
+enum EffectCurveShape {
+	EFFECT_CURVE_LINEAR = 0,
+	EFFECT_CURVE_STEP = 1,
+	EFFECT_CURVE_SMOOTH = 2
+};
+
+struct EffectKnot {
+	long long tick;
+	float value;
+	int shape;
+	float span;
+	float delta;
+};
+
+/// Immutable borrow. A bank can compare generation against its transport
+/// snapshot before passing the view to the renderer.
+struct EffectCurveView {
+	struct EffectKnot* points;
+	int count;
+	int generation;
+};
+
+/// Optional per-renderer hint. Zero initialization covers a fresh timeline.
+/// A seek, loop or new generation needs no explicit cursor reset.
+struct EffectCurveCursor {
+	int generation;
+	int right;
+};
+
+class EffectCurve {
+	private Arena _memory;
+	private struct EffectKnot* _points;
+	private int _count;
+	private int _generation;
+	private int _written = 0;
+
+	/// Reserve one record per authored point, independent of song duration.
+	public EffectCurve(int count, int generation = 0) {
+		int stride = (int)sizeof(struct EffectKnot);
+		if (count <= 0 || count > 2147483647 / stride) { throw "Invalid automation point count"; }
+		self._memory = Arena(count * stride);
+		ArenaBytes bytes = self._memory.allocBytes(count * stride, 16);
+		self._points = (struct EffectKnot*)bytes.data;
+		self._count = count;
+		self._generation = generation;
+	}
+
+	/// Append exactly once per index. Shape describes the outgoing segment.
+	/// Equal timestamps retain their authored order.
+	public void setPoint(int index, long long tick, float value, int shape) {
+		if (index != self._written || index >= self._count) { throw "Automation points must be filled in order"; }
+		if (tick < 0LL || shape < (int)EFFECT_CURVE_LINEAR || shape > (int)EFFECT_CURVE_SMOOTH || !Math.isFiniteFloat(value)) { throw "Invalid automation point"; }
+		struct EffectKnot* points = self._points;
+		if (index > 0) {
+			struct EffectKnot* previous = &points[index - 1];
+			if (tick < previous->tick) { throw "Automation times must be sorted"; }
+			previous->span = (float)(tick - previous->tick);
+			previous->delta = value - previous->value;
+		}
+		struct EffectKnot point = {tick, value, shape, 0.0f, 0.0f};
+		points[index] = point;
+		self._written++;
+	}
+
+	public struct EffectCurveView view() {
+		if (self._written != self._count) { throw "Incomplete automation curve"; }
+		struct EffectCurveView view = {self._points, self._count, self._generation};
+		return view;
+	}
+
+	/// Frames available before the next absolute control boundary. A partial
+	/// callback continues the current interval. Negative preroll ends at zero.
+	/// Returns 1 through quantum, or zero for a nonpositive quantum.
+	@realtime
+	class int framesUntilBoundary(long long sourceFrame, int quantum) {
+		if (quantum <= 0) { return 0; }
+		int mask = quantum - 1;
+		if ((quantum & mask) == 0) { return quantum - (int)(sourceFrame & (long long)mask); }
+		// Integer remainder has a checked failure path in a callback.
+		// Reduce positive magnitudes in two parts so each dividend fits
+		// exactly below 2^52, including on timelines beyond 2^53 frames.
+		long long frame = sourceFrame < 0LL ? -1LL - sourceFrame : sourceFrame;
+		if (frame >= 4503599627370496LL) {
+			long long high = frame >> 21;
+			long long turns = (long long)((double)high / (double)quantum);
+			frame -= (turns * (long long)quantum) << 21;
+		}
+		long long periods = (long long)((double)frame / (double)quantum);
+		int offset = (int)(frame - periods * (long long)quantum);
+		return sourceFrame < 0LL ? offset + 1 : quantum - offset;
+	}
+
+	/// Source frame at which the current control interval started. Use the
+	/// same frame in live and offline lookups, even when a callback starts
+	/// inside the interval. Clamp to the earliest representable frame.
+	/// A nonpositive quantum leaves the frame unchanged.
+	@realtime
+	class long long boundaryFrame(long long sourceFrame, int quantum) {
+		if (quantum <= 0) { return sourceFrame; }
+		int offset = quantum - EffectCurve.framesUntilBoundary(sourceFrame, quantum);
+		long long first = -9223372036854775807LL - 1LL;
+		return sourceFrame < first + (long long)offset ? first : sourceFrame - (long long)offset;
+	}
+
+	// Find the first knot at or after tick. Usually the previous interval
+	// or the next one still covers the playhead.
+	@realtime
+	private class int right(struct EffectCurveView view, long long tick, struct EffectCurveCursor* cursor) {
+		struct EffectKnot* points = view.points;
+		if (cursor != null && cursor->generation == view.generation) {
+			int i = cursor->right;
+			if (i > 0 && i < view.count && points[i - 1].tick < tick) {
+				if (tick <= points[i].tick) { return i; }
+				if (i + 1 < view.count && tick <= points[i + 1].tick) { return i + 1; }
+			}
+		}
+		int lo = 1;
+		int hi = view.count - 1;
+		for (int bit = 0; bit < 31; bit++) {
+			if (lo >= hi) { break; }
+			int mid = lo + ((hi - lo) >> 1);
+			if (points[mid].tick < tick) { lo = mid + 1; }
+			else { hi = mid; }
+		}
+		return lo;
+	}
+
+	/// Clamp outside the authored range. A step holds through its right
+	/// endpoint at an interior knot. The first and last values bound the lane.
+	@realtime
+	class float value(struct EffectCurveView view, long long tick, struct EffectCurveCursor* cursor = null) {
+		struct EffectKnot* points = view.points;
+		if (points == null || view.count <= 0) { return 0.0f; }
+		if (tick <= points[0].tick) { return points[0].value; }
+		if (tick >= points[view.count - 1].tick) { return points[view.count - 1].value; }
+		int index = EffectCurve.right(view, tick, cursor);
+		if (cursor != null) { cursor->generation = view.generation; cursor->right = index; }
+		struct EffectKnot* a = &points[index - 1];
+		if (a->shape == (int)EFFECT_CURVE_STEP || a->span <= 0.0f) { return a->value; }
+		if (tick == points[index].tick) { return points[index].value; }
+		return EffectCurve.interpolate(a, &points[index], (float)(tick - a->tick) / a->span);
+	}
+
+	/// Sample-continuous mixer lanes switch at the knot itself. A run of
+	/// coincident knots takes its last value, except at the first endpoint.
+	/// Keeping the playhead in double precision avoids a float-sized grid of
+	/// whole ticks on long timelines. The optional cursor belongs to one reader.
+	@realtime
+	class float valueAt(struct EffectCurveView view, double tick, struct EffectCurveCursor* cursor = null) {
+		struct EffectKnot* points = view.points;
+		if (points == null || view.count <= 0) { return 0.0f; }
+		if (!(tick > (double)points[0].tick)) { return points[0].value; }
+		if (tick >= (double)points[view.count - 1].tick) { return points[view.count - 1].value; }
+		// The first strictly later integer knot is the lower bound of floor(tick)+1.
+		int index = EffectCurve.right(view, (long long)tick + 1LL, cursor);
+		if (cursor != null) { cursor->generation = view.generation; cursor->right = index; }
+		struct EffectKnot* a = &points[index - 1];
+		if (a->shape == (int)EFFECT_CURVE_STEP || a->span <= 0.0f) { return a->value; }
+		float u = (float)(tick - (double)a->tick) / a->span;
+		return EffectCurve.interpolate(a, &points[index], u);
+	}
+
+	@realtime
+	private class float interpolate(struct EffectKnot* a, struct EffectKnot* b, float u) {
+		if (a->shape == (int)EFFECT_CURVE_SMOOTH) { u = u * u * (3.0f - 2.0f * u); }
+		if (!Math.isFiniteFloat(a->delta)) { return a->value * (1.0f - u) + b->value * u; }
+		return a->value + a->delta * u;
+	}
+}

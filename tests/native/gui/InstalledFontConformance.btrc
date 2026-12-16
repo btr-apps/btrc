@@ -1,9 +1,13 @@
-import Library.Core.Text.Strings;
+import Library.Core.Collections.Vector;
+import Library.System.FileSystem;
+import Library.UI.Fonts.Linux.Fonts.DefaultTextFont;
 import Library.UI.Fonts.Linux.Fonts.InstalledFontCatalog;
+import Library.UI.Fonts.SelectedText;
+import Library.UI.Fonts.TextRun;
 
-int main(int argc, char** argv) {
-	if (argc != 2) { return 2; }
-	string root = Strings.copy(argv[1]);
+int main(Vector<string> args) {
+	if (args.length != 1) { return 2; }
+	string root = args.get(0);
 	Vector<string> roots = [root, root];
 	var fonts = InstalledFontCatalog(roots);
 	Vector<int> latin = [65, 66];
@@ -14,6 +18,28 @@ int main(int argc, char** argv) {
 	var medium = fonts.match(families, 450, false, latin);
 	var fallback = fonts.match(families, 400, false, symbols);
 	if (fonts.faces.length != 3 || regular == null || regular.faceIndex != 0 || medium == null || medium.faceIndex != 1 || fallback == null || fallback.faceIndex != 2 || fonts.match(families, 400, false, missing) != null) { return 3; }
+	var unnamed = fonts.matchAny(400, false, symbols);
+	var desktop = DefaultTextFont.fallback(symbols, false, false);
+	if (unnamed == null || unnamed.faceIndex != 2 || desktop == null || desktop.faceIndex != 2) { return 6; }
+	// The installed cache keeps the whole collection. Packaged WOFF2
+	// extracts just this face. Both must shape the same glyphs.
+	var file = FileSystem.readBytes(fallback.path);
+	var source = TextFont.packaged(file, fallback.faceIndex);
+	var expected = SelectedText.rasterized(TextRun("A♥", 16, 20, 400, source));
+	var installed = SelectedText.rasterized(TextRun("A♥", 16, 20, 400, TextFont.installed("例 🐻")));
+	if (expected.isEmpty() || !installed.diff(expected).exact()) { return 7; }
+	// Widget has no heart. Its installed catalog and a private cascade
+	// should choose the very same third face in both TTC and WOFF2.
+	var cascade = TextFont.packaged(file, regular.faceIndex, source);
+	var named = TextFont.installed("Widget");
+	var plain = TextFont.packaged(file, regular.faceIndex);
+	for text in ["A♥", "♥B♥", "AB", "♥"] {
+		var local = SelectedText.rasterized(TextRun(text, 16, 20, 400, cascade));
+		var automatic = SelectedText.rasterized(TextRun(text, 16, 20, 400, named));
+		if (!automatic.diff(local).exact()) { return 8; }
+	}
+	var heart = SelectedText.rasterized(TextRun("♥", 16, 20, 400, cascade));
+	if (heart.diff(SelectedText.rasterized(TextRun("♥", 16, 20, 400, plain))).exact()) { return 9; }
 	var dirs = InstalledFontCatalog.dataRoots("/home/test", "/personal", "relative:also-relative:/one:/two");
 	if (dirs.length != 4 || dirs.get(0) != "/personal/fonts" || dirs.get(1) != "/home/test/.fonts" || dirs.get(2) != "/one/fonts" || dirs.get(3) != "/two/fonts") { return 4; }
 	var defaults = InstalledFontCatalog.dataRoots("/a", "relative", "");

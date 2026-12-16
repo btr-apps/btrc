@@ -594,6 +594,15 @@ typedef struct BtrcShimToolbarSearchFamily {
 	BTRC_SHIM_TOOLBAR_SEARCH(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimToolbarSearchFamily;
 
+/* Appended separately so existing toolbarSearch providers remain usable. */
+#define BTRC_SHIM_TOOLBAR_FOCUS(F, V) \
+	V(btrcShimToolbarFocusSearch, toolbarFocusSearch, (BtrcShimControl* toolbar, int item), (toolbar, item))
+
+typedef struct BtrcShimToolbarFocusFamily {
+	unsigned int size;
+	BTRC_SHIM_TOOLBAR_FOCUS(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimToolbarFocusFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -669,6 +678,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimPictureCropFamily* pictureCrop;
 	const BtrcShimSegmentedFamily* segmented;
 	const BtrcShimToolbarSearchFamily* toolbarSearch;
+	const BtrcShimToolbarFocusFamily* toolbarFocus;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

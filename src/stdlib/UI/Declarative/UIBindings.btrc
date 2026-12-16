@@ -9,6 +9,7 @@ import Library.UI.Declarative.AdaptiveLayout;
 import Library.UI.Declarative.UIPresentation;
 import Library.UI.Native;
 import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.ISlider;
 import Library.UI.Native.ContextInteraction;
 import Library.UI.Native.ViewportMetrics;
 import Library.UI.Theme.ThemeTokens;
@@ -274,6 +275,23 @@ class UIMountRegistry {
 	public IView? viewById(string id) {
 		if (!self._viewsById.has(id)) { return null; }
 		return self._viewsById.get(id);
+	}
+
+	/// Remove a retired subtree from inspection and ID lookup. Reusable
+	/// slots keep their controls open and never pass through this path.
+	public void removeClosed() {
+		for (int i = self._labels.length - 1; i >= 0; i--) { if (!self._labels.get(i).isOpen()) { self._labels.remove(i); } }
+		for (int i = self._sliders.length - 1; i >= 0; i--) { if (!self._sliders.get(i).isOpen()) { self._sliders.remove(i); } }
+		for (int i = self._buttons.length - 1; i >= 0; i--) { if (!self._buttons.get(i).isOpen()) { self._buttons.remove(i); } }
+		for (int i = self._textFields.length - 1; i >= 0; i--) { if (!self._textFields.get(i).isOpen()) { self._textFields.remove(i); } }
+		for (int i = self._progressIndicators.length - 1; i >= 0; i--) { if (!self._progressIndicators.get(i).isOpen()) { self._progressIndicators.remove(i); } }
+		for (int i = self._selects.length - 1; i >= 0; i--) { if (!self._selects.get(i).isOpen()) { self._selects.remove(i); } }
+		for (int i = self._imageViews.length - 1; i >= 0; i--) { if (!self._imageViews.get(i).isOpen()) { self._imageViews.remove(i); } }
+		if (!self._viewsById.isEmpty()) {
+			for id in self._viewsById.keys() {
+				if (!self._viewsById.get(id).isOpen()) { self._viewsById.remove(id); }
+			}
+		}
 	}
 
 	/// Releases all retained references to mounted controls.
@@ -928,7 +946,9 @@ class UIButtonActionAdapter implements IButtonAction {
 }
 
 /// Two-way binding between an `ISlider` and a `StateCell<double>` with a re-entrancy guard.
-class UISliderBinding implements IReactiveObserver, ISliderControlEventHandler, IUIDisposable {
+class UISliderBinding implements IReactiveObserver, ISliderGestureHandler, IDoubleHandler, IUIDisposable {
+	/// Release a mounted command or native gesture before dropping the cell.
+	public ICallbackRegistration? events = null;
 	private ISlider? _slider;
 	private StateCell<double>? _cell;
 	private IDoubleHandler? _onChange;
@@ -965,29 +985,43 @@ class UISliderBinding implements IReactiveObserver, ISliderControlEventHandler, 
 		}
 	}
 
-	/// Propagates user slider drags and commits into the bound `StateCell<double>`.
-	@ui
-	public void sliderEvent(SliderControlEvent event) {
+	/// Observe the slider directly when there is no bound command.
+	public void attach(CallbackScope owner) {
+		var slider = self._slider;
+		if (slider == null || self.events != null) { throw "Slider binding already used"; }
+		var gesture = SliderGesture();
+		gesture.attach(slider, self, owner);
+		self.events = gesture;
+	}
+
+	/// Mirror a proposal that belongs to the current model.
+	public bool sliderChange(SliderControlEvent event, bool first) {
+		self.accept(event.value);
+		return true;
+	}
+
+	/// A replacement model takes precedence over the cancelled draft.
+	public void sliderCancelled(double initialValue) {
+		var slider = self._slider;
+		self.accept(slider != null && slider.isOpen() ? slider.value() : initialValue);
+	}
+
+	/// Publish a value once without feeding it back into the provider.
+	public void accept(double value) {
 		if (self._disposed || self._syncing) { return; }
-		if (event.context.origin != CONTROL_ORIGIN_USER) { return; }
-		if (event.phase != CONTROL_PHASE_PREVIEW && event.phase != CONTROL_PHASE_COMMIT) { return; }
-		StateCell<double>? cell = self._cell;
-		if (cell != null) {
-			self._syncing = true;
-			try {
-				cell.set(event.value);
-			} finally {
-				self._syncing = false;
-			}
-		}
-		IDoubleHandler? handler = self._onChange;
-		if (handler != null) {
-			handler.accept(event.value);
-		}
+		var cell = self._cell;
+		self._syncing = true;
+		try { if (cell != null) { cell.set(value); } }
+		finally { self._syncing = false; }
+		var handler = self._onChange;
+		if (handler != null) { handler.accept(value); }
 	}
 
 	/// Unsubscribes from the bound `StateCell<double>` and releases references.
 	public void dispose() {
+		var events = self.events;
+		self.events = null;
+		if (events != null) { events.cancel(); }
 		self._disposed = true;
 		StateCell<double>? cell = self._cell;
 		if (cell != null && self._subscriptionId > 0) {
@@ -1166,84 +1200,65 @@ class UISelectBinding implements IReactiveObserver, ISelectionControlEventHandle
 	}
 }
 
-/// Checked state shared by the button and its menu representation.
-interface IUIActionState {
-	/// Returns the current value, including changes from other controls.
-	bool isChecked();
-}
-
 /// Two-way toggle binding between an `IButton` and a `StateCell<bool>`.
-class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable, IUIActionState {
+class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable {
 	private IButton? _button;
 	private StateCell<bool>? _cell;
-	private string _label;
+	private bool _untitled;
 	private IUIAction? _onToggle;
 	private UIMountStats? _stats;
 	private int _subscriptionId = 0;
 	private bool _value = false;
-	private bool _syncing = false;
+	private bool _invoking = false;
 	private bool _disposed = false;
 
 	/// Creates a toggle binding for `button` backed by optional `cell`.
 	public UIToggleBinding(IButton button, string label, StateCell<bool>? cell, bool initialValue, IUIAction? onToggle, UIMountStats stats) {
 		self._button = button;
-		self._label = label;
+		self._untitled = label.isEmpty();
 		self._cell = cell;
 		self._onToggle = onToggle;
 		self._stats = stats;
 		self._value = cell != null ? cell.peek() : initialValue;
+		self.publish(button);
 		if (cell != null) {
 			self._subscriptionId = cell.subscribe(self);
 		}
 	}
 
-	/// Current checked state for another native presentation of this toggle.
-	public bool isChecked() { return self._value; }
-
-	/// Formats the rendered button title for boolean `state`.
-	public string formattedTitle(bool state) {
-		string suffix = state ? "On" : "Off";
-		if (self._label.isEmpty()) { return suffix; }
-		return f"{self._label}: {suffix}";
+	// Named toggles keep their intrinsic size and accessible name. A bare
+	// toggle still needs a visible title when it has no label or symbol.
+	private void publish(IButton button) {
+		button.setSelected(self._value);
+		if (self._untitled) { button.setTitle(self._value ? "On" : "Off"); }
 	}
 
-	/// Updates the bound native button title when `@state` changes.
+	/// A bound toggle updates here exactly once per cell change, whether
+	/// initiated by a click, an overflow choice or another control.
 	public void onStateChanged() {
-		if (self._disposed || self._syncing) { return; }
-		IButton? button = self._button;
-		StateCell<bool>? cell = self._cell;
-		if (button == null || cell == null || !button.isOpen()) { return; }
-		self._value = cell.peek();
-		self._syncing = true;
-		try {
-			button.setTitle(self.formattedTitle(self._value));
-			UIMountStats? stats = self._stats;
-			if (stats != null) { stats.recordPatch(); }
-		} finally {
-			self._syncing = false;
-		}
+		var button = self._button;
+		if (button == null || !button.isOpen()) { return; }
+		var cell = self._cell;
+		if (cell != null) { self._value = cell.peek(); }
+		self.publish(button);
+		var stats = self._stats;
+		if (stats != null) { stats.recordPatch(); }
 	}
 
-	/// Toggles the boolean state on user button activation.
+	/// Toggle the model first. StateCell notifies its subscribers synchronously.
 	@ui
 	public void invoke() {
-		if (self._disposed || self._syncing) { return; }
-		bool next = !self._value;
-		self._value = next;
-		StateCell<bool>? cell = self._cell;
-		IButton? button = self._button;
-		self._syncing = true;
+		if (self._disposed || self._invoking) { return; }
+		self._invoking = true;
 		try {
-			if (cell != null) { cell.set(next); }
-			if (button != null && button.isOpen()) {
-				button.setTitle(self.formattedTitle(next));
-				UIMountStats? stats = self._stats;
-				if (stats != null) { stats.recordPatch(); }
+			var cell = self._cell;
+			if (cell != null) { cell.set(!cell.peek()); }
+			else {
+				self._value = !self._value;
+				self.onStateChanged();
 			}
-		} finally {
-			self._syncing = false;
-		}
-		IUIAction? action = self._onToggle;
+		} finally { self._invoking = false; }
+		var action = self._onToggle;
 		if (action != null) { action.invoke(); }
 	}
 

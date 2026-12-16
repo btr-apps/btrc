@@ -6,6 +6,21 @@ import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUReadback;
 
+/// Content attached to the existing native view. Layout and shutdown reach
+/// this owner even when only an IView alias is used by a container.
+interface IGPUViewContent {
+	/// Called after layout in logical points, before the next display tick.
+	@ui void surfaceArranged(double width, double height);
+	/// Releases content resources before their device or surface closes.
+	@ui void surfaceClosing();
+}
+
+/// Optional native host for content that owns resources on this view.
+interface IGPUViewHost {
+	/// Associates the content weakly. Keep the content alive for the view's lifetime.
+	void setSurfaceContent(IGPUViewContent content);
+}
+
 /// A GPU child view. It owns its frame renderer and the pipelines and
 /// readbacks created through it; where the device comes from is the
 /// provider's choice (macOS gives each view its own device and Metal layer,

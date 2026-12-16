@@ -203,63 +203,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 
 @end
 
-/* ── Borderless NSTextField helper ──────────────────────────────────────── */
-
-static const void *kBtrcTextFieldBorderlessKey = &kBtrcTextFieldBorderlessKey;
-static const void *kBtrcTextFieldSavedRingKey = &kBtrcTextFieldSavedRingKey;
-
-@implementation NSTextField (BtrcBorderless)
-
-- (void)btrcSetBorderless:(BOOL)borderless height:(double)height {
-	NSNumber *priorBorderless = objc_getAssociatedObject(self, kBtrcTextFieldBorderlessKey);
-	BOOL wasBorderless = priorBorderless != nil && [priorBorderless boolValue];
-	if (borderless) {
-		if (!wasBorderless) {
-			objc_setAssociatedObject(
-				self,
-				kBtrcTextFieldSavedRingKey,
-				[NSNumber numberWithUnsignedInteger:(NSUInteger)[self focusRingType]],
-				OBJC_ASSOCIATION_RETAIN_NONATOMIC
-			);
-		}
-		objc_setAssociatedObject(self, kBtrcTextFieldBorderlessKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		[self setBordered:NO];
-		[self setBezeled:NO];
-		[self setDrawsBackground:NO];
-		[self setFocusRingType:NSFocusRingTypeNone];
-	} else {
-		objc_setAssociatedObject(self, kBtrcTextFieldBorderlessKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		[self setBordered:NO];
-		[self setBezeled:YES];
-		[self setDrawsBackground:YES];
-		if (wasBorderless) {
-			NSNumber *savedRing = objc_getAssociatedObject(self, kBtrcTextFieldSavedRingKey);
-			if (savedRing != nil) {
-				[self setFocusRingType:(NSFocusRingType)[savedRing unsignedIntegerValue]];
-				objc_setAssociatedObject(self, kBtrcTextFieldSavedRingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-			}
-		}
-		[self setBezelStyle:NSTextFieldRoundedBezel];
-		if (height > 0.0) { [self btrcApplySingleBezelForHeight:height]; }
-	}
-	[self setNeedsDisplay:YES];
-}
-
-@end
-
 /* ── Custom accent/track NSSliderCell ───────────────────────────────────── */
-
-@interface BtrcAccentSliderCell : NSSliderCell {
-	BOOL _hasAccent;
-	NSColor *_accentColor;
-	BOOL _hasTrack;
-	NSColor *_trackColor;
-}
-@property (nonatomic, assign) BOOL hasAccent;
-@property (nonatomic, retain) NSColor *accentColor;
-@property (nonatomic, assign) BOOL hasTrack;
-@property (nonatomic, retain) NSColor *trackColor;
-@end
 
 @implementation BtrcAccentSliderCell
 @synthesize hasAccent = _hasAccent;
@@ -292,11 +236,6 @@ static const void *kBtrcTextFieldSavedRingKey = &kBtrcTextFieldSavedRingKey;
 	[[inactive colorWithAlphaComponent:[inactive alphaComponent] * dim] setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:trackRect xRadius:radius yRadius:radius] fill];
 
-	double span = self.maxValue - self.minValue;
-	double fraction = span > 0.0 ? (self.doubleValue - self.minValue) / span : 0.0;
-	if (fraction < 0.0) { fraction = 0.0; }
-	if (fraction > 1.0) { fraction = 1.0; }
-
 	NSRect knob = [self knobRectFlipped:flipped];
 	CGFloat fillWidth = (knob.origin.x + knob.size.width * 0.5) - trackRect.origin.x;
 	if (fillWidth < 0.0) { fillWidth = 0.0; }
@@ -314,111 +253,10 @@ static const void *kBtrcTextFieldSavedRingKey = &kBtrcTextFieldSavedRingKey;
 
 @end
 
-static BtrcAccentSliderCell *btrcEnsureAccentCell(NSSlider *slider) {
-	NSCell *existing = [slider cell];
-	if ([existing isKindOfClass:[BtrcAccentSliderCell class]]) {
-		return (BtrcAccentSliderCell *)existing;
-	}
-	NSSliderCell *old = [existing isKindOfClass:[NSSliderCell class]] ? (NSSliderCell *)existing : nil;
-	BtrcAccentSliderCell *fresh = [[BtrcAccentSliderCell alloc] init];
-	if (old != nil) {
-		fresh.sliderType = old.sliderType;
-		fresh.controlSize = old.controlSize;
-		fresh.minValue = old.minValue;
-		fresh.maxValue = old.maxValue;
-		fresh.numberOfTickMarks = old.numberOfTickMarks;
-		fresh.tickMarkPosition = old.tickMarkPosition;
-		fresh.allowsTickMarkValuesOnly = old.allowsTickMarkValuesOnly;
-		fresh.continuous = old.isContinuous;
-		fresh.enabled = old.isEnabled;
-		fresh.doubleValue = old.doubleValue;
-	}
-	[slider setCell:fresh];
-	[fresh release];
-	return (BtrcAccentSliderCell *)[slider cell];
-}
-
-@implementation NSSlider (BtrcColors)
-
-- (void)btrcSetAccentColorCustom:(BOOL)custom red:(double)red green:(double)green blue:(double)blue alpha:(double)alpha {
-	BtrcAccentSliderCell *cell = btrcEnsureAccentCell(self);
-	cell.hasAccent = custom;
-	cell.accentColor = custom
-		? [NSColor colorWithSRGBRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha]
-		: nil;
-	[self setNeedsDisplay:YES];
-}
-
-- (void)btrcSetTrackColorCustom:(BOOL)custom red:(double)red green:(double)green blue:(double)blue alpha:(double)alpha {
-	BtrcAccentSliderCell *cell = btrcEnsureAccentCell(self);
-	cell.hasTrack = custom;
-	cell.trackColor = custom
-		? [NSColor colorWithSRGBRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha]
-		: nil;
-	[self setNeedsDisplay:YES];
-}
-
-- (void)btrcReplaceStaleCell {
-	NSCell *existing = [self cell];
-	if (![existing isKindOfClass:[NSSliderCell class]]) { return; }
-	NSSliderCell *old = (NSSliderCell *)existing;
-	BOOL hasAccent = NO;
-	NSColor *accent = nil;
-	BOOL hasTrack = NO;
-	NSColor *track = nil;
-	if ([old isKindOfClass:[BtrcAccentSliderCell class]]) {
-		BtrcAccentSliderCell *custom = (BtrcAccentSliderCell *)old;
-		hasAccent = custom.hasAccent;
-		accent = [custom.accentColor retain];
-		hasTrack = custom.hasTrack;
-		track = [custom.trackColor retain];
-	}
-	NSSliderCell *fresh = (hasAccent || hasTrack) ? [[BtrcAccentSliderCell alloc] init] : [[NSSliderCell alloc] init];
-	fresh.sliderType = old.sliderType;
-	fresh.controlSize = old.controlSize;
-	fresh.minValue = old.minValue;
-	fresh.maxValue = old.maxValue;
-	fresh.numberOfTickMarks = old.numberOfTickMarks;
-	fresh.tickMarkPosition = old.tickMarkPosition;
-	fresh.allowsTickMarkValuesOnly = old.allowsTickMarkValuesOnly;
-	fresh.continuous = old.isContinuous;
-	fresh.enabled = old.isEnabled;
-	fresh.doubleValue = old.doubleValue;
-	if ([fresh isKindOfClass:[BtrcAccentSliderCell class]]) {
-		BtrcAccentSliderCell *customFresh = (BtrcAccentSliderCell *)fresh;
-		customFresh.hasAccent = hasAccent;
-		customFresh.accentColor = accent;
-		customFresh.hasTrack = hasTrack;
-		customFresh.trackColor = track;
-	}
-	[accent release];
-	[track release];
-	[self setCell:fresh];
-	[fresh release];
-	[self setNeedsDisplay:YES];
-}
-
-@end
-
 @implementation NSButton (BtrcIdentity)
 
 - (long long)btrcObjectIdentity {
 	return (long long)(intptr_t)self;
-}
-
-@end
-
-@implementation NSPopUpButton (BtrcSizing)
-
-- (double)btrcIntrinsicHeight {
-	NSCell *cell = [self cell];
-	if (cell != nil) {
-		NSSize size = [cell cellSize];
-		if (isfinite(size.height) && size.height > 0.0) {
-			return (double)size.height;
-		}
-	}
-	return [self controlSize] == NSControlSizeLarge ? 28.0 : 24.0;
 }
 
 @end

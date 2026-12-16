@@ -1,8 +1,10 @@
 import Library.UI.Native;
+import Library.UI.Native.App;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.IView;
+import Library.UI.Native.NativeScrollOverlay;
 import Library.Interop.Callback;
 import Library.Testing;
 
@@ -121,6 +123,15 @@ class OffsetLog implements IScrollControlEventHandler {
 	public void scrollEvent(ScrollControlEvent event) { self.events.push(event); }
 }
 
+class SurfaceLog implements INativeScrollSurface {
+	public int presses = 0;
+	public int changes = 0;
+	public double offset = -1.0;
+
+	public bool surfacePointer(AppPointerEvent event) { self.presses++; return true; }
+	public void surfaceScrolled(double offsetPt) { self.offset = offsetPt; self.changes++; }
+}
+
 /* A scroll view shows a window onto content larger than itself: its offset
  * moves what is seen, stays inside the content, and is reported once per
  * change. */
@@ -167,6 +178,43 @@ class ScrollOffsets implements IConformanceCase {
 		scroll.setContentSize(20.0, 20.0);
 		turns.settle();
 		Expect.isTrue(scroll.offset().x == 0.0 && scroll.offset().y == 0.0, "content smaller than the view cannot be scrolled");
+		scroll.setContentSize(320.0, 150.0);
+		var surface = SurfaceLog();
+		var overlay = NativeScrollOverlay(content, content.childCount(), true, surface, scope, wheelStep=30.0);
+		overlay.arrange(0.0, 0.0, 240.0, 80.0);
+		overlay.setExtent(ScrollMirror.documentLength(overlay.viewportLength(), 240.0, 2.0));
+		overlay.scrollTo(160.0);
+		turns.settle();
+		Expect.isTrue(overlay.maxOffset() == 120.0 && overlay.offset() == 120.0 && surface.offset < 0.0, "horizontal clamping without echo");
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, -1.0)), "let a parent scroll at the trailing edge");
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, 1.0, precise=true)));
+		Expect.isFalse(overlay.scroll(AppScrollEvent(-2.0, 1.0)));
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, 1.0, momentumPhase=APP_SCROLL_CHANGED)));
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, 1.0, modifiers=AppKeyModifiers(true, false, false, false))));
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, 1.0, modifiers=AppKeyModifiers(false, true, false, false))));
+		Expect.isTrue(overlay.scroll(AppScrollEvent(0.0, 2.0)));
+		turns.settle();
+		Expect.isTrue(surface.changes == 1 && surface.offset == 60.0 && overlay.offset() == 60.0, "one notification for two notches");
+		var event = ScrollControlEvent();
+		event.context = ControlEventContext();
+		event.context.origin = CONTROL_ORIGIN_USER;
+		event.offset = ScrollOffset();
+		event.offset.x = 60.0;
+		event.offset.y = 10.0;
+		overlay.scrollEvent(event);
+		var mirror = ScrollMirror();
+		double position = mirror.fromNative(surface.offset, 2.0);
+		Expect.isTrue(position == 120.0 && !mirror.needsPush(position, 72.0, 2.0, false), "do not undo native momentum");
+		Expect.isTrue(mirror.needsPush(position, 72.0, 2.0, true), "synchronize after document changes");
+		var mods = AppKeyModifiers(false, false, false, false);
+		var press = AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 12.0, 9.0, mods);
+		Expect.isTrue(overlay.pointer(press));
+		Expect.isFalse(overlay.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 12.0, 79.0, mods)));
+		overlay.setVisible(false);
+		Expect.isFalse(overlay.scroll(AppScrollEvent(0.0, 1.0)));
+		event.offset.x = 33.0;
+		overlay.scrollEvent(event);
+		Expect.isTrue(!overlay.pointer(press) && surface.presses == 1 && surface.offset == 60.0, "hidden surfaces ignore queued input");
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 		window.close();
 		turns.settle();

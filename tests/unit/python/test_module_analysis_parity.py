@@ -1,4 +1,4 @@
-"""Module planning must agree before dead-code elimination and after merging shared includes."""
+"""Module planning and source directive selection before emission."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.compiler.python.application.modules import SharedDeclarations
+from src.compiler.python.application.modules import ModularHeaderIndex
 from src.compiler.python.ir.nodes import IRInclude, IRMacroDef, IRModule
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -114,18 +114,18 @@ class UnusedRecorder {
     assert all(b"UnusedRecorder_new(" not in text for text in units.values())
 
 
-def test_provisional_runtime_headers_do_not_hide_shared_includes():
+def test_provisional_runtime_headers_do_not_hide_identical_source_includes():
     shared_thread = IRInclude("pthread.h")
     gpu = IRInclude("btrc_gpu_driver.h", is_system=False)
-    shared = SharedDeclarations(IRModule(preprocessor_decls=[shared_thread, gpu]))
     local = IRInclude("source.h", is_system=False)
     macro = IRMacroDef("FEATURE", replacement="1")
     temporary = [IRInclude("pthread.h"), IRInclude("stdatomic.h")]
-    unit = IRModule(preprocessor_decls=[*temporary, macro, local, macro])
+    unit = IRModule(preprocessor_decls=[*temporary, macro, local, macro, shared_thread, gpu])
     unit.record_generated_runtime_preprocessor(temporary)
 
-    shared.merge_into(unit)
+    source = ModularHeaderIndex._peek_source_directives(unit)
 
-    assert unit.preprocessor_decls == [macro, local, macro, shared_thread, gpu]
-    assert unit.preprocessor_decls[-2] is shared_thread
-    assert unit.take_generated_runtime_preprocessor() == ()
+    assert source == [macro, local, macro, shared_thread, gpu]
+    assert source[-2] is shared_thread
+    assert ModularHeaderIndex._peek_source_directives(unit) == source
+    assert unit.take_generated_runtime_preprocessor() == tuple(temporary)

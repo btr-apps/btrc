@@ -12,6 +12,7 @@ from ...abi.native_generated import (
     NativeObjectiveCObject,
     NativePointer,
     NativeQualifiedType,
+    NativeRecordType,
 )
 from ...syntax.ast import generated as ast
 from .models import (
@@ -37,6 +38,68 @@ class ObjcNativeImporter:
         self._state = state
         self._types = types
         self._callback_importer = callbacks
+        self._resources = {}
+        self._required_resources = {}
+
+    def register_resource(self, resource, pointer):
+        """Remember the checked C typedef independently of the binding order."""
+        if self._state.origin.language == "c" and resource.ownership == "reference-counted":
+            self._resources[resource.name] = (resource, pointer)
+
+    def validate_resources(self):
+        for name, direct in self._required_resources.items():
+            if name not in self._resources:
+                raise NativeImportError(f"Objective-C bridge requires a selected reference-counted C resource: {name}")
+            resource, pointer = self._resources[name]
+            if direct is not None:
+                if not self._types.resource_pointer_accepts(direct, pointer) or not self._types.resource_pointer_accepts(
+                    pointer, direct
+                ):
+                    raise NativeImportError(f"Objective-C resource pointer does not match its C typedef: {name}")
+                continue
+            record = self._types.unqualified_native(pointer.pointee)
+            if (
+                (resource.retain, resource.release) != ("CFRetain", "CFRelease")
+                or not isinstance(record, NativeRecordType)
+                or record.tag_name != "__" + name.removesuffix("Ref")
+                or not self._types.native_is_const(pointer.pointee)
+            ):
+                raise NativeImportError(f"Objective-C bridge requires a compatible Core Foundation resource: {name}")
+
+    def resource_type(self, native, name, *, global_value=False):
+        # Object bridges are limited to known toll-free pairs. For a C
+        # parameter require the named typedef itself and its exact pointee.
+        original = self._types.unqualified_native(native)
+        target = NativeCallContract.toll_free_class(name)
+        if target:
+            if (
+                not isinstance(original, NativeObjectiveCObject)
+                or original.name != target
+                or original.protocols
+                or original.class_object
+                or any(
+                    not isinstance(self._types.unqualified_native(arg), NativeObjectiveCObject)
+                    for arg in original.type_arguments
+                )
+            ):
+                raise NativeImportError(f"Objective-C bridge does not match the selected resource: {name}")
+            self._required_resources[name] = None
+        else:
+            alias = native
+            while isinstance(alias, NativeQualifiedType):
+                alias = alias.underlying
+            if (
+                global_value
+                or not isinstance(alias, NativeAlias)
+                or alias.name != name
+                or not isinstance(original, NativePointer)
+                or not isinstance(self._types.unqualified_native(original.pointee), NativeRecordType)
+            ):
+                raise NativeImportError(f"Objective-C bridge does not match the selected resource: {name}")
+            previous = self._required_resources.setdefault(name, original)
+            if self._types.type_identity(previous.pointee) != self._types.type_identity(original.pointee):
+                raise NativeImportError(f"Objective-C resource pointer does not match its C typedef: {name}")
+        return self._types.resource_call_type(native, name)
 
     def validate_selector_storage(self):
         if not self._state.requires_selector:
@@ -123,30 +186,24 @@ class ObjcNativeImporter:
             declaration.name, imported, self._types.declaration_identity(declaration), call_contract=contract
         )
 
-    def _objective_c_protocol(self, name):
-        """The handle of an Objective-C protocol P: a managed object that conforms to P.
-
-        Its methods are the protocol's selected instance requirements. It
-        converts to id unchecked, and `(P?)value` asks conformsToProtocol:
-        (M3, native-interop-ownership.md section 2.2). The generated unit
-        spells it id<P>.
-        """
-        key = (str(self._state.origin), name)
-        if key not in self._state.declarations:
-            self._types.add(
-                name,
-                ast.ClassDecl(name=name, is_abstract=True),
-                ("objective-c-protocol", name),
-                objective_c_protocol=True,
-            )
-        owner = self._state.declarations[key]
+    def import_factory(self, declaration):
+        """A parameterless factory returns one ARC-managed object through the Objective-C unit."""
+        signature = declaration.signature
+        self._types.require_qualified_convention(signature)
         if (
-            not isinstance(owner, ast.ClassDecl)
-            or owner.source_file.language != "objective-c"
-            or not owner.source_file.objective_c_protocol
+            signature.parameters
+            or signature.variadic
+            or not isinstance(self._types.unqualified_native(signature.return_type), NativeObjectiveCObject)
+            or declaration.returned_ownership not in ("unspecified", "ns_retained", "ns_not_retained", "ns_autoreleased")
         ):
-            raise NativeImportError(f"conflicting native declaration {name!r}")
-        return owner
+            raise NativeImportError("Objective-C header declarations require adapter lowering")
+        result = self._types.objective_c_type(signature.return_type, direct=True)
+        self._types.add(
+            declaration.name,
+            ast.FunctionDecl(name=declaration.name, return_type=result, params=[], body=None),
+            self._types.declaration_identity(declaration),
+            call_contract=NativeCallContract(resource_result=result.base, nonnull_return=not result.is_nullable),
+        )
 
     def import_objective_c_method(self, declaration):
         initializer = (
@@ -187,13 +244,29 @@ class ObjcNativeImporter:
             and stored[0].unregister.signature.parameters
             and self._types.unqualified_native(stored[0].unregister.signature.parameters[0]).name in {"", "id"}
         )
-        contract = NativeCallContract(callbacks=callbacks, objective_c_method=declaration, error_outputs=errors)
         projected = {callback.parameter_index: callback for callback in callbacks}
         # The compiler supplies a control action's selector itself, and the
         # adapter its own NSError** output.
         hidden = {
             callback.action_index for callback in callbacks if isinstance(callback, NativeControlActionProjection)
         } | set(errors)
+        resources = {}
+        for index, parameter in enumerate(declaration.parameter_semantics):
+            key = declaration.name + "." + parameter.name
+            if key in self._state.resource_parameters:
+                if callbacks or index in hidden:
+                    raise NativeImportError("Objective-C resource parameters require a direct method argument")
+                resources[index] = self._state.resource_parameters.pop(key)
+        contract = NativeCallContract(
+            callbacks=callbacks,
+            objective_c_method=declaration,
+            error_outputs=errors,
+            resource_parameters=(
+                tuple(resources.get(index, "") for index in range(len(declaration.signature.parameters)) if index not in hidden)
+                if resources
+                else ()
+            ),
+        )
         name = declaration.selector.split(":", 1)[0]
         method = ast.MethodDecl(
             access="class" if declaration.class_method or initializer else "public",
@@ -203,6 +276,7 @@ class ObjcNativeImporter:
                 declaration.signature.return_type,
                 related_owner=declaration.receiver if declaration.related_result and not protocol_handle else "",
                 cancellation_token=opaque_token,
+                direct=not callbacks,
             ),
             params=[
                 ast.Param(
@@ -212,7 +286,9 @@ class ObjcNativeImporter:
                         else projected[index].interface
                     )
                     if index in projected
-                    else self._types.objective_c_type(native, parameter=True),
+                    else self.resource_type(native, resources[index])
+                    if index in resources
+                    else self._types.objective_c_type(native, parameter=True, direct=not callbacks),
                     name=f"argument{index}",
                 )
                 for index, native in enumerate(declaration.signature.parameters)
@@ -245,11 +321,7 @@ class ObjcNativeImporter:
                 base="CallbackRequest", generic_args=[ast.TypeExpr(base=callbacks[0].interface)]
             )
             method.params.append(ast.Param(type=ast.TypeExpr(base="CallbackScope"), name="scope"))
-        owner = (
-            self._objective_c_protocol(declaration.receiver)
-            if protocol_handle
-            else self._types.objective_c_class(declaration.receiver)
-        )
+        owner = self._types.objective_c_class(declaration.receiver, protocol=protocol_handle)
         previous = owner.source_file.methods.get(name)
         if previous is not None:
             if previous != contract:

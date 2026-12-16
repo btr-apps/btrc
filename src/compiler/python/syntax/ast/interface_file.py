@@ -16,7 +16,8 @@ from . import generated as generated_ast
 from .binary import AstBinaryReader, AstBinaryWriter
 from .binary_schema import CONSTRUCTORS, ELIDED_TAG
 
-VERSION = 1
+# Version 3 records export decorators on VarDeclStmt.
+VERSION = 3
 _TAGS = {name: tag for name, tag, _fields in CONSTRUCTORS}
 _NAMED = {name for name, _tag, fields in CONSTRUCTORS if ("name", "str") in fields}
 
@@ -162,7 +163,8 @@ class InterfaceIndex:
             raise ValueError("interface file: trailing index bytes")
         # Names are sorted by key. Node and position streams follow source order.
         offset, position = len(nodes), len(positions)
-        for entry in sorted(entries, key=lambda item: item.offset, reverse=True):
+        self._source_order = sorted(entries, key=lambda item: item.offset)
+        for entry in reversed(self._source_order):
             if not entry.length or entry.offset + entry.length != offset or entry.position > position:
                 raise ValueError("interface file: invalid entry bounds")
             entry.position_end = position
@@ -201,7 +203,7 @@ class InterfaceIndex:
         self._reader.elided_markers = elided_markers
         result: list[Any] = []
         try:
-            for entry in sorted(self._entries, key=lambda item: item.offset):
+            for entry in self._source_order:
                 node = self._decode_entry(entry)
                 if elided_markers is not None:
                     self._hydrate_elided_transfers(node, elided_markers)

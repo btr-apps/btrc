@@ -166,6 +166,9 @@ class FeDependencyEdge {
 class FeDependencyGraph {
 	private Map<string, Vector<FeDependencyEdge>> outgoing;
 	private Map<string, Vector<string>> includeParents;
+	private string partitionRoot = "";
+	private FeCompilationGroups? partition = null;
+	private Map<string, Map<string, bool>>? direct = null;
 
 	public FeDependencyGraph(Map<string, Vector<FeDependencyEdge>> outgoing, Map<string, Vector<string>> includeParents) {
 		self.outgoing = outgoing;
@@ -194,6 +197,10 @@ class FeDependencyGraph {
 	 * includes reciprocal, exactly as for visibility. Groups come out after
 	 * every group they depend on; members and ties are in identity order. */
 	public FeCompilationGroups compilationGroups(string rootIdentity) {
+		/* The builder publishes a complete graph. Summaries, modular
+		 * analysis and unit emission all consume the same partition. */
+		FeCompilationGroups? cached = self.partition;
+		if (cached != null && rootIdentity == self.partitionRoot) { return cached; }
 		Map<string, Vector<string>> adjacency = {};
 		Vector<string> empty = [];
 		adjacency.put(rootIdentity, empty);
@@ -271,7 +278,36 @@ class FeDependencyGraph {
 				}
 			}
 		}
-		return FeCompilationGroups(groups);
+		var result = FeCompilationGroups(groups);
+		self.partitionRoot = rootIdentity;
+		self.partition = result;
+		self.direct = null;
+		return result;
+	}
+
+	/* Borrow the direct graph for analysis, unit keys and header emission.
+	 * The modular scan also records each underlying file edge, even when
+	 * several of them connect the same pair of compilation groups. */
+	public Map<string, Map<string, bool>> groupImports(FeCompilationGroups groups, Map<string, Vector<string>>? edgeRows = null) {
+		bool current = groups == self.partition;
+		var cached = self.direct;
+		if (current && cached != null && edgeRows == null) { return cached; }
+		Map<string, Map<string, bool>> edges = {};
+		for name in groups.names() { Map<string, bool> empty = {}; edges.put(name, empty); }
+		for file in self.sourceIdentities() {
+			string owner = groups.groupOfIdentity(file);
+			if (!edges.has(owner)) { continue; }
+			for edge in self.outgoing.get(file) {
+				string target = groups.groupOfIdentity(edge.target);
+				if (edges.has(target)) { edges.get(owner).put(target, true); }
+				if (edgeRows != null) {
+					if (!edgeRows.has(owner)) { Vector<string> rows = []; edgeRows.put(owner, rows); }
+					edgeRows.get(owner).push(file + "\t" + edge.target);
+				}
+			}
+		}
+		if (current) { self.direct = edges; }
+		return edges;
 	}
 }
 
@@ -692,10 +728,42 @@ class FeNativeResourceOutputBinding {
 	public FeNativeResourceOutputBinding(string resource, string sizeParameter, string alias) { self.resource = resource; self.sizeParameter = sizeParameter; self.alias = alias; }
 }
 
+class FeNativePropertyField {
+	public string name;
+	public Node valueType;
+	public string guard = "";
+	public string constant = "";
+	public bool masked = false;
+	public bool text = false;
+
+	public FeNativePropertyField(string name, Node valueType) {
+		self.name = name;
+		self.valueType = valueType;
+	}
+}
+
+class FeNativeRecordProperty {
+	public string record;
+	public int selectorIndex;
+	public string selector;
+	public string ownerField;
+	public string ownerFlag;
+	public Vector<FeNativePropertyField> fields = [];
+
+	public string identity() {
+		string key = f"{self.record}:{self.selectorIndex}:{self.selector}:{self.ownerField}:{self.ownerFlag}";
+		for field in self.fields {
+			key = key + f":{field.name}:{field.valueType.base}:{field.guard}:{field.constant}:{field.masked}:{field.text}";
+		}
+		return key;
+	}
+}
+
 class FeNativeSizedResourceOutput {
 	public int sizeIndex;
 	public Node sizeType;
 	public string nativeFunction;
+	public FeNativeRecordProperty? recordProperty = null;
 	public FeNativeSizedResourceOutput(int sizeIndex, Node sizeType, string nativeFunction) { self.sizeIndex = sizeIndex; self.sizeType = sizeType; self.nativeFunction = nativeFunction; }
 }
 
@@ -711,7 +779,11 @@ class FeNativeOwnedOutput {
 		self.parameterIndex = parameterIndex; self.resultName = resultName; self.resource = resource; self.statusType = statusType;
 	}
 
-	public bool hides(int index) { return index == self.parameterIndex || (self.offset != null && index == self.offset.parameterIndex) || (self.sizedResource != null && index == self.sizedResource.sizeIndex); }
+	public bool hides(int index) {
+		if (index == self.parameterIndex || (self.offset != null && index == self.offset.parameterIndex)) { return true; }
+		var sized = self.sizedResource;
+		return sized != null && (index == sized.sizeIndex || (sized.recordProperty != null && index == sized.recordProperty.selectorIndex));
+	}
 }
 
 class FeNativeInitializer {
@@ -1076,6 +1148,14 @@ class FeNativeCallContract {
 		self.realtimeSafe = false;
 		self.recordInputs = [];
 		self.recordTypes = {};
+	}
+
+	/* Exact Core Foundation object pairs eligible for a borrowed ARC bridge. */
+	class string tollFreeClass(string resource) {
+		if (resource == "CFDictionaryRef") { return "NSDictionary"; }
+		if (resource == "CFStringRef") { return "NSString"; }
+		if (resource == "CFURLRef") { return "NSURL"; }
+		return "";
 	}
 
 	public bool returnsOwned() {

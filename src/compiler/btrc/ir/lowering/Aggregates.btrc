@@ -99,8 +99,7 @@ class AggregateValueLowerer {
 	public void endBuild() {
 		self.buildingDepth = self.buildingDepth - 1;
 		if (self.buildingDepth < 0) {
-			print("internal compiler error: aggregate build depth underflow");
-			exit(1);
+			throw "internal compiler error: aggregate build depth underflow";
 		}
 	}
 
@@ -254,8 +253,7 @@ class AggregateValueLowerer {
 		if (canonical == null || canonical.isArray || canonical.pointerDepth != 0 || canonical.isNullable || canonical.genericArgs().length != 0) {
 			return null;
 		}
-		if (!GpuCatalog.shared().isVectorOrMatrixName(canonical.base)) { return null; }
-		return GpuCatalog.shared().valueType(canonical.base);
+		return GpuCatalog.shared().cpuValueType(canonical.base);
 	}
 
 	private Node gpuMatrixColumnsType(GpuType matrix) {
@@ -273,6 +271,7 @@ class AggregateValueLowerer {
 	public Node? gpuElementExpectedType(Node? typeExpr, int index) {
 		GpuType? gpuValue = self.gpuValueAggregateType(typeExpr);
 		if (gpuValue == null) { return null; }
+		if (gpuValue.rows == 8) { return index < 2 ? SemanticTypeSystem.primitive("Float4") : null; }
 		if (gpuValue.isMatrix()) { return index == 0 ? self.gpuMatrixColumnsType(gpuValue) : null; }
 		return SemanticTypeSystem.primitive(GpuCatalog.shared().cpuTypeName(gpuValue.component()));
 	}

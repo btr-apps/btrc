@@ -1,0 +1,260 @@
+//! Linear light resampling for straight RGBA8. Profile curves decode each
+//! byte once per table. The matrix is linear, so transform once per output
+//! pixel after coverage weighting. Scratch size is independent of image size.
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+
+import Library.System.Concurrency.Cancellation;
+
+/// Linear light, before display gamut clipping.
+struct LinearRGB {
+	float red;
+	float green;
+	float blue;
+};
+
+/// Nonlinear color profiles must be evaluated on each source sample
+/// before alpha weighting. Inputs are straight device bytes in 0..255.
+interface ILinearRGBTransform {
+	struct LinearRGB decodeRGB(int red, int green, int blue);
+}
+
+struct LinearCoverage {
+	double red;
+	double green;
+	double blue;
+	long long alpha;
+};
+
+class LinearResample {
+	class double decodeSRGB(double c) {
+		if (c <= 0.0) { return 0.0; }
+		if (c <= 0.04045) { return c / 12.92; }
+		return pow((c + 0.055) / 1.055, 2.4);
+	}
+
+	// The 255 half-code boundaries are exact for nearest-byte encoding.
+	// Compare in linear light so no pixel needs a power function.
+	private class unsigned char encode(const double* limits, double value) {
+		int code = 0;
+		for (int bit = 128; bit > 0; bit >>= 1) {
+			int candidate = code + bit;
+			if (value >= limits[candidate - 1]) { code = candidate; }
+		}
+		return (unsigned char)code;
+	}
+
+	private class void store(unsigned char* dst, const double* limits, const double* m, double r, double g, double b, unsigned char alpha) {
+		dst[0] = LinearResample.encode(limits, m[0] * r + m[1] * g + m[2] * b);
+		dst[1] = LinearResample.encode(limits, m[3] * r + m[4] * g + m[5] * b);
+		dst[2] = LinearResample.encode(limits, m[6] * r + m[7] * g + m[8] * b);
+		dst[3] = alpha;
+	}
+
+	private class void storeLinear(Array<float> out, int off, const double* m, double r, double g, double b, double alpha) {
+		out.set(off, (float)(m[0] * r + m[1] * g + m[2] * b));
+		out.set(off + 1, (float)(m[3] * r + m[4] * g + m[5] * b));
+		out.set(off + 2, (float)(m[6] * r + m[7] * g + m[8] * b));
+		out.set(off + 3, (float)alpha);
+	}
+
+	class bool prepare(double* m, double* lr, double* lg, double* lb, double* limits,
+			Array<float>? red, Array<float>? green, Array<float>? blue, Array<float>? matrix, ILinearRGBTransform? transform) {
+		if (transform != null && (red != null || green != null || blue != null || matrix != null)) { return false; }
+		if (matrix != null && matrix.length != 9) { return false; }
+		for (int i = 0; i < 9; i++) {
+			m[i] = matrix != null ? (double)matrix.get(i) : (i % 4 == 0 ? 1.0 : 0.0);
+			if (!Math.isFinite(m[i])) { return false; }
+		}
+		if (transform == null && red == null && green == null && blue == null) {
+			for (int i = 0; i < 256; i++) {
+				double value = LinearResample.decodeSRGB((double)i / 255.0);
+				lr[i] = value;
+				lg[i] = value;
+				lb[i] = value;
+			}
+		} else if (transform == null) {
+			if (red == null || green == null || blue == null || red.length != 256 || green.length != 256 || blue.length != 256) { return false; }
+			for (int i = 0; i < 256; i++) {
+				lr[i] = (double)red.get(i);
+				lg[i] = (double)green.get(i);
+				lb[i] = (double)blue.get(i);
+				if (!Math.isFinite(lr[i]) || !Math.isFinite(lg[i]) || !Math.isFinite(lb[i])) { return false; }
+			}
+		}
+		for (int i = 0; i < 255; i++) { limits[i] = LinearResample.decodeSRGB(((double)i + 0.5) / 255.0); }
+		return true;
+	}
+
+	// Each sample covers dw units horizontally and dh vertically. A pass
+	// may supply only every nth column, as in an Adam7 scanline.
+	class void contribute(struct LinearCoverage* sum, const unsigned char* row, int x, int sw, int dw,
+			long long wy, const double* lr, const double* lg, const double* lb, int start = 0, int step = 1, ILinearRGBTransform? transform = null) {
+		long long left = (long long)x * sw;
+		long long right = left + sw;
+		int first = (int)(left / dw);
+		int end = (int)((right + dw - 1) / dw);
+		if (step != 1) { first = first <= start ? start : start + ((first - start + step - 1) / step) * step; }
+		for (int sx = first; sx < end; sx += step) {
+			long long x0 = (long long)sx * dw;
+			long long x1 = x0 + dw;
+			long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
+			int off = sx * 4;
+			long long weight = wx * wy * (long long)row[off + 3];
+			if (weight == 0LL) { continue; }
+			sum->alpha += weight;
+			if (transform != null) {
+				var color = transform.decodeRGB(row[off], row[off + 1], row[off + 2]);
+				sum->red += (double)color.red * (double)weight;
+				sum->green += (double)color.green * (double)weight;
+				sum->blue += (double)color.blue * (double)weight;
+				continue;
+			}
+			sum->red += lr[row[off]] * (double)weight;
+			sum->green += lg[row[off + 1]] * (double)weight;
+			sum->blue += lb[row[off + 2]] * (double)weight;
+		}
+	}
+
+	class void finishPixel(struct LinearCoverage* sum, unsigned char* dst, const double* limits, const double* m, long long area) {
+		double norm = sum->alpha > 0LL ? 1.0 / (double)sum->alpha : 0.0;
+		LinearResample.store(dst, limits, m, sum->red * norm, sum->green * norm, sum->blue * norm,
+			(unsigned char)((sum->alpha + area / 2LL) / area));
+	}
+
+	class bool apply(const unsigned char* src, int sw, int sh, unsigned char* dst, int dw, int dh,
+			Array<float>? red, Array<float>? green, Array<float>? blue, Array<float>? matrix,
+			ILinearRGBTransform? transform = null, ICancellationToken? cancel = null, Array<float>? linear = null) {
+		if (src == null || dw <= 0 || dh <= 0 || sw < dw || sh < dh || sw > (2147483647 / 4) / sh) { return false; }
+		if (linear != null ? (dst != null || linear.length != dw * dh * 4) : dst == null) { return false; }
+		double m[9];
+		double lr[256];
+		double lg[256];
+		double lb[256];
+		double limits[255];
+		if (!LinearResample.prepare(m, lr, lg, lb, limits, red, green, blue, matrix, transform)) { return false; }
+		if (sw == dw && sh == dh) {
+			// Read all four channels before writing, including the hidden
+			// color of transparent pixels. This path can operate in place.
+			for (int y = 0; y < sh; y++) {
+				if (cancel != null && cancel.requested()) { throw "Image conversion cancelled"; }
+				for (int off = y * sw * 4; off < (y + 1) * sw * 4; off += 4) {
+					double r;
+					double g;
+					double b;
+					if (transform != null) {
+						var color = transform.decodeRGB(src[off], src[off + 1], src[off + 2]);
+						r = color.red;
+						g = color.green;
+						b = color.blue;
+					} else {
+						r = lr[src[off]];
+						g = lg[src[off + 1]];
+						b = lb[src[off + 2]];
+					}
+					if (linear != null) { LinearResample.storeLinear(linear, off, m, r, g, b, (double)src[off + 3] / 255.0); }
+					else { LinearResample.store(dst + off, limits, m, r, g, b, src[off + 3]); }
+				}
+			}
+			return true;
+		}
+		// Scale both grids to integer coordinates. One output rectangle
+		// spans sw by sh and one source texel spans dw by dh.
+		long long area = (long long)sw * sh;
+		for (int y = 0; y < dh; y++) {
+			if (cancel != null && cancel.requested()) { throw "Image conversion cancelled"; }
+			long long top = (long long)y * sh;
+			long long bottom = top + sh;
+			int firstY = (int)(top / dh);
+			int endY = (int)((bottom + dh - 1) / dh);
+			for (int x = 0; x < dw; x++) {
+				struct LinearCoverage sum;
+				memset(&sum, 0, sizeof(struct LinearCoverage));
+				for (int sy = firstY; sy < endY; sy++) {
+					long long y0 = (long long)sy * dh;
+					long long y1 = y0 + dh;
+					long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+					LinearResample.contribute(&sum, src + sy * sw * 4, x, sw, dw, wy, lr, lg, lb, 0, 1, transform);
+				}
+				int offset = (y * dw + x) * 4;
+				if (linear != null) {
+					double norm = sum.alpha > 0LL ? 1.0 / (double)sum.alpha : 0.0;
+					LinearResample.storeLinear(linear, offset, m, sum.red * norm, sum.green * norm, sum.blue * norm,
+						(double)sum.alpha / ((double)area * 255.0));
+				} else { LinearResample.finishPixel(&sum, dst + offset, limits, m, area); }
+			}
+		}
+		return true;
+	}
+}
+
+/// Reduce straight RGBA8 scanlines into a display raster. Ordered input
+/// completes each row before reusing its accumulators. Interlaced passes
+/// revisit output rows, so only the destination grid is accumulated.
+class LinearRowReducer {
+	private double _m[9];
+	private double _r[256];
+	private double _g[256];
+	private double _b[256];
+	private double _limits[255];
+	private struct LinearCoverage* _sums = null;
+	private int _sw;
+	private int _sh;
+	private int _dw;
+	private int _dh;
+	private bool _interlaced;
+	private ILinearRGBTransform? _transform;
+
+	public LinearRowReducer(int sw, int sh, int dw, int dh, bool interlaced,
+			Array<float>? red, Array<float>? green, Array<float>? blue, Array<float>? matrix, ILinearRGBTransform? transform = null) {
+		if (dw <= 0 || dh <= 0 || dw > sw || dh > sh || sw > (2147483647 / 4) / sh) { throw "Invalid reduction dimensions"; }
+		if (!LinearResample.prepare(self._m, self._r, self._g, self._b, self._limits, red, green, blue, matrix, transform)) {
+			throw "Invalid preview color transform";
+		}
+		self._sw = sw;
+		self._sh = sh;
+		self._dw = dw;
+		self._dh = dh;
+		self._interlaced = interlaced;
+		self._transform = transform;
+		int count = interlaced ? dw * dh : dw;
+		self._sums = (struct LinearCoverage*)calloc((size_t)count, sizeof(struct LinearCoverage));
+		if (self._sums == null) { throw "Could not allocate preview accumulators"; }
+	}
+
+	private void writeRow(struct LinearCoverage* sums, unsigned char* destination, int y) {
+		unsigned char* out = destination + y * self._dw * 4;
+		long long area = (long long)self._sw * self._sh;
+		for (int x = 0; x < self._dw; x++) {
+			LinearResample.finishPixel(sums + x, out + x * 4, self._limits, self._m, area);
+		}
+	}
+
+	public void add(const unsigned char* row, int sy, int start, int step, unsigned char* destination) {
+		long long top = (long long)sy * self._dh;
+		long long bottom = top + self._dh;
+		int first = (int)(top / self._sh);
+		int end = (int)((bottom + self._sh - 1) / self._sh);
+		for (int y = first; y < end; y++) {
+			long long y0 = (long long)y * self._sh;
+			long long y1 = y0 + self._sh;
+			long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+			struct LinearCoverage* sums = self._sums + (self._interlaced ? y * self._dw : 0);
+			for (int x = 0; x < self._dw; x++) {
+				LinearResample.contribute(sums + x, row, x, self._sw, self._dw, wy, self._r, self._g, self._b, start, step, self._transform);
+			}
+			if (!self._interlaced && bottom >= y1) {
+				self.writeRow(sums, destination, y);
+				memset(sums, 0, (size_t)self._dw * sizeof(struct LinearCoverage));
+			}
+		}
+	}
+
+	public void finish(unsigned char* destination) {
+		if (!self._interlaced) { return; }
+		for (int y = 0; y < self._dh; y++) { self.writeRow(self._sums + y * self._dw, destination, y); }
+	}
+
+	public void __del__() { free(self._sums); }
+}

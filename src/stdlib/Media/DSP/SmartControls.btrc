@@ -1,0 +1,160 @@
+//! The same stereo track controls for playback and offline rendering.
+//! Keep one state per track. Only tracks using ambience need a delay tank.
+
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.Realtime.RealtimeVoice;
+
+/// Start with {} on a new track or seek. Pass the returned value to
+/// the next slice, including when the controls are temporarily neutral.
+struct SmartControlState {
+	float envelope;
+	float toneLeft;
+	float toneRight;
+};
+
+/// A single renderer borrows this tank until the stream drains.
+struct SmartAmbienceView {
+	struct RealtimeReverbState* _room;
+};
+
+/// Prefault the room on the control thread. An optional rate ceiling
+/// lets the same view survive device changes without reserving a new tank.
+class SmartAmbience {
+	private RealtimeVoice<struct RealtimeReverbState> _storage;
+	private int _rate = 0;
+	private int _ceiling;
+
+	public SmartAmbience(int sampleRate, int maxSampleRate = 0) {
+		self._ceiling = maxSampleRate == 0 ? sampleRate : maxSampleRate;
+		if (sampleRate < 8000 || sampleRate > self._ceiling || self._ceiling > 768000) { throw "Invalid ambience sample rate"; }
+		self._storage = new RealtimeVoice<struct RealtimeReverbState>(1, SmartControls.sampleFloats(self._ceiling), 1);
+		if (!self.prepareRate(sampleRate)) { throw "Could not prepare track ambience"; }
+	}
+
+	/// Call only while drained. A rejected rate preserves the current room.
+	/// A real rate change discards the tail. Use the exact layout at that
+	/// rate, even when the owner reserved room for a faster device.
+	public bool prepareRate(int sampleRate) {
+		if (sampleRate < 8000 || sampleRate > self._ceiling || self._storage.state() == null) { return false; }
+		if (sampleRate == self._rate) { return true; }
+		var plan = RealtimeReverb.pedal(sampleRate);
+		int need = RealtimeReverb.requiredSamples(plan);
+		if (need > self._storage.planeFrames() || !RealtimeReverb.bind(self._storage.state(), self._storage.plane(), need, plan)) { return false; }
+		self._rate = sampleRate;
+		return true;
+	}
+
+	public struct SmartAmbienceView view() {
+		struct SmartAmbienceView view = {self._storage.state()};
+		return view;
+	}
+
+	/// Release only after the last callback borrowing the view has drained.
+	public void close() { self._storage.close(); }
+}
+
+class SmartControls {
+	/// Ring storage in sample floats, excluding the fixed filter state.
+	class int sampleFloats(int sampleRate) {
+		return RealtimeReverb.requiredSamples(RealtimeReverb.pedal(sampleRate));
+	}
+
+	@realtime
+	private class bool driven(float drive) { return drive > 1.25f; }
+
+	@realtime
+	private class bool filtered(float tone) { return tone < 0.72f || tone > 0.80f; }
+
+	@realtime
+	private class bool compressed(float compression) { return compression > 0.42f; }
+
+	/// True when the track needs work before its optional ambience send.
+	@realtime
+	class bool active(float drive, float tone, float compression) {
+		return SmartControls.driven(drive) || SmartControls.filtered(tone) || SmartControls.compressed(compression);
+	}
+
+	@realtime
+	private class bool fits(Span<float> stereo, int frames) {
+		return frames > 0 && frames <= 1073741823 && stereo.isValid() && (size_t)frames <= (stereo.length >> 1);
+	}
+
+	/// Shape an interleaved stereo prefix in place. Drive is a linear
+	/// multiplier (1 to 6), tone and compression are normalized. Preserve
+	/// the original per-sample envelope, even across one-frame slices.
+	@realtime
+	class struct SmartControlState process(struct SmartControlState state, Span<float> stereo, int frames, float drive, float tone, float compression) {
+		bool saturate = SmartControls.driven(drive);
+		bool filter = SmartControls.filtered(tone);
+		bool compress = SmartControls.compressed(compression);
+		if ((!saturate && !filter && !compress) || !SmartControls.fits(stereo, frames)) { return state; }
+		float alpha = Math.fclamp(0.08f + tone * 0.90f, 0.06f, 0.98f);
+		float boost = (tone - 0.76f) * 2.2f;
+		float gain = saturate ? Math.fclamp(drive * 0.65f, 1.0f, 4.5f) : 1.0f;
+		float normalize = saturate ? 1.0f / Math.fmax(0.35f, RealtimeEffectMath.fastTanh(gain)) : 1.0f;
+		float strength = compress ? Math.fclamp((compression - 0.35f) * 1.54f, 0.0f, 1.0f) : 0.0f;
+		for (int i = 0; i < frames; i++) {
+			float left = dspSanitizeSample(RealtimeSamples.at(stereo, 2 * i));
+			float right = dspSanitizeSample(RealtimeSamples.at(stereo, 2 * i + 1));
+			if (saturate) {
+				left = RealtimeEffectMath.fastTanh(left * gain) * normalize;
+				right = RealtimeEffectMath.fastTanh(right * gain) * normalize;
+			}
+			if (filter) {
+				state.toneLeft += alpha * (left - state.toneLeft);
+				state.toneRight += alpha * (right - state.toneRight);
+				left = tone > 0.76f ? left + (left - state.toneLeft) * boost : state.toneLeft;
+				right = tone > 0.76f ? right + (right - state.toneRight) * boost : state.toneRight;
+			}
+			if (compress) {
+				float peak = Math.fmax(Math.fabs(left), Math.fabs(right));
+				if (peak > state.envelope) { state.envelope = state.envelope * 0.92f + peak * 0.08f; }
+				else { state.envelope = state.envelope * 0.9992f + peak * 0.0008f; }
+				float reduction = 1.0f / (1.0f + strength * state.envelope * 3.5f);
+				left *= reduction;
+				right *= reduction;
+			}
+			stereo.trySet((size_t)(2 * i), left);
+			stereo.trySet((size_t)(2 * i + 1), right);
+		}
+		return state;
+	}
+
+	/// Silence the tail immediately. Invalidate history without clearing
+	/// the sample plane, so the cost is independent of the room length.
+	@realtime
+	class void reset(struct SmartAmbienceView view) {
+		RealtimeReverb.setMix(view._room, 0.0f, 0);
+		RealtimeReverb.reset(view._room);
+	}
+
+	/// Keep the direct signal and add the compact stereo room return.
+	/// The normalized knob reaches a 35% send. Pass zero through the end
+	/// of a fade. False means an idle room can be skipped or retired.
+	@realtime
+	class bool ambience(struct SmartAmbienceView view, Span<float> stereo, int frames, float amount) {
+		var room = view._room;
+		if (room == null) { return false; }
+		float target = Math.fclamp(dspSanitizeSample(amount), 0.0f, 1.0f) * 0.35f;
+		if (target == 0.0f && room->mix.value == 0.0f) { return false; }
+		if (!SmartControls.fits(stereo, frames)) { return true; }
+		if (room->mix.target != target) { RealtimeReverb.setMix(room, target, EffectControls.rampFrames(room->plan.sampleRate)); }
+		for (int i = 0; i < frames; i++) {
+			float left = RealtimeSamples.at(stereo, 2 * i);
+			float right = RealtimeSamples.at(stereo, 2 * i + 1);
+			RealtimeReverb.processFrame(room, left, right);
+			float level = room->mix.value;
+			if (level == 0.0f) {
+				RealtimeReverb.reset(room);
+				return false;
+			}
+			stereo.trySet((size_t)(2 * i), dspSanitizeSample(left + room->wetLeft * level));
+			stereo.trySet((size_t)(2 * i + 1), dspSanitizeSample(right + room->wetRight * level));
+		}
+		return true;
+	}
+}

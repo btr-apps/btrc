@@ -1,0 +1,81 @@
+//! FNV-1a for stable, non-cryptographic keys. All operations return a new
+//! 64-bit value. They allocate no intermediate strings or buffers.
+//!
+//! @example
+//!     import Library.Core.Bytes.Fnv1a64;
+//!
+//!     if (Fnv1a64.text("foobar") != 0x85944171f73967e8ULL) { return 1; }
+//!     if (Fnv1a64.appendText(Fnv1a64.text("foo"), "bar") != Fnv1a64.text("foobar")) { return 1; }
+
+/// Incremental 64-bit FNV-1a. Text contributes its UTF-8 bytes with no terminator.
+class Fnv1a64 {
+	/// The hash of zero bytes.
+	@alloc(none)
+	class unsigned long long basis() { return 14695981039346656037ULL; }
+
+	/// One xor and multiply. A byte gives standard FNV-1a. Combining a
+	/// whole word in one step preserves the layout of existing UI keys.
+	///
+	/// @param hash the previous state
+	/// @param value the byte or word
+	/// @returns the combined state
+	@alloc(none)
+	class unsigned long long mix(unsigned long long hash, unsigned long long value) { return (hash ^ value) * 1099511628211ULL; }
+
+	/// Appends bytes in order, including zeros.
+	///
+	/// @param hash the previous state
+	/// @param bytes the borrowed input
+	/// @returns the updated hash
+	@alloc(none)
+	class unsigned long long appendSpan(unsigned long long hash, Span<const unsigned char> bytes) {
+		for octet in bytes { hash = Fnv1a64.mix(hash, (unsigned long long)octet); }
+		return hash;
+	}
+
+	/// Appends the byte prefix of a string. A negative count includes all bytes.
+	///
+	/// @param hash the previous state
+	/// @param value the text
+	/// @param count maximum number of bytes
+	/// @returns the updated hash
+	@alloc(none)
+	class unsigned long long appendText(unsigned long long hash, string value, int count = -1) {
+		if (value == null) { return hash; }
+		int length = value.length;
+		if (count >= 0 && count < length) { length = count; }
+		return Fnv1a64.appendSpan(hash, Span((const unsigned char*)value, (size_t)length));
+	}
+
+	/// Hashes all bytes of a string.
+	///
+	/// @param value the text
+	/// @returns the 64-bit hash
+	@alloc(none)
+	class unsigned long long text(string value) { return Fnv1a64.appendText(Fnv1a64.basis(), value); }
+
+	/// Appends a 32-bit integer, least significant byte first.
+	///
+	/// @param hash the previous state
+	/// @param value the integer bits
+	/// @returns the updated hash
+	@alloc(none)
+	class unsigned long long appendU32(unsigned long long hash, uint value) {
+		for (int i = 0; i < 4; i++) {
+			hash = Fnv1a64.mix(hash, (unsigned long long)(value & 255u));
+			value = value >> 8;
+		}
+		return hash;
+	}
+
+	/// Appends a 64-bit integer, least significant byte first.
+	///
+	/// @param hash the previous state
+	/// @param value the integer bits
+	/// @returns the updated hash
+	@alloc(none)
+	class unsigned long long appendU64(unsigned long long hash, unsigned long long value) {
+		hash = Fnv1a64.appendU32(hash, (uint)value);
+		return Fnv1a64.appendU32(hash, (uint)(value >> 32));
+	}
+}

@@ -1,6 +1,8 @@
 //! Sizes and scrolls content in native views and reports the visible rectangle to scoped observers.
 
+import Library.Core.Math;
 import Library.Interop.Callback;
+import Library.UI.Native.App;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IContainer;
 
@@ -47,4 +49,43 @@ interface IScrollView extends IContainer {
 interface IScrollControlEventHandler {
 	/// Receives the offset and visible rectangle captured for a scroll event.
 	@ui void scrollEvent(ScrollControlEvent event);
+}
+
+/// Native thickness of a persistent scroll bar, in logical points.
+/// An independent canvas can reserve this strip without measuring content.
+interface IScrollBarMetrics extends IScrollView {
+	double scrollBarThickness();
+}
+
+/// The renderer owns model changes. A provider can skip capturing those
+/// notifications entirely when only user scrolling needs to cross back.
+interface IUserScrollHandler extends IScrollControlEventHandler {}
+
+/// A document that depends on its host's bounds can implement this on
+/// the scroll observer. Layout receives the full viewport before clipping
+/// to the document, including an initially empty document.
+interface IScrollViewportLayout extends IScrollControlEventHandler {
+	/// Synchronizes document extent and content during parent layout.
+	void viewportResized(double width, double height);
+}
+
+/// Adapt a plain mouse wheel to a one-dimensional horizontal strip.
+/// Native horizontal input, trackpads, momentum and shortcut modifiers
+/// stay with the provider. A wheel at a boundary can scroll the parent.
+class ScrollWheel {
+	/// Move the native document by the signed number of notches at the
+	/// strip's stride. Keep native focus, scroll bars and accessibility.
+	class bool horizontal(IScrollView view, AppScrollEvent event, double stride, double maximum) {
+		if (event.precise || event.phase != APP_SCROLL_NONE || event.momentumPhase != APP_SCROLL_NONE) { return false; }
+		if (event.deltaX != 0.0 || event.deltaY == 0.0 || !Math.isFinite(event.deltaY)) { return false; }
+		var mods = event.modifiers;
+		if (mods.shift || mods.control || mods.alt || mods.command) { return false; }
+		if (stride <= 0.0 || maximum <= 0.0 || !Math.isFinite(stride) || !Math.isFinite(maximum) || !view.isOpen() || !view.isVisible()) { return false; }
+		var position = view.offset();
+		double x = Math.clampDouble(position.x - event.deltaY * stride, 0.0, maximum);
+		if (position.x == x) { return false; }
+		position.x = x;
+		view.scrollToOffset(position);
+		return true;
+	}
 }

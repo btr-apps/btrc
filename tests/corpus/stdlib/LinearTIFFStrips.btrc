@@ -4,10 +4,25 @@ import Library.Core.Math;
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.FloatImage;
 import Library.Media.Image.ImageCodec;
+import Library.Media.Image.LinearTIFF;
 import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
 import Library.Media.Image.PortableEncodedImageDecoder;
 import Library.Testing.Expect;
+
+class TIFFProofTransform implements ILinearTIFFTransform {
+	public int calls = 0;
+	public bool cancel = false;
+	public TIFFProofTransform() {}
+	public void convertRow(FloatImage row) {
+		if (self.cancel && self.calls == 1) { throw "Proof cancelled"; }
+		self.calls++;
+		if (row.height != 1) { throw "Expected a single reusable row"; }
+		for (int x = 0; x < row.width; x++) {
+			row.setPixel(x, 0, row.blue(x, 0), row.green(x, 0), row.red(x, 0), 0.5f);
+		}
+	}
+}
 
 class TIFFStripFixtures {
 	private class void field(Bytes file, int tag, int type, int count, int value) {
@@ -113,6 +128,32 @@ class TIFFStripFixtures {
 			}
 			var result = decoder.decode(file, limits);
 			Expect.isTrue(result.succeeded() && result.image().diff(expected.toRGBA8(true)).exact(), "multiple strips per RGB plane");
+			var transform = TIFFProofTransform();
+			var reader = LinearTIFF(file, limits);
+			var proof = Image(2, 2);
+			reader.decodeDisplayInto(proof, transform);
+			Expect.intEq(transform.calls, 2, "A transform sees all planes once per selected stored row");
+			var reference = reader.decode();
+			for (int y = 0; y < 2; y++) {
+				for (int x = 0; x < 2; x++) { reference.setPixel(x, y, reference.blue(x, y), reference.green(x, y), reference.red(x, y), 0.5f); }
+			}
+			Expect.isTrue(proof.diff(reference.toRGBA8()).exact(), "Color transforms precede rotation and quantization");
+			for (int x = 0; x < 2; x++) {
+				var cropTransform = TIFFProofTransform();
+				var column = reader.decodeDisplayRegion(x, 0, 1, 2, cropTransform);
+				var upright = FloatImage(1, 2);
+				for (int y = 0; y < 2; y++) { upright.setPixel(0, y, reference.red(x, y), reference.green(x, y), reference.blue(x, y), 0.5f); }
+				Expect.isTrue(column.diff(upright.toRGBA8()).exact() && cropTransform.calls == 1, "Rotated proof reads only the selected strip across all planes");
+			}
+			bool rejected = false;
+			try { reader.decodeDisplayRegion(1, 0, 2147483647, 1); } catch (string reason) { rejected = true; }
+			Expect.isTrue(rejected, "Reject overflowing proof bounds before allocating pixels");
+			var stop = TIFFProofTransform();
+			stop.cancel = true;
+			bool cancelled = false;
+			try { reader.decodeDisplay(0, stop); } catch (string reason) { cancelled = reason == "Proof cancelled"; }
+			Expect.isTrue(cancelled && stop.calls == 1, "An interrupted proof releases its decode cursors");
+			Expect.isTrue(reader.decodeDisplay(1).diff(reader.decode(1).toRGBA8()).exact(), "The next scaled decode starts at the correct strip");
 #if !defined(__APPLE__)
 			var photo = ImageCodec.decodeLinear(file);
 			Expect.isTrue(FloatImageDiff.compare(photo.image, expected).matches(0.000001), "planar linear precision");
@@ -169,6 +210,48 @@ int main() {
 	Expect.isTrue(Math.absDouble(wide.image.blue(0, 0) - 0.016391) < 0.00001, "blue component");
 	Expect.isTrue(Math.absDouble(wide.image.alpha(0, 0) - 0.12345) < 0.000008, "straight alpha");
 #endif
+	FloatImage patch = FloatImage(2, 1);
+	patch.setPixel(0, 0, -0.125f, 2.753f, 0.000001f, 0.457f);
+	patch.setPixel(1, 0, 4.25f, 0.312f, -0.3f, 0.0f);
+	Bytes floating = LinearTIFF.encodeFloat32(patch);
+	var linear = LinearTIFF(floating, limits);
+	Expect.isTrue(FloatImageDiff.compare(patch, linear.decode()).matches(0.0), "Retain scene light and hidden color under zero alpha");
+	var small = linear.decode(1);
+	Expect.isTrue(small.red(0, 0) == patch.red(0, 0) && small.green(0, 0) == patch.green(0, 0), "Scaled floating strip preserves range");
+	Expect.isTrue(linear.iccProfile() == null, "An untagged working patch stays untagged");
+	// Reuse the optional PlanarConfiguration directory slot for ICC. The
+	// default layout remains interleaved, and the ICC itself is big-endian.
+	var tagged = floating.slice(0, 10 + 9 * 12);
+	tagged.appendU16LE(34675);
+	tagged.appendU16LE(7);
+	tagged.appendU32LE(132u);
+	tagged.appendU32LE((uint)floating.length);
+	tagged.appendBytes(floating.slice(10 + 10 * 12, floating.length));
+	tagged.appendU32BE(132u);
+	tagged.appendBytes(Bytes.zeros(32));
+	tagged.appendU32BE(0x61637370u);
+	tagged.appendBytes(Bytes.zeros(92));
+	var taggedReader = LinearTIFF(tagged, limits);
+	var profile = taggedReader.iccProfile();
+	Expect.isTrue(profile != null && profile.length == 132, "ICC size is independent of the TIFF byte order");
+	refused = false;
+	try { taggedReader.iccProfile(131); } catch (string error) { refused = true; }
+	Expect.isTrue(refused, "Check the metadata budget before allocating the profile");
+	refused = false;
+	try { LinearTIFF(tagged.slice(0, tagged.length - 1), limits).iccProfile(); } catch (string error) { refused = true; }
+	Expect.isTrue(refused, "Reject a truncated profile even when all pixels are present");
+	int formats = (int)floating.readU32LE(10 + 11 * 12 + 8);
+	floating.set(formats + 6, 1);
+	refused = false;
+	try { LinearTIFF(floating, limits); } catch (string error) { refused = true; }
+	Expect.isTrue(refused, "Unsigned alpha must not be reinterpreted as floating point");
+	Array<float> words = Array(2);
+	words.set(0, -1.0f);
+	words.set(1, 2.0f);
+	Bytes packedWords = Bytes();
+	packedWords.append(7);
+	packedWords.appendF32Array(words, BIG_ENDIAN_ORDER);
+	Expect.strEq(packedWords.toHex(), "07bf80000040000000", "Unaligned big-endian float output");
 	print("PASS LinearTIFFStrips");
 	return 0;
 }

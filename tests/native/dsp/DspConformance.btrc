@@ -10,10 +10,17 @@
  * from @realtime functions through the objects' views, so the compiler proves
  * them free of allocation, locks and I/O. */
 
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.RuntimeCounters;
 import Library.Media.DSP.PitchDetector;
 import Library.Media.DSP.RealFft;
 import Library.Media.DSP.TimeStretcher;
 import Library.Media.Realtime.OwnedBuffer;
+
+// The glibc fixture interposes on native allocation. The runtime counter
+// covers managed allocations on every platform.
+extern void dspBeginAllocationCount();
+extern int dspEndAllocationCount();
 
 @realtime void transformBoth(struct RealFftView fft, const float* input, float* spectrum, float* back, float* power) {
 	RealFfts.forward(fft, input, spectrum);
@@ -35,6 +42,185 @@ float noise(int index) {
 
 double centsBetween(double hz, double reference) { return 1200.0 * log2(hz / reference); }
 
+bool alignedPlane(const void* address) {
+	return address != null && ((uintptr_t)address & (uintptr_t)63) == (uintptr_t)0;
+}
+
+// Exercise every remainder of the widest two-accumulator reduction.
+// The offset and sentinel also cover unaligned and aliased output.
+@realtime int partialVectors(struct RealFftView view) {
+	float samples[36];
+	float weights[36];
+	float tail[36];
+	for (int count = 0; count <= 33; count++) {
+		float expected = 0.0f;
+		for (int i = 0; i < 36; i++) {
+			samples[i] = (float)(i - 12) * 0.03125f;
+			weights[i] = (float)(i + 1) * 0.015625f;
+			tail[i] = -0.25f;
+			if (i > 0 && i <= count) { expected += samples[i] * samples[i]; }
+		}
+		if (RealFfts.energy(view, &samples[1], count) != expected) { return 1; }
+		RealFfts.window(view, &samples[1], &weights[1], &tail[1], count, &tail[1]);
+		RealFfts.window(view, &samples[1], &weights[1], &samples[1], count);
+		for (int i = 0; i < 36; i++) {
+			float input = (float)(i - 12) * 0.03125f;
+			bool used = i > 0 && i <= count;
+			if (samples[i] != (used ? input * weights[i] : input)) { return 1; }
+			if (tail[i] != (used ? input * weights[i] - 0.25f : -0.25f)) { return 1; }
+		}
+	}
+	return 0;
+}
+
+// The overlap-add cancellation below distinguishes one rounding (FMA)
+// from two. The energy examples put two unit squares next to 2^24 so
+// that their contribution depends on the horizontal reduction order.
+@realtime int vectorRounding(struct RealFftView view, DspInstructionSet isa) {
+	if (isa == DSP_INSTRUCTION_SET_SCALAR) { return 0; }
+	float input[16];
+	float weights[16];
+	float mixed[16];
+	for (int i = 0; i < 16; i++) {
+		input[i] = 1.00000011920928955078125f;
+		weights[i] = 0.99999988079071044921875f;
+		mixed[i] = -1.0f;
+	}
+	RealFfts.window(view, input, weights, mixed, 16, mixed);
+	bool fused = isa == DSP_INSTRUCTION_SET_AVX2 || isa == DSP_INSTRUCTION_SET_NEON;
+	float expected = fused ? -1.4210854715202004e-14f : 0.0f;
+	for (int i = 0; i < 16; i++) {
+		if (mixed[i] != expected) { return 1; }
+		input[i] = 0.0f;
+	}
+	input[0] = 4096.0f;
+	input[1] = 1.0f;
+	input[3] = 1.0f;
+	bool x86 = isa == DSP_INSTRUCTION_SET_SSE2 || isa == DSP_INSTRUCTION_SET_AVX2;
+	if (RealFfts.energy(view, input, 16) != (x86 ? 16777218.0f : 16777216.0f)) { return 1; }
+	input[1] = 0.0f;
+	input[2] = 1.0f;
+	if (RealFfts.energy(view, input, 16) != (isa == DSP_INSTRUCTION_SET_NEON ? 16777218.0f : 16777216.0f)) { return 1; }
+	return 0;
+}
+
+// Autocorrelation alone cannot detect a reversed conjugate or a lost
+// imaginary lane. Two impulses give one negative peak at positive lag.
+@realtime int shiftedCorrelation(struct RealFftView view, int size, float* a, float* b) {
+	if (size < 8) { return 0; }
+	for (int i = 0; i < size; i++) {
+		a[i] = i == 2 ? 0.5f : 0.0f;
+		b[i] = i == 5 ? -0.5f : 0.0f;
+	}
+	RealFfts.forward(view, a, a);
+	RealFfts.forward(view, b, b);
+	RealFfts.correlate(view, a, b, b);
+	for (int i = 0; i < size; i++) {
+		float expected = i == 3 ? -0.25f : 0.0f;
+		if (!(fabsf(b[i] - expected) < 1.0e-6f)) { return 1; }
+	}
+	return 0;
+}
+
+// Each available instruction set must agree with a direct double DFT
+// and with scalar, even when input and output share storage.
+int fftAgreement(int size, float* input) {
+	int bins = size / 2 + 1;
+	var angles = new OwnedBuffer<double>((size_t)(2 * size + 2 * bins));
+	double* cosines = angles.borrow();
+	double* sines = cosines + size;
+	double* dft = sines + size;
+	double energy = 0.0;
+	for (int i = 0; i < size; i++) {
+		double angle = 6.28318530717958647692 * (double)i / (double)size;
+		cosines[i] = cos(angle);
+		sines[i] = sin(angle);
+		energy += (double)input[i] * (double)input[i];
+	}
+	double largest = 1.0;
+	for (int k = 0; k < bins; k++) {
+		double re = 0.0;
+		double im = 0.0;
+		for (int j = 0; j < size; j++) {
+			int turn = (k * j) & (size - 1);
+			re += (double)input[j] * cosines[turn];
+			im -= (double)input[j] * sines[turn];
+		}
+		dft[2 * k] = re;
+		dft[2 * k + 1] = im;
+		largest = fmax(largest, sqrt(re * re + im * im));
+	}
+	var storage = new OwnedBuffer<float>((size_t)(size + 7 * bins));
+	float* scalar = storage.borrow();
+	float* spectrum = scalar + 2 * bins;
+	float* inPlace = spectrum + 2 * bins;
+	float* power = inPlace + 2 * bins;
+	float* back = power + bins;
+	var reference = RealFft(size, DSP_INSTRUCTION_SET_SCALAR);
+	reference.forward(input, scalar);
+	for (int code = 0; code <= (int)DSP_INSTRUCTION_SET_WASM_SIMD; code++) {
+		DspInstructionSet isa = (DspInstructionSet)code;
+		if (!RealFft.supports(isa)) { continue; }
+		var fft = RealFft(size, isa);
+		var view = fft.view();
+		var plan = view.storage;
+		if (fft.instructionSet() != isa || !alignedPlane(plan) || !alignedPlane(plan->reverse) ||
+			!alignedPlane(plan->twiddleRe) || !alignedPlane(plan->twiddleIm) || !alignedPlane(plan->postRe) ||
+			!alignedPlane(plan->postIm) || !alignedPlane(plan->re) || !alignedPlane(plan->im)) { return 1; }
+		for (int i = 0; i < size; i++) { inPlace[i] = input[i]; }
+		unsigned long long before = RuntimeCounters.allocations();
+		dspBeginAllocationCount();
+		transformBoth(view, input, spectrum, back, power);
+		RealFfts.forward(view, inPlace, inPlace);
+		int partial = partialVectors(view);
+		int rounding = vectorRounding(view, isa);
+		if (dspEndAllocationCount() != 0 || RuntimeCounters.allocationsSince(before) != 0ULL) { return 1; }
+		if (partial != 0 || rounding != 0) { return 1; }
+		for (int i = 0; i < 2 * bins; i++) {
+			if (inPlace[i] != spectrum[i] || fabs((double)spectrum[i] - dft[i]) > 2e-6 * largest ||
+				fabs((double)spectrum[i] - (double)scalar[i]) > 2e-6 * largest) {
+				printf("FAIL: ISA %d, FFT size %d, component %d\n", code, size, i);
+				return 1;
+			}
+		}
+		if (inPlace[1] != 0.0f || inPlace[size + 1] != 0.0f) { return 1; }
+		inPlace[1] = 123.0f;
+		inPlace[size + 1] = -456.0f;
+		RealFfts.inverse(view, inPlace, inPlace);
+		for (int i = 0; i < size; i++) {
+			if (inPlace[i] != back[i] || fabsf(back[i] - input[i]) > 1e-6f) { return 1; }
+			inPlace[i] = input[i];
+		}
+		RealFfts.powerSpectrum(view, inPlace, inPlace);
+		double spectral = 0.0;
+		for (int k = 0; k < bins; k++) {
+			double re = (double)spectrum[2 * k];
+			double im = (double)spectrum[2 * k + 1];
+			double magnitude = re * re + im * im;
+			if (inPlace[k] != power[k] || fabs((double)power[k] - magnitude) > 1e-5 * fmax(1.0, magnitude)) { return 1; }
+			spectral += k == 0 || k == bins - 1 ? magnitude : 2.0 * magnitude;
+		}
+		if (fabs(spectral / (double)size - energy) > 1e-5 * energy) { return 1; }
+		// The final real bin is a scalar remainder even for a vector FFT.
+		// Alias all three operands. At lag zero the result is total energy.
+		RealFfts.correlate(view, spectrum, spectrum, spectrum);
+		if (fabs((double)spectrum[0] - energy) > 1e-5 * fmax(1.0, energy)) { return 1; }
+		if (shiftedCorrelation(view, size, spectrum, inPlace) != 0) { return 1; }
+		fft.close();
+		fft.close();
+		if (fft.size() != 0 || fft.bins() != 0 || fft.instructionSet() != DSP_INSTRUCTION_SET_SCALAR) { return 1; }
+		inPlace[0] = 99.0f;
+		fft.forward(input, inPlace);
+		fft.inverse(spectrum, inPlace);
+		fft.powerSpectrum(input, inPlace);
+		RealFfts.window(fft.view(), input, input, inPlace, size);
+		RealFfts.correlate(fft.view(), inPlace, inPlace, inPlace);
+		if (RealFfts.energy(fft.view(), input, size) != 0.0f) { return 1; }
+		if (inPlace[0] != 99.0f) { return 1; }
+	}
+	return 0;
+}
+
 int checkFft() {
 	int failures = 0;
 	for (int size = 2; size <= 8192; size = size * 2) {
@@ -49,6 +235,7 @@ int checkFft() {
 		float* y = back.borrow();
 		float* p = power.borrow();
 		for (int index = 0; index < size; index++) { x[index] = noise(index + size); }
+		failures += fftAgreement(size, x);
 		transformBoth(fft.view(), x, s, y, p);
 		double energy = 0.0;
 		double worst = 0.0;
@@ -101,7 +288,79 @@ int checkFft() {
 			failures++;
 		}
 	}
+	int badSizes[3] = {0, 3, 33554432};
+	for (int i = 0; i < 3; i++) {
+		try {
+			var invalid = RealFft(badSizes[i]);
+			failures++;
+		} catch (string message) {}
+	}
 	if (failures == 0) { printf("PASS: RealFft round trips, Parseval and known spectra from 2 to 8192\n"); }
+	return failures;
+}
+
+// Compare each available FFT to scalar on tones falling between the
+// chromatic test's semitones. Shift phase on every tone.
+int detectorAgreement(PitchDetectorOptions options) {
+	int failures = 0;
+	float samples[2049];
+	samples[2048] = uintBitsToFloat(0x7fc00001u);
+	var scalar = PitchDetector(options, DSP_INSTRUCTION_SET_SCALAR);
+	int rate = options.sampleRate;
+	for (int code = 0; code <= (int)DSP_INSTRUCTION_SET_WASM_SIMD; code++) {
+		DspInstructionSet isa = (DspInstructionSet)code;
+		if (!RealFft.supports(isa)) { continue; }
+		var detector = PitchDetector(options, isa);
+		if (detector.instructionSet() != isa) { failures++; }
+		var view = detector.view();
+		int tones = 0;
+		for (double hz = 60.0; hz <= 1400.0; hz *= pow(2.0, 1.0 / 48.0)) {
+			for (int i = 0; i < 2048; i++) {
+				samples[i] = (float)(0.5 * sin(2.0 * 3.14159265358979323846 * hz * (double)i / (double)rate + 0.25 * (double)tones));
+			}
+			unsigned long long before = RuntimeCounters.allocations();
+			dspBeginAllocationCount();
+			var heard = detectFrom(view, samples, 2048);
+			if (dspEndAllocationCount() != 0 || RuntimeCounters.allocationsSince(before) != 0ULL) { failures++; }
+			var expected = scalar.detect(samples, 2048);
+			double note = 69.0 + 12.0 * log2(hz / 440.0);
+			bool boundary = fabs(note - floor(note) - 0.5) < 0.01;
+			if (!heard.voiced || !expected.voiced || heard.clarity < 0.9f || fabs(centsBetween((double)heard.hz, hz)) > 2.0 ||
+				fabs(centsBetween((double)heard.hz, (double)expected.hz)) > 0.05 || fabs((double)heard.level - 0.5 / sqrt(2.0)) >= 0.01 ||
+				(!boundary && heard.midiNote != (int)floor(note + 0.5))) {
+				printf("FAIL: ISA %d method %d at %d, %.2f Hz read as %.3f Hz\n", code, (int)options.method, rate, hz, (double)heard.hz);
+				failures++;
+			}
+			tones++;
+		}
+		for (int i = 0; i < 2048; i++) {
+			double phase = 2.0 * 3.14159265358979323846 * 110.0 * (double)i / (double)rate;
+			samples[i] = (float)(0.15 * sin(phase) + 0.5 * sin(2.0 * phase + 0.7) + 0.4 * sin(3.0 * phase + 1.9));
+		}
+		var harmonic = detectFrom(view, samples, 2048);
+		if (!harmonic.voiced || harmonic.midiNote != 45 || fabs(centsBetween((double)harmonic.hz, 110.0)) > 2.0) { failures++; }
+		for (int i = 0; i < 2048; i++) { samples[i] = noise(i + code * 2048); }
+		var random = detectFrom(view, samples, 2048);
+		if (random.voiced || random.clarity >= 0.5f) { failures++; }
+		for (int i = 0; i < 2048; i++) { samples[i] = 0.0f; }
+		var quiet = detectFrom(view, samples, 2048);
+		if (quiet.voiced || quiet.hz != 0.0f || quiet.level != 0.0f) { failures++; }
+		for (int i = 0; i < 2048; i++) { samples[i] = (float)(0.5 * sin(2.0 * 3.14159265358979323846 * 440.0 * (double)i / (double)rate)); }
+		var shortBlock = detectFrom(view, samples, 60);
+		if (shortBlock.voiced || shortBlock.hz != 0.0f || shortBlock.level <= 0.2f) { failures++; }
+		// Reuse the planes at a different length. The previous padded tail
+		// must never leak into the next FFT or the neighbour of its last lag.
+		var partial = detectFrom(view, samples, 1537);
+		if (!partial.voiced || partial.midiNote != 69) { failures++; }
+		var full = detectFrom(view, samples, 2048);
+		if (detectFrom(view, samples, 2049).hz != full.hz) { failures++; }
+		samples[27] = uintBitsToFloat(0x7fc00001u);
+		var invalid = detectFrom(view, samples, 2048);
+		if (invalid.voiced || invalid.level != 0.0f) { failures++; }
+		detector.close();
+		detector.close();
+		if (detector.window() != 0 || detector.detect(samples, 2048).hz != 0.0f || detectFrom(detector.view(), samples, 60).level != 0.0f) { failures++; }
+	}
 	return failures;
 }
 
@@ -114,6 +373,7 @@ int checkPitch() {
 			int rate = rates[rateIndex];
 			PitchDetectorOptions options = PitchDetectorOptions(rate, 2048);
 			options.method = methodIndex == 0 ? PITCH_MPM : PITCH_YIN;
+			failures += detectorAgreement(options);
 			PitchDetector detector = PitchDetector(options);
 			int tones = 0;
 			for (int note = 35; note <= 89; note++) {
@@ -157,8 +417,144 @@ int checkPitch() {
 			failures++;
 		}
 	}
+	try {
+		var empty = PitchDetectorOptions(48000, 2048);
+		empty.minimumHz = 600.0f;
+		empty.maximumHz = 500.0f;
+		var invalid = PitchDetector(empty);
+		failures++;
+	} catch (string message) {}
 	if (failures == 0) { printf("PASS: PitchDetector reads 55 semitones, harmonics, noise and silence by MPM and YIN\n"); }
 	return failures;
+}
+
+// Keep the pitch measurement independent of the stretcher's kernel.
+// Inverted stereo cancels the channel sum, exercising first-channel search.
+int stretchPitch(DspInstructionSet isa, double speed, bool inverted) {
+	var detector = PitchDetector(PitchDetectorOptions(48000, 2048), DSP_INSTRUCTION_SET_SCALAR);
+	var stretch = TimeStretcher(TimeStretchOptions(48000, 2, 512), isa);
+	var scalar = TimeStretcher(TimeStretchOptions(48000, 2, 512), DSP_INSTRUCTION_SET_SCALAR);
+	if (stretch.windowFrames() != 2016 || stretch.instructionSet() != isa) { return 1; }
+	var view = stretch.view();
+	var reference = scalar.view();
+	var source = new OwnedBuffer<float>((size_t)(2 * stretch.capacityFrames()));
+	var rendered = new OwnedBuffer<float>((size_t)(128 * 600));
+	float* input = source.borrow();
+	float* left = rendered.borrow();
+	float output[256];
+	float expected[256];
+	int read = 0;
+	int produced = 0;
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int block = 0; block < 600; block++) {
+		int needed = TimeStretchers.inputFramesNeeded(view, 128, speed);
+		if (needed != TimeStretchers.inputFramesNeeded(reference, 128, speed)) { return 1; }
+		for (int i = 0; i < needed; i++) {
+			float sample = (float)(0.5 * sin(2.0 * 3.14159265358979323846 * 440.0 * (double)(read + i) / 48000.0));
+			input[2 * i] = sample;
+			input[2 * i + 1] = inverted ? -sample : sample;
+		}
+		read += needed;
+		dspBeginAllocationCount();
+		int written = stretchBlock(view, input, needed, output, 128, speed);
+		if (dspEndAllocationCount() != 0) { return 1; }
+		if (written != 128 || stretchBlock(reference, input, needed, expected, 128, speed) != 128) { return 1; }
+		for (int i = 0; i < written; i++) {
+			int frame = produced + i;
+			left[frame] = output[2 * i];
+			if (!(fabsf(left[frame] - expected[2 * i]) <= 1e-4f)) { return 1; }
+			if (!(fabsf(output[2 * i + 1] - expected[2 * i + 1]) <= 1e-4f)) { return 1; }
+			// No splice should be steeper than the reference sine.
+			if (frame > 0 && fabsf(left[frame] - left[frame - 1]) > 1.02 * 0.5 * 6.283185307179586 * 440.0 / 48000.0) { return 1; }
+			if (speed == 1.0 && fabs((double)left[frame] - 0.5 * sin(6.283185307179586 * 440.0 * (double)frame / 48000.0)) > 1e-6) { return 1; }
+		}
+		produced += written;
+	}
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 1; }
+	int hop = stretch.hopFrames();
+	if (stretch.position() != speed * (double)produced || stretch.grains() != (long long)((produced + hop - 1) / hop)) { return 1; }
+	if (stretch.lateSearchSteps() != 0LL || stretch.mostSearchStepsPerCall() > 1 || stretch.droppedInputFrames() != 0LL) { return 1; }
+	for (int start = 4096; start + 2048 <= produced; start += 7919) {
+		var heard = detector.detect(left + start, 2048);
+		if (!heard.voiced || fabs(centsBetween((double)heard.hz, 440.0)) > 5.0) {
+			printf("FAIL: ISA %d at speed %.2f read %.3f Hz\n", (int)isa, speed, (double)heard.hz);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int variableStretch(DspInstructionSet isa) {
+	var stretch = TimeStretcher(TimeStretchOptions(44100, 3, 512), isa);
+	int capacity = stretch.capacityFrames();
+	var source = new OwnedBuffer<float>((size_t)(6 * capacity));
+	float* input = source.borrow();
+	float output[1536];
+	var view = stretch.view();
+	double expected = 0.0;
+	int sample = 0;
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int call = 0; call < 3000; call++) {
+		int frames = 1 + (int)((noise(2 * call) + 0.5f) * 511.0f);
+		double speed = 0.1 + (double)(noise(2 * call + 1) + 0.5f) * 3.9;
+		int needed = TimeStretchers.inputFramesNeeded(view, frames, speed);
+		if (needed < 0 || needed > capacity) { return 1; }
+		for (int i = 0; i < needed * 3; i++) { input[i] = noise(sample + i); }
+		sample += needed * 3;
+		dspBeginAllocationCount();
+		int written = stretchBlock(view, input, needed, output, frames, speed);
+		if (dspEndAllocationCount() != 0 || written != frames) { return 1; }
+		expected += speed * (double)frames;
+		if (fabs(TimeStretchers.position(view) - expected) > 1e-6 * expected) { return 1; }
+		if (call == 1500) { TimeStretchers.reset(view); expected = 0.0; }
+	}
+	if (RuntimeCounters.allocationsSince(before) != 0ULL || stretch.droppedInputFrames() != 0LL) { return 1; }
+	long long grains = stretch.grains();
+	stretch.reset();
+	if (stretch.position() != 0.0 || stretch.grains() != grains) { return 1; }
+	if (stretchBlock(view, input, 100, output, 512, 1.0) != 0) { return 1; }
+	int needed = stretch.inputFramesNeeded(512, 1.0);
+	if (stretchBlock(view, input + 300, needed, output, 512, 1.0) != 512) { return 1; }
+	for (int i = 0; i < 1536; i++) { if (output[i] != input[i]) { return 1; } }
+	stretchBlock(view, input, 2 * capacity, null, 0, 1.0);
+	if (stretch.droppedInputFrames() < (long long)capacity) { return 1; }
+	stretch.close();
+	stretch.close();
+	return stretch.process(input, 100, output, 512, 1.0) == 0 && stretch.capacityFrames() == 0 ? 0 : 1;
+}
+
+// Compare the same non-binary speed with and without subdivisions,
+// across many ring seams and across a seek.
+int splitStretch(DspInstructionSet isa) {
+	var full = TimeStretcher(TimeStretchOptions(8000, 1, 127), isa);
+	var split = TimeStretcher(TimeStretchOptions(8000, 1, 127), isa);
+	var source = new OwnedBuffer<float>((size_t)full.capacityFrames());
+	float* input = source.borrow();
+	float whole[127];
+	float pieces[127];
+	int widths[3] = {1, 31, 95};
+	int read = 0;
+	int splitRead = 0;
+	for (int block = 0; block < 400; block++) {
+		if (block == 211) { full.reset(); split.reset(); }
+		double speed = block < 190 ? 0.73 : 1.33;
+		int needed = full.inputFramesNeeded(127, speed);
+		for (int i = 0; i < needed; i++) { input[i] = noise(read + i); }
+		read += needed;
+		if (full.process(input, needed, whole, 127, speed) != 127) { return 1; }
+		int at = 0;
+		for (int part = 0; part < 3; part++) {
+			int width = widths[part];
+			int pull = split.inputFramesNeeded(width, speed);
+			for (int i = 0; i < pull; i++) { input[i] = noise(splitRead + i); }
+			splitRead += pull;
+			if (split.process(input, pull, pieces + at, width, speed) != width) { return 1; }
+			at += width;
+		}
+		if (splitRead != read || full.position() != split.position()) { return 1; }
+		for (int i = 0; i < 127; i++) { if (whole[i] != pieces[i]) { return 1; } }
+	}
+	return 0;
 }
 
 int checkStretch() {
@@ -170,6 +566,16 @@ int checkStretch() {
 	float mono[2048];
 	for (int speedIndex = 0; speedIndex < 6; speedIndex++) {
 		double speed = speeds[speedIndex];
+		for (int code = 0; code <= (int)DSP_INSTRUCTION_SET_WASM_SIMD; code++) {
+			DspInstructionSet isa = (DspInstructionSet)code;
+			if (!RealFft.supports(isa)) { continue; }
+			if (speedIndex == 0) {
+				failures += variableStretch(isa);
+				failures += splitStretch(isa);
+			}
+			failures += stretchPitch(isa, speed, false);
+			failures += stretchPitch(isa, speed, true);
+		}
 		TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 2, 256));
 		OwnedBuffer<float> inputOwner = OwnedBuffer((size_t)(2 * stretch.capacityFrames()));
 		float* input = inputOwner.borrow();
@@ -223,11 +629,24 @@ int checkStretch() {
 			failures++;
 		}
 	}
+	try {
+		var options = TimeStretchOptions(48000, 2, 512);
+		options.maximumSpeed = 9.0;
+		var invalid = TimeStretcher(options);
+		failures++;
+	} catch (string message) {}
 	if (failures == 0) { printf("PASS: TimeStretcher keeps length and pitch at six speeds, and speed 1 is the input\n"); }
 	return failures;
 }
 
-int main() {
+int main(Vector<string> args) {
+	if (args.length > 1 && args.get(1) == "neon") {
+		if (!RealFft.supports(DSP_INSTRUCTION_SET_NEON) || RealFft(2).instructionSet() != DSP_INSTRUCTION_SET_NEON) { return 1; }
+	} else if (args.length > 1 && args.get(1) == "x86") {
+		if (!RealFft.supports(DSP_INSTRUCTION_SET_SSE2)) { return 1; }
+		DspInstructionSet best = RealFft.supports(DSP_INSTRUCTION_SET_AVX2) ? DSP_INSTRUCTION_SET_AVX2 : DSP_INSTRUCTION_SET_SSE2;
+		if (RealFft(2).instructionSet() != best) { return 1; }
+	}
 	int failures = checkFft() + checkPitch() + checkStretch();
 	return failures == 0 ? 0 : 1;
 }

@@ -1,0 +1,286 @@
+import Library.Core.Time.Timer;
+import Library.Media.Audio.AudioExchangePeer;
+import Library.Media.Realtime.AudioExchange;
+import Library.Media.Realtime.AudioPipeline;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.System.IPC.SharedRegion;
+import Library.System.Platform;
+
+#include <assert.h>
+
+// Transients deliberately overwrite the same native storage as persistent
+// edits. A duplicate override must not save the first temporary value.
+class ExchangeProcessor implements IAudioExchangeProcessor {
+	public double left = 0.125;
+	public double right = 0.25;
+	public int preparedRate = 0;
+	public int latency = 11;
+	public int calls = 0;
+	public int resets = 0;
+	public double resetLeft = 0.0;
+	public int eventOrder = 0;
+	public int eventOffsets = 0;
+	public double beat = 0.0;
+	public double seconds = 0.0;
+	public int numerator = 0;
+	public int denominator = 0;
+	public bool fail = false;
+
+	public ExchangeProcessor() {}
+	public bool prepareRate(int rate) {
+		if (rate == 1) { return false; }
+		self.preparedRate = rate;
+		return true;
+	}
+	public int parameterCount() { return 2; }
+	public uint parameterId(int index) { return index == 0 ? 0x80000009u : 7u; }
+	public double parameterValue(int index) { return index == 0 ? self.left : self.right; }
+	public bool applyParameter(int index, double value, int sampleOffset, bool persistent) {
+		if (index == 0) { self.left = value; }
+		else if (index == 1) { self.right = value; }
+		else { return false; }
+		return true;
+	}
+	public void reset() {
+		self.resets++;
+		self.resetLeft = self.left;
+	}
+	public bool midi(int offset, int kind, int channel, int data1, int data2) {
+		self.eventOrder = self.eventOrder * 10 + kind + 1;
+		self.eventOffsets = self.eventOffsets * 10 + offset;
+		return channel == 3;
+	}
+	public void transport(double bpm, double beat, double seconds, bool playing, bool recording, bool cycleOn, int numerator, int denominator) {
+		self.beat = beat;
+		self.seconds = seconds;
+		self.numerator = numerator;
+		self.denominator = denominator;
+	}
+	public bool render(int frames, int sampleRate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR) {
+		self.calls++;
+		if (self.fail || inL.length != (size_t)frames || inR.length != inL.length || outL.length != inL.length || outR.length != inL.length) { return false; }
+		for (int i = 0; i < frames; i++) {
+			outL[(size_t)i] = inL[(size_t)i] + (float)self.left;
+			outR[(size_t)i] = inR[(size_t)i] + (float)self.right;
+		}
+		return true;
+	}
+	public int latencySamples() { return self.latency; }
+}
+
+// Exercise the command and audio halves one turn at a time. A rejected
+// change must leave the current processor and its mapping usable.
+void exerciseRateProposal() {
+	var host = AudioExchange.create(f"ratepeer{Platform.pid()}");
+	var region = SharedRegion.open(host.name());
+	var mapping = AudioPipeline.layout(region.borrow(), region.size());
+	var pipe = AudioPipeline(region.borrow(), region.size());
+	var first = ExchangeProcessor();
+	var second = ExchangeProcessor();
+	var worker = AudioExchangeService(region, first, 48000);
+	try {
+		assert(worker.start() && host.activeRate() == 0);
+		assert(pipe.requestRate(48000, 96000) && worker.requestedRate() == 96000);
+		second.latency++;
+		assert(!worker.stageRate(second, 96000));
+		assert(worker.answerRate(AUDIO_RATE_REJECTED));
+		pipe.finishRate(false);
+		assert(worker.finishRate(false) && host.activeRate() == 48000);
+		assert(worker.synchronous(2, 48000, false) && first.calls == 1);
+
+		// A late preparation cannot acknowledge a timed-out proposal.
+		assert(pipe.requestRate(48000, 44100));
+		pipe.finishRate(false);
+		assert(!worker.answerRate(AUDIO_RATE_READY) && worker.finishRate(false));
+		second.latency = first.latency;
+		assert(pipe.requestRate(48000, 96000) && worker.stageRate(second, 96000));
+		assert(pipe.ratePhase() == AUDIO_RATE_READY && host.activeRate() == 48000);
+		assert(host.pushParam(7, 0.875) && worker.drain() == 1);
+		assert(first.right == 0.875 && second.right == first.right);
+		assert(worker.synchronous(2, 48000, false) && first.calls == 2 && second.calls == 0);
+		assert(worker.synchronous(3, 96000, false) && first.calls == 2 && second.calls == 1);
+		mapping->pipeSlots[0].sampleRate = 48000u;
+		AudioPipelines.publish(&mapping->pipeSlots[0].reqSeq, 1u);
+		AudioPipelines.publish(&mapping->pipeNextReqSeq, 1u);
+		pipe.finishRate(true);
+		assert(host.activeRate() == 96000 && !worker.finishRate(true));
+		AudioPipelines.publish(&mapping->pipeDoneRespSeq, 1u);
+		assert(worker.finishRate(true) && host.activeRate() == 96000);
+		assert(worker.synchronous(2, 96000, false) && second.calls == 2);
+		assert(pipe.requestRate(48000, 44100) && worker.requestedRate() < 0);
+		pipe.finishRate(false);
+		assert(worker.finishRate(false) && host.activeRate() == 96000);
+	} finally {
+		worker.stop();
+		pipe.close();
+		worker.close();
+		assert(host.close());
+	}
+}
+
+// Exercise the device snapshot before starting any worker. Never ask
+// the operating system to resolve the synthetic UID in this fixture.
+void exerciseConfiguration(AudioPipeline pipe, struct AudioPipelineMapping* mapping) {
+	struct AudioPipelineConfiguration config = {};
+	pipe.configure(1200, "demo-output");
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config));
+	assert(config.periodUs == 1200u && strcmp(config.deviceUid, "demo-output") == 0);
+	uint previous = config.revision;
+	AudioPipelines.publish(&mapping->rtConfigSeq, previous | AUDIO_PIPE_CONFIG_WRITING);
+	AudioPipelines.publish(&mapping->periodUs, 3200u);
+	assert(!AudioPipelines.tryReadConfiguration(mapping, &config));
+	assert(config.revision == previous && config.periodUs == 1200u && strcmp(config.deviceUid, "demo-output") == 0);
+	AudioPipelines.publish(&mapping->rtConfigSeq, 0x7fffffffu);
+	pipe.configure(0, "");
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config));
+	assert(config.revision == 0u && config.periodUs == 3200u && config.deviceUid[0] == 0);
+}
+
+void exercisePeer(AudioExchange host, AudioExchangePeer peer, ExchangeProcessor processor) {
+	assert(host.pushControl(0x80000009u, 0.5) && host.pushReset());
+	// A late notification for the previous processor must not consume the
+	// active one's controls. Successful idle admission drains them first.
+	assert(!peer.tryBeginControl(ExchangeProcessor()) && processor.resets == 0);
+	assert(peer.tryBeginControl(processor));
+	assert(!peer.tryBeginControl(processor) && !peer.beginControl() && !peer.setLive(true) && !peer.close());
+	assert(processor.resets == 1 && processor.resetLeft == 0.5 && peer.drainControl() == 0);
+	peer.endControl();
+	assert(peer.beginControl() && !peer.tryBeginControl(processor));
+	peer.endControl();
+	for (uint i = 0u; i < AUDIO_PIPELINE_CONTROL_SLOTS; i++) { assert(host.pushParam(7, 0.125)); }
+	assert(!host.pushReset() && host.pushParam(7, 0.75) && host.pushParam(7, 0.25));
+	assert(host.pushControl(0x80000009u, 0.125) && host.pushControl(0x80000009u, 0.5));
+	assert(peer.drainControl() == (int)AUDIO_PIPELINE_CONTROL_SLOTS + 2 && processor.right == 0.25 && processor.left == 0.5);
+	host.setTransport(120.0, 6.0, 3.0, true, false, true, 7, 8);
+	for (int i = 0; i < 6; i++) { host.writeSample(i, 0.125f, -0.125f); }
+	assert(host.scheduleParameter(0, 0.125f) && host.scheduleParameter(0, 0.25f));
+	assert(host.scheduleParameter(1, 0.5f, 2));
+	assert(!peer.process(6, 1) && processor.calls == 0);
+	assert(peer.process(6, 48000) && processor.calls == 2 && processor.preparedRate == 48000);
+	assert(host.readL(1) == 0.375f && host.readR(1) == 0.125f);
+	assert(host.readL(2) == 0.625f && host.readR(2) == 0.375f);
+	assert(processor.left == 0.5 && processor.right == 0.25);
+	assert(processor.numerator == 7 && processor.denominator == 8);
+	assert(processor.beat == 6.0 + 2.0 * 120.0 / (60.0 * 48000.0) && processor.seconds == 3.0 + 2.0 / 48000.0);
+	assert(host.pushEvent(4, 1, 3, 60, 0, 0, 0.0));
+	assert(host.pushEvent(2, 0, 3, 60, 90, 0, 0.0));
+	assert(host.pushEvent(2, 2, 3, 1, 45, 0, 0.0));
+	assert(host.pushEvent(0, 3, 0, 0, 0, 7, 0.75));
+	assert(host.scheduleParameter(1, 0.125f));
+	assert(peer.process(6, 48000));
+	assert(processor.eventOrder == 132 && processor.eventOffsets == 224);
+	assert(processor.right == 0.75 && host.readR(0) == 0.0f);
+	assert(peer.process(6, 48000) && processor.eventOrder == 132 && host.readR(0) == 0.625f);
+
+	// The last nonzero sequence and its successor both occupy slot zero.
+	// They must be acknowledged in order before ownership changes.
+	var region = SharedRegion.open(host.name());
+	var mapping = AudioPipeline.layout(region.borrow(), region.size());
+	var pipe = AudioPipeline(region.borrow(), region.size());
+	try {
+		exerciseConfiguration(pipe, mapping);
+		AudioPipelines.publish(&mapping->pipeNextReqSeq, 0xfffffffeu);
+		AudioPipelines.publish(&mapping->pipeDoneRespSeq, 0xfffffffeu);
+		assert(peer.setLive(true) && host.live());
+		assert(host.waitLiveBlock(6, 48000, 2000000));
+		assert(AudioPipelines.acquire(&mapping->workerWorkgroupJoined) == 0u);
+		pipe.configure(2600, "");
+		assert(mapping->latencySamples == 11u && host.readR(0) == 0.625f);
+		int index[1] = {0};
+		float values[1] = {0.125f};
+		float stereo[64] = {};
+		var view = pipe.view();
+		for (int block = 0; block < 2; block++) {
+			values[0] = 0.125f;
+			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, Span(stereo, (size_t)6), index, values, 1, 0x100000001ULL));
+			values[0] = 0.25f;
+			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, Span(stereo + 6, (size_t)58), index, values, 1, 0x100000001ULL));
+			long long deadline = MonotonicClock.deadlineAfter(2000LL);
+			uint expected = block == 0 ? 0xffffffffu : 1u;
+			while (AudioPipelines.acquire(&mapping->pipeDoneRespSeq) != expected && MonotonicClock.before(deadline)) { Timer.sleepMillis(1); }
+			assert(AudioPipelines.acquire(&mapping->pipeDoneRespSeq) == expected && AudioPipelines.idle(view));
+		}
+		assert(stereo[0] == 0.125f && stereo[4] == 0.125f && stereo[6] == 0.25f && stereo[63] == 0.75f);
+		pipe.configure(1400, "");
+		assert(peer.setLive(false) && !host.live());
+		assert(AudioPipelines.acquire(&mapping->workerPromoted) == 0u && AudioPipelines.acquire(&mapping->workerWorkgroupJoined) == 0u);
+		assert(peer.setLive(true) && peer.setLive(false));
+		assert(AudioPipelines.acquire(&mapping->workerPromoted) == 0u && AudioPipelines.acquire(&mapping->workerWorkgroupJoined) == 0u);
+		assert(processor.resets == 2 && processor.left == 0.5 && processor.right == 0.75);
+		assert(processor.numerator == 7 && processor.denominator == 8);
+	} finally {
+		peer.setLive(false);
+		pipe.close();
+		region.close();
+	}
+	processor.fail = true;
+	assert(host.scheduleParameter(0, 0.25f) && host.scheduleParameter(0, 0.75f));
+	assert(!peer.process(6, 48000) && processor.left == 0.5);
+	assert(!peer.tryBeginControl(processor) && !peer.beginControl() && !host.live());
+}
+
+void rejectLateConfiguration() {
+	var host = AudioExchange.create(f"configpeer{Platform.pid()}");
+	var region = SharedRegion.open(host.name());
+	var mapping = AudioPipeline.layout(region.borrow(), region.size());
+	var pipe = AudioPipeline(region.borrow(), region.size());
+	try {
+		pipe.configure(1800, "");
+		uint revision = AudioPipelines.acquire(&mapping->rtConfigSeq);
+		assert(host.close());
+		pipe.configure(2000, "late-output");
+		struct AudioPipelineConfiguration config = {};
+		assert(!AudioPipelines.tryReadConfiguration(mapping, &config));
+		assert(AudioPipelines.acquire(&mapping->rtConfigSeq) == revision && AudioPipelines.acquire(&mapping->periodUs) == 1800u);
+	} finally {
+		pipe.close();
+		region.close();
+		host.close();
+	}
+}
+
+void rejectLatePoint() {
+	var host = AudioExchange.create(f"badpeer{Platform.pid()}");
+	try {
+		var processor = ExchangeProcessor();
+		var peer = AudioExchangePeer.open(host.name(), processor);
+		try {
+			// The first override would be valid on its own. Reject the
+			// entire packet before handing either group to the processor.
+			assert(host.scheduleParameter(0, 0.5f, 0) && host.scheduleParameter(0, 0.75f, 4));
+			assert(!peer.process(4, 48000) && processor.calls == 0 && processor.left == 0.125);
+			assert(!peer.setLive(true));
+		} finally { assert(peer.close()); }
+	} finally { assert(host.close()); }
+}
+
+void exerciseControlIndex() {
+	struct AudioControlIndex table = {};
+	for (int i = 0; i < AUDIO_PIPELINE_MAX_PARAMS; i++) {
+		uint id = (uint)(AUDIO_PIPELINE_MAX_PARAMS - 1 - i) * 65537u;
+		assert(AudioControls.insert(&table, id, i));
+	}
+	for (int i = 0; i < AUDIO_PIPELINE_MAX_PARAMS; i++) {
+		uint id = (uint)(AUDIO_PIPELINE_MAX_PARAMS - 1 - i) * 65537u;
+		assert(AudioControls.lookup(&table, id) == i);
+		assert(!AudioControls.insert(&table, id, 0));
+	}
+	assert(AudioControls.lookup(&table, 0xffffffffu) == -1);
+	assert(!AudioControls.insert(&table, 0xffffffffu, 0));
+}
+
+int main() {
+	exerciseControlIndex();
+	exerciseRateProposal();
+	rejectLateConfiguration();
+	rejectLatePoint();
+	var host = AudioExchange.create(f"peer{Platform.pid()}");
+	try {
+		var processor = ExchangeProcessor();
+		var peer = AudioExchangePeer.open(host.name(), processor);
+		try { exercisePeer(host, peer, processor); }
+		finally { assert(peer.close() && !peer.tryBeginControl(processor) && peer.close()); }
+	} finally { assert(host.close()); }
+	print("PASS AudioExchangePeerContract");
+	return 0;
+}

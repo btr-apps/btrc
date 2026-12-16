@@ -62,6 +62,8 @@ class WebCallbackRegistration implements ICallbackRegistration {
 interface IWebDomView extends IView {
 	/// Returns the underlying browser DOM element identifier.
 	int elementId();
+	/// Rejects input queued while this control represented a different item.
+	bool acceptsInput(unsigned long long captured);
 	/// Throws if this view has already been closed.
 	void requireOpen();
 	/// Reports whether this view is currently attached to a parent container or window.
@@ -93,7 +95,7 @@ interface IWebDomView extends IView {
 	/// Delivers a polled DOM text-input cancel event.
 	void dispatchTextCancel();
 	/// Delivers a polled DOM slider preview event.
-	void dispatchSliderInput(double value);
+	void dispatchSliderInput(double value, bool first);
 	/// Delivers a polled DOM slider commit event.
 	void dispatchSliderCommit(double value);
 	/// Delivers a polled DOM slider default-value reset event.
@@ -118,8 +120,17 @@ interface IWebImageHandle extends IImageHandle {
 
 /// Base browser DOM element implementing `IWebDomView` and DOM event dispatch hooks.
 class WebDomView implements IWebDomView {
+	class bool requestFocus(IView view) {
+		var element = (IWebDomView?)view;
+		if (element == null || !element.isAttached() || !element.interactionState().effectiveEligible) { return false; }
+		btrcWebDomElementFocus(element.elementId());
+		return true;
+	}
+
 	class Vector<IWebDomView>? _registry = null;
 	private int _elementId = 0;
+	private unsigned long long _boundAt = 0ULL;
+	private bool _rebound = false;
 	private bool _open = false;
 	private bool _visible = true;
 	private bool _enabled = true;
@@ -204,6 +215,17 @@ class WebDomView implements IWebDomView {
 	/// Returns the underlying browser DOM element identifier.
 	public int elementId() { return self._elementId; }
 
+	/// Capture the same clock used by the DOM input queue. A coarsened
+	/// timestamp shared by both targets is ambiguous. Ignore that input.
+	public void rebindInput() {
+		self._boundAt = (unsigned long long)btrcWebDomMonotonicNowNs();
+		self._rebound = true;
+	}
+
+	public bool acceptsInput(unsigned long long captured) {
+		return !self._rebound || captured > self._boundAt;
+	}
+
 	/// Throws if this view has already been closed.
 	public void requireOpen() {
 		if (!self._open || self._elementId <= 0) { throw "Browser DOM view is closed"; }
@@ -281,7 +303,10 @@ class WebDomView implements IWebDomView {
 	public double fittingHeight() { self.requireOpen(); return self._height; }
 
 	/// Places this view at the requested logical rectangle in its parent.
-	public void arrange(double x, double y, double width, double height) {
+	public void arrange(double x, double y, double width, double height) { self.arrangeElement(x, y, width, height); }
+
+	/// Applies the shared DOM element bounds before laying out any contents.
+	public void arrangeElement(double x, double y, double width, double height) {
 		self.requireOpen();
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
 			throw "Invalid view rectangle";
@@ -477,7 +502,7 @@ class WebDomView implements IWebDomView {
 	public void dispatchTextCancel() {}
 
 	/// Delivers a polled DOM slider preview event.
-	public void dispatchSliderInput(double value) {}
+	public void dispatchSliderInput(double value, bool first) {}
 
 	/// Delivers a polled DOM slider commit event.
 	public void dispatchSliderCommit(double value) {}
@@ -857,6 +882,14 @@ class WebScrollView extends WebContainer implements IScrollView {
 		self.initContainer();
 		WebDomView.registerView(self);
 		btrcWebDomElementSetScrollSize(self.elementId(), 0.0, 0.0);
+	}
+
+	/// Reflow virtual documents even when the scroll offset did not change.
+	public void arrange(double x, double y, double width, double height) {
+		self.arrangeElement(x, y, width, height);
+		var layout = (IScrollViewportLayout?)self._offsetHandler;
+		var registration = self._offsetRegistration;
+		if (layout != null && registration != null && registration.isOpen()) { layout.viewportResized(width, height); }
 	}
 
 	private double clampOffset(double value, double contentSpan, double viewportSpan) {
@@ -1528,6 +1561,15 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		btrcWebDomElementSetSelectedIndex(self.elementId(), index);
 	}
 
+	/// Restore a new target even when a pending DOM change has altered
+	/// the element without changing the projected index.
+	public void bindSelectedIndex(int index) {
+		int previous = self._selected;
+		self.setSelectedIndex(index);
+		self.rebindInput();
+		if (self._selected == previous) { btrcWebDomElementSetSelectedIndex(self.elementId(), self._selected); }
+	}
+
 	/// Replaces the segment labels and initial selection without synthesizing a commit event.
 	public void setSegments(Vector<string> labels, int selectedIndex = 0) {
 		self.requireOpen();
@@ -1647,8 +1689,6 @@ class WebLabel extends WebDomView implements ILabel {
 	private bool _fontApplied = false;
 	private bool _secondary = false;
 	private bool _secondaryApplied = false;
-	private bool _centered = false;
-	private bool _centeredApplied = false;
 	private bool _wrapping = false;
 	private bool _wrappingApplied = false;
 	private bool _monospacedDigits = false;
@@ -1697,13 +1737,7 @@ class WebLabel extends WebDomView implements ILabel {
 	}
 
 	/// Selects centered text alignment for the label.
-	public void setCentered(bool centered) {
-		self.requireOpen();
-		if (self._centeredApplied && centered == self._centered) { return; }
-		self._centered = centered;
-		self._centeredApplied = true;
-		btrcWebDomElementSetCentered(self.elementId(), centered);
-	}
+	public void setCentered(bool centered) { self.setAlignment(centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEADING); }
 
 	/// Enables or disables multiline wrapping for the label.
 	public void setWrapping(bool wrapping) {
@@ -1743,13 +1777,11 @@ class WebLabel extends WebDomView implements ILabel {
 	/// Sets horizontal text alignment within the label's bounds.
 	public void setAlignment(TextAlignment alignment) {
 		self.requireOpen();
+		if (alignment < TEXT_ALIGN_LEADING || alignment > TEXT_ALIGN_TRAILING) { throw "Invalid native label text alignment"; }
 		if (self._alignmentApplied && alignment == self._alignment) { return; }
 		self._alignment = alignment;
 		self._alignmentApplied = true;
-		int code = 0;
-		if (alignment == TEXT_ALIGN_CENTER) { code = 1; }
-		else if (alignment == TEXT_ALIGN_TRAILING) { code = 2; }
-		btrcWebDomElementSetAlignment(self.elementId(), code);
+		btrcWebDomElementSetAlignment(self.elementId(), (int)alignment);
 	}
 }
 
@@ -1781,7 +1813,12 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	}
 
 	/// Updates the live query without replacing the focused DOM node.
-	public void replaceQuery(string text) { self.setText(text); }
+	public long long replaceQuery(string text) {
+		self.requireOpen();
+		if (self._text != text) { self.bindText(text); }
+		else { self._baseline = text; }
+		return self._sequence;
+	}
 
 	/// Keeps search semantics while handing the clear action to the composite.
 	public void useSeparateClearButton() { self.requireOpen(); btrcWebDomElementSetSearch(self.elementId(), false); }
@@ -1843,11 +1880,19 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	public void setText(string text) {
 		self.requireOpen();
 		string next = text == null ? "" : text;
-		if (next == self._baseline && next == self._text) { return; }
-		self._text = next;
-		self._baseline = next;
+		if (next != self._baseline) { self.bindText(next); }
+	}
+
+	/// Replace the draft even when the next target shares the accepted value.
+	public void bindText(string text) {
+		self.requireOpen();
+		if (text == null) { throw "Native text field text is missing"; }
+		if (self._modelRevision == 9223372036854775807LL) { throw "Text model revisions exhausted"; }
+		self.rebindInput();
+		self._text = text;
+		self._baseline = text;
 		self._modelRevision++;
-		btrcWebDomElementSetText(self.elementId(), next);
+		btrcWebDomElementSetText(self.elementId(), text);
 	}
 
 	/// Sets the placeholder hint displayed when the input is empty.
@@ -1884,10 +1929,7 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	public void setAlignment(TextAlignment alignment) {
 		self.requireOpen();
 		self._alignment = alignment;
-		int code = 0;
-		if (alignment == TEXT_ALIGN_CENTER) { code = 1; }
-		else if (alignment == TEXT_ALIGN_TRAILING) { code = 2; }
-		btrcWebDomElementSetAlignment(self.elementId(), code);
+		btrcWebDomElementSetAlignment(self.elementId(), (int)alignment);
 	}
 
 	/// Removes or restores native border and background chrome on the text field.
@@ -1944,13 +1986,7 @@ class WebImageHandle implements IWebImageHandle {
 
 	/// Validates pixel limits and copies decoded RGBA pixels into a reusable handle.
 	class WebImageHandle create(Image pixels, int maximumPixels = 16777216) {
-		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
-		if (maximumPixels <= 0 || maximumPixels > 16777216 || (long long)pixels.width * (long long)pixels.height > (long long)maximumPixels) {
-			throw "Native artwork exceeds image limits";
-		}
-		var copy = Image(pixels.width, pixels.height);
-		memcpy(copy.data, pixels.data, (size_t)pixels.width * (size_t)pixels.height * (size_t)4);
-		return WebImageHandle(copy);
+		return WebImageHandle(ImagePublication.snapshot(pixels, maximumPixels));
 	}
 
 	/// Returns the retained pixel buffer, throwing if the handle is closed.
@@ -1966,6 +2002,11 @@ class WebImageHandle implements IWebImageHandle {
 	/// Returns the image height in pixels.
 	public int height() { return self._height; }
 
+	public long long storageBytes() {
+		var pixels = self._pixels;
+		return pixels == null ? 0LL : pixels.storageBytes();
+	}
+
 	/// Reports whether this handle still retains pixel data.
 	public bool isOpen() { return self._pixels != null; }
 
@@ -1975,7 +2016,8 @@ class WebImageHandle implements IWebImageHandle {
 
 /// Browser DOM `<canvas>`-backed image view implementing `IImageView`.
 class WebImageView extends WebDomView implements IImageView {
-	private Image? _pixels = null;
+	private int _imageWidth = 0;
+	private int _imageHeight = 0;
 	private bool _hasSourceRect = false;
 	private double _sourceX = 0.0;
 	private double _sourceY = 0.0;
@@ -1988,37 +2030,37 @@ class WebImageView extends WebDomView implements IImageView {
 	/// Returns the intrinsic width of the displayed image in pixels.
 	public double fittingWidth() {
 		self.requireOpen();
-		var pixels = self._pixels;
-		return pixels == null ? 0.0 : (double)pixels.width;
+		return (double)self._imageWidth;
 	}
 
 	/// Returns the intrinsic height of the displayed image in pixels.
 	public double fittingHeight() {
 		self.requireOpen();
-		var pixels = self._pixels;
-		return pixels == null ? 0.0 : (double)pixels.height;
+		return (double)self._imageHeight;
 	}
 
 	/// Uploads decoded RGBA pixels to the browser image element.
 	public void setImage(Image? pixels, int maximumPixels = 16777216) {
 		self.requireOpen();
-		if (pixels == null) { self.setImageHandle(null); return; }
-		self.setImageHandle(WebImageHandle.create(pixels, maximumPixels));
+		if (pixels == null) {
+			self._imageWidth = 0;
+			self._imageHeight = 0;
+			btrcWebDomElementSetImageRGBA(self.elementId(), 0, 0, null);
+			return;
+		}
+		ImagePublication.requirePixels(pixels, maximumPixels);
+		self._imageWidth = pixels.width;
+		self._imageHeight = pixels.height;
+		btrcWebDomElementSetImageRGBA(self.elementId(), pixels.width, pixels.height, pixels.data);
 	}
 
 	/// Presents a pre-validated image handle, or clears the image when null.
 	public void setImageHandle(IImageHandle? handle) {
 		self.requireOpen();
-		if (handle == null) {
-			self._pixels = null;
-			btrcWebDomElementSetImageRGBA(self.elementId(), 0, 0, null);
-			return;
-		}
+		if (handle == null) { self.setImage(null); return; }
 		var webHandle = (IWebImageHandle?)handle;
 		if (webHandle == null) { throw "Image handle belongs to another GUI provider"; }
-		var pixels = webHandle.pixels();
-		self._pixels = pixels;
-		btrcWebDomElementSetImageRGBA(self.elementId(), pixels.width, pixels.height, pixels.data);
+		self.setImage(webHandle.pixels());
 	}
 
 	/// Presents a normalized sub-rectangle of the image without re-uploading pixels.
@@ -2114,7 +2156,9 @@ class WebSlider extends WebDomView implements ISlider {
 	private SliderValue _model;
 	private bool _hasDefault = false;
 	private double _defaultValue = 0.0;
-	private long long _sequence = 0LL;
+	private long long _interaction = 0LL;
+	private bool _tracking = false;
+	private bool _discardUntilChange = false;
 	private ISliderControlEventHandler? _previewHandler = null;
 	private WebCallbackRegistration? _previewRegistration = null;
 	private ISliderControlEventHandler? _commitHandler = null;
@@ -2132,28 +2176,48 @@ class WebSlider extends WebDomView implements ISlider {
 
 	private void syncDom() {
 		var currentRange = self._model.range();
-		btrcWebDomElementSetRange(self.elementId(), currentRange.minimum, currentRange.maximum, currentRange.step);
+		// A browser exposes one increment for both key and pointer input.
+		// Keep the exact stored value in the model until a real DOM edit.
+		btrcWebDomElementSetRange(self.elementId(), currentRange.minimum, currentRange.maximum, self._model.adjustmentStep());
 		btrcWebDomElementSetValue(self.elementId(), self._model.value());
 	}
 
-	private SliderControlEvent makeEvent(ControlPhase phase, ControlOrigin origin, ControlCancelReason reason) {
-		self._sequence++;
-		var context = ControlEventContext();
-		context.generation = 1LL;
-		context.interaction = self._sequence;
-		context.sequence = self._sequence;
-		context.modelRevision = self._model.modelRevision();
-		context.origin = origin;
-		var event = SliderControlEvent();
-		event.context = context;
-		event.phase = phase;
-		event.value = self._model.value();
-		event.rangeRevision = self._model.rangeRevision();
-		event.input = SLIDER_INPUT_ABSOLUTE_POINTER;
-		event.adjustment = UI_RANGE_ADJUST_NONE;
-		event.count = 0;
-		event.cancelReason = reason;
-		return event;
+	/// Ask the range input to step by the displayed unit.
+	public void setAdjustmentStep(double amount) {
+		self.requireOpen();
+		self._model.setAdjustmentStep(amount);
+		self.syncDom();
+	}
+
+	private void beginInput() {
+		if (self._tracking) { return; }
+		if (self._interaction == 9223372036854775807LL) { throw "Slider interaction identities exhausted"; }
+		self._model.beginInput(1LL, ++self._interaction);
+		self._tracking = true;
+	}
+
+	private void modelChanged() {
+		self.syncDom();
+		if (!self._tracking) { return; }
+		self._tracking = false;
+		self._discardUntilChange = true;
+		var handler = self._cancelHandler;
+		var registration = self._cancelRegistration;
+		if (handler != null && registration != null && registration.isOpen()) {
+			handler.sliderEvent(self._model.snapshot(CONTROL_PHASE_CANCEL, CONTROL_ORIGIN_MODEL, CONTROL_CANCEL_MODEL_REPLACEMENT));
+		}
+	}
+
+	/// Rejects snapshots invalidated by a new model or an explicit rollback.
+	public bool isCurrent(SliderControlEvent event) { return self.isOpen() && self._model.isCurrent(event, 1LL); }
+
+	/// Restores the input value silently, ignoring the pending DOM change event.
+	public bool restoreInteraction(SliderControlEvent event) {
+		if (!self.isOpen() || !self._model.restoreInteraction(event, 1LL)) { return false; }
+		self._discardUntilChange = self._tracking;
+		self._tracking = false;
+		self.syncDom();
+		return true;
 	}
 
 	/// Returns the current slider limits and step snapshot.
@@ -2162,7 +2226,7 @@ class WebSlider extends WebDomView implements ISlider {
 	/// Replaces the slider bounds and step, clamping the current value.
 	public void setRange(double minimum, double maximum, double step) {
 		self.requireOpen();
-		if (self._model.setRange(minimum, maximum, step)) { self.syncDom(); }
+		if (self._model.setRange(minimum, maximum, step)) { self.modelChanged(); }
 		if (self._hasDefault) {
 			var current = self._model.range();
 			self._defaultValue = SliderValue.snap(current.minimum, current.maximum, current.step, Math.maxDouble(current.minimum, Math.minDouble(current.maximum, self._defaultValue)));
@@ -2174,7 +2238,7 @@ class WebSlider extends WebDomView implements ISlider {
 	public void setRangeValue(SliderRange range, double value) {
 		self.requireOpen();
 		if (range == null) { throw "Slider range is missing"; }
-		if (self._model.setRangeValue(range.minimum, range.maximum, range.step, value)) { self.syncDom(); }
+		if (self._model.setRangeValue(range.minimum, range.maximum, range.step, value)) { self.modelChanged(); }
 		if (self._hasDefault) {
 			var current = self._model.range();
 			self._defaultValue = SliderValue.snap(current.minimum, current.maximum, current.step, Math.maxDouble(current.minimum, Math.minDouble(current.maximum, self._defaultValue)));
@@ -2218,7 +2282,15 @@ class WebSlider extends WebDomView implements ISlider {
 	/// Sets the authoritative slider value from model code.
 	public void setValue(double value) {
 		self.requireOpen();
-		if (self._model.setValue(value)) { self.syncDom(); }
+		if (self._model.setValue(value)) { self.modelChanged(); }
+	}
+
+	/// Retire the previous target, including a pending DOM change.
+	public void bindValue(double value) {
+		self.requireOpen();
+		self._model.bindValue(value);
+		self.rebindInput();
+		self.modelChanged();
 	}
 
 	/// Enables or disables interaction on the range input element.
@@ -2278,35 +2350,55 @@ class WebSlider extends WebDomView implements ISlider {
 	}
 
 	/// Delivers a polled DOM slider input preview event.
-	public void dispatchSliderInput(double value) {
+	public void dispatchSliderInput(double value, bool first) {
+		if (first) { self._discardUntilChange = false; }
+		if (self._discardUntilChange) { self.syncDom(); return; }
+		self.publishValue(value, SLIDER_INPUT_ABSOLUTE_POINTER);
+	}
+
+	/// Publishes one accessible edit without taking over a pending DOM drag.
+	public bool commitValue(double value) {
+		if (!self.isOpen() || !self.isVisible() || !self.localEnabled() || self._tracking || self._model.inert()) { return false; }
+		var range = self._model.range();
+		if (!(value >= range.minimum && value <= range.maximum)) { return false; }
+		self.publishValue(value, SLIDER_INPUT_ABSOLUTE_ASSISTIVE);
+		if (self.isOpen()) { self.syncDom(); }
+		return true;
+	}
+
+	private void publishValue(double value, SliderInputKind input) {
+		self.beginInput();
 		if (!self._model.setUserValue(value)) { return; }
 		var handler = self._previewHandler;
 		var registration = self._previewRegistration;
 		if (handler != null && registration != null && registration.isOpen()) {
-			handler.sliderEvent(self.makeEvent(CONTROL_PHASE_PREVIEW, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE));
+			handler.sliderEvent(self._model.snapshot(CONTROL_PHASE_PREVIEW, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE, input));
 		}
 	}
 
 	/// Delivers a polled DOM slider change commit event.
 	public void dispatchSliderCommit(double value) {
+		if (self._discardUntilChange) {
+			self._discardUntilChange = false;
+			self.syncDom();
+			return;
+		}
+		self.beginInput();
 		self._model.setUserValue(value);
+		self._tracking = false;
 		var handler = self._commitHandler;
 		var registration = self._commitRegistration;
 		if (handler != null && registration != null && registration.isOpen()) {
-			handler.sliderEvent(self.makeEvent(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE));
+			handler.sliderEvent(self._model.snapshot(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE, input));
 		}
 	}
 
 	/// Resets the slider to its configured default value on double-click or Option+Click.
 	public void dispatchSliderReset() {
 		if (!self.isOpen() || !self.localEnabled() || !self._hasDefault) { return; }
-		self._model.setUserValue(self._defaultValue);
-		self.syncDom();
-		var handler = self._commitHandler;
-		var registration = self._commitRegistration;
-		if (handler != null && registration != null && registration.isOpen()) {
-			handler.sliderEvent(self.makeEvent(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE));
-		}
+		self._discardUntilChange = false;
+		self.dispatchSliderCommit(self._defaultValue);
+		if (self.isOpen()) { self.syncDom(); }
 	}
 }
 
@@ -2502,6 +2594,9 @@ class WebSelect extends WebDomView implements ISelect {
 		self.setSelectedKey(self._options.get(index).key);
 	}
 
+	/// Reassign the control and advance the model revision on equal keys.
+	public void bindSelectedIndex(int index) { self.setSelectedIndex(index); self.rebindInput(); }
+
 	/// Returns the displayed title of the selected option, or empty when none.
 	public string selectedTitle() {
 		self.requireOpen();
@@ -2533,6 +2628,7 @@ class WebSelect extends WebDomView implements ISelect {
 		if (index < 0 || index >= self._options.length) { return; }
 		var option = self._options.get(index);
 		if (!option.enabled) { return; }
+		long long revision = self._modelRevision;
 		string? previous = self._selectedKey;
 		self._selectedKey = option.key;
 		var changeHandler = self._changeHandler;
@@ -2540,6 +2636,7 @@ class WebSelect extends WebDomView implements ISelect {
 		if (changeHandler != null && changeReg != null && changeReg.isOpen()) {
 			changeHandler.selectionEvent(self.makeEvent(CONTROL_PHASE_CHANGE, previous, option.key, option.key, CONTROL_CANCEL_NONE));
 		}
+		if (!self.isOpen() || revision != self._modelRevision) { return; }
 		var commitHandler = self._commitHandler;
 		var commitReg = self._commitRegistration;
 		if (commitHandler != null && commitReg != null && commitReg.isOpen()) {

@@ -58,6 +58,7 @@
 //! }
 //! ```
 
+import Library.System.Concurrency.Cancellation;
 import Library.System.Concurrency.NativeWorker;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Core.Collections.Vector;
@@ -488,7 +489,7 @@ class BackgroundJobWork {
 ///     if (flag.requested()) { return 1; }
 ///     flag.request();
 ///     if (!flag.requested()) { return 1; }
-class BackgroundJobCancellation {
+class BackgroundJobCancellation implements ICancellationToken {
 	private Atomic<bool> cancelled;
 
 	/// Makes a flag that is not set.

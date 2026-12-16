@@ -13,7 +13,10 @@ interface IMacOSAction extends IQueuedAction { void discard(); long long ineligi
 
 /* AppKit advances the cell state before dispatching the action. The button
  * decides whether this is a toggle or a momentary press. */
-interface IMacOSButtonFeedback { void buttonActivated(); }
+interface IMacOSButtonFeedback {
+	void buttonActivated();
+	void buttonDiscarded();
+}
 
 /* Every entered activation owns one reservation until its native target
  * captures the action. Nested clicks during mouse tracking reserve separately. */
@@ -99,9 +102,16 @@ class MacOSAction implements IMacOSAction, IAppKitButtonAction, IAppKitButtonAdm
 
 	public bool accepts(int generation) {
 		self._mailbox.requireMainThread();
-		if (!self._open || self._generation != generation) { return false; }
-		if (!self.eligible()) { self._ineligible++; return false; }
-		return true;
+		if (!self._open) { return false; }
+		if (self._generation == generation) {
+			if (self.eligible()) { return true; }
+			self._ineligible++;
+		}
+		// AppKit may already have toggled the cell before a resize
+		// displaced the action. Retire its visual feedback as well.
+		var feedback = self.feedback;
+		if (feedback != null) { try { feedback.buttonDiscarded(); } catch (string error) { self.failed(error); } }
+		return false;
 	}
 
 	public void invoke() {

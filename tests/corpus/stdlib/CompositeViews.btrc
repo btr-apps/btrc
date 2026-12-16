@@ -81,6 +81,7 @@ int main() {
 	var scope = CallbackScope();
 	int refused = 0;
 	try { toolbar.addButton("run", "Run", "", ""); } catch (string error) { if (error == toolbar.limitation()) { refused++; } }
+	try { toolbar.setItemNavigation("back", true); } catch (string error) { if (error == toolbar.limitation()) { refused++; } }
 	try { toolbar.onItemPressed(heard, scope); } catch (string error) { if (error == toolbar.limitation()) { refused++; } }
 	try { split.pane(0); } catch (string error) { if (error == split.limitation()) { refused++; } }
 	try { split.onResized(heard, scope); } catch (string error) { if (error == split.limitation()) { refused++; } }
@@ -92,7 +93,7 @@ int main() {
 	try { dialog.onDismissed(heard, scope); } catch (string error) { if (error == dialog.limitation()) { refused++; } }
 	try { tabs.insertTab(0, "one", "One", "", true); } catch (string error) { if (error == tabs.limitation()) { refused++; } }
 	try { tabs.onSelected(heard, scope); } catch (string error) { if (error == tabs.limitation()) { refused++; } }
-	Expect.isTrue(refused == 12, f"{refused} of 12 members threw the limitation");
+	Expect.isTrue(refused == 13, f"{refused} of 13 members threw the limitation");
 	print("PASS: their other members throw the limitation");
 
 	IView view = table;

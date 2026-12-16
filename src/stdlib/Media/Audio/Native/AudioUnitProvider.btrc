@@ -1,0 +1,16 @@
+//! The Audio Unit v2 component manager is available only on macOS.
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.HostedAudioPlugin;
+
+import ../AudioUnitDescriptor.btrc;
+
+class AudioUnitProvider {
+	class Vector<AudioUnitDescriptor> scan() {
+		Vector<AudioUnitDescriptor> result = [];
+		return result;
+	}
+
+	class IHostedAudioPlugin open(string id, int sampleRate, int maxBlockFrames) {
+		throw "Audio Unit v2 hosting requires macOS";
+	}
+}

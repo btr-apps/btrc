@@ -151,11 +151,19 @@ def test_atomic_pointer_inside_generic_storage_is_not_an_owner_copy() -> None:
         ),
         (
             "int main() { Atomic<string> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
         ),
         (
             "int main() { Atomic<const int> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+        ),
+        (
+            "int main() { Atomic<unsigned long long> value; return 0; }",
+            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+        ),
+        (
+            "int main() { Atomic<const long long> value; return 0; }",
+            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
         ),
         (
             "Atomic<int> copy(Atomic<int> value) { return value; }",

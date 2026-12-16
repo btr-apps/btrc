@@ -1,0 +1,122 @@
+//! A view installs one tracking area on first use. Shape changes only replace
+//! the cursor observed by its AppKit responder.
+
+import Library.Core.Math;
+import Library.Media.Image;
+import Library.Interop.Callback;
+import Library.UI.Native.IView;
+import Library.UI.Native.MacOS.MacOSImageHandle;
+
+/// The generated responder keeps this receiver alive. Never retain the
+/// responder, the tracking area or the owning view from a callback.
+class MacOSCursorEvents implements IAppKitCursorEvents, IAppKitCursorEventsFactory {
+	public NSCursor cursor;
+	public MacOSCursorEvents(NSCursor cursor) { self.cursor = cursor; }
+	public IAppKitCursorEvents create() { return self; }
+	public void mouseEntered(NSEvent event) { self.cursor.set(); }
+	public void cursorUpdate(NSEvent event) { self.cursor.set(); }
+	public void mouseExited(NSEvent event) { NSCursor.arrowCursor().set(); }
+}
+
+class MacOSCursor implements ICallbackRegistration {
+	private NSView? _view;
+	private NSResponder? _owner;
+	private NSTrackingArea? _area;
+	private MacOSCursorEvents _events;
+	private NSCursor? _hidden;
+	private ViewCursorKind _kind = VIEW_CURSOR_DEFAULT;
+	private bool _custom = false;
+
+	public MacOSCursor(NSView view) {
+		self._events = MacOSCursorEvents(NSCursor.arrowCursor());
+		var owner = NSResponder.init(self._events);
+		if (owner == null) { throw "Cannot create a cursor responder"; }
+		var area = NSTrackingArea.initWithRect(view.bounds(), NSTrackingCursorUpdate | NSTrackingMouseEnteredAndExited |
+			NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect, owner, null);
+		if (area == null) { throw "Cannot create a cursor tracking area"; }
+		self._owner = owner;
+		self._area = area;
+		self._view = view;
+		view.addTrackingArea(area);
+	}
+
+	private class NSCursor custom(Image pixels, int x, int y, double scale) {
+		var image = MacOSImageHandle.nativeImageOf(pixels, scale);
+		CGPoint hot;
+		hot.x = (double)Math.clamp(x, 0, pixels.width - 1) / scale;
+		hot.y = (double)Math.clamp(y, 0, pixels.height - 1) / scale;
+		var cursor = NSCursor.initWithImage(image, hot);
+		if (cursor == null) { throw "Cannot create a pixel cursor"; }
+		return cursor;
+	}
+
+	private NSCursor system(ViewCursorKind kind) {
+		if (kind == VIEW_CURSOR_TEXT) { return NSCursor.IBeamCursor(); }
+		if (kind == VIEW_CURSOR_POINTER) { return NSCursor.pointingHandCursor(); }
+		if (kind == VIEW_CURSOR_CROSSHAIR) { return NSCursor.crosshairCursor(); }
+		if (kind == VIEW_CURSOR_RESIZE_EW) { return NSCursor.resizeLeftRightCursor(); }
+		if (kind == VIEW_CURSOR_RESIZE_NS) { return NSCursor.resizeUpDownCursor(); }
+		if (kind == VIEW_CURSOR_OPEN_HAND || kind == VIEW_CURSOR_MOVE) { return NSCursor.openHandCursor(); }
+		if (kind == VIEW_CURSOR_CLOSED_HAND) { return NSCursor.closedHandCursor(); }
+		if (kind == VIEW_CURSOR_RESIZE_NWSE || kind == VIEW_CURSOR_RESIZE_NESW) {
+			return NSCursor.btrcDiagonalResizeFromLeft(kind == VIEW_CURSOR_RESIZE_NWSE);
+		}
+		if (kind == VIEW_CURSOR_COPY) { return NSCursor.dragCopyCursor(); }
+		if (kind == VIEW_CURSOR_NOT_ALLOWED) { return NSCursor.operationNotAllowedCursor(); }
+		if (kind == VIEW_CURSOR_NONE) {
+			if (self._hidden == null) { self._hidden = MacOSCursor.custom(Image(16, 16), 0, 0, 1.0); }
+			return self._hidden;
+		}
+		return NSCursor.arrowCursor();
+	}
+
+	private void publish(NSCursor cursor, ViewCursorKind kind, bool customImage) {
+		var view = self._view;
+		if (view == null) { throw "Cursor tracking is closed"; }
+		self._events.cursor = cursor;
+		self._kind = kind;
+		self._custom = customImage;
+		var window = view.window();
+		if (window == null || view.isHiddenOrHasHiddenAncestor()) { return; }
+		window.invalidateCursorRectsForView(view);
+		var point = view.convertPoint(window.mouseLocationOutsideOfEventStream(), null);
+		var rect = view.visibleRect();
+		if (point.x >= rect.origin.x && point.x < rect.origin.x + rect.size.width &&
+			point.y >= rect.origin.y && point.y < rect.origin.y + rect.size.height) { cursor.set(); }
+	}
+
+	public void select(ViewCursorKind kind) {
+		if (!self._custom && self._kind == kind) { return; }
+		self.publish(self.system(kind), kind, false);
+	}
+
+	public bool selectPixels(CursorImage? descriptor) {
+		if (descriptor == null || descriptor.image == null || descriptor.image.isEmpty() || descriptor.image.data == null) {
+			self.select(VIEW_CURSOR_DEFAULT);
+			return true;
+		}
+		var pixels = descriptor.image;
+		if (pixels.width > 256 || pixels.height > 256 || !(descriptor.scale > 0.0) || !Math.isFinite(descriptor.scale)) { return false; }
+		NSCursor cursor;
+		try { cursor = MacOSCursor.custom(pixels, descriptor.hotX, descriptor.hotY, descriptor.scale); }
+		catch (string error) { return false; }
+		self.publish(cursor, VIEW_CURSOR_DEFAULT, true);
+		return true;
+	}
+
+	public bool isOpen() { return self._view != null; }
+
+	public CallbackCancellation cancel() {
+		var view = self._view;
+		var area = self._area;
+		if (view != null && area != null) { view.removeTrackingArea(area); }
+		self._area = null;
+		self._owner = null;
+		self._view = null;
+		self._hidden = null;
+		self._events.cursor = NSCursor.arrowCursor();
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() { return self.isOpen() ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}

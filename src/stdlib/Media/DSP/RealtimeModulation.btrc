@@ -2,6 +2,7 @@
 //! Prepare parameters off the audio thread, bind independent planes from
 //! the host's pool, then split blocks at each automation event.
 
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.RealtimeEffectMath;
@@ -54,6 +55,10 @@ struct RealtimeModulationState {
 	float mix;
 	/// Whether the control smoothers have already emitted a frame.
 	bool primed;
+	/// Studio mode changes share one output history. Keep the inactive
+	/// filter only for a reversal within this transition.
+	struct EffectTransition transition;
+	int retireIn;
 	/// True on the return leg of the pedal chorus triangle.
 	bool descending;
 	/// All-pass section histories and the last bounded phaser return.
@@ -71,6 +76,33 @@ struct RealtimeModulationState {
 
 /// Stereo modulation with sample-accurate edits. Feed silence to render the feedback tail.
 class RealtimeModulation {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 5; i++) { controls.push(RealtimeModulation.studioControl(i)); }
+		return EffectPreset(EffectModels.studioModulation(), controls);
+	}
+
+	class EffectPreset pedalChorusPreset() { return EffectPreset(EffectModels.pedalChorus(), [RealtimeModulation.pedalChorusControl(0), RealtimeModulation.pedalChorusControl(1), RealtimeModulation.pedalChorusControl(2)]); }
+
+	class EffectPreset pedalFlangerPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 4; i++) { controls.push(RealtimeModulation.pedalFlangerControl(i)); }
+		return EffectPreset(EffectModels.pedalFlanger(), controls);
+	}
+
+	/// Preserve the pedal sweep shape and units when loading a pedal voice
+	/// into another host. The studio tap limit applies only to studio voices.
+	class struct RealtimeModulationParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false, int maxDelayFrames = 0) {
+		if (preset.model() == EffectModels.pedalChorus()) {
+			return RealtimeModulation.pedalChorus(sampleRate, preset.integer("rate_millihz"), preset.integer("depth_permille"), preset.integer("mix_permille"));
+		}
+		if (preset.model() == EffectModels.pedalFlanger()) {
+			return RealtimeModulation.pedalFlanger(sampleRate, preset.integer("rate_millihz"), preset.integer("depth_permille"), preset.integer("feedback_permille"), preset.integer("mix_permille"));
+		}
+		preset.requireModel(EffectModels.studioModulation());
+		return RealtimeModulation.studio(sampleRate, preset.integer("mode"), preset.getParameter("rate_hz"), preset.getParameter("depth"), preset.getParameter("feedback"), preset.getParameter("mix"), fast, maxDelayFrames);
+	}
+
 	/// Studio modulation controls in preset order. Mode 1 selects the flanger.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("mode", "Mode", "0:Chorus 1:Flanger 2:Phaser", 0.0f, 2.0f, 0.0f, 0.0f, false, 1.0f); }
@@ -93,6 +125,12 @@ class RealtimeModulation {
 		if (sampleRate < 8000 || sampleRate > 768000 || !(rateHz >= 0.05f && rateHz <= 8.0f)) { throw "Invalid studio modulation rate"; }
 		if (maxDelayFrames != 0 && maxDelayFrames < 2) { throw "Invalid modulation tap limit"; }
 		if (!(depth >= 0.0f && depth <= 1.0f && feedback >= -0.85f && feedback <= 0.85f && mix >= 0.0f && mix <= 1.0f)) { throw "Invalid studio modulation gains"; }
+		return RealtimeModulation.studioRealtime(sampleRate, mode, rateHz, depth, feedback, mix, fast, maxDelayFrames);
+	}
+
+	/// Use a validated rate, mode, host tap limit and studio controls.
+	@realtime
+	class struct RealtimeModulationParams studioRealtime(int sampleRate, int mode, float rateHz, float depth, float feedback, float mix, bool fast = false, int maxDelayFrames = 0) {
 		struct RealtimeModulationParams p = {};
 		p.sampleRate = sampleRate;
 		p.mode = mode;
@@ -126,6 +164,12 @@ class RealtimeModulation {
 	class struct RealtimeModulationParams pedalChorus(int sampleRate, int rateMilliHz = 1500, int depthPermille = 200, int mixPermille = 0) {
 		if (sampleRate < 8000 || sampleRate > 768000 || rateMilliHz < 10 || rateMilliHz > 20000) { throw "Invalid pedal chorus rate"; }
 		if (depthPermille < 0 || depthPermille > 1000 || mixPermille < 0 || mixPermille > 1000) { throw "Invalid pedal chorus gains"; }
+		return RealtimeModulation.chorusRealtime(sampleRate, rateMilliHz, depthPermille, mixPermille);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct RealtimeModulationParams chorusRealtime(int sampleRate, int rateMilliHz, int depthPermille, int mixPermille) {
 		struct RealtimeModulationParams p = {};
 		p.sampleRate = sampleRate;
 		p.pedal = true;
@@ -139,11 +183,26 @@ class RealtimeModulation {
 		return p;
 	}
 
+	/// Flanger feedback and mix defaults differ from the pedal chorus.
+	class EffectControl pedalFlangerControl(int index) {
+		if (index == 0) { return RealtimeModulation.pedalChorusControl(0); }
+		if (index == 1) { return EffectControl("depth_permille", "Depth", "‰", 0.0f, 1000.0f, 200.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("feedback_permille", "Feedback", "‰", 0.0f, 1000.0f, 400.0f, 0.0f, false, 1.0f); }
+		if (index == 3) { return EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 500.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal flanger control";
+	}
+
 	/// Prepare an opposing sweep with a rounded 1 ms base plus one frame
 	/// and up to 4 ms of travel. Feedback reaches 0.9 at 1000 per mille.
 	class struct RealtimeModulationParams pedalFlanger(int sampleRate, int rateMilliHz, int depthPermille, int feedbackPermille, int mixPermille) {
 		if (sampleRate < 8000 || sampleRate > 768000 || rateMilliHz < 10 || rateMilliHz > 20000) { throw "Invalid pedal flanger rate"; }
 		if (depthPermille < 0 || depthPermille > 1000 || feedbackPermille < 0 || feedbackPermille > 1000 || mixPermille < 0 || mixPermille > 1000) { throw "Invalid pedal flanger gains"; }
+		return RealtimeModulation.flangerRealtime(sampleRate, rateMilliHz, depthPermille, feedbackPermille, mixPermille);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct RealtimeModulationParams flangerRealtime(int sampleRate, int rateMilliHz, int depthPermille, int feedbackPermille, int mixPermille) {
 		struct RealtimeModulationParams p = {};
 		p.sampleRate = sampleRate;
 		p.pedal = true;
@@ -197,6 +256,16 @@ class RealtimeModulation {
 		return true;
 	}
 
+	@realtime
+	private class void clearPhaser(struct RealtimeModulationState* s) {
+		s->phaserLeft = 0.0f;
+		s->phaserRight = 0.0f;
+		for (int i = 0; i < 4; i++) {
+			s->allPassLeft[i] = 0.0f;
+			s->allPassRight[i] = 0.0f;
+		}
+	}
+
 	/// Invalidate the tail in constant time. The pedal chorus starts with
 	/// its shortest tap on the left and its longest tap on the right.
 	@realtime
@@ -209,20 +278,19 @@ class RealtimeModulation {
 		s->feedback = s->params.feedback;
 		s->mix = s->params.mix;
 		s->primed = false;
-		s->phaserLeft = 0.0f;
-		s->phaserRight = 0.0f;
-		for (int i = 0; i < 4; i++) {
-			s->allPassLeft[i] = 0.0f;
-			s->allPassRight[i] = 0.0f;
-		}
+		struct EffectTransition empty = {};
+		s->transition = empty;
+		s->retireIn = 0;
+		RealtimeModulation.clearPhaser(s);
 		s->cosine = 1.0;
 		s->sine = 0.0;
 		s->rotationFrames = 0;
 		EffectControls.reset(&s->active, s->active.target);
 	}
 
-	/// Studio modes share phase and control history. Phaser freezes the ring,
-	/// and delay modes freeze the all-pass histories. Rebind to change
+	/// Studio modes share phase and control history. Chorus and flanger
+	/// share taps. A switch to or from phaser retires the other history
+	/// once the click correction window closes. Rebind to change
 	/// pedal models, chorus sample rate or storage capacity. Pedal chorus
 	/// preserves the triangle position and smooths depth and mix over 12 ms.
 	@realtime
@@ -231,6 +299,10 @@ class RealtimeModulation {
 		if (s == null || needed == 0 || needed > s->line.capacity || params.pedal != s->params.pedal) { return false; }
 		if (params.pedal && params.mode != s->params.mode) { return false; }
 		if (params.pedal && params.mode == 0 && (params.sampleRate != s->params.sampleRate || params.baseFrames != s->params.baseFrames || params.depthFrames != s->params.depthFrames)) { return false; }
+		if (s->primed && !params.pedal && (s->params.mode != params.mode || s->params.sampleRate != params.sampleRate || s->params.maxDelayFrames != params.maxDelayFrames)) {
+			EffectControls.beginTransition(&s->transition, params.sampleRate);
+			if ((s->params.mode == 2) != (params.mode == 2)) { s->retireIn = s->transition.pending; }
+		}
 		s->params = params;
 		if (!s->primed) {
 			s->depth = params.depth;
@@ -246,12 +318,6 @@ class RealtimeModulation {
 		if (s == null) { return; }
 		EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames);
 		if (bypassed && s->active.value == 0.0f) { RealtimeModulation.reset(s); }
-	}
-
-	@realtime
-	private class float bounded(float value) {
-		if (value != value) { return 0.0f; }
-		return value < -4.0f ? -4.0f : (value > 4.0f ? 4.0f : value);
 	}
 
 	@realtime
@@ -289,16 +355,7 @@ class RealtimeModulation {
 		struct RealtimeModulationParams* p = &s->params;
 		float wave = (float)s->sine;
 		wave = wave < -1.0f ? -1.0f : (wave > 1.0f ? 1.0f : wave);
-		double nextCosine = s->cosine * p->rotationCosine - s->sine * p->rotationSine;
-		s->sine = s->sine * p->rotationCosine + s->cosine * p->rotationSine;
-		s->cosine = nextCosine;
-		s->rotationFrames++;
-		if (s->rotationFrames == 512) {
-			double normalization = 1.5 - 0.5 * (s->cosine * s->cosine + s->sine * s->sine);
-			s->cosine *= normalization;
-			s->sine *= normalization;
-			s->rotationFrames = 0;
-		}
+		RealtimeEffectMath.rotate(&s->cosine, &s->sine, &s->rotationFrames, p->rotationCosine, p->rotationSine);
 		float dl = p->baseFrames + (1.0f + wave) * 0.5f * p->depthFrames;
 		float dr = p->baseFrames + (1.0f - wave) * 0.5f * p->depthFrames;
 		return StereoDelayLines.linear(&s->line, dl, dr);
@@ -306,36 +363,23 @@ class RealtimeModulation {
 
 	@realtime
 	private class struct EffectStereoFrame pedalFrame(struct RealtimeModulationState* s, float left, float right, float active) {
-		left = RealtimeModulation.bounded(left);
-		right = RealtimeModulation.bounded(right);
+		left = RealtimeEffectMath.pedalSample(left);
+		right = RealtimeEffectMath.pedalSample(right);
 		if (active == 0.0f) { return RealtimeModulation.bypassed(s, left, right); }
 		// The pedal preserves quiet returns below the studio denormal cutoff.
-		struct StereoDelayLine* line = &s->line;
-		int pos = line->cursor;
 		struct EffectStereoFrame tap = {};
 		if (s->params.mode == 0) {
 			tap = RealtimeModulation.pedalChorusTap(s);
-			line->left[pos] = left;
-			line->right[pos] = right;
+			StereoDelayLines.writeFinite(&s->line, left, right);
 		} else {
 			tap = RealtimeModulation.pedalFlangerTap(s);
-			line->left[pos] = RealtimeModulation.bounded(left + tap.left * s->feedback);
-			line->right[pos] = RealtimeModulation.bounded(right + tap.right * s->feedback);
+			StereoDelayLines.writeFinite(&s->line, RealtimeEffectMath.pedalSample(left + tap.left * s->feedback), RealtimeEffectMath.pedalSample(right + tap.right * s->feedback));
 		}
-		line->cursor = pos + 1 == line->capacity ? 0 : pos + 1;
-		if (line->written < line->capacity) { line->written++; }
 		float mix = s->mix * active;
 		struct EffectStereoFrame y = {};
 		y.left = left * (1.0f - mix) + tap.left * mix;
 		y.right = right * (1.0f - mix) + tap.right * mix;
 		return y;
-	}
-
-	@realtime
-	private class float glide(float current, float target, struct RealtimeModulationParams* p) {
-		float delta = target - current;
-		if (!p->fast && (delta == -1.0e-7f || delta == 1.0e-7f)) { return target; }
-		return EffectControls.smooth(current, target, p->smoothingPole);
 	}
 
 	@realtime
@@ -405,10 +449,17 @@ class RealtimeModulation {
 		left = RealtimeEffectMath.studioSample(left, p->fast);
 		right = RealtimeEffectMath.studioSample(right, p->fast);
 		if (active == 0.0f) { return RealtimeModulation.bypassed(s, left, right); }
+		if (s->retireIn > 0) {
+			s->retireIn--;
+			if (s->retireIn == 0) {
+				if (p->mode == 2) { StereoDelayLines.reset(&s->line); }
+				else { RealtimeModulation.clearPhaser(s); }
+			}
+		}
 		s->primed = true;
-		s->depth = RealtimeModulation.glide(s->depth, p->depth, p);
-		s->feedback = RealtimeModulation.glide(s->feedback, p->feedback, p);
-		s->mix = RealtimeModulation.glide(s->mix, p->mix, p);
+		s->depth = EffectControls.smooth(s->depth, p->depth, p->smoothingPole, !p->fast);
+		s->feedback = EffectControls.smooth(s->feedback, p->feedback, p->smoothingPole, !p->fast);
+		s->mix = EffectControls.smooth(s->mix, p->mix, p->smoothingPole, !p->fast);
 		float ph = s->phase;
 		s->phase += p->phaseStep;
 		if (p->fast) {
@@ -434,8 +485,8 @@ class RealtimeModulation {
 			float aR = RealtimeModulation.phaserCoefficient(p, s->depth, lfoR);
 			tap.left = RealtimeModulation.allPass(s->allPassLeft, aL, left + s->phaserLeft * s->feedback);
 			tap.right = RealtimeModulation.allPass(s->allPassRight, aR, right + s->phaserRight * s->feedback);
-			s->phaserLeft = RealtimeModulation.flush(RealtimeModulation.bounded(tap.left));
-			s->phaserRight = RealtimeModulation.flush(RealtimeModulation.bounded(tap.right));
+			s->phaserLeft = RealtimeModulation.flush(RealtimeEffectMath.pedalSample(tap.left));
+			s->phaserRight = RealtimeModulation.flush(RealtimeEffectMath.pedalSample(tap.right));
 		}
 		float mix = s->mix * active;
 		struct EffectStereoFrame y = {};
@@ -453,7 +504,7 @@ class RealtimeModulation {
 		}
 		y.left = RealtimeEffectMath.studioSample(y.left, p->fast);
 		y.right = RealtimeEffectMath.studioSample(y.right, p->fast);
-		return y;
+		return EffectControls.joinTransition(&s->transition, left, right, y);
 	}
 
 	/// Render both channels and advance the oscillator and delay exactly once.
@@ -483,5 +534,131 @@ class RealtimeModulation {
 			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
 		}
 		return true;
+	}
+}
+
+/// A pedal with frame-counted edits. Its extra control history is separate
+/// from studio voices and from pedals using only native smoothing.
+struct PedalSweepState {
+	struct RealtimeModulationState voice;
+	struct RealtimeModulationParams target;
+	double fromCosine;
+	double fromSine;
+	struct EffectRamp rate;
+	struct EffectRamp mix;
+	struct EffectRamp feedback;
+	struct EffectRamp depth;
+	struct EffectRamp travel;
+	int remaining;
+};
+
+class PedalSweep {
+	@realtime
+	private class void settle(struct PedalSweepState* s) {
+		EffectControls.reset(&s->rate, s->target.mode == 0 ? s->target.phaseStep : 1.0f);
+		EffectControls.reset(&s->mix, s->target.mix);
+		EffectControls.reset(&s->feedback, s->target.feedback);
+		EffectControls.reset(&s->depth, s->target.depth);
+		EffectControls.reset(&s->travel, s->target.depthFrames);
+		s->remaining = 0;
+	}
+
+	@realtime
+	class bool bind(struct PedalSweepState* s, float* left, float* right, int capacity, struct RealtimeModulationParams params) {
+		if (!params.pedal || !RealtimeModulation.bind(&s->voice, left, right, capacity, params)) { return false; }
+		s->target = params;
+		PedalSweep.settle(s);
+		return true;
+	}
+
+	@realtime
+	class void reset(struct PedalSweepState* s) {
+		s->voice.params = s->target;
+		PedalSweep.settle(s);
+		RealtimeModulation.reset(&s->voice);
+	}
+
+	/// Check the prepared sweep against a live voice without changing its taps.
+	@realtime
+	class bool accepts(struct PedalSweepState* s, struct RealtimeModulationParams params) {
+		if (s == null) { return false; }
+		int needed = RealtimeModulation.requiredFrames(params);
+		struct RealtimeModulationParams* b = &s->target;
+		if (needed == 0 || needed > s->voice.line.capacity || !params.pedal || params.mode != b->mode || params.sampleRate != b->sampleRate || params.baseFrames != b->baseFrames) { return false; }
+		return params.mode != 0 || params.depthFrames == b->depthFrames;
+	}
+
+	/// A zero-length edit retains the pedal's native smoothing. Otherwise
+	/// capture its actual current gains and ramp once per stereo frame.
+	@realtime
+	class bool setParams(struct PedalSweepState* s, struct RealtimeModulationParams params, int frames) {
+		if (frames < 0 || !PedalSweep.accepts(s, params)) { return false; }
+		struct RealtimeModulationParams* b = &s->target;
+		if (frames == 0) {
+			if (!RealtimeModulation.setParams(&s->voice, params)) { return false; }
+			s->target = params;
+			PedalSweep.settle(s);
+			return true;
+		}
+		// A native chorus glide can still be moving when the first explicit
+		// event arrives. Only take over the coefficients that actually change.
+		if (params.mix != b->mix) {
+			EffectControls.reset(&s->mix, s->voice.mix);
+			EffectControls.setTarget(&s->mix, params.mix, frames);
+			s->voice.params.mix = s->voice.mix;
+		}
+		if (params.depth != b->depth) {
+			EffectControls.reset(&s->depth, s->voice.depth);
+			EffectControls.setTarget(&s->depth, params.depth, frames);
+			s->voice.params.depth = s->voice.depth;
+		}
+		if (params.mode == 0) {
+			EffectControls.setTarget(&s->rate, params.phaseStep, frames);
+		} else {
+			if (params.rotationSine != b->rotationSine) {
+				s->fromCosine = s->voice.params.rotationCosine;
+				s->fromSine = s->voice.params.rotationSine;
+				EffectControls.reset(&s->rate, 0.0f);
+				EffectControls.setTarget(&s->rate, 1.0f, frames);
+			}
+			EffectControls.setTarget(&s->feedback, params.feedback, frames);
+			EffectControls.setTarget(&s->travel, params.depthFrames, frames);
+		}
+		s->target = params;
+		s->remaining = Math.max(s->rate.remaining, Math.max(s->depth.remaining, s->travel.remaining));
+		s->remaining = Math.max(s->remaining, Math.max(s->mix.remaining, s->feedback.remaining));
+		return true;
+	}
+
+	@realtime
+	private class void advance(struct PedalSweepState* s) {
+		struct RealtimeModulationParams* b = &s->target;
+		struct RealtimeModulationParams* p = &s->voice.params;
+		if (s->mix.remaining > 0) {
+			p->mix = EffectControls.next(&s->mix);
+			s->voice.mix = p->mix;
+		}
+		if (s->depth.remaining > 0) {
+			p->depth = EffectControls.next(&s->depth);
+			s->voice.depth = p->depth;
+		}
+		if (p->mode == 0) { p->phaseStep = EffectControls.next(&s->rate); }
+		else {
+			p->feedback = EffectControls.next(&s->feedback);
+			s->voice.feedback = p->feedback;
+			p->depthFrames = EffectControls.next(&s->travel);
+			if (s->rate.remaining > 0) {
+				float t = EffectControls.next(&s->rate);
+				RealtimeEffectMath.interpolateRotation(&p->rotationCosine, &p->rotationSine, s->fromCosine, s->fromSine, b->rotationCosine, b->rotationSine, t);
+			}
+		}
+		s->remaining--;
+		if (s->remaining == 0) { *p = *b; }
+	}
+
+	@realtime
+	class struct EffectStereoFrame processFrame(struct PedalSweepState* s, float left, float right) {
+		if (s->remaining > 0) { PedalSweep.advance(s); }
+		return RealtimeModulation.processFrame(&s->voice, left, right);
 	}
 }

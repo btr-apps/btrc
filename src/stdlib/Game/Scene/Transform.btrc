@@ -1,0 +1,104 @@
+import Library.Core.Math;
+
+/// A local scale, right-handed rotation and translation, applied in that order.
+/// The parent is fixed at construction. Each node caches its world transform
+/// until a local edit or a change in an ancestor.
+class Transform {
+	private Transform? _parent;
+	private Float3 _position = Float3(0.0f);
+	private Float3 _scale = Float3(1.0f);
+	private Float3 _angles = Float3(0.0f);
+	private Matrix3x3 _rotation = Matrix3x3(1.0f);
+	private Matrix3x3 _basis = Matrix3x3(1.0f);
+	private Matrix3x3 _inverse = Matrix3x3(1.0f);
+	private Float3 _origin = Float3(0.0f);
+	private bool _basisDirty = true;
+	private bool _positionDirty = true;
+	private unsigned long long _parentRevision = 0ULL;
+	private unsigned long long _revision = 0ULL;
+
+	/// Creates an identity transform relative to the parent, or to world space.
+	public Transform(Transform? parent = null) { self._parent = parent; }
+
+	/// Sets the origin in parent space.
+	public void setPosition(float x, float y, float z) {
+		var value = Float3(x, y, z);
+		if (value == self._position) { return; }
+		self._position = value;
+		self._positionDirty = true;
+	}
+
+	/// Sets the local scale. A negative factor reflects the corresponding axis.
+	public void setScale(float x, float y, float z) {
+		var value = Float3(x, y, z);
+		if (value == self._scale) { return; }
+		self._scale = value;
+		self._basisDirty = true;
+	}
+
+	/// Sets the angles in radians, applied around X, then Y, then Z.
+	public void setRotation(float x, float y, float z) {
+		var angles = Float3(x, y, z);
+		if (angles == self._angles) { return; }
+		self._angles = angles;
+		float sx = Math.sin(x); float cx = Math.cos(x);
+		float sy = Math.sin(y); float cy = Math.cos(y);
+		float sz = Math.sin(z); float cz = Math.cos(z);
+		self._rotation = Matrix3x3(
+			Float3(cy * cz, cy * sz, -sy),
+			Float3(sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy),
+			Float3(cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy)
+		);
+		self._basisDirty = true;
+	}
+
+	private float reciprocal(float value) { return value == 0.0f ? 0.0f : 1.0f / value; }
+
+	private Matrix3x3 scaledRotation(Float3 scale) {
+		return Matrix3x3(self._rotation[0] * scale.x, self._rotation[1] * scale.y, self._rotation[2] * scale.z);
+	}
+
+	private unsigned long long refresh() {
+		var parent = self._parent;
+		if (parent != null && parent.refresh() != self._parentRevision) {
+			self._parentRevision = parent._revision;
+			self._basisDirty = true;
+			self._positionDirty = true;
+		}
+		if (!self._basisDirty && !self._positionDirty) { return self._revision; }
+		if (self._basisDirty) {
+			var s = self._scale;
+			self._basis = self.scaledRotation(s);
+			self._inverse = transpose(self.scaledRotation(Float3(self.reciprocal(s.x), self.reciprocal(s.y), self.reciprocal(s.z))));
+			if (parent != null) {
+				self._basis = parent._basis * self._basis;
+				self._inverse = self._inverse * parent._inverse;
+			}
+			self._basisDirty = false;
+		}
+		if (self._positionDirty) {
+			self._origin = parent == null ? self._position : parent._origin + parent._basis * self._position;
+			self._positionDirty = false;
+		}
+		self._revision++;
+		return self._revision;
+	}
+
+	/// Maps a local point to world space.
+	public Float3 transformPoint(Float3 local) {
+		self.refresh();
+		return self._origin + self._basis * local;
+	}
+
+	/// Maps a world point to local space. A collapsed local axis returns zero.
+	public Float3 inverseTransformPoint(Float3 world) {
+		self.refresh();
+		return self._inverse * (world - self._origin);
+	}
+
+	/// Returns the world-space basis, including parent rotations and scales.
+	public Matrix3x3 worldBasis() { self.refresh(); return self._basis; }
+
+	/// Returns the world position of the local origin.
+	public Float3 worldPosition() { self.refresh(); return self._origin; }
+}

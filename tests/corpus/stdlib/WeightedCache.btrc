@@ -1,0 +1,31 @@
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Expect;
+
+int main() {
+	var cache = new WeightedCache<string>(3, 8LL);
+	Expect.isTrue(cache.put("a", "one", 2LL) && cache.put("b", "two", 3LL));
+	Expect.isTrue(cache.put("c", "three", 2LL) && cache.get("a") == "one");
+	Expect.isTrue(cache.has("b") && !cache.put("b", "too big", 9LL));
+	Expect.isTrue(!cache.put("b", "negative", -1LL) && cache.bytes() == 7LL);
+	Expect.isTrue(cache.put("d", "four", 1LL) && !cache.has("b"));
+	Expect.isTrue(cache.count() == 3 && cache.bytes() == 5LL);
+	Expect.isTrue(cache.put("c", "replacement", 7LL) && cache.get("c") == "replacement");
+	Expect.isTrue(!cache.has("a") && cache.has("d") && cache.bytes() == 8LL);
+	cache.setByteBudget(7LL);
+	Expect.isTrue(cache.count() == 1 && !cache.has("d"));
+	Expect.isTrue(!cache.put("c", "oversized", 8LL) && cache.get("c") == "replacement");
+	Expect.isTrue(cache.remove("c") && !cache.remove("c") && cache.get("c") == null);
+	cache.setByteBudget(9223372036854775807LL);
+	Expect.isTrue(cache.put("a", "one", 1LL) && cache.put("b", "two", 2LL));
+	Expect.isTrue(cache.put("full", "max", 9223372036854775807LL) && cache.count() == 1);
+	cache.clear();
+	Expect.isTrue(cache.count() == 0 && cache.bytes() == 0LL && cache.put("a", "again", 2LL));
+	var disabled = new WeightedCache<string>(0, 8LL);
+	Expect.isTrue(!disabled.put("", "nothing", 0LL) && disabled.count() == 0);
+
+	Map<int, int> directory = {1: 2};
+	directory.reserve(100);
+	for (int i = 2; i <= 100; i++) { directory.put(i, i * 2); }
+	Expect.isTrue(directory.length == 100 && directory.get(1) == 2 && directory.get(100) == 200);
+	return 0;
+}

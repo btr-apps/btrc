@@ -1,0 +1,943 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Core.Math;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.EffectRoutes;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeNeuralAmp;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.DSP.SmartControls;
+import Library.Media.DSP.StudioAutomation;
+import Library.Media.DSP.StudioVoice;
+import Library.Media.Realtime.AudioPositions;
+import Library.Media.Realtime.BankSwitch;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+// The bank only copies plain references. The owners live on the control thread.
+struct VoiceSlot {
+	Atomic<int>* enabled;
+	struct RealtimeDelayState* echo;
+	struct RealtimeEqState* bands;
+	int bandCount;
+};
+
+@realtime
+bool renderVoices(Span<struct VoiceSlot> slots, struct EffectStereoFrame* frame) {
+	size_t count = slots.length();
+	for (size_t i = (size_t)0; i < count; i++) {
+		struct VoiceSlot slot = {};
+		if (!slots.tryGet(i, &slot)) { return false; }
+		if (slot.enabled == null || slot.enabled[0].load(MemoryOrder.ACQUIRE) == 0) { continue; }
+		if (slot.echo != null) {
+			*frame = RealtimeDelay.processFrame(slot.echo, frame->left, frame->right);
+		} else {
+			int n = slot.bandCount;
+			if (slot.bands == null || n <= 0) { return false; }
+			for (int j = 0; j < n; j++) { *frame = RealtimeEq.processFrame(&slot.bands[j], frame->left, frame->right); }
+		}
+	}
+	return true;
+}
+
+int publishLargerGraph() {
+	var banks = BankSwitch();
+	var delay = RealtimeDelay.pedal(48000, 0, 0, 1000);
+	int frames = RealtimeDelay.requiredFrames(delay);
+	var echo = new RealtimeVoice<struct RealtimeDelayState>(1, frames, 2);
+	if (echo.stateCount() != 1 || echo.planeFrames() != frames || echo.planeCount() != 2) { return 1; }
+	if (echo.state(-1) != null || echo.state(1) != null || echo.plane(-1) != null || echo.plane(2) != null) { return 2; }
+	if (echo.plane() == null || echo.plane(1) != echo.plane() + frames) { return 3; }
+	if (!RealtimeDelay.bind(echo.state(), echo.plane(), echo.plane(1), frames, delay)) { return 4; }
+
+	var original = new RealtimeVoice<struct VoiceSlot>(1);
+	var controls = new AtomicBuffer<int>((size_t)1);
+	if (!controls.opened()) { return 24; }
+	struct VoiceSlot* tap = original.state();
+	tap->enabled = controls.borrow();
+	tap->enabled[0].init(1);
+	tap->echo = echo.state();
+	int first = banks.stagingBank();
+	banks.publish(first);
+	var token = banks.storage();
+	int pin = BankSwitches.enter(token);
+	if (pin != first) { return 5; }
+
+	// Allocate the extra bands and a larger table while a reader retains
+	// its old table. The existing delay and its planes never move.
+	var bands = new RealtimeVoice<struct RealtimeEqState>(STUDIO_EQ_BANDS);
+	if (bands.plane() != null || bands.planeFrames() != 0 || bands.planeCount() != 0) { return 6; }
+	var neutral = RealtimeEq.studioPreset();
+	for (int i = 0; i < bands.stateCount(); i++) {
+		if (!RealtimeEq.prepare(bands.state(i), RealtimeEq.fromPreset(48000, neutral, i))) { return 7; }
+	}
+	var expanded = new RealtimeVoice<struct VoiceSlot>(original.stateCount() + 1);
+	struct VoiceSlot* retained = expanded.state();
+	retained->enabled = tap->enabled;
+	retained->echo = echo.state();
+	struct VoiceSlot* extra = expanded.state(1);
+	extra->enabled = tap->enabled;
+	extra->bands = bands.state();
+	extra->bandCount = bands.stateCount();
+	int next = banks.stagingBank();
+	banks.publish(next);
+	if (banks.isIdle(first) || tap->echo != retained->echo) { return 8; }
+
+	struct EffectStereoFrame frame = {0.5f, -0.25f};
+	{
+		var oldSlots = original.asSpan();
+		unsigned long long before = RuntimeCounters.allocations();
+		if (!renderVoices(oldSlots, &frame)) { return 9; }
+		BankSwitches.leave(token, pin);
+		if (RuntimeCounters.allocationsSince(before) != 0ULL || frame.left != 0.0f || frame.right != 0.0f) { return 10; }
+	}
+	if (!banks.isIdle(first)) { return 11; }
+	original.close();
+
+	{
+		var newSlots = expanded.asSpan();
+		unsigned long long before = RuntimeCounters.allocations();
+		pin = BankSwitches.enter(token);
+		if (pin != next || !renderVoices(newSlots, &frame)) { return 12; }
+		BankSwitches.leave(token, pin);
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 13; }
+	}
+	if (frame.left != 0.5f || frame.right != -0.25f) { return 14; }
+	banks.close();
+	expanded.close();
+	controls.close();
+	echo.close();
+	echo.close();
+	if (echo.stateCount() != 0 || echo.planeCount() != 0 || echo.state() != null || echo.plane() != null) { return 15; }
+	return 0;
+}
+
+int onePlane() {
+	var plan = RealtimeReverb.pedal(48000);
+	int samples = RealtimeReverb.requiredSamples(plan);
+	var room = new RealtimeVoice<struct RealtimeReverbState>(1, samples, 1);
+	if (room.planeCount() != 1 || room.plane(1) != null) { return 16; }
+	if (!RealtimeReverb.bind(room.state(), room.plane(), room.planeFrames(), plan)) { return 17; }
+	var input = new OwnedBuffer<float>((size_t)samples);
+	if (!input.opened()) { return 18; }
+	for (int i = 0; i < samples; i++) { input.set((size_t)i, (float)i + 0.125f); }
+	input.prefault();
+	for (int i = 0; i < samples; i++) {
+		if (input.get((size_t)i) != (float)i + 0.125f) { return 19; }
+	}
+	input.close();
+	input.prefault();
+	return 0;
+}
+
+@realtime
+int controlBlock(struct RealtimeControlsView cells, struct SamplePlane a, struct SamplePlane b) {
+	if (RealtimeControls.count(cells) != 2 || RealtimeControls.load(cells, 1) != 0) { return 30; }
+	if (!RealtimeControls.store(cells, 0, -12) || !RealtimeControls.storeRelease(cells, 1, 7)) { return 31; }
+	if (RealtimeControls.acquire(cells, 1) != 7 || RealtimeControls.load(cells, 0) != -12) { return 32; }
+	if (RealtimeControls.storeRelease(cells, -1, 2) || RealtimeControls.store(cells, 2, 1) || RealtimeControls.load(cells, 2) != 0) { return 33; }
+	if (!RealtimeSamples.set(a, 0, 2.0f) || !RealtimeSamples.set(b, 0, -1.0f)) { return 34; }
+	if (RealtimeSamples.atPlane(a, 0) != 2.0f || RealtimeSamples.atPlane(b, 0) != -1.0f) { return 35; }
+	if (RealtimeSamples.set(a, -1, 2.0f) || RealtimeSamples.set(a, RealtimeSamples.frames(a), 3.0f) || RealtimeSamples.atPlane(b, -1) != 0.0f) { return 36; }
+	Span<float> samples = RealtimeSamples.span(a);
+	if (samples.length != (size_t)8 || RealtimeSamples.at(samples, 0) != 2.0f) { return 141; }
+	if (!samples.trySet((size_t)7, 0.5f) || samples.trySet((size_t)8, 1.0f)) { return 142; }
+	if (RealtimeSamples.atPlane(a, 7) != 0.5f || RealtimeSamples.atPlane(b, 0) != -1.0f) { return 143; }
+	struct SamplePlane absent = {};
+	Span<float> empty = RealtimeSamples.span(absent);
+	if (empty.length != (size_t)0 || empty.trySet((size_t)0, 1.0f) || RealtimeSamples.at(empty, 0) != 0.0f) { return 144; }
+	return 0;
+}
+
+@realtime
+int delayBanks(struct StudioVoiceView voice, struct SamplePlane edit) {
+	float first[32] = {};
+	float tail[34] = {};
+	first[0] = 0.5f;
+	first[1] = -0.25f;
+	if (StudioVoices.processBlock(voice, 2, true, true, Span(first), 2, 16)) { return 40; }
+	if (StudioVoices.processBlock(voice, 0, true, true, Span(first), 2, 17)) { return 41; }
+	if (!StudioVoices.processBlock(voice, 0, true, true, Span(first), 2, 16) || first[0] != 0.0f) { return 42; }
+	// Re-publishing a new sample rate must retain a pending echo. The
+	// prepared tap limit keeps the delay exactly 32 frames at both rates.
+	if (!StudioVoices.processBlock(voice, 1, false, true, Span(tail), 2, 17)) { return 43; }
+	if (tail[32] != 0.5f || tail[33] != -0.25f || tail[30] != 0.0f) { return 44; }
+	if (!StudioVoices.automatePlane(voice, 1, edit)) { return 45; }
+	float wrong[1] = {1.0f};
+	if (StudioVoices.automate(voice, 1, Span(wrong))) { return 46; }
+	StudioVoices.reset(voice);
+	if (!StudioVoices.processBlock(voice, 1, false, false, Span(wrong), 1, 1) || wrong[0] != 1.0f) { return 47; }
+	if (!StudioVoices.restore(voice, 1)) { return 48; }
+	StudioVoices.reset(voice);
+	if (!StudioVoices.processBlock(voice, 1, false, false, Span(wrong), 1, 1) || wrong[0] != 0.0f) { return 49; }
+	return 0;
+}
+
+@realtime
+int tempoDelay(struct StudioVoiceView voice) {
+	float first[1] = {1.0f};
+	float tail[500] = {};
+	if (StudioVoices.syncTempo(voice, 1, 250.0f) || StudioVoices.syncTempo(voice, 0, 0.0f)) { return 80; }
+	if (!StudioVoices.syncTempo(voice, 0, 250.0f) || StudioVoices.syncTempo(voice, 0, 250.0f)) { return 81; }
+	if (!StudioVoices.processBlock(voice, 0, true, false, Span(first), 1, 1) || first[0] != 0.0f) { return 82; }
+	// A sixteenth at 250 ms and an eighth at 125 ms are the same tap.
+	// Changing both before the next slice must preserve the original echo.
+	float values[8] = {10.0f, 2.0f, 0.0f, 0.0f, 6000.0f, 120.0f, 0.0f, 1.0f};
+	if (!StudioVoices.automate(voice, 0, Span(values), 250.0f) || !StudioVoices.syncTempo(voice, 0, 125.0f)) { return 83; }
+	if (!StudioVoices.processBlock(voice, 0, false, false, Span(tail), 1, 500)) { return 84; }
+	if (tail[499] != 1.0f || tail[498] != 0.0f) { return 85; }
+	// Reset must install the new tempo immediately, using the restored
+	// preset division even when its prior automated tap was different.
+	if (!StudioVoices.restore(voice, 0) || !StudioVoices.syncTempo(voice, 0, 125.0f)) { return 86; }
+	StudioVoices.reset(voice);
+	first[0] = 0.5f;
+	if (!StudioVoices.processBlock(voice, 0, false, false, Span(first), 1, 1)) { return 87; }
+	if (!StudioVoices.processBlock(voice, 0, false, false, Span(tail), 1, 250) || tail[249] != 0.5f) { return 88; }
+	// Deleting the final tempo point restores the automated eighth at
+	// 125 ms, not the original preset's sixteenth at 500 ms.
+	if (!StudioVoices.automate(voice, 0, Span(values), 125.0f) || !StudioVoices.syncTempo(voice, 0, 250.0f)) { return 90; }
+	if (StudioVoices.syncTempo(voice, 0, -1.0f) || !StudioVoices.syncTempo(voice, 0, 0.0f) || StudioVoices.syncTempo(voice, 0, 0.0f)) { return 91; }
+	float restoredTail[500] = {};
+	first[0] = 0.75f;
+	if (!StudioVoices.processBlock(voice, 0, true, false, Span(first), 1, 1)) { return 92; }
+	if (!StudioVoices.processBlock(voice, 0, false, false, Span(restoredTail), 1, 500) || restoredTail[499] != 0.75f) { return 93; }
+	return 0;
+}
+
+int controlsAndPlanes() {
+	var cells = new AtomicBuffer<int>((size_t)2);
+	var controls = RealtimeControls.view(cells);
+	if (!RealtimeControls.initialize(controls)) { return 37; }
+	var planes = new RealtimeVoice<int>(1, 8, 2);
+	var a = planes.planeView();
+	var b = planes.planeView(1);
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = controlBlock(controls, a, b);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 38; }
+	Vector<float> values = [10.0f, 0.0f, 0.0f, 0.0f, 6000.0f, 120.0f, 0.0f, 1.0f];
+	var delay = StudioVoice(EffectModels.studioDelay(), 48000, 64, 32);
+	delay.prepareBank(0, values);
+	delay.prepareBank(1, values, 500.0f, 96000);
+	for (int i = 0; i < values.length; i++) { RealtimeSamples.set(a, i, values.get(i)); }
+	RealtimeSamples.set(a, 7, 0.0f);
+	var voice = delay.view();
+	before = RuntimeCounters.allocations();
+	result = delayBanks(voice, a);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 50; }
+	delay.close();
+	delay.close();
+	var syncedDelay = StudioVoice(EffectModels.studioDelay(), 8000, 1024, 1000);
+	syncedDelay.prepareBank(1, values);
+	values.set(1, 4.0f);
+	syncedDelay.prepareBank(0, values, 500.0f);
+	var syncedView = syncedDelay.view();
+	before = RuntimeCounters.allocations();
+	result = tempoDelay(syncedView);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 89; }
+	syncedDelay.close();
+	planes.close();
+	cells.close();
+	if (RealtimeSamples.frames(planes.planeView()) != 0 || RealtimeControls.count(RealtimeControls.view(cells)) != 0) { return 51; }
+	return 0;
+}
+
+StudioVoice makeVoice(string model) {
+	if (model == EffectModels.studioModulation() || model == EffectModels.studioDelay()) { return StudioVoice(model, 48000, 2048, 2044); }
+	if (model == EffectModels.studioReverb()) { return StudioVoice(model, 48000, 0, 0, 8192, 1024, 4096); }
+	return StudioVoice(model, 48000);
+}
+
+@realtime
+int splitVoice(struct StudioVoiceView whole, struct StudioVoiceView split) {
+	float all[74];
+	float first[26];
+	float last[48];
+	for (int i = 0; i < 74; i++) {
+		float x = (float)((i & 15) - 7) * 0.125f;
+		all[i] = x;
+		if (i < 26) { first[i] = x; }
+		else { last[i - 26] = x; }
+	}
+	if (RealtimeSamples.at(Span(all), 74) != 0.0f || RealtimeSamples.at(Span(all), -1) != 0.0f) { return 52; }
+	if (!StudioVoices.processBlock(whole, 0, true, false, Span(all), 2, 37)) { return 53; }
+	if (!StudioVoices.processBlock(split, 0, true, false, Span(first), 2, 13)) { return 54; }
+	if (!StudioVoices.processBlock(split, 0, false, false, Span(last), 2, 24)) { return 55; }
+	for (int i = 0; i < 74; i++) {
+		float x = i < 26 ? first[i] : last[i - 26];
+		if (!Math.isFiniteFloat(x) || all[i] != x) { return 56; }
+	}
+	if (!(StudioVoices.reductionDb(whole) >= 0.0f)) { return 57; }
+	StudioVoices.reset(whole);
+	if (StudioVoices.reductionDb(whole) != 0.0f) { return 58; }
+	return 0;
+}
+
+int studioModels() {
+	// A new rate can make a small tank unusable. The prepared plan
+	// must survive the failed edit and still render the original rate.
+	var room = StudioVoice(EffectModels.studioReverb(), 48000, 0, 0, 32, 32, 64);
+	float tank[6] = {0.0f, 2.0f, 0.0f, 0.5f, 0.25f, 0.0f};
+	if (!StudioVoices.prepare(room.view(), 0, Span(tank), 500.0f, 48000)) { return 60; }
+	if (StudioVoices.prepare(room.view(), 0, Span(tank), 500.0f, 768000)) { return 61; }
+	float silence[2] = {};
+	if (!StudioVoices.processBlock(room.view(), 0, true, false, Span(silence), 2, 1)) { return 62; }
+	room.close();
+	for model in EffectCatalog.models() {
+		if (!model.startsWith("studio.")) { continue; }
+		var a = makeVoice(model);
+		var b = makeVoice(model);
+		var preset = EffectCatalog.preset(model, true);
+		if (model == EffectModels.studioEq()) { preset.setParameter("mid_gain_db", 9.0f); }
+		Vector<float> values = [];
+		for key in StudioAutomation.fields(model) { values.push(preset.getParameter(key)); }
+		a.prepareBank(0, values);
+		b.prepareBank(0, values);
+		var whole = a.view();
+		var split = b.view();
+		unsigned long long before = RuntimeCounters.allocations();
+		int result = splitVoice(whole, split);
+		if (result != 0) { return result; }
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 59; }
+		a.close();
+		b.close();
+	}
+	return 0;
+}
+
+// Re-publishing the same bank must preserve the tail. The single-sample
+// adapter and interleaved processor share the same mix and motion clocks.
+@realtime
+int compareReverb(struct StudioVoiceView live, struct StudioVoiceView bounce, float mode, float preset) {
+	float pcm[74] = {};
+	float values[6] = {mode, 1.5f, 0.0f, 0.35f, 1.0f, preset};
+	var cached = StudioAutomation.prepareReverb(8000, values, 124, 480, 254, null);
+	for (int block = 0; block < 20; block++) {
+		if ((block >= 4 && block <= 8) || block == 15) {
+			if (block == 5) { values[1] = 7.0f; }
+			else if (block == 6) { values[3] = 0.95f; }
+			else if (block == 7) { values[1] = 0.2f; values[3] = 0.01f; }
+			else {
+				values[4] = block == 8 ? 0.75f : 0.125f;
+				values[2] = block == 4 ? 8.0f : (block == 8 ? 4.0f : 0.0f);
+				values[0] = block == 8 ? (mode == 3.0f ? 2.0f : 3.0f) : mode;
+			}
+			var update = StudioAutomation.prepareReverb(8000, values, 124, 480, 254, &cached);
+			var full = StudioAutomation.reverb(8000, values, 124, 480, 254);
+			if (update.plan.model != full.model || update.plan.preDelay != full.preDelay || update.plan.mix != full.mix || update.plan.damping != full.damping) { return 141; }
+			for (int i = 0; i < 8; i++) {
+				if (update.plan.gain[i] != full.gain[i] || update.plan.delay[i] != full.delay[i] || update.plan.rotationSin[i] != full.rotationSin[i]) { return 142; }
+			}
+			cached = update;
+			if (!StudioVoices.automate(live, 0, Span(values)) || !StudioVoices.automate(bounce, 0, Span(values))) { return 63; }
+		}
+		int frames = block == 0 ? 1 : (block == 1 ? 13 : 37);
+		for (int i = 0; i < frames; i++) {
+			pcm[2 * i] = i == 0 && block == 0 ? 1.0f : 0.0f;
+			pcm[2 * i + 1] = i == 0 && block == 0 ? -0.5f : 0.0f;
+		}
+		if (!StudioVoices.processBlock(live, 0, block == 0, true, Span(pcm), 2, frames)) { return 64; }
+		for (int i = 0; i < frames; i++) {
+			float x = i == 0 && block == 0 ? 1.0f : 0.0f;
+			var y = StudioVoices.reverbFrame(bounce, 0, x, -0.5f * x);
+			if (y.left != pcm[2 * i] || y.right != pcm[2 * i + 1]) { return 65; }
+		}
+		var a = StudioVoices.reverbWet(live);
+		var b = StudioVoices.reverbWet(bounce);
+		if (a.left != b.left || a.right != b.right || StudioVoices.reverbMix(live) != StudioVoices.reverbMix(bounce)) { return 66; }
+	}
+	StudioVoices.reset(live);
+	if (StudioVoices.reverbMix(live) != 0.0f || StudioVoices.reverbWet(live).left != 0.0f) { return 67; }
+	if (!StudioVoices.restore(live, 0)) { return 68; }
+	return 0;
+}
+
+int reverbResponses() {
+	var model = EffectModels.studioReverb();
+	var live = StudioVoice(model, 8000, 0, 0, 256, 128, 512);
+	var bounce = StudioVoice(model, 8000, 0, 0, 256, 128, 512);
+	var a = live.view();
+	var b = bounce.view();
+	for (int index = 0; index < 6; index++) {
+		float mode = index < 3 ? (float)index : 3.0f;
+		int preset = index < 3 ? 0 : index - 3;
+		Vector<float> values = [mode, 1.5f, 0.0f, 0.35f, 1.0f, (float)preset];
+		live.prepareBank(0, values);
+		bounce.prepareBank(0, values);
+		StudioVoices.reset(b);
+		unsigned long long before = RuntimeCounters.allocations();
+		int result = compareReverb(a, b, mode, (float)preset);
+		if (result != 0) { return result; }
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 69; }
+		if (index < 3) { continue; }
+		// One stereo impulse, including the last tap and first silent frame.
+		var ir = StudioImpulse(preset);
+		int length = preset == 0 ? 512 : (preset == 1 ? 384 : 256);
+		if (ir.length != length || ir.left.get(0) <= 0.0f || ir.left.get(0) != ir.right.get(0)) { return 70; }
+		double energy = 0.0;
+		for (int i = 0; i < length; i++) {
+			float input = i == 0 ? 1.0f : 0.0f;
+			var y = StudioVoices.reverbFrame(a, 0, input, -0.5f * input);
+			if (y.left != ir.left.get(i) || y.right != -0.5f * ir.right.get(i)) { return 71; }
+			energy += (double)(ir.left.get(i) * ir.left.get(i) + ir.right.get(i) * ir.right.get(i));
+		}
+		if (Math.absDouble(energy - 2.0) > 0.00001) { return 72; }
+		var silent = StudioVoices.reverbFrame(a, 0, 0.0f, 0.0f);
+		if (silent.left != 0.0f || silent.right != 0.0f) { return 73; }
+		var copy = StudioImpulse.fromChannels(ir.left, ir.right);
+		ir.left.set(0, 0.0f);
+		if (copy.left.get(0) == 0.0f || copy.length != length) { return 74; }
+	}
+	// A custom response borrows the same pre-delay and mix. Seeking clears
+	// both pre-delay and the built-in history, including a partial response.
+	live.prepareBank(1, [3.0f, 1.5f, 1.0f, 0.35f, 0.25f, 0.0f]);
+	StudioVoices.reset(a);
+	for (int i = 0; i <= 8; i++) {
+		var y = StudioVoices.reverbPreDelay(a, 1, i == 0 ? 0.75f : 0.0f, 0.0f);
+		if (y.left != (i == 8 ? 0.75f : 0.0f) || StudioVoices.reverbMix(a) != 0.25f) { return 75; }
+	}
+	StudioVoices.reverbFrame(a, 0, 1.0f, 0.5f);
+	StudioVoices.reset(a);
+	if (StudioVoices.reverbFrame(a, 0, 0.0f, 0.0f).left != 0.0f) { return 76; }
+	// A new choice halfway through the first crossfade starts at the
+	// current blend. Sending the same choice again cannot extend its ramp.
+	var hall = StudioImpulse(0);
+	var plate = StudioImpulse(1);
+	var room = StudioImpulse(2);
+	float irControls[6] = {3.0f, 1.5f, 0.0f, 0.35f, 1.0f, 0.0f};
+	StudioVoices.reset(a);
+	if (!StudioVoices.automate(a, 0, Span(irControls))) { return 86; }
+	StudioVoices.reverbFrame(a, 0, 1.0f, 0.0f);
+	int ramp = EffectControls.rampFrames(8000);
+	int half = ramp >> 1;
+	for (int i = 1; i <= ramp + half; i++) {
+		irControls[5] = i <= half ? 1.0f : 2.0f;
+		if (!StudioVoices.automate(a, 0, Span(irControls))) { return 87; }
+		var y = StudioVoices.reverbFrame(a, 0, 0.0f, 0.0f);
+		float t = (float)(i <= half ? i : i - half) / (float)ramp;
+		float start = i <= half ? hall.left.get(i) : 0.5f * (hall.left.get(i) + plate.left.get(i));
+		float end = i <= half ? plate.left.get(i) : room.left.get(i);
+		if (Math.fabs(y.left - (start * (1.0f - t) + end * t)) > 0.000001f) { return 88; }
+	}
+	return 0;
+}
+
+@realtime
+int keyedBlocks(struct StudioVoiceView normal, struct StudioVoiceView keyed) {
+	float audio[74] = {};
+	float split[74] = {};
+	float key[74] = {};
+	float shortKey[3] = {1.0f, 0.5f, 0.0f};
+	float paddedKey[37] = {};
+	paddedKey[0] = shortKey[0];
+	paddedKey[1] = shortKey[1];
+	for (int i = 0; i < 74; i++) {
+		key[i] = (float)((i & 7) - 4) * 0.25f;
+		audio[i] = key[i];
+		split[i] = key[i];
+	}
+	if (StudioVoices.processKeyedBlock(keyed, 0, true, false, Span(split), Span(shortKey), 2, 37)) { return 77; }
+	if (!StudioVoices.processBlock(normal, 0, true, false, Span(audio), 2, 37)) { return 78; }
+	if (!StudioVoices.processKeyedBlock(keyed, 0, true, false, Span(split), Span(key), 2, 37)) { return 79; }
+	for (int i = 0; i < 74; i++) {
+		if (audio[i] != split[i] || key[i] != (float)((i & 7) - 4) * 0.25f) { return 80; }
+	}
+	if (StudioVoices.reductionDb(normal) != StudioVoices.reductionDb(keyed)) { return 81; }
+	if (!StudioVoices.processKeyedBlock(keyed, 0, false, false, Span(split), Span(shortKey), 2, 37, 1)) { return 82; }
+	if (!StudioVoices.processKeyedBlock(normal, 0, false, false, Span(audio), Span(paddedKey), 2, 37, 1)) { return 83; }
+	for (int i = 0; i < 74; i++) {
+		if (!Math.isFiniteFloat(audio[i]) || audio[i] != split[i]) { return 84; }
+	}
+	return 0;
+}
+
+int keyedVoices() {
+	Vector<string> models = [EffectModels.studioGate(), EffectModels.studioCompressor(), EffectModels.studioDelay(), EffectModels.studioDeEsser()];
+	if (StudioVoice.acceptsSidechain("unknown") || StudioVoice.acceptsSidechain(EffectModels.pedalCompressor()) || StudioVoice.acceptsSidechain(EffectModels.studioReverb())) { return 89; }
+	for model in models {
+		if (!StudioVoice.acceptsSidechain(model)) { return 90; }
+		var a = makeVoice(model);
+		var b = makeVoice(model);
+		var preset = EffectCatalog.preset(model, true);
+		if (model == EffectModels.studioDelay()) {
+			preset.setParameter("ducking", 1.0f);
+			preset.setParameter("delay_ms", 10.0f);
+			preset.setParameter("sync_division", 0.0f);
+		}
+		Vector<float> values = [];
+		for id in StudioAutomation.fields(model) { values.push(preset.getParameter(id)); }
+		a.prepareBank(0, values);
+		b.prepareBank(0, values);
+		unsigned long long before = RuntimeCounters.allocations();
+		int result = keyedBlocks(a.view(), b.view());
+		if (result != 0) { return result; }
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 85; }
+	}
+	return 0;
+}
+
+int routeHandoff() {
+	var owner = new AtomicBuffer<int>((size_t)3);
+	var cells = RealtimeControls.view(owner);
+	if (!RealtimeControls.initialize(cells)) { return 91; }
+	try { EffectRoutes.view(owner, 1, 0); return 92; } catch (string reason) {}
+	try { EffectRoutes.view(owner, 0, 2); return 93; } catch (string reason) {}
+	var routing = EffectRoutes.view(owner, 2, 0);
+	var provider = BankSwitch();
+	provider.publish(0);
+	var routes = provider.storage();
+	unsigned long long before = RuntimeCounters.allocations();
+	if (EffectRoutes.activeRoute(routing) != 0 || EffectRoutes.activeBank(routing) != 0) { return 94; }
+	if (EffectRoutes.pin(routing, 1) != -1 || EffectRoutes.pin(routing, -1) != -1) { return 95; }
+	if (EffectRoutes.commit(routing, 1, 1) || EffectRoutes.stage(routing, 0, 1)) { return 96; }
+	// A writer reservation makes a partial rack invisible.
+	RealtimeControls.store(cells, 1, -1);
+	if (EffectRoutes.stage(routing, 1, 1) || EffectRoutes.commit(routing, 0, 1)) { return 97; }
+	RealtimeControls.store(cells, 1, 0);
+	if (!EffectRoutes.stage(routing, 1, 1) || EffectRoutes.stage(routing, 1, 0)) { return 98; }
+	int oldRoute = BankSwitches.enter(routes);
+	int retained = EffectRoutes.pin(routing, oldRoute);
+	if (oldRoute != 0 || retained != 0 || EffectRoutes.commit(routing, 1, 0)) { return 99; }
+	// A late task still owns the original pair when the provider flips.
+	provider.publish(1);
+	int newRoute = BankSwitches.enter(routes);
+	int current = EffectRoutes.pin(routing, newRoute);
+	if (newRoute != 1 || current != 1 || EffectRoutes.activeRoute(routing) != 0) { return 100; }
+	if (!EffectRoutes.commit(routing, newRoute, current) || EffectRoutes.pin(routing, oldRoute) != -1) { return 101; }
+	if (RealtimeControls.load(cells, 0) != 1 || RealtimeControls.load(cells, 1) != 1 || provider.isIdle(oldRoute)) { return 102; }
+	EffectRoutes.unpin(routing, retained);
+	BankSwitches.leave(routes, oldRoute);
+	EffectRoutes.unpin(routing, current);
+	if (RealtimeControls.load(cells, 0) != 0 || !provider.isIdle(oldRoute)) { return 103; }
+	// A route pin can precede two effect edits. Resolve the latest bank
+	// after those edits, including when the physical index repeats.
+	if (!EffectRoutes.commit(routing, newRoute, 0) || !EffectRoutes.commit(routing, newRoute, 1)) { return 104; }
+	int latest = EffectRoutes.pin(routing, newRoute);
+	if (latest != 1 || RealtimeControls.load(cells, latest) != 1) { return 105; }
+	EffectRoutes.unpin(routing, latest);
+	BankSwitches.leave(routes, newRoute);
+	// Roll back a failed graph attachment, then change only the route.
+	if (!EffectRoutes.stage(routing, 0, 0) || !EffectRoutes.commit(routing, 1, 1)) { return 106; }
+	if (EffectRoutes.pin(routing, 0) != -1 || EffectRoutes.activeBank(routing) != 1) { return 107; }
+	if (!EffectRoutes.stage(routing, 0, 1)) { return 108; }
+	provider.publish(0);
+	if (!EffectRoutes.commit(routing, 0, 1)) { return 109; }
+	int route = BankSwitches.enter(routes);
+	int bank = EffectRoutes.pin(routing, route);
+	if (route != 0 || bank != 1) { return 110; }
+	EffectRoutes.unpin(routing, bank);
+	BankSwitches.leave(routes, route);
+	if (RealtimeControls.load(cells, 0) != 0 || RealtimeControls.load(cells, 1) != 0) { return 111; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 112; }
+	return 0;
+}
+
+@realtime
+bool positionCells(struct AudioPositionView view) {
+	struct AudioPositionView absent = {};
+	AudioPositions.store(absent, 0, 7LL);
+	AudioPositions.store(view, -1, 9LL);
+	AudioPositions.store(view, 2, -12LL);
+	if (AudioPositions.load(absent, 0) != 0LL || AudioPositions.load(view, -1) != 0LL || AudioPositions.load(view, 2) != 0LL) { return false; }
+	if (AudioPositions.load(view, 0) != 0LL || AudioPositions.load(view, 1) != 0LL) { return false; }
+	AudioPositions.storeBeat(view, 0, -2.0f);
+	if (AudioPositions.loadBeat(view, 0) != -2.0f || AudioPositions.loadBeat(absent, 0) != 0.0f) { return false; }
+	float first = uintBitsToFloat(0x3f800001u);
+	float end = uintBitsToFloat(0x3f800002u);
+	AudioPositions.storeBeat(view, 0, first);
+	AudioPositions.storeRange(view, 1, true, first, end);
+	var range = AudioPositions.loadRange(view, 1);
+	if (AudioPositions.loadBeat(view, 0) != first || !range.enabled || range.first != first || range.end != end) { return false; }
+	AudioPositions.storeRange(view, 1, false, -0.0f, end);
+	range = AudioPositions.loadRange(view, 1);
+	if (range.enabled || range.first != 0.0f || range.end != end) { return false; }
+	AudioPositions.storeRange(view, 1, true, first, first);
+	range = AudioPositions.loadRange(view, 1);
+	if (range.enabled || range.first != first || range.end != first) { return false; }
+	AudioPositions.storeRange(view, 1, true, end, first);
+	if (AudioPositions.load(view, 1) != 0LL) { return false; }
+	AudioPositions.storeRange(view, 1, true, first, uintBitsToFloat(0x7f800000u));
+	if (AudioPositions.load(view, 1) != 0LL) { return false; }
+	AudioPositions.storeRange(view, 1, true, -1.0f, end);
+	if (AudioPositions.load(view, 1) != 0LL || AudioPositions.loadRange(absent, 1).enabled) { return false; }
+	AudioPositions.store(view, 0, 9223372036854775807LL);
+	AudioPositions.store(view, 1, -9223372036854775807LL - 1LL);
+	return AudioPositions.load(view, 0) == 9223372036854775807LL && AudioPositions.load(view, 1) == -9223372036854775807LL - 1LL;
+}
+
+@realtime
+bool wholeLoopRange(struct AudioPositionView view) {
+	var range = AudioPositions.loadRange(view, 1);
+	if (range.enabled) { return range.first == 2.125f && range.end == 7.25f; }
+	return range.first == 18.75f && range.end == 38.5f;
+}
+
+int positionHandoff() {
+	var cells = AudioPositions(2);
+	var view = cells.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!positionCells(view) || RuntimeCounters.allocationsSince(before) != 0ULL) { return 113; }
+	// Control and render can both move the playhead. The two values
+	// differ in both halves, so a split or narrowed read cannot match.
+	long long forward = 4294967313LL;
+	long long back = -8589934607LL;
+	AudioPositions.store(view, 0, forward);
+	AudioPositions.storeRange(view, 1, true, 2.125f, 7.25f);
+	Thread<int> callback = spawn(() => {
+			var writer = cells.view();
+			for (int i = 0; i < 4096; i++) {
+				AudioPositions.store(writer, 0, forward);
+				long long position = AudioPositions.load(writer, 0);
+				if (position != forward && position != back) { return 1; }
+				AudioPositions.storeRange(writer, 1, true, 2.125f, 7.25f);
+				if (!wholeLoopRange(writer)) { return 2; }
+			}
+			return 0;
+		});
+	bool whole = true;
+	for (int i = 0; i < 4096; i++) {
+		AudioPositions.store(view, 0, back);
+		long long position = AudioPositions.load(view, 0);
+		if (position != forward && position != back) { whole = false; }
+		AudioPositions.storeRange(view, 1, false, 18.75f, 38.5f);
+		if (!wholeLoopRange(view)) { whole = false; }
+	}
+	if (callback.join() != 0 || !whole) { return 114; }
+	return 0;
+}
+
+// Change a steady chorus return to a cold phaser. The first delivered
+// frame stays close to the previous one without advancing the frozen ring.
+@realtime
+int modulationEdits() {
+	float left[256];
+	float right[256];
+	struct RealtimeModulationState s = {};
+	var chorus = RealtimeModulation.studioRealtime(8000, 0, 0.8f, 0.0f, 0.0f, 1.0f, true);
+	var phaser = RealtimeModulation.studioRealtime(8000, 2, 0.8f, 0.0f, 0.0f, 1.0f, true);
+	if (!RealtimeModulation.bind(&s, left, right, 256, chorus)) { return 115; }
+	for (int i = 0; i < 240; i++) { RealtimeModulation.processFrame(&s, 0.25f, -0.25f); }
+	float phase = s.phase;
+	for (int i = 0; i < 8; i++) {
+		if (!RealtimeModulation.setParams(&s, phaser)) { return 116; }
+		var y = RealtimeModulation.processFrame(&s, 0.25f, -0.25f);
+		if (i == 0 && (y.left < 0.22f || y.right > -0.22f)) { return 117; }
+		if (s.transition.fade.remaining != 7 - i || s.line.written != 240 || s.line.cursor != 240) { return 118; }
+	}
+	if (s.phase <= phase || !RealtimeModulation.setParams(&s, chorus)) { return 119; }
+	RealtimeModulation.reset(&s);
+	var clean = RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+	if (clean.left != 0.0f || clean.right != 0.0f || s.transition.fade.remaining != 0) { return 120; }
+	return 0;
+}
+
+@realtime
+int preDelayEdits(struct StudioVoiceView view) {
+	float v[6] = {3.0f, 1.5f, 24.0f, 0.35f, 1.0f, 0.0f};
+	int ramp = EffectControls.rampFrames(8000);
+	int half = ramp >> 1;
+	for (int i = 0; i < 192; i++) { StudioVoices.reverbPreDelay(view, 0, 0.25f, -0.25f); }
+	// Reverse halfway. Each call repeats the same automation target until
+	// the next edit. Both reads stay on opposite sides of the step.
+	for (int i = 1; i <= half + ramp; i++) {
+		if (i > half) { v[2] = 0.0f; }
+		if (!StudioVoices.automate(view, 0, Span(v))) { return 121; }
+		var y = StudioVoices.reverbPreDelay(view, 0, -0.25f, 0.25f);
+		float t = i <= half ? (float)i / (float)ramp : 0.5f * (1.0f - (float)(i - half) / (float)ramp);
+		float sample = 0.5f * t - 0.25f;
+		if (Math.fabs(y.left - sample) > 0.000001f || Math.fabs(y.right + sample) > 0.000001f) { return 122; }
+	}
+	// The third target waits for a free read. The only impulse arrives
+	// at offset 128 with exactly the weight of the second transition.
+	StudioVoices.reset(view);
+	StudioVoices.reverbPreDelay(view, 0, 0.0f, 0.0f);
+	for (int i = 0; i <= 192; i++) {
+		v[2] = i < 8 ? 24.0f : 16.0f;
+		if (!StudioVoices.automate(view, 0, Span(v))) { return 123; }
+		var y = StudioVoices.reverbPreDelay(view, 0, i == 0 ? 0.25f : 0.0f, 0.0f);
+		if (i == 128 && Math.fabs(y.left - 0.25f * (float)(129 - ramp) / (float)ramp) > 0.000001f) { return 124; }
+		if (i == 192 && y.left != 0.0f) { return 125; }
+	}
+	v[2] = 8.0f;
+	if (!StudioVoices.automate(view, 0, Span(v))) { return 126; }
+	StudioVoices.reverbPreDelay(view, 0, 1.0f, 0.0f);
+	StudioVoices.reset(view);
+	for (int i = 0; i <= 128; i++) {
+		var y = StudioVoices.reverbPreDelay(view, 0, i == 0 ? 0.5f : 0.0f, 0.0f);
+		if (y.left != (i == 64 ? 0.5f : 0.0f)) { return 127; }
+	}
+	return 0;
+}
+
+// Compare per-field and simultaneous automation against a full coefficient
+// rebuild and a frame-at-a-time cascade. Keep both histories across edits.
+@realtime
+int eqEdits(struct StudioVoiceView voice) {
+	float base[STUDIO_EQ_CONTROLS] = {
+		70.0f, 1.0f, 140.0f, 0.0f, 1.0f,
+		380.0f, 1.1f, -2.0f, 1.0f, 1700.0f, 1.6f, 3.0f, 1.0f,
+		3300.0f, 2.0f, -4.0f, 1.0f, 6500.0f, 1.2f, 5.0f, 1.0f,
+		8100.0f, -2.0f, 1.0f, 16500.0f, 1.0f
+	};
+	float edits[STUDIO_EQ_CONTROLS] = {
+		120.0f, 0.0f, 270.0f, -4.0f, 0.0f,
+		220.0f, 2.3f, 3.0f, 0.0f, 1200.0f, 0.9f, -2.0f, 0.0f,
+		4400.0f, 1.3f, 6.0f, 0.0f, 5200.0f, 2.5f, -5.0f, 0.0f,
+		9600.0f, 7.0f, 0.0f, 14000.0f, 0.0f
+	};
+	float values[STUDIO_EQ_CONTROLS];
+	for (int i = 0; i < STUDIO_EQ_CONTROLS; i++) { values[i] = base[i]; }
+	struct RealtimeEqState reference[STUDIO_EQ_BANDS] = {};
+	struct RealtimeEqParams plans[STUDIO_EQ_BANDS] = {};
+	float samples[34] = {};
+	int rate = 48000;
+	if (!StudioVoices.prepare(voice, 0, Span(base), 500.0f, rate)) { return 129; }
+	// A control-only callback has not sounded the neutral low shelf yet.
+	if (!StudioVoices.processBlock(voice, 0, true, false, Span(samples), 2, 0)) { return 130; }
+	values[3] = 2.0f;
+	for (int step = 0; step <= STUDIO_EQ_CONTROLS + 3; step++) {
+		if (step <= STUDIO_EQ_CONTROLS) {
+			if (step > 0) { values[step - 1] = edits[step - 1]; }
+			if (!StudioVoices.automate(voice, 0, Span(values))) { return 131; }
+		} else if (step == STUDIO_EQ_CONTROLS + 1) {
+			for (int i = 0; i < STUDIO_EQ_CONTROLS; i++) { values[i] = base[i]; }
+			if (!StudioVoices.restore(voice, 0)) { return 132; }
+		} else if (step == STUDIO_EQ_CONTROLS + 2) {
+			// A new clock invalidates every prewarped frequency.
+			rate = 96000;
+			if (!StudioVoices.prepare(voice, 0, Span(values), 500.0f, rate)) { return 133; }
+		} else {
+			values[3] = 8.0f;
+			values[22] = -4.5f;
+			if (!StudioVoices.automate(voice, 0, Span(values))) { return 134; }
+			// A bad last field cannot partially replace the working plan.
+			edits[25] = uintBitsToFloat(2139095040u);
+			if (StudioVoices.automate(voice, 0, Span(edits))) { return 135; }
+		}
+		StudioAutomation.eq(rate, values, &plans[0]);
+		for (int i = 0; i < STUDIO_EQ_BANDS; i++) {
+			if (step == 0) {
+				if (!RealtimeEq.prepare(&reference[i], plans[i])) { return 136; }
+			} else if (!RealtimeEq.setParams(&reference[i], plans[i])) { return 137; }
+		}
+		if (step == 1 && reference[1].moving) { return 138; }
+		int frames = (step & 1) == 0 ? 1 : 17;
+		for (int f = 0; f < frames; f++) {
+			samples[2 * f] = (float)(f - 3) * 0.015625f;
+			samples[2 * f + 1] = (float)(2 - f) * 0.0078125f;
+		}
+		if (!StudioVoices.processBlock(voice, 0, false, false, Span(samples), 2, frames)) { return 139; }
+		for (int f = 0; f < frames; f++) {
+			struct EffectStereoFrame expected = {(float)(f - 3) * 0.015625f, (float)(2 - f) * 0.0078125f};
+			for (int i = 0; i < STUDIO_EQ_BANDS; i++) {
+				expected = RealtimeEq.processFrame(&reference[i], expected.left, expected.right);
+			}
+			if (samples[2 * f] != expected.left || samples[2 * f + 1] != expected.right) { return 140; }
+		}
+	}
+	return 0;
+}
+
+@realtime
+int gainPanEdits(struct StudioVoiceView view) {
+	float initial[3] = {0.0f, 0.0f, 0.0f};
+	float pair[2] = {1.0f, -1.0f};
+	if (!StudioVoices.prepare(view, 0, Span(initial), 500.0f, 48000) ||
+		!StudioVoices.processBlock(view, 0, true, false, Span(pair), 2, 1)) { return 161; }
+	if (Math.fabs(pair[0] - 1.0f) > 0.000001f || Math.fabs(pair[1] + 1.0f) > 0.000001f) { return 162; }
+
+	struct RealtimeGainPanState state = {};
+	var start = RealtimeGainPan.params(48000, 0.0f, 0.0f, 0.0f);
+	RealtimeGainPan.prepare(&state, start);
+	float edit[3] = {-6.0f, -1.0f, 0.5f};
+	var target = StudioAutomation.gainPan(48000, edit);
+	if (target.left >= 0.0f || target.mono >= 0.0f || target.right != 0.0f) { return 163; }
+	RealtimeGainPan.setParams(&state, target);
+	float dry[66];
+	float wet[66];
+	for (int i = 0; i < 66; i++) { dry[i] = i % 2 == 0 ? 1.0f : -1.0f; }
+	if (RealtimeGainPan.processInto(&state, Span(dry), 2, Span(pair), 2, 33) || state.left != start.left) { return 164; }
+	if (!RealtimeGainPan.processInto(&state, Span(dry), 2, Span(wet), 2, 33)) { return 165; }
+	if (wet[0] >= start.left || wet[0] <= target.left) { return 166; }
+	for (int i = 0; i < 33; i++) {
+		pair[0] = dry[i * 2];
+		pair[1] = dry[i * 2 + 1];
+		if (!StudioVoices.automate(view, 0, Span(edit)) || !StudioVoices.processBlock(view, 0, false, false, Span(pair), 2, 1)) { return 167; }
+		if (wet[2 * i] != pair[0] || wet[2 * i + 1] != pair[1]) { return 168; }
+	}
+	RealtimeGainPan.prepare(&state, target);
+	float wide[3] = {1.0f, 1.0f, 1.0f};
+	if (!RealtimeGainPan.processBlock(&state, Span(wide), 3, 1) || wide[0] != target.left || wide[1] != 0.0f || wide[2] != target.mono) { return 169; }
+	pair[0] = 1.0f;
+	if (!RealtimeGainPan.processBlock(&state, Span(pair), 1, 1) || pair[0] != target.mono) { return 170; }
+	return 0;
+}
+
+// Send the only nonzero input just before an automation event. A fresh
+// install at that boundary would lose the oversampler and cabinet tail.
+@realtime
+int nonlinearEdits(struct StudioVoiceView neural, struct StudioVoiceView tape, int rate) {
+	struct RealtimeNeuralAmpState ampState = {};
+	struct RealtimeTapeState tapeState = {};
+	float ampValues[5] = {3.2f, 0.55f, 0.25f, 0.85f, -3.0f};
+	float tapeValues[2] = {1.35f, 0.0f};
+	if (!StudioVoices.prepare(neural, 0, Span(ampValues), 500.0f, rate) || !StudioVoices.prepare(tape, 0, Span(tapeValues), 500.0f, rate)) { return 171; }
+	RealtimeNeuralAmp.prepare(&ampState, StudioAutomation.neuralAmp(rate, ampValues));
+	RealtimeTape.prepare(&tapeState, StudioAutomation.tape(rate, tapeValues));
+	float source[2] = {0.75f, 0.0f};
+	if (RealtimeNeuralAmp.processBlock(&ampState, Span(source), 2, 2) || RealtimeTape.processBlock(&tapeState, Span(source), 2, 2)) { return 172; }
+	float a[2] = {0.75f, 0.0f};
+	float b[2] = {0.75f, 0.0f};
+	if (!StudioVoices.processBlock(neural, 0, true, false, Span(a), 2, 1) || !StudioVoices.processBlock(tape, 0, true, false, Span(b), 2, 1)) { return 173; }
+	float x[2];
+	float y[2];
+	if (!RealtimeNeuralAmp.processInto(&ampState, Span(source), 2, Span(x), 2, 1) || !RealtimeTape.processInto(&tapeState, Span(source), 2, Span(y), 2, 1)) { return 174; }
+	if (source[0] != 0.75f || a[0] != x[0] || b[0] != y[0]) { return 175; }
+	float ampEdit[5] = {10.0f, 0.0f, 1.0f, 0.0f, 6.0f};
+	float tapeEdit[2] = {3.9f, -11.0f};
+	if (!StudioVoices.automate(neural, 0, Span(ampEdit)) || !StudioVoices.automate(tape, 0, Span(tapeEdit))) { return 176; }
+	RealtimeNeuralAmp.setParams(&ampState, StudioAutomation.neuralAmp(rate, ampEdit));
+	RealtimeTape.setParams(&tapeState, StudioAutomation.tape(rate, tapeEdit));
+	float ampTail[62] = {};
+	float tapeTail[62] = {};
+	if (!RealtimeNeuralAmp.processBlock(&ampState, Span(ampTail), 2, 31) || !RealtimeTape.processBlock(&tapeState, Span(tapeTail), 2, 31)) { return 177; }
+	bool heardAmp = false;
+	bool heardTape = false;
+	for (int i = 0; i < 31; i++) {
+		a[0] = 0.0f;
+		b[0] = 0.0f;
+		if (!StudioVoices.processBlock(neural, 0, false, false, Span(a), 2, 1) || !StudioVoices.processBlock(tape, 0, false, false, Span(b), 2, 1)) { return 178; }
+		if (a[1] != 0.0f || b[1] != 0.0f || a[0] != ampTail[2 * i] || b[0] != tapeTail[2 * i]) { return 179; }
+		if (Math.fabs(a[0]) > 0.00001f) { heardAmp = true; }
+		if (Math.fabs(b[0]) > 0.00001f) { heardTape = true; }
+	}
+	if (!heardAmp || !heardTape) { return 180; }
+	StudioVoices.reset(neural);
+	StudioVoices.reset(tape);
+	a[0] = 0.0f;
+	b[0] = 0.0f;
+	if (!StudioVoices.processBlock(neural, 0, false, false, Span(a), 2, 1) || !StudioVoices.processBlock(tape, 0, false, false, Span(b), 2, 1)) { return 181; }
+	return a[0] == 0.0f && b[0] == 0.0f ? 0 : 182;
+}
+
+int studioEdits() {
+	var voice = StudioVoice(EffectModels.studioReverb(), 8000, 0, 0, 256, 128, 512);
+	voice.prepareBank(0, [3.0f, 1.5f, 0.0f, 0.35f, 1.0f, 0.0f]);
+	var view = voice.view();
+	var eq = StudioVoice(EffectModels.studioEq(), 48000);
+	var bands = eq.view();
+	var gain = StudioVoice(EffectModels.studioGainPan(), 48000);
+	var trim = gain.view();
+	var neural = StudioVoice(EffectModels.studioNeuralAmp(), 48000);
+	var tape = StudioVoice(EffectModels.studioTape(), 48000);
+	var ampView = neural.view();
+	var tapeView = tape.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = modulationEdits();
+	if (result == 0) { result = preDelayEdits(view); }
+	if (result == 0) { result = eqEdits(bands); }
+	if (result == 0) { result = gainPanEdits(trim); }
+	if (result == 0) { result = nonlinearEdits(ampView, tapeView, 44100); }
+	if (result == 0) { result = nonlinearEdits(ampView, tapeView, 96000); }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 128; }
+	return result;
+}
+
+@realtime
+int trackControls(struct SmartAmbienceView blockRoom, struct SmartAmbienceView sampleRoom, int rate) {
+	if (SmartControls.active(1.25f, 0.72f, 0.42f) || SmartControls.active(1.25f, 0.80f, 0.42f)) { return 141; }
+	if (!SmartControls.active(1.26f, 0.76f, 0.0f) || !SmartControls.active(1.0f, 0.81f, 0.0f) || !SmartControls.active(1.0f, 0.76f, 0.43f)) { return 142; }
+	struct SmartControlState block = {};
+	struct SmartControlState split = {};
+	float pair[2] = {0.5f, -0.25f};
+	split = SmartControls.process(split, Span(pair), 1, 1.0f, 0.76f, 0.35f);
+	split = SmartControls.process(split, Span(pair), 2, 6.0f, 0.2f, 1.0f);
+	if (pair[0] != 0.5f || pair[1] != -0.25f || split.envelope != 0.0f || split.toneLeft != 0.0f) { return 143; }
+	float audio[62];
+	for (int i = 0; i < 62; i++) { audio[i] = (float)(i - 30) * 0.03125f; }
+	block = SmartControls.process(block, Span(audio), 31, 2.0f, 0.9f, 0.7f);
+	for (int i = 0; i < 31; i++) {
+		pair[0] = (float)(2 * i - 30) * 0.03125f;
+		pair[1] = (float)(2 * i - 29) * 0.03125f;
+		split = SmartControls.process(split, Span(pair), 1, 2.0f, 0.9f, 0.7f);
+		if (audio[2 * i] != pair[0] || audio[2 * i + 1] != pair[1]) { return 144; }
+	}
+	if (!(block.envelope > 0.0f) || block.envelope != split.envelope || block.toneLeft != split.toneLeft || block.toneRight != split.toneRight) { return 145; }
+
+	// Compare a reserved, retuned tank against one prepared at this rate.
+	// The direct impulse stays at unity. After reset no tap may leak.
+	bool heardReturn = false;
+	for (int pass = 0; pass < 2; pass++) {
+		SmartControls.reset(blockRoom);
+		SmartControls.reset(sampleRoom);
+		for (int frame = 0; frame < (rate >> 3); frame += 31) {
+			float hit = frame == 0 && pass == 0 ? 1.0f : 0.0f;
+			for (int i = 0; i < 62; i++) { audio[i] = 0.0f; }
+			audio[0] = hit;
+			if (!SmartControls.ambience(blockRoom, Span(audio), 31, 1.0f)) { return 146; }
+			for (int i = 0; i < 31; i++) {
+				pair[0] = i == 0 ? hit : 0.0f;
+				pair[1] = 0.0f;
+				if (!SmartControls.ambience(sampleRoom, Span(pair), 1, 1.0f)) { return 147; }
+				if (audio[2 * i] != pair[0] || audio[2 * i + 1] != pair[1]) { return 148; }
+				if (frame + i == 0 && (pair[0] != hit || pair[1] != 0.0f)) { return 149; }
+				if (pair[1] != 0.0f) { heardReturn = true; }
+				if (pass == 1 && (pair[0] != 0.0f || pair[1] != 0.0f)) { return 150; }
+			}
+		}
+	}
+	if (!heardReturn) { return 151; }
+	int releaseFrames = EffectControls.rampFrames(rate);
+	for (int i = 1; i <= releaseFrames; i++) {
+		bool continuing = SmartControls.ambience(sampleRoom, Span(pair), 1, 0.0f);
+		if (continuing != (i < releaseFrames)) { return 152; }
+	}
+	return 0;
+}
+
+int preparedTrackControls() {
+	var scalable = SmartAmbience(48000, 96000);
+	var nativeRate = SmartAmbience(8000);
+	var blockRoom = scalable.view();
+	var sampleRoom = nativeRate.view();
+	if (SmartControls.sampleFloats(48000) <= 0 || !scalable.prepareRate(8000) || scalable.prepareRate(192000)) { return 153; }
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = trackControls(blockRoom, sampleRoom, 8000);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 154; }
+	scalable.close();
+	nativeRate.close();
+	return result;
+}
+
+int main() {
+	try { var bad = new RealtimeVoice<int>(0); return 20; } catch (string reason) {}
+	try { var bad = new RealtimeVoice<int>(1, 0, 1); return 21; } catch (string reason) {}
+	try { var bad = new RealtimeVoice<int>(1, 1, 0); return 22; } catch (string reason) {}
+	try { var bad = new RealtimeVoice<int>(1, -1, 1); return 23; } catch (string reason) {}
+	int result = publishLargerGraph();
+	if (result != 0) { return result; }
+	result = positionHandoff();
+	if (result != 0) { return result; }
+	result = routeHandoff();
+	if (result != 0) { return result; }
+	result = onePlane();
+	if (result != 0) { return result; }
+	result = controlsAndPlanes();
+	if (result != 0) { return result; }
+	result = reverbResponses();
+	if (result != 0) { return result; }
+	result = studioEdits();
+	if (result != 0) { return result; }
+	result = preparedTrackControls();
+	if (result != 0) { return result; }
+	result = keyedVoices();
+	if (result != 0) { return result; }
+	return studioModels();
+}

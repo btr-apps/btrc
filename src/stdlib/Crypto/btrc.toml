@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_crypto"
+exports = []
+children = ["Channel", "Hash", "Keys", "Primitives"]

@@ -20,8 +20,13 @@ class SelectTeardown implements IApplicationWork {
 		Vector<GUICaptureLayer> layers = [];
 		var pixels = GUI.capture(self._background, layers);
 		Expect.isTrue(pixels.width >= 360 && pixels.height >= 160);
+		if (GUI.requestFocus(self._select) && GUI.toolkit() == "appkit") {
+			Expect.isTrue(GUI.hasFocus(self._select) && GUI.hasFocus(self._background));
+		}
 		self._background.detach(self._select);
+		Expect.isTrue(!GUI.hasFocus(self._select) && !GUI.requestFocus(self._select));
 		self._select.close();
+		Expect.isTrue(!GUI.hasFocus(self._select) && !GUI.requestFocus(self._select));
 		self._select.close();
 		bool rejected = false;
 		try { self._select.selectedIndex(); } catch (string error) { rejected = true; }
@@ -39,6 +44,7 @@ int main() {
 	var background = GUI.createPanel(RGBA(30, 30, 30));
 	window.attachRoot(background);
 	var select = GUI.createSelect();
+	Expect.isTrue(!GUI.requestFocus(select) && !GUI.hasFocus(select));
 	background.attach(select);
 	select.arrange(30.0, 65.0, 300.0, 30.0);
 	Expect.isTrue(select.itemCount() == 0 && select.selectedIndex() == -1 && select.selectedTitle().isEmpty());
@@ -56,7 +62,7 @@ int main() {
 	try { select.setItems(["Replacement"], 1); } catch (string error) { rejected = true; }
 	Expect.isTrue(rejected && select.itemCount() == 3 && select.selectedTitle() == "Raw Signal");
 	select.setEnabled(false);
-	Expect.isTrue(!select.isEnabled());
+	Expect.isTrue(!select.isEnabled() && !GUI.requestFocus(select));
 	select.setEnabled(true);
 	Vector<string> many = [];
 	for (int index = 0; index < 100; index++) { many.push(f"Device {index}"); }

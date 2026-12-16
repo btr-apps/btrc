@@ -21,6 +21,7 @@ Covers:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import platform
 import shlex
@@ -559,6 +560,93 @@ class TestManifestParsingAndDiagnostics:
         assert "[build].optimize names no package 'nope'" in unknown_res.stderr
 
 
+class TestPackageComposition:
+    def test_list_includes_every_owned_stdlib_child_once(self, btrc_build_bin: Path) -> None:
+        root = REPO / "src/stdlib"
+        listing = _run_cli(btrc_build_bin, ["--manifest", str(root / "btrc.toml"), "list"], cwd=root)
+        assert listing.returncode == 0, listing.stderr
+        paths = [
+            line.rsplit("(", 1)[-1].removesuffix(")")
+            for line in listing.stdout.splitlines()
+            if line.strip().startswith("child:")
+        ]
+        expected = [path.parent.relative_to(root).as_posix() for path in root.rglob("btrc.toml") if path.parent != root]
+        assert sorted(paths) == sorted(expected)
+
+    def test_membership_is_recursive_and_independent_of_dependencies(
+        self, btrc_build_bin: Path, tmp_path: Path
+    ) -> None:
+        _write_text(
+            tmp_path / "btrc.toml",
+            """manifest-version = 1
+[package]
+name = "kit"
+children = ["UI", "Core"]
+[dependencies]
+external = { path = "Vendor" }
+[workspace]
+members = ["UI/*"]
+[build]
+optimize = ["widget"]
+[bin.demo]
+entry = "Core/Main.btrc"
+[checks]
+pure_roots = ["Core"]
+layers = { Core = [], Tray = [] }
+""",
+        )
+        for directory, name, children in (
+            ("UI", "ui", 'children = ["Native"]'),
+            ("UI/Native", "native", 'children = ["Tray"]'),
+            ("UI/Native/Tray", "widget", '[dependencies]\nparent = { path = ".." }'),
+            ("Core", "core", ""),
+            ("Vendor", "external", ""),
+        ):
+            _write_text(
+                tmp_path / directory / "btrc.toml",
+                f'manifest-version = 1\n[package]\nname = "{name}"\n{children}\n',
+            )
+            (tmp_path / directory / ".btrc-cache").mkdir()
+        _write_text(tmp_path / "Core/Main.btrc", "import widget.Item;\nint main() { return 0; }\n")
+
+        listing = _run_cli(btrc_build_bin, ["list"], cwd=tmp_path)
+        assert listing.returncode == 0, listing.stderr
+        assert listing.stdout.count("widget (UI/Native/Tray)") == 1
+        assert "external (Vendor)" not in listing.stdout
+        plan = _run_cli(btrc_build_bin, ["build", "--dry-run"], cwd=tmp_path)
+        assert plan.returncode == 0, plan.stderr
+        assert plan.stdout.count("--hot-path") == 1
+        leaf = tmp_path / "UI/Native/Tray"
+        assert any(f"--hot-path {path}" in plan.stdout for path in (leaf, leaf.resolve()))
+        layers = _run_cli(btrc_build_bin, ["check", "--layers"], cwd=tmp_path)
+        assert layers.returncode != 0
+        assert "'Core' may not import 'Tray'" in layers.stderr
+        clean = _run_cli(btrc_build_bin, ["clean", "--all", "--dry-run"], cwd=tmp_path)
+        assert clean.returncode == 0, clean.stderr
+        assert str(leaf.resolve() / ".btrc-cache") in clean.stdout
+        assert "Vendor" not in clean.stdout
+
+    @pytest.mark.parametrize(
+        ("children", "diagnostic"),
+        [
+            ('["UI", "UI"]', "duplicates child 'UI'"),
+            ('["UI/Native"]', "ASCII identifier"),
+            ('[".."]', "ASCII identifier"),
+            ('["Missing"]', "missing btrc.toml"),
+            ('["UI", "Other"]', "duplicate package identity"),
+        ],
+    )
+    def test_invalid_composition(
+        self, btrc_build_bin: Path, tmp_path: Path, children: str, diagnostic: str
+    ) -> None:
+        _write_text(tmp_path / "btrc.toml", f'manifest-version = 1\n[package]\nname = "kit"\nchildren = {children}\n')
+        for directory in ("UI", "Other"):
+            _write_text(tmp_path / directory / "btrc.toml", 'manifest-version = 1\n[package]\nname = "ui"\n')
+        result = _run_cli(btrc_build_bin, ["list"], cwd=tmp_path)
+        assert result.returncode != 0
+        assert diagnostic in result.stderr
+
+
 class TestEndToEndMultiPackageWorkspace:
     def test_e2e_build_test_check_run_task_clean(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         ws = _create_sample_workspace(tmp_path / "e2e-ws")
@@ -701,6 +789,9 @@ class TestLibraryTargets:
             ('manifest-version = 1\n[lib.core]\nkind = "shared"\n', "required key 'entry'"),
             ('manifest-version = 1\n[lib.core]\nentry = "a.btrc"\nkind = "dynamic"\n', 'must be "shared" or "static"'),
             ('manifest-version = 1\n[lib.core]\nentry = "a.btrc"\nsoname = "x"\n', "unexpected key 'soname'"),
+            ('manifest-version = 1\n[lib.fx]\nentry = "a.btrc"\nextension = "../x"\n', "letters or digits"),
+            ('manifest-version = 1\n[lib.fx]\nentry = "a.btrc"\nextension = "clap"\nkind = "static"\n', "requires a shared library"),
+            ('manifest-version = 1\n[lib.fx]\nentry = "a.btrc"\n[lib.libfx]\nentry = "b.btrc"\nextension = "so"\n', "same output"),
             ('manifest-version = 1\n[lib."../core"]\nentry = "a.btrc"\n', "letters, digits, '_' and '-'"),
             (
                 'manifest-version = 1\n[bin.core]\nentry = "a.btrc"\n[lib.core]\nentry = "a.btrc"\n',
@@ -716,6 +807,33 @@ class TestLibraryTargets:
         res = _run_cli(btrc_build_bin, ["--manifest", str(manifest), "list"], cwd=tmp_path)
         assert res.returncode != 0
         assert expected_fragment in res.stderr, res.stderr
+
+    def test_fixture_shared_by_test_suites(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        _write_text(tmp_path / "btrc.toml", LIBRARY_MANIFEST + """
+[lib.Level]
+entry = "src/Demo.btrc"
+fixture = true
+extension = "clap"
+
+[tests.left]
+run = "app"
+depends_on = ["Level"]
+
+[tests.right]
+run = "app"
+depends_on = ["Level", "app"]
+""")
+        _write_text(tmp_path / "src" / "Demo.btrc", LIBRARY_SOURCE)
+        _write_text(tmp_path / "src" / "App.btrc", "int main() { return 0; }\n")
+        default = _run_cli(btrc_build_bin, ["build", "--dry-run"], cwd=tmp_path)
+        assert default.returncode == 0, default.stderr
+        assert "Level.clap" not in default.stdout
+        suites = _run_cli(btrc_build_bin, ["test", "left", "right", "--dry-run"], cwd=tmp_path)
+        assert suites.returncode == 0, suites.stderr
+        assert suites.stdout.count("[dry-run] compile Level:") == 1
+        assert suites.stdout.count("[dry-run] compile app:") == 1
+        assert f"{os.sep}fixtures{os.sep}Level.clap --library shared" in suites.stdout
+        assert "[dry-run] compile archive:" not in suites.stdout
 
     def test_builds_shared_and_static_libraries(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         ws = tmp_path / "libs"
@@ -1180,6 +1298,83 @@ cmd = ["python3", "-c", "import os, sys, termios; assert os.tcgetpgrp(0) == os.g
                     os.waitpid(pid, 0)
             os.close(master_fd)
 
+    def test_application_language_audit_is_independent_of_token_exclusions(self, btrc_build_bin, tmp_path):
+        ws = tmp_path / "app"
+        legacy = ws / "providers" / "Existing.h"
+        _write_text(legacy, "int existing(void);\n")
+        digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
+        _write_text(
+            ws / "btrc.toml",
+            f"""manifest-version = 1
+
+[checks]
+btrc_only = true
+pure_roots = ["src"]
+pure_allow_paths = ["providers/"]
+
+[checks.legacy_sources]
+"providers/Existing.h" = "{digest}"
+
+[bin.demo]
+entry = "src/Main.btrc"
+""",
+        )
+        _write_text(ws / "src" / "Main.btrc", "int main() { return 0; }\n")
+        _write_text(ws / "build" / "output.c", "generated\n")
+        _write_text(ws / "resources" / "Info.plist.in", "template\n")
+
+        def check():
+            return _run_cli(btrc_build_bin, ["check", "--pure"], cwd=ws)
+
+        initial = check()
+        assert initial.returncode == 0, initial.stdout + initial.stderr
+        legacy.write_text("int changed(void);\n")
+        blocked = _run_cli(btrc_build_bin, ["build", "demo"], cwd=ws)
+        assert blocked.returncode != 0
+        assert "frozen legacy source changed" in blocked.stdout + blocked.stderr
+        additions = ["root.C", "providers/New.h", "tests/probe.mm", "tools/runner", "tools/fixture.py"]
+        for path in additions:
+            _write_text(ws / path, "new\n")
+        result = check()
+        output = result.stdout + result.stderr
+        assert result.returncode != 0
+        assert "providers/Existing.h: frozen legacy source changed" in output
+        for path in additions:
+            assert f"{path}: application source must be btrc" in output
+            (ws / path).unlink()
+        legacy.unlink()
+        stale = check()
+        assert stale.returncode != 0
+        assert "providers/Existing.h: remove the unused entry" in stale.stdout + stale.stderr
+        manifest = ws / "btrc.toml"
+        manifest.write_text(manifest.read_text().replace(f'"providers/Existing.h" = "{digest}"', ""))
+        assert check().returncode == 0
+        legacy.write_text("int existing(void);\n")
+        restored = check()
+        assert restored.returncode != 0
+        assert "providers/Existing.h: application source must be btrc" in restored.stdout + restored.stderr
+
+    def test_native_digest_covers_paths_and_bytes(self, btrc_build_bin, tmp_path):
+        ws = tmp_path / "sdk"
+        _write_text(ws / "src" / "Main.btrc", "int main() { return 0; }\n")
+        native = ws / "src" / "Provider.c"
+        _write_text(native, "int provider(void);\n")
+        record = f"{hashlib.sha256(native.read_bytes()).hexdigest()}  src/Provider.c\n"
+        digest = hashlib.sha256(record.encode()).hexdigest()
+        _write_text(ws / "btrc.toml", f'manifest-version = 1\n[checks]\nnative_source_hash = "{digest}"\n')
+        ok = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+        template = native.with_name("Provider.c.in")
+        template.write_bytes(native.read_bytes())
+        extra = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
+        assert extra.returncode != 0
+        assert "SDK native source changed" in extra.stdout + extra.stderr
+        template.unlink()
+        native.rename(native.with_name("Renamed.c"))
+        bad = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
+        assert bad.returncode != 0
+        assert "SDK native source changed" in bad.stdout + bad.stderr
+
     def test_pure_check_handles_nested_strings_in_fstrings(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         """Regression test for btr-apps/btrc#280: nested quotes inside f-string interpolations."""
         ws = tmp_path / "pure-fstring"
@@ -1289,6 +1484,90 @@ int main() {{
         assert filtered.returncode == 0, f"filtered glob test failed:\n{filtered.stdout}\n{filtered.stderr}"
         assert "PASS harness/source-hash/Main" in filtered.stdout
         assert "PASS harness/runner/Main" not in filtered.stdout
+
+    def test_runnable_stages_share_the_job_budget(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """A lockfile prime can use idle workers. Its link shares them with the next compile."""
+        ws = tmp_path / "apps"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+[package]
+name = "apps"
+[defaults]
+module_units = true
+[bin.first]
+entry = "src/First.btrc"
+[bin.second]
+entry = "src/Second.btrc"
+""",
+        )
+        for name in ("First", "Second"):
+            _write_text(ws / "src" / f"{name}.btrc", "int main() { return 0; }\n")
+        shared = tmp_path / "modules"
+        build = _run_cli(
+            btrc_build_bin, ["build", "--verbose", "--jobs", "5"], cwd=ws,
+            extra_env={"BTRC_MODULE_CACHE_DIR": str(shared)},
+        )
+        assert build.returncode == 0, build.stdout + build.stderr
+        stages = [line for line in build.stdout.splitlines() if "--jobs " in line]
+        assert len(stages) == 4, build.stdout
+        assert "--module-units --jobs 5" in stages[0]
+        assert "--jobs 3" in stages[1] and "--plan " in stages[1]
+        assert "--module-units --jobs 2" in stages[2]
+        assert (shared / "modules-v1").is_dir()
+        assert not (ws / "build/btrc-cache/modules-v1").exists()
+        assert (ws / "build/btrc-state").is_dir()
+
+    @pytest.mark.skipif(os.name != "posix", reason="executable compiler probe")
+    def test_single_unit_budget_and_ordered_failures(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """Force the later package to fail first without relying on timing."""
+        ws = tmp_path / "apps"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+[defaults]
+module_units = false
+[bin.first]
+entry = "first/Main.btrc"
+[bin.second]
+entry = "second/Main.btrc"
+""",
+        )
+        for name in ("first", "second"):
+            _write_text(ws / name / "btrc.toml", f'manifest-version = 1\n[package]\nname = "{name}"\n')
+            _write_text(ws / name / "Main.btrc", "int main() { return 0; }\n")
+        probe = tmp_path / "btrcc"
+        _write_text(
+            probe,
+            f"""#!{sys.executable}
+import sys, time
+from pathlib import Path
+name = next(Path(arg).parent.name for arg in sys.argv if arg.endswith("Main.btrc"))
+jobs = sys.argv[sys.argv.index("--jobs") + 1]
+if name == "first" and jobs != "1":
+    limit = time.monotonic() + 10
+    while not Path("second-reported").exists():
+        if time.monotonic() > limit:
+            raise SystemExit("targets did not overlap")
+        time.sleep(0.01)
+print(name, "jobs", jobs, file=sys.stderr, flush=True)
+if name == "second":
+    Path("second-reported").touch()
+sys.exit(2)
+""",
+        )
+        probe.chmod(0o755)
+        for jobs in (1, 5):
+            res = _run_cli(
+                btrc_build_bin, ["build", "--jobs", str(jobs)], cwd=ws, extra_env={"BTRCC": str(probe)}
+            )
+            assert res.returncode != 0
+            assert "Failed first (compile exit 2)" in res.stderr, res.stderr
+            if jobs == 1:
+                assert "first jobs 1" in res.stderr and "second jobs" not in res.stderr
+            else:
+                assert res.stderr.index("first jobs 3") < res.stderr.index("second jobs 2")
+            assert not list((ws / "build/btrc-state").glob("diagnostics.*"))
 
     def test_parallel_test_build_primes_stale_dependency_lockfile(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         """Regression test for btr-apps/btrc#292: stale dependency manifest-hash serializes lock refresh."""

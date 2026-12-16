@@ -24,6 +24,7 @@ from .sources import (
     SourceDependencyGraph,
     SourceDependencyKind,
     SourceResolver,
+    SourceScans,
     StdlibRepository,
 )
 
@@ -82,6 +83,7 @@ class FrontendStage:
         resolve_natives: bool = True,
         target: str | None = None,
         profile: dict[str, float] | None = None,
+        source_scans: SourceScans | None = None,
     ) -> ResolvedSource:
         return self.resolver.resolve(
             source,
@@ -94,6 +96,7 @@ class FrontendStage:
             resolve_natives=resolve_natives,
             target=target,
             profile=profile,
+            source_scans=source_scans,
         )
 
     @staticmethod
@@ -123,26 +126,38 @@ class FrontendStage:
             and not source.strict_imports
         )
 
-    def _compiler_resolved_stdlib_import(self, source: ResolvedSource, path: str) -> bool:
+    def _compiler_resolved_stdlib_import(
+        self, source: ResolvedSource, path: str, owners: dict[str, bool] | None = None
+    ) -> bool:
+        # Scoped batches share one resolved graph. Never carry ownership into
+        # another root, even when it imports the very same SDK module.
+        if owners is not None and path in owners:
+            return owners[path]
         canonical = os.path.realpath(path)
-        if canonical == source.root_source_path:
-            return False
-        stdlib_root = os.path.realpath(self.stdlib.directory())
-        try:
-            if os.path.commonpath((canonical, stdlib_root)) != stdlib_root:
-                return False
-        except OSError, ValueError:
-            return False
-        return source.graph.has_target(canonical)
+        owned = False
+        if canonical != source.root_source_path:
+            stdlib_root = os.path.realpath(self.stdlib.directory())
+            try:
+                inside = os.path.commonpath((canonical, stdlib_root)) == stdlib_root
+            except OSError, ValueError:
+                inside = False
+            owned = inside and source.graph.has_target(canonical)
+        if owners is not None:
+            owners[path] = owned
+        return owned
 
-    def _stamp_declaration_files(self, declarations, source: ResolvedSource, space: str) -> None:
+    def _stamp_declaration_files(
+        self, declarations, source: ResolvedSource, space: str, owners: dict[str, bool] | None = None
+    ) -> None:
+        if owners is None:
+            owners = {}
         stdlib_line_count = source.stdlib_source.count("\n") + 1 if source.stdlib_source else 0
         for declaration in declarations:
             position = source.map_line(getattr(declaration, "line", 0), space)
             compiler_stdlib = space == "stdlib" or (
                 space == "combined" and stdlib_line_count and getattr(declaration, "line", 0) <= stdlib_line_count
             )
-            if position is not None and self._compiler_resolved_stdlib_import(source, position[0]):
+            if position is not None and self._compiler_resolved_stdlib_import(source, position[0], owners):
                 compiler_stdlib = True
             if position is not None:
                 declaration.source_file = CompilerStdlibSource(position[0]) if compiler_stdlib else position[0]
@@ -176,6 +191,7 @@ class FrontendStage:
             parse=parse,
         )
         stdlib_declarations = []
+        owners: dict[str, bool] = {}
 
         if use_cached_stdlib_ast:
             start = time.perf_counter()
@@ -186,8 +202,8 @@ class FrontendStage:
             start = time.perf_counter()
             user_program = Parser(tokens, lexer.doc_comments).parse()
             stdlib_declarations = self.stdlib.cached_declarations(source.stdlib_source)
-            self._stamp_declaration_files(user_program.declarations, source, "user")
-            self._stamp_declaration_files(stdlib_declarations, source, "stdlib")
+            self._stamp_declaration_files(user_program.declarations, source, "user", owners)
+            self._stamp_declaration_files(stdlib_declarations, source, "stdlib", owners)
             program = Program(
                 declarations=stdlib_declarations + user_program.declarations,
                 doc_comments=user_program.doc_comments,
@@ -207,7 +223,7 @@ class FrontendStage:
             if prebuilt_source is not None and restore_prebuilt is not None:
                 restore_prebuilt(program, source, filename)
             user_program = program if not source.stdlib_source else None
-            self._stamp_declaration_files(program.declarations, source, "combined")
+            self._stamp_declaration_files(program.declarations, source, "combined", owners)
             if source.stdlib_source:
                 stdlib_lines = source.stdlib_source.count("\n") + 1
                 stdlib_declarations = [
@@ -219,7 +235,7 @@ class FrontendStage:
             for declaration in source.native_declarations:
                 origin = getattr(declaration, "source_file", None)
                 if isinstance(origin, (NativeHeaderSource, NativeGeneratedSource)):
-                    origin.stdlib_owned = self._compiler_resolved_stdlib_import(source, str(origin))
+                    origin.stdlib_owned = self._compiler_resolved_stdlib_import(source, str(origin), owners)
             program.declarations = list(source.native_declarations) + program.declarations
 
         self.verify_tests(program, source)

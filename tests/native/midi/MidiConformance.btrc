@@ -1,8 +1,17 @@
 import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.RuntimeCounters;
 import Library.Core.Time.Timer;
+import Library.Interop.Callback;
 import Library.Media.MIDI;
 import Library.Media.MIDI.MidiDevice;
+import Library.Media.MIDI.MidiInputRoute;
 import Library.Media.MIDI.MidiMessage;
+import Library.Media.MIDI.MidiNotes;
+import Library.Media.MIDI.MidiTimeline;
+import Library.Media.MIDI.TempoMap;
+import Library.Media.Realtime.BankSwitch;
+import Library.System.Concurrency.TaskScheduler;
 
 /* Exercises a platform's MIDI provider against ports the program makes
  * itself: a virtual output read back through an opened input, and an opened
@@ -160,7 +169,606 @@ int watch(string name) {
 	return 0;
 }
 
+@realtime
+bool timedSlices(struct MidiInputView view, unsigned long long host) {
+	var first = MidiInputs.receiveAudio(view, host, 48000, 12);
+	if (first.word != 0 || first.frameOffset != 12) { return false; }
+	var note = MidiInputs.receiveAudio(view, host, 48000, 13);
+	if (note.word != 0x923c64 || note.frameOffset != 12 || note.message.timestampNanoseconds != host + 250000ULL || note.message.flags != (uint)MIDI_MESSAGE_FLAG_AFTER_OVERFLOW) { return false; }
+	if (MidiInputs.receiveAudio(view, host, 48000, 16).frameOffset != 24) { return false; }
+	// The next callback begins sixteen samples later. The held note-off
+	// is eight samples into that block, exactly outside its first slice.
+	var next = host + 333333ULL;
+	if (MidiInputs.receiveAudio(view, next, 48000, 8).word != 0) { return false; }
+	var off = MidiInputs.receiveAudio(view, next, 48000, 9);
+	if (off.frameOffset != 8 || off.word != 0x923c00 || !MidiMessages.isNoteOff(off.message)) { return false; }
+	var idle = MidiInputs.receiveAudio(view, next, 48000, 9);
+	return idle.word == 0 && idle.frameOffset == -1;
+}
+
+@realtime
+bool captureTake(struct MidiInputView view) {
+	if (MidiInputs.capture(view, -1, 0x903c60, 0) || MidiInputs.capture(view, 1, 0, 0)) { return false; }
+	if (MidiInputs.capture(view, 1, 0x903c60, -1) || MidiInputs.capture(view, 1, 0x903c60, 0, -1)) { return false; }
+	if (MidiInputs.capture(view, 1, 0x903c60, 0, 7, -1)) { return false; }
+	if (!MidiInputs.capture(view, 0, 0x903c60, 0, 7)) { return false; }
+	if (!MidiInputs.capture(view, 123456, 0x803c00, 2147483647, 7, 2147483647)) { return false; }
+	return !MidiInputs.capture(view, 1, 0x913d40, 1, 8, 1);
+}
+
+bool playedContract() {
+	var disabled = MidiInputRoute();
+	if (MidiInputs.capture(disabled.view(), 0, 0x903c60, 0) || disabled.takePlayed().word != 0 || disabled.playedDrops() != 0LL) { return false; }
+	var route = MidiInputRoute(0u, 2u);
+	var view = route.view();
+	route.setAudioEnabled(true, false);
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!captureTake(view) || RuntimeCounters.allocationsSince(before) != 0ULL) { return false; }
+	if (route.playedDrops() != 1LL) { return false; }
+	route.setAudioEnabled(false);
+	var first = route.takePlayed();
+	if (first.track != 0 || first.word != 0x903c60 || first.tick != 0 || first.epoch != 7 || first.passIndex != 0) { return false; }
+	// A rapid restart may interleave an older take's final note-off
+	// with new events in the ring. Never flush it from the audio thread.
+	route.setAudioEnabled(true, false);
+	if (!MidiInputs.capture(view, 1, 0x913d40, 1, 8)) { return false; }
+	var second = route.takePlayed();
+	if (second.track != 123456 || second.word != 0x803c00 || second.tick != 2147483647 || second.epoch != 7 || second.passIndex != 2147483647) { return false; }
+	if (!MidiInputs.capture(view, 2, 0xc31100, 2)) { return false; }
+	route.setAudioEnabled(false);
+	var third = route.takePlayed();
+	if (third.track != 1 || third.word != 0x913d40 || third.tick != 1 || third.epoch != 8 || third.passIndex != 0) { return false; }
+	var last = route.takePlayed();
+	if (last.track != 2 || last.word != 0xc31100 || last.tick != 2 || last.epoch != 0 || last.passIndex != 0) { return false; }
+	// A held note can cross the seam before the owner drains either event.
+	if (!MidiInputs.capture(view, 1, 0x903c60, 479, 9, 2) || !MidiInputs.capture(view, 1, 0x803c00, 0, 9, 3)) { return false; }
+	var attack = route.takePlayed();
+	var releaseEvent = route.takePlayed();
+	return attack.passIndex == 2 && attack.tick == 479 && releaseEvent.passIndex == 3 && releaseEvent.tick == 0 && route.takePlayed().word == 0 && route.playedDrops() == 1LL;
+}
+
+@realtime
+bool scheduledPlayback(struct MidiTimelineView view) {
+	var cursor = MidiTimelines.enter(view, 0);
+	if (!cursor.ready) { return false; }
+	// A 2.5 frame tick puts both the first note and the next retrigger
+	// inside callback slices. Never consume the note one frame early.
+	bool ok = cursor.changed && cursor.count == 8 && MidiTimelines.framesUntilNext(cursor, 0LL, 2.5, 2) == 2;
+	ok = ok && MidiTimelines.hasEvents(cursor, 7) && MidiTimelines.hasEvents(cursor, 99) && !MidiTimelines.hasEvents(cursor, -1);
+	ok = ok && MidiTimelines.framesUntilNext(cursor, 2LL, 2.5, 8) == 1 && MidiTimelines.nextAtFrame(cursor, 2LL, 2.5).word == 0;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 3LL, 2.5).word == 0x923c64;
+	ok = ok && MidiTimelines.framesUntilNext(cursor, 3LL, 2.5, 64) == 5;
+	MidiTimelines.seekFrame(cursor, 8LL, 2.5);
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 8LL, 2.5).word == 0xb20760;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 8LL, 2.5).word == 0xb20740;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 8LL, 2.5).word == 0x823c00;
+	var on = MidiTimelines.nextAtFrame(cursor, 8LL, 2.5);
+	ok = ok && on.track == 7 && on.tick == 3 && on.word == 0x923c5a;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 8LL, 2.5).word == 0;
+	MidiTimelines.seekFrame(cursor, 9LL, 2.5);
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb20740;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0x923c5a && MidiTimelines.nextChase(cursor).word == 0;
+	ok = ok && MidiTimelines.nextTick(cursor) == 257;
+	MidiTimelines.leave(cursor);
+	var resumed = MidiTimelines.enter(view, 3);
+	ok = ok && resumed.ready && !resumed.changed && MidiTimelines.nextTick(resumed) == 257;
+	ok = ok && MidiTimelines.next(resumed, 257).word == 0x823c00;
+	ok = ok && MidiTimelines.next(resumed, 65537).word == 0xc31100;
+	ok = ok && MidiTimelines.next(resumed, 2147483647).word == 0xb00701;
+	ok = ok && MidiTimelines.nextTick(resumed) == -1 && MidiTimelines.framesUntilNext(resumed, 0LL, 2.5, 3) == 3;
+	MidiTimelines.seek(resumed, 3);
+	ok = ok && MidiTimelines.next(resumed, 3).word == 0xb20760;
+	MidiTimelines.leave(resumed);
+	return ok;
+}
+
+bool timelineContract() {
+	var timeline = MidiTimeline();
+	var view = timeline.view();
+	if (MidiTimelines.enter(view, 0).ready || !timeline.begin(8LL)) { return false; }
+	timeline.controlChange(1, 2147483647, 0, 7, 1);
+	timeline.note(7, 3, 257, 2, 60, 90);
+	timeline.append(8, 65537, 0xc31100);
+	timeline.controlChange(7, 3, 2, 7, 96);
+	timeline.note(7, 1, 3, 2, 60, 100);
+	timeline.controlChange(7, 3, 2, 7, 64);
+	if (timeline.publish() != 8) { return false; }
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!scheduledPlayback(view) || RuntimeCounters.allocationsSince(before) != 0ULL) { return false; }
+	// An old pin survives more publications than there are banks.
+	var pin = MidiTimelines.enter(view, 0);
+	if (!pin.ready || MidiTimelines.enter(view, 0).ready) { return false; }
+	for (int i = 1; i <= 6; i++) {
+		if (!timeline.begin(1LL)) { return false; }
+		timeline.controlChange(i, i, 1, 7, i);
+		if (timeline.publish() != 1) { return false; }
+	}
+	if (MidiTimelines.next(pin, 3).word != 0xb20740) { return false; }
+	MidiTimelines.seek(pin, 4);
+	if (MidiTimelines.nextChase(pin).word != 0xb20740 || MidiTimelines.nextChase(pin).word != 0x923c5a) { return false; }
+	MidiTimelines.leave(pin);
+	if (!timeline.begin(1LL)) { return false; }
+	bool rejected = false;
+	try { timeline.note(0, 0, 1, 0, 60, 64); } catch (string reason) { rejected = true; }
+	if (!rejected) { return false; }
+	var latest = MidiTimelines.enter(view, 6);
+	bool ok = latest.ready && latest.changed && latest.epoch == 7LL && MidiTimelines.next(latest, 6).track == 6;
+	MidiTimelines.leave(latest);
+	if (!ok || !timeline.begin(0LL) || timeline.publish() != 0) { return false; }
+	var cleared = MidiTimelines.enter(view, 0);
+	ok = cleared.ready && cleared.changed && MidiTimelines.nextTick(cleared) == -1;
+	MidiTimelines.leave(cleared);
+	return ok;
+}
+
+@realtime
+bool chasePlayback(struct MidiTimelineView view) {
+	var cursor = MidiTimelines.enter(view, 10);
+	if (!cursor.ready) { return false; }
+	// Chase the latest controller values, the last same-key attack,
+	// and the released voice sustained by the pedal, in that order.
+	bool ok = MidiTimelines.nextChase(cursor).word == 0xb10728;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb1407f;
+	var key = MidiTimelines.nextChase(cursor);
+	ok = ok && key.track == 5 && key.tick == 6 && key.word == 0x913d50;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0x913c5a;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0x813c00;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0 && MidiTimelines.nextTick(cursor) == 13;
+	// A note ending on the seek sample belongs only to the ordinary queue.
+	MidiTimelines.seekFrame(cursor, 20LL, 2.5);
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb10728;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb1407f;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0x913d50;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 20LL, 2.5).word == 0x813c00;
+	// Rewind with a pending pedal release. No stale note-off may leak
+	// after the new seek. At pedal-up the released voice is already over.
+	MidiTimelines.seek(cursor, 10);
+	for (int i = 0; i < 4; i++) { ok = ok && MidiTimelines.nextChase(cursor).word != 0; }
+	MidiTimelines.seek(cursor, 16);
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb10728;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0xb1407f;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0x913d50;
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0 && MidiTimelines.next(cursor, 16).word == 0xb14000;
+	MidiTimelines.seek(cursor, 20);
+	ok = ok && MidiTimelines.nextChase(cursor).word == 0 && MidiTimelines.nextTick(cursor) == -1;
+	MidiTimelines.leave(cursor);
+	return ok;
+}
+
+bool chaseContract() {
+	var banks = BankSwitch();
+	var borrowed = banks.view();
+	if (BankSwitches.pin(borrowed) != -1) { return false; }
+	banks.publish(0);
+	int held = BankSwitches.pin(borrowed);
+	banks.publish(1);
+	if (held != 0 || banks.isIdle(0)) { return false; }
+	BankSwitches.unpin(borrowed, held);
+	if (!banks.isIdle(0)) { return false; }
+	banks.close();
+
+	var timeline = MidiTimeline();
+	var view = timeline.view();
+	if (!timeline.begin(16LL)) { return false; }
+	timeline.controlChange(5, 2, 1, 7, 40);
+	timeline.controlChange(5, 1, 1, 7, 23);
+	timeline.controlChange(5, 3, 1, 64, 127);
+	timeline.controlChange(5, 16, 1, 64, 0);
+	timeline.controlChange(5, 19, 1, 121, 0);
+	timeline.note(5, 4, 8, 1, 60, 90);
+	timeline.note(5, 6, 18, 1, 61, 80);
+	timeline.append(5, 5, 0x913d20);
+	timeline.note(2147483647, 3, 17, 1, 60, 91);
+	timeline.controlChange(2147483647, 7, 1, 120, 0);
+	timeline.note(5, 4, 13, 2, 60, 92);
+	timeline.controlChange(5, 7, 2, 123, 0);
+	if (timeline.prepare() != 16 || MidiTimelines.enter(view, 10).ready || timeline.commit() != 16) { return false; }
+	if (!timeline.begin(0LL) || timeline.prepare() != 0) { return false; }
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!chasePlayback(view) || RuntimeCounters.allocationsSince(before) != 0ULL) { return false; }
+	timeline.cancel();
+	var cursor = MidiTimelines.enter(view, 0);
+	bool ok = cursor.ready && !cursor.changed && cursor.epoch == 1LL && cursor.count == 16;
+	MidiTimelines.leave(cursor);
+	if (!ok || !timeline.begin(3LL)) { return false; }
+	timeline.note(0, 1, 3, 0, 48, 99);
+	timeline.controlChange(0, 2, 0, 10, 64);
+	if (timeline.prepare() != 3 || timeline.commit() != 3) { return false; }
+	cursor = MidiTimelines.enter(view, 0);
+	// Several distinct ticks round to one sample at high PPQ.
+	MidiTimelines.seekFrame(cursor, 1LL, 0.25);
+	ok = cursor.changed && cursor.epoch == 2LL && MidiTimelines.nextChase(cursor).word == 0;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 1LL, 0.25).word == 0xb00a40;
+	ok = ok && MidiTimelines.nextAtFrame(cursor, 1LL, 0.25).word == 0x803000;
+	MidiTimelines.leave(cursor);
+	return ok;
+}
+
+@realtime
+bool expressionPlayback(struct MidiTimelineCursor cursor) {
+	if (MidiMessages.bendSemitones(0, 0) != -2.0f || MidiMessages.bendSemitones(127, 127) != 2.0f) { return false; }
+	if (MidiMessages.bendRatio(0, 64) != 1.0f || MidiMessages.bendRatio(0, 0, 12.0f) != 0.5f || MidiMessages.bendRatio(127, 127, 12.0f) != 2.0f) { return false; }
+	if (MidiMessages.pitchBendValue(MidiMessages.pitchBend(0, 2147483647)) != 8191) { return false; }
+	// The last program consumed bank 1:2. MSB 5 is pending for the next
+	// program and must follow the sounding program in the chase sequence.
+	MidiTimelines.seekFrame(cursor, 25LL, 2.5);
+	int expected[8] = {0xb30001, 0xb32002, 0xc30900, 0xb30005, 0xe37f7f, 0xd33000, 0x933c64, 0xa33c42};
+	for (int i = 0; i < 8; i++) {
+		var item = MidiTimelines.nextChase(cursor);
+		if (item.track != 4 || item.word != expected[i]) { return false; }
+	}
+	if (MidiTimelines.nextChase(cursor).word != 0 || MidiTimelines.nextTick(cursor) != 11) { return false; }
+	// Reset controllers clears expression but keeps bank and program.
+	MidiTimelines.seek(cursor, 13);
+	if (MidiTimelines.nextChase(cursor).word != 0xb32002 || MidiTimelines.nextChase(cursor).word != 0xb30005) { return false; }
+	if (MidiTimelines.nextChase(cursor).word != 0xc30a00 || MidiTimelines.nextChase(cursor).word != 0x933c64) { return false; }
+	if (MidiTimelines.nextChase(cursor).word != 0) { return false; }
+	// Pressure was authored first at this tick. The retrigger receives it.
+	if (MidiTimelines.next(cursor, 14).word != 0x833c00 || MidiTimelines.next(cursor, 14).word != 0x933c46) { return false; }
+	if (MidiTimelines.next(cursor, 14).word != 0xa33c34 || MidiTimelines.next(cursor, 14).word != 0) { return false; }
+	MidiTimelines.seek(cursor, 17);
+	for (int i = 0; i < 3; i++) { if (MidiTimelines.nextChase(cursor).word == 0) { return false; } }
+	return MidiTimelines.nextChase(cursor).word == 0 && MidiTimelines.next(cursor, 17).word == 0x833c00;
+}
+
+bool expressionContract() {
+	var timeline = MidiTimeline();
+	if (!timeline.begin(18LL)) { return false; }
+	timeline.controlChange(4, 0, 3, 0, 1);
+	timeline.controlChange(4, 0, 3, 32, 2);
+	timeline.append(4, 1, MidiMessages.voiceWord(MidiMessages.programChange(3, 9)));
+	timeline.controlChange(4, 2, 3, 0, 4);
+	timeline.controlChange(4, 3, 3, 0, 5);
+	timeline.append(4, 4, MidiMessages.voiceWord(MidiMessages.pitchBend(3, -8192)));
+	timeline.append(4, 5, MidiMessages.voiceWord(MidiMessages.pitchBend(3, 8191)));
+	timeline.append(4, 6, MidiMessages.voiceWord(MidiMessages.channelPressure(3, 7)));
+	timeline.append(4, 7, MidiMessages.voiceWord(MidiMessages.channelPressure(3, 48)));
+	timeline.append(4, 8, MidiMessages.voiceWord(MidiMessages.polyPressure(3, 60, 12)));
+	timeline.note(4, 8, 14, 3, 60, 100);
+	timeline.append(4, 9, MidiMessages.voiceWord(MidiMessages.polyPressure(3, 60, 66)));
+	timeline.append(4, 11, MidiMessages.voiceWord(MidiMessages.programChange(3, 10)));
+	timeline.controlChange(4, 12, 3, 121, 0);
+	timeline.append(4, 14, MidiMessages.voiceWord(MidiMessages.polyPressure(3, 60, 52)));
+	timeline.note(4, 14, 17, 3, 60, 70);
+	if (timeline.publish() != 18) { return false; }
+	var cursor = MidiTimelines.enter(timeline.view(), 0);
+	if (!cursor.ready) { return false; }
+	unsigned long long before = RuntimeCounters.allocations();
+	bool ok = expressionPlayback(cursor) && RuntimeCounters.allocationsSince(before) == 0ULL;
+	MidiTimelines.leave(cursor);
+	return ok;
+}
+
+@realtime
+bool scaleSnapping(int chromatic, int major, int minor, int pentatonic, int dorian, int blues) {
+	for (int pitch = -12; pitch < 24; pitch++) {
+		if (MidiNotes.isBlackKey(pitch) == MidiNotes.inScale(pitch, 0, major)) { return false; }
+		if (!MidiNotes.inScale(pitch, -1, chromatic)) { return false; }
+		if (MidiNotes.inScale(pitch, 9, minor) != MidiNotes.inScale(pitch, 0, major)) { return false; }
+		if (MidiNotes.inScale(pitch, 2, dorian) != MidiNotes.inScale(pitch, 0, major)) { return false; }
+	}
+	if (MidiNotes.inScale(65, 0, pentatonic) || !MidiNotes.inScale(64, 0, pentatonic)) { return false; }
+	if (!MidiNotes.inScale(66, 0, blues) || MidiNotes.inScale(64, 0, blues)) { return false; }
+	if (MidiNotes.pitchClass(-2147483647 - 1) != 4 || MidiNotes.pitchClass(2147483647) != 7) { return false; }
+	if (MidiNotes.nearestInScale(61.0f, 0, major) != 60.0f || MidiNotes.nearestInScale(61.01f, 0, major) != 62.0f) { return false; }
+	if (MidiNotes.nearestInScale(59.5f, 0, major) != 59.0f || MidiNotes.nearestInScale(59.5f, 0, chromatic) != 60.0f) { return false; }
+	if (MidiNotes.nearestInScale(-0.5f, 0, chromatic) != -1.0f || MidiNotes.nearestInScale(-1.0f, -12, pentatonic) != 0.0f) { return false; }
+	return MidiNotes.nearestInScale(127.9f, 0, 1) == 132.0f;
+}
+
+bool noteContract() {
+	if (MidiNotes.name(60) != "C4" || MidiNotes.name(0) != "C-1" || MidiNotes.name(-1) != "B-2" || MidiNotes.name(127) != "G9") { return false; }
+	var names = MidiNotes.pitchClassNames();
+	if (names.length != 12 || names.get(1) != "C#" || names.get(11) != "B") { return false; }
+	names.set(1, "changed");
+	if (MidiNotes.pitchClassNames().get(1) != "C#" || MidiNotes.pitchClassName(-2) != "A#") { return false; }
+	int chromatic = MidiNotes.scaleMask("Chromatic");
+	if (MidiNotes.scaleMask("") != chromatic || MidiNotes.scaleMask("unknown") != chromatic) { return false; }
+	int major = MidiNotes.scaleMask("  MaJoR ");
+	int minor = MidiNotes.scaleMask("Minor");
+	int pentatonic = MidiNotes.scaleMask("Pentatonic");
+	int dorian = MidiNotes.scaleMask("dorian");
+	int blues = MidiNotes.scaleMask("Blues");
+	unsigned long long before = RuntimeCounters.allocations();
+	return scaleSnapping(chromatic, major, minor, pentatonic, dorian, blues) && RuntimeCounters.allocationsSince(before) == 0ULL;
+}
+
+@realtime
+bool mappedPlayback(struct MidiTimelineCursor cursor) {
+	var clock = cursor.tempo;
+	if (clock.count != 4 || clock.sampleRate != 48000 || clock.ticksPerBeat != 480) { return false; }
+	if (TempoMaps.frameAtBeat(clock, 2.0) != 48000LL || TempoMaps.frameAtTick(clock, 1440) != 96000LL) { return false; }
+	if (TempoMaps.secondsAtBeat(clock, 2.5) != 1.5 || TempoMaps.beatAtFrame(clock, 72000LL) != 2.5) { return false; }
+	if (TempoMaps.tickAtFrame(clock, 72000LL) != 1200.0 || TempoMaps.tickFloor(clock, 71999LL) != 1199) { return false; }
+	if (TempoMaps.framesUntilChange(clock, 47999LL, 32) != 1 || TempoMaps.framesUntilChange(clock, 48000LL, 32) != 32) { return false; }
+	if (TempoMaps.tempoAtFrame(clock, 47999LL).bpm != 120.0 || TempoMaps.tempoAtFrame(clock, 48000LL).bpm != 60.0) { return false; }
+	var segment = TempoMaps.tempoAtFrame(clock, 112000LL);
+	if (segment.frame != 112000LL || segment.bpm != 120.0 || segment.beatMs != 500.0f || TempoMaps.barBeat(segment, 112000LL) != 1.0) { return false; }
+	if (TempoMaps.barBeat(segment, 136000LL) != 0.0 || TempoMaps.beatInSegment(segment, 136000LL) != 4.5) { return false; }
+	// The attached map supersedes the host's original scalar tempo.
+	MidiTimelines.seekFrame(cursor, 72000LL, 50.0);
+	if (MidiTimelines.framesUntilNext(cursor, 72000LL, 50.0, 32) != 0) { return false; }
+	var on = MidiTimelines.nextAtFrame(cursor, 72000LL, 50.0);
+	if (on.word != 0x903c64 || on.frame != 72000LL || on.tick != 1200) { return false; }
+	if (MidiTimelines.framesUntilNext(cursor, 95998LL, 50.0, 32) != 2 || MidiTimelines.nextAtFrame(cursor, 95999LL).word != 0) { return false; }
+	if (MidiTimelines.nextAtFrame(cursor, 96000LL).word != 0x803c00) { return false; }
+	MidiTimelines.seekFrame(cursor, 95999LL);
+	if (MidiTimelines.nextChase(cursor).word != 0x903c64 || MidiTimelines.nextChase(cursor).word != 0) { return false; }
+	MidiTimelines.seekFrame(cursor, 96000LL);
+	if (MidiTimelines.nextChase(cursor).word != 0) { return false; }
+	MidiTimelines.seekFrame(cursor, 72000LL);
+	return MidiTimelines.nextAtFrame(cursor, 72000LL).word == 0x903c64;
+}
+
+bool tempoContract() {
+	var map = TempoMap(48000, 480, 100.0, 4);
+	map.add(0.0, 120.0);
+	map.add(2.0, 60.0);
+	map.add(3.0, 90.0, 3, 8);
+	map.add(3.5, 120.0, 3, 8);
+	var timeline = MidiTimeline();
+	var view = timeline.view();
+	if (!timeline.begin(2LL, map)) { return false; }
+	timeline.note(0, 1200, 1440, 0, 60, 100);
+	if (timeline.publish() != 2) { return false; }
+	unsigned long long before = RuntimeCounters.allocations();
+	var cursor = MidiTimelines.enter(view, 0);
+	if (!mappedPlayback(cursor) || RuntimeCounters.allocationsSince(before) != 0ULL) { return false; }
+	MidiTimelines.deferLeave(cursor);
+	// A late worker still reads the first map even when the control
+	// owner publishes several new clocks before the graph drains.
+	for (int i = 0; i < 5; i++) {
+		if (!timeline.begin(0LL, TempoMap(48000, 480, 60.0, 0)) || timeline.publish() != 0) { return false; }
+	}
+	if (MidiTimelines.enter(view, 0).ready || TempoMaps.frameAtTick(cursor.tempo, 1200) != 72000LL) { return false; }
+	if (!MidiTimelines.collect(view)) { return false; }
+	var current = MidiTimelines.enter(view, 0);
+	if (!current.ready || !current.changed || TempoMaps.frameAtTick(current.tempo, 1200) != 120000LL) { return false; }
+	MidiTimelines.leave(current);
+	// The first change at 2756.25 samples must retain the .25 in the
+	// next segment. Rounding every duration separately loses that phase.
+	var fractional = TempoMap(44100, 480, 120.0, 2);
+	fractional.add(0.125, 60.0);
+	fractional.add(0.1875, 90.0);
+	var clock = fractional.view();
+	if (TempoMaps.frameAtBeat(clock, 0.125) != 2756LL || TempoMaps.endFrame(clock, 0.125) != 2757LL) { return false; }
+	if (TempoMaps.frameAtBeat(clock, 0.1875) != 5513LL || TempoMaps.beatAtFrame(clock, 2756LL) != 0.125) { return false; }
+	double phase = (TempoMaps.beatAtFrame(clock, 2757LL) - 0.125) * 44100.0;
+	if (!(phase > 0.749999 && phase < 0.750001)) { return false; }
+	var repeated = TempoMap(8000, 480, 120.0, 3);
+	repeated.add(1.0, 60.0);
+	repeated.add(1.0, 80.0);
+	repeated.add(1.00001, 100.0);
+	var same = repeated.view();
+	if (same.count != 3 || TempoMaps.tempoAtBeat(same, 1.0).bpm != 80.0 || TempoMaps.tempoAtFrame(same, 4000LL).bpm != 100.0) { return false; }
+	if (TempoMaps.framesUntilChange(same, 4000LL, 17) != 17) { return false; }
+	bool incomplete = false;
+	try { var partial = TempoMap(48000, 480, 120.0, 1); partial.view(); } catch (string reason) { incomplete = true; }
+	return incomplete;
+}
+
+void writeTrackNote(IMidiEventSink target) {
+	target.note(21, 1, 9, 0, 60, 90);
+}
+
+@realtime
+bool mergedEvents(struct MidiTimelineView first, struct MidiTimelineView next) {
+	var c = MidiTimelines.enter(first, 0);
+	if (!c.ready) { return false; }
+	bool ok = c.count == 9 && c.changed && MidiTimelines.trackChanged(c, 2);
+	ok = ok && MidiTimelines.hasEvents(c, 0) && MidiTimelines.hasEvents(c, 1) && !MidiTimelines.hasEvents(c, 2) && !MidiTimelines.hasEvents(c, 3);
+	ok = ok && MidiTimelines.nextAtFrame(c, 0LL, 2.5).word == 0xb00750;
+	ok = ok && MidiTimelines.framesUntilNext(c, 0LL, 2.5, 32) == 3;
+	var note = MidiTimelines.nextAtFrame(c, 3LL, 2.5);
+	ok = ok && note.track == 0 && note.word == 0x903c5a && MidiTimelines.nextAtFrame(c, 3LL, 2.5).word == 0xa03c34;
+	MidiTimelines.seekFrame(c, 23LL, 2.5);
+	// Tick nine rounds to frame 23 on both tracks. The controller on
+	// track one precedes track zero's release and the new attack.
+	ok = ok && MidiTimelines.nextAtFrame(c, 22LL, 2.5).word == 0;
+	ok = ok && MidiTimelines.nextAtFrame(c, 23LL, 2.5).word == 0xb10770;
+	ok = ok && MidiTimelines.nextAtFrame(c, 23LL, 2.5).word == 0x803c00;
+	ok = ok && MidiTimelines.nextAtFrame(c, 23LL, 2.5).word == 0x914064;
+	ok = ok && MidiTimelines.nextTick(c) == 11;
+	MidiTimelines.deferLeave(c);
+	if (MidiTimelines.enter(next, 0).ready || !MidiTimelines.collect(first)) { return false; }
+
+	var edit = MidiTimelines.enter(next, 0);
+	if (!edit.ready) { return false; }
+	ok = ok && edit.changed && !MidiTimelines.trackChanged(edit, 0) && MidiTimelines.trackChanged(edit, 1) && !MidiTimelines.trackChanged(edit, 2);
+	MidiTimelines.seekChangedFrame(edit, 8LL, 1.0);
+	var held = MidiTimelines.nextChase(edit);
+	ok = ok && held.track == 1 && held.word == 0x914150 && MidiTimelines.nextChase(edit).word == 0;
+	// An unchanged instrument keeps sounding and still gets its next release.
+	ok = ok && MidiTimelines.nextAtFrame(edit, 9LL, 1.0).word == 0x803c00;
+	// Full seek chases the sustained note across two clip boundaries.
+	MidiTimelines.seekFrame(edit, 10LL, 1.0);
+	ok = ok && MidiTimelines.nextChase(edit).word == 0xb00750 && MidiTimelines.nextChase(edit).word == 0xb0407f;
+	ok = ok && MidiTimelines.nextChase(edit).word == 0x903c5a && MidiTimelines.nextChase(edit).word == 0x803c00;
+	ok = ok && MidiTimelines.nextChase(edit).word == 0 && MidiTimelines.nextAtFrame(edit, 10LL, 1.0).word == 0x814100;
+	MidiTimelines.leave(edit);
+	return ok;
+}
+
+bool trackArrangementContract() {
+	var tracks = MidiTrackSet(3);
+	var muted = MidiEventBlock(0LL);
+	if (muted.seal() != 0) { return false; }
+	var note = MidiEventBlock(2LL);
+	writeTrackNote(note);
+	if (note.seal() != 2) { return false; }
+	bool rejected = false;
+	try { note.append(0, 2, 0xb00740); } catch (string reason) { rejected = true; }
+	if (!rejected) { return false; }
+	var expression = MidiEventBlock(4LL);
+	expression.append(0, 12, 0xb04000);
+	expression.append(0, 4, 0xb0407f);
+	expression.append(0, 1, 0xa03c34);
+	expression.append(0, 0, 0xb00750);
+	expression.seal();
+	var persistentTrack = tracks.track([expression, muted, note]);
+	var old = MidiEventBlock(3LL);
+	old.note(7, 9, 11, 1, 64, 100);
+	old.append(7, 9, 0xb10770);
+	old.seal();
+	var replacement = MidiEventBlock(2LL);
+	replacement.note(5, 2, 10, 1, 65, 80);
+	replacement.seal();
+	var edited = tracks.track([replacement]);
+	var a = MidiTimeline();
+	var b = MidiTimeline();
+	if (!a.beginTracks(tracks, 3)) { return false; }
+	a.setTrack(0, persistentTrack);
+	a.setTrack(1, tracks.track([old]));
+	if (a.publish() != 9 || !b.beginTracks(tracks, 3)) { return false; }
+	b.setTrack(1, edited);
+	b.setTrack(0, persistentTrack);
+	if (b.prepare() != 8 || b.commit() != 8) { return false; }
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!mergedEvents(a.view(), b.view()) || RuntimeCounters.allocationsSince(before) != 0ULL) { return false; }
+
+	// A completed but unheard edit must not become the comparison base.
+	if (!a.beginTracks(tracks, 0) || a.publish() != 0 || !b.beginTracks(tracks, 3)) { return false; }
+	b.setTrack(0, persistentTrack);
+	b.setTrack(1, edited);
+	b.publish();
+	var same = MidiTimelines.enter(b.view(), 0);
+	bool ok = same.ready && same.changed && !MidiTimelines.trackChanged(same, 0) && !MidiTimelines.trackChanged(same, 1);
+	MidiTimelines.seekChangedFrame(same, 8LL, 1.0);
+	ok = ok && MidiTimelines.nextChase(same).word == 0 && MidiTimelines.nextTick(same) == 9;
+	MidiTimelines.leave(same);
+	// Cross-transport track identities are invalid. A failed preparation
+	// must not discard the cursor or replace the current sounding track.
+	if (!ok || !b.beginTracks(MidiTrackSet(3), 3)) { return false; }
+	b.setTrack(0, persistentTrack);
+	rejected = false;
+	try { b.publish(); } catch (string reason) { rejected = true; }
+	if (!rejected) { return false; }
+	var retained = MidiTimelines.enter(b.view(), 0);
+	ok = retained.ready && !retained.changed && MidiTimelines.nextTick(retained) == 9;
+	MidiTimelines.leave(retained);
+	if (!ok || !a.beginTracks(tracks, 3)) { return false; }
+	a.setTrack(2, persistentTrack);
+	a.publish();
+	var moved = MidiTimelines.enter(a.view(), 0);
+	ok = moved.ready && MidiTimelines.trackChanged(moved, 0) && MidiTimelines.trackChanged(moved, 1) && MidiTimelines.trackChanged(moved, 2);
+	ok = ok && !MidiTimelines.hasEvents(moved, 0) && !MidiTimelines.hasEvents(moved, 1) && MidiTimelines.hasEvents(moved, 2);
+	MidiTimelines.seekChangedFrame(moved, 8LL, 1.0);
+	ok = ok && MidiTimelines.nextChase(moved).track == 2;
+	MidiTimelines.seek(moved, 2147483647);
+	ok = ok && MidiTimelines.nextTick(moved) == -1 && MidiTimelines.hasEvents(moved, 2);
+	MidiTimelines.leave(moved);
+
+	var map = TempoMap(48000, 480, 120.0, 0);
+	if (!ok || !b.beginTracks(tracks, 3, map)) { return false; }
+	b.setTrack(2, persistentTrack);
+	b.publish();
+	var mapped = MidiTimelines.enter(b.view(), 0);
+	ok = mapped.ready && MidiTimelines.trackChanged(mapped, 2);
+	MidiTimelines.seekChangedFrame(mapped, 449LL);
+	ok = ok && MidiTimelines.framesUntilNext(mapped, 449LL, 0.0, 13) == 1;
+	var off = MidiTimelines.nextAtFrame(mapped, 450LL);
+	ok = ok && off.track == 2 && off.frame == 450LL && off.word == 0x803c00;
+	MidiTimelines.leave(mapped);
+	if (!ok || !a.beginTracks(tracks, 3)) { return false; }
+	a.setTrack(2, persistentTrack);
+	a.publish();
+	var scalar = MidiTimelines.enter(a.view(), 0);
+	ok = scalar.ready && MidiTimelines.trackChanged(scalar, 2) && scalar.tempo.count == 0;
+	MidiTimelines.leave(scalar);
+	if (!ok || !b.beginTracks(tracks, 0) || b.publish() != 0) { return false; }
+	var empty = MidiTimelines.enter(b.view(), 0);
+	ok = empty.ready && MidiTimelines.trackChanged(empty, 2) && MidiTimelines.nextTick(empty) == -1;
+	ok = ok && !MidiTimelines.hasEvents(empty, 2);
+	MidiTimelines.leave(empty);
+	return ok;
+}
+
+int timingContract() {
+	if (!tempoContract()) { return fail("tempo changes, metronome and deferred map lifetime"); }
+	if (!noteContract()) { return fail("pitch spelling and scale snapping"); }
+	if (!timelineContract()) { return fail("ordered MIDI timeline and exact sample dispatch"); }
+	if (!trackArrangementContract()) { return fail("incremental tracks, chase and retained MIDI clips"); }
+	if (!chaseContract()) { return fail("MIDI state at seek and staged graph publication"); }
+	if (!expressionContract()) { return fail("MIDI bank, program, bend and pressure at seek"); }
+	if (!playedContract()) { return fail("played MIDI event handoff across takes"); }
+	var route = MidiInputRoute(2u);
+	var view = route.view();
+	if (MidiInputs.audioEnabled(view) || route.inject(MidiMessages.clock())) { return fail("an inactive reader accepted an event"); }
+	route.setAudioEnabled(true, false);
+	unsigned long long host = 9007199254740993ULL;
+	var on = MidiMessages.noteOn(2, 60, 100);
+	on.timestampNanoseconds = host + 250000ULL;
+	on.flags = (uint)MIDI_MESSAGE_FLAG_AFTER_OVERFLOW;
+	var off = MidiMessages.noteOn(2, 60, 0);
+	off.timestampNanoseconds = host + 500000ULL;
+	if (!route.inject(on) || !route.inject(off) || route.inject(off)) { return fail("injected queue bounds"); }
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!timedSlices(view, host) || RuntimeCounters.allocationsSince(before) != 0ULL) { return fail("timed input across uneven slices"); }
+	on.timestampNanoseconds = host + 22676ULL;
+	if (MidiMessages.frameOffset(on, host, 44100) != 1 || MidiMessages.frameOffset(on, host + 22677ULL, 44100) != 0) { return fail("fractional frame or late event"); }
+	on.timestampNanoseconds = 18446744073709551615ULL;
+	if (MidiMessages.frameOffset(on, host, 96000) != 2147483647 || MidiMessages.frameOffset(on, 0ULL, 96000) != 0) { return fail("unbounded clock distance"); }
+	if (MidiMessages.voiceWord(MidiMessages.programChange(3, 17)) != 0xc31100 || MidiMessages.voiceWord(MidiMessages.channelPressure(2, 74)) != 0xd24a00) { return fail("two-byte channel messages"); }
+	if (MidiMessages.voiceWord(MidiMessages.clock()) != -1 || MidiMessages.voiceWord(MidiMessages.make(2, 0x90, 1, 0)) != -1) { return fail("non-voice or incomplete message"); }
+	on.timestampNanoseconds = 1ULL;
+	if (!route.inject(on)) { return fail("old injected input"); }
+	route.setAudioEnabled(false);
+	if (MidiInputs.receiveAudio(view, 0ULL, 48000, 1).word != 0) { return fail("disabled audio consumed a message"); }
+	route.setAudioEnabled(true);
+	if (MidiInputs.receiveAudio(view, 0ULL, 48000, 1).word != -1) { return fail("restart retained an old note"); }
+	if (!route.inject(MidiMessages.pitchBend(0, -8192)) || MidiInputs.receiveAudio(view, 0ULL, 48000, 1).word != 0xe00000) { return fail("first live input after restart"); }
+	print("PASS: MIDI timing and consumer handoff");
+	return 0;
+}
+
+// Hold the old publication across two transfers. The new queue can be
+// closed independently, but the pinned native port must remain usable.
+bool retirePorts(IMidiInput first, IMidiInput second, IMidiOutput source) {
+	var scheduler = TaskScheduler(1, 0, 2);
+	var scope = CallbackScope();
+	var route = MidiInputRoute();
+	var view = route.view();
+	bool ok = route.replace(first, scope, scheduler).completed();
+	ok = ok && route.connected() && route.device() == first.device();
+	int pin = BankSwitches.enter(view._banks);
+	var old = route.replace(second, scope, scheduler);
+	route.setAudioEnabled(true, false);
+	ok = ok && source.send(MidiMessages.noteOn(3, 64, 90)) == MIDI_OK;
+	long long inputDeadline = MonotonicClock.deadlineAfter(5000LL);
+	int played = 0;
+	while (played == 0 && MonotonicClock.before(inputDeadline)) {
+		played = MidiInputs.receiveAudio(view, 0ULL, 48000, 1).word;
+		if (played == 0) { Timer.sleepMillis(1); }
+	}
+	ok = ok && played == 0x93405a;
+	route.setAudioEnabled(false);
+	ok = ok && source.send(MidiMessages.noteOff(3, 64, 0)) == MIDI_OK;
+	inputDeadline = MonotonicClock.deadlineAfter(5000LL);
+	int stopped = 0;
+	while (stopped == 0 && MonotonicClock.before(inputDeadline)) {
+		stopped = MidiMessages.voiceWord(route.receiveControl());
+		if (stopped == 0) { Timer.sleepMillis(1); }
+	}
+	ok = ok && stopped == 0x834000;
+	var next = route.replace(null, scope, scheduler);
+	scope.pollCompletion();
+	ok = ok && !route.connected() && route.device() == null && pin >= 0 && !old.isOpen() && !old.completed() && first.isOpen();
+	BankSwitches.leave(view._banks, pin);
+	long long deadline = MonotonicClock.deadlineAfter(5000LL);
+	while (scope.pendingCount() > 0 && MonotonicClock.before(deadline)) {
+		scope.pollCompletion();
+		if (scope.pendingCount() > 0) { scheduler.waitForCompletion(1); }
+	}
+	ok = ok && old.completed() && next.completed() && !first.isOpen() && !second.isOpen();
+	scope.cancel();
+	scheduler.close();
+	return ok;
+}
+
 int main(int argc, char** argv) {
+	if (argc == 2 && strcmp(argv[1], "timing") == 0) { return timingContract(); }
 	if (argc == 3 && strcmp(argv[1], "hold") == 0) { return hold(argv[2]); }
 	if (argc == 3 && strcmp(argv[1], "watch") == 0) { return watch(argv[2]); }
 	if (argc != 1) { return 2; }
@@ -402,7 +1010,7 @@ int main(int argc, char** argv) {
 
 	/* Closing, and what closed ports refuse. */
 	if (output.close() != MIDI_OK || output.isOpen() || output.send(MidiMessages.clock()) != MIDI_CLOSED || output.close() != MIDI_OK) { return fail("closing an output"); }
-	if (virtualInput.close() != MIDI_OK) { return fail("closing the virtual input"); }
+	if (!retirePorts(virtualInput, input, virtualOutput)) { return fail("retiring the two input queues"); }
 	if (!awaitChange(watcher, changes, false, destination.id())) { return fail("the watcher never reported the virtual input leaving"); }
 	if (input.close() != MIDI_OK) { return fail("closing the input"); }
 	if (virtualOutput.close() != MIDI_OK || virtualOutput.sendBytes(dump) != MIDI_CLOSED) { return fail("closing the virtual output"); }

@@ -22,13 +22,16 @@
 //! @example Calling a program the way a device does
 //!     import Library.Media.Audio.RealtimeAudio;
 //!
-//!     @realtime void half(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+//!     struct Signal { float level; };
+//!
+//!     @realtime void fill(struct Signal* signal, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
 //!     	size_t count = outputs.length;
-//!     	for (size_t index = 0u; index < count; index++) { outputs.trySet(index, 0.5f); }
+//!     	for (size_t index = 0u; index < count; index++) { outputs.trySet(index, signal->level); }
 //!     }
 //!
 //!     int main() {
-//!     	var program = RealtimeAudioProgram(half, null);
+//!     	struct Signal signal = {0.5f};
+//!     	var program = RealtimeAudioProgram(fill, &signal);
 //!     	RealtimeAudioProcess process = program.invokePointer();
 //!     	struct AudioBlockView block = {0, 2, 2, 0ULL, 0ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
 //!     	const float noInput[1] = {0.0f};
@@ -37,7 +40,11 @@
 //!     	return output[3] == 0.5f ? 0 : 1;
 //!     }
 
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
+import Library.Media.Realtime.BankSwitch;
+import Library.Media.Realtime.OwnedBuffer;
 
 /// Bits in `AudioBlockView.flags` that mark a block that does not follow on
 /// from the one before.
@@ -160,7 +167,10 @@ class RealtimeAudioProgram {
 	private RealtimeAudioProcess _process;
 	private void* _context;
 
-	/// Pairs a callback with its context.
+	/// Pass the named callback directly with a pointer to its context
+	/// struct. The compiler checks the pair and supplies a provider entry
+	/// point with the platform's opaque context signature. No allocation
+	/// or function pointer cast is needed on the audio thread.
 	///
 	/// @param process a named `@realtime` function
 	/// @param context passed to every call as its first argument; may be null
@@ -179,7 +189,7 @@ class RealtimeAudioProgram {
 	/// Providers and composing programs call it; it is safe to call from
 	/// `@realtime` code.
 	///
-	/// @returns the function given to the constructor
+	/// @returns the provider entry point to use with this program's context
 	public RealtimeAudioProcess invokePointer() { return self._process; }
 
 	/// The context passed to every call.
@@ -276,5 +286,445 @@ class RealtimeAudioSamples {
 				if (!channels.tryGet(channel, &destination) || destination < 0 || destination >= physicalChannels || !selected.tryGet(frame * selectedChannels + channel, &sample) || !physical.trySet(frame * stride + (size_t)destination, sample)) { return; }
 			}
 		}
+	}
+}
+
+/// Device latency in sample frames. Use the negotiated period even when
+/// the provider splits a callback into shorter render blocks. Negative
+/// driver values denote missing reports. Account for safety only once.
+class AudioLatency {
+	/// One buffered direction, retaining the full sum of driver reports.
+	class long long pathFrames(int bufferFrames, int driverFrames, int safetyFrames = 0) {
+		long long period = bufferFrames > 0 ? (long long)bufferFrames : 0LL;
+		long long driver = driverFrames > 0 ? (long long)driverFrames : 0LL;
+		long long safety = safetyFrames > 0 ? (long long)safetyFrames : 0LL;
+		return period + driver + safety;
+	}
+
+	private class int bounded(long long frames) {
+		return frames > 2147483647LL ? 2147483647 : (frames < 0LL ? 0 : (int)frames);
+	}
+
+	/// Buffered input latency for hosts with signed 32-bit frame counts.
+	class int inputFrames(int bufferFrames, int driverFrames) {
+		return AudioLatency.bounded(AudioLatency.pathFrames(bufferFrames, driverFrames));
+	}
+
+	/// Buffered output latency, including the device's combined safety offset.
+	class int outputFrames(int bufferFrames, int driverFrames, int safetyFrames) {
+		return AudioLatency.bounded(AudioLatency.pathFrames(bufferFrames, driverFrames, safetyFrames));
+	}
+
+	/// Combine both directions before applying a signed calibration offset.
+	class int compensatedFrames(int inputFrames, int outputFrames, int manualOffset = 0) {
+		return AudioLatency.bounded(AudioLatency.pathFrames(0, inputFrames, outputFrames) + (long long)manualOffset);
+	}
+}
+
+/// One callback's timeline. Flags are opaque to the device layer.
+/// Sequence zero means there was no readable publication on this attempt.
+struct AudioTransportSnapshot {
+	long long seq;
+	long long playheadFrame;
+	long long loopStartFrame;
+	long long loopEndFrame;
+	long long publishedAtNanos;
+	double playheadBeats;
+	double bpm;
+	int sampleRate;
+	int flags;
+	int lowLatencyBypassedSlots;
+};
+
+struct AudioMeterTrack {
+	long long seq;
+	float peakL;
+	float peakR;
+	float rmsL;
+	float rmsR;
+};
+
+struct AudioMeterSummary {
+	long long seq;
+	int tracks;
+	float levels[12];
+};
+
+struct AudioSnapshotState {
+	struct BankSwitchStorage* positions;
+	struct BankSwitchStorage* meters;
+	struct AudioTransportSnapshot position[4];
+	struct AudioMeterSummary summary[4];
+	struct AudioMeterTrack* values;
+	Atomic<int>* clips;
+	Atomic<int>* closed;
+	long long positionSeq;
+	long long meterSeq;
+	int capacity;
+	int tracks;
+	int staging;
+	bool writing;
+};
+
+/// Borrowed by one callback writer. Retain the owner across all readers
+/// and until the audio callback drains. A zero-initialized view is inert.
+struct AudioSnapshotView {
+	struct OwnedBufferStorage _storage;
+};
+
+/// Publish transport and mixer telemetry independently. A control reader
+/// pins just the report it copies. Four banks per stream allow two older
+/// reports to remain pinned while publication continues. If readers hold
+/// every spare bank the writer skips that update and still records clips.
+/// Each read returns a complete report or the initial empty result.
+class AudioSnapshots {
+	private BankSwitch _positions = BankSwitch(4);
+	private BankSwitch _meters = BankSwitch(4);
+	private OwnedBuffer<struct AudioSnapshotState> _state;
+	private OwnedBuffer<struct AudioMeterTrack> _values;
+	private AtomicBuffer<int> _clips;
+
+	public AudioSnapshots(int trackCapacity) {
+		if (trackCapacity < 0 || trackCapacity > 2147483647 / 4) { throw "Invalid audio snapshot capacity"; }
+		self._state = new OwnedBuffer<struct AudioSnapshotState>((size_t)1);
+		self._values = new OwnedBuffer<struct AudioMeterTrack>((size_t)(trackCapacity > 0 ? trackCapacity * 4 : 1));
+		// Track latches, then the master latch and a separate admission bit.
+		self._clips = new AtomicBuffer<int>((size_t)(trackCapacity + 2));
+		if (!self._state.opened() || !self._values.opened() || !self._clips.opened()) { throw "Cannot allocate audio snapshots"; }
+		self._state.prefault();
+		self._values.prefault();
+		var state = self._state.borrow();
+		state->positions = self._positions.storage();
+		state->meters = self._meters.storage();
+		state->values = self._values.borrow();
+		state->clips = self._clips.borrow();
+		state->closed = &state->clips[trackCapacity + 1];
+		state->capacity = trackCapacity;
+		for (int i = 0; i < trackCapacity + 2; i++) { state->clips[i].init(0); }
+	}
+
+	/// Permanently stop admitting readers and publications without waiting.
+	/// Already admitted calls may finish with their pinned report. The engine
+	/// retains this owner through callback drain, including after close.
+	public void close() { self._state.borrow()->closed->store(1, MemoryOrder.RELEASE); }
+
+	public bool isClosed() { return self._state.borrow()->closed->load(MemoryOrder.ACQUIRE) != 0; }
+
+	public struct AudioSnapshotView view() {
+		struct AudioSnapshotView result = {};
+		result._storage.values = (unsigned char*)self._state.borrow();
+		result._storage.count = (size_t)1;
+		result._storage.valueSize = sizeof(struct AudioSnapshotState);
+		return result;
+	}
+
+	@realtime
+	private class struct AudioSnapshotState* borrow(struct AudioSnapshotView view) {
+		struct AudioSnapshotState* state = (struct AudioSnapshotState*)OwnedBuffers.borrow(&view._storage, sizeof(struct AudioSnapshotState));
+		if (state == null || state->closed->load(MemoryOrder.ACQUIRE) != 0) { return null; }
+		return state;
+	}
+
+	@realtime
+	class bool publishTransport(struct AudioSnapshotView view, long long playheadFrame, double playheadBeats, int sampleRate, double bpm, int flags, long long loopStartFrame, long long loopEndFrame, long long publishedAtNanos, int lowLatencyBypassedSlots) {
+		var state = AudioSnapshots.borrow(view);
+		if (state == null || state->positionSeq == 9223372036854775807LL) { return false; }
+		int bank = BankSwitches.tryStage(state->positions);
+		if (bank < 0) { return false; }
+		state->positionSeq += 1LL;
+		struct AudioTransportSnapshot report = {state->positionSeq, playheadFrame, loopStartFrame, loopEndFrame, publishedAtNanos, playheadBeats, bpm, sampleRate, flags, lowLatencyBypassedSlots};
+		state->position[bank] = report;
+		BankSwitches.publish(state->positions, bank);
+		return true;
+	}
+
+	public struct AudioTransportSnapshot readTransport() {
+		struct AudioTransportSnapshot result = {};
+		if (self.isClosed()) { return result; }
+		int bank = self._positions.enter();
+		if (bank < 0) { return result; }
+		var state = self._state.borrow();
+		result = state->position[bank];
+		self._positions.leave(bank);
+		return result;
+	}
+
+	/// Start a meter report. Call endMeters once even when writing no
+	/// tracks. Missing tracks read as zero without clearing banks on shrink.
+	@realtime
+	class bool beginMeters(struct AudioSnapshotView view, int trackCount) {
+		var state = AudioSnapshots.borrow(view);
+		if (state == null || state->writing || trackCount < 0 || trackCount > state->capacity) { return false; }
+		state->staging = BankSwitches.tryStage(state->meters);
+		state->tracks = trackCount;
+		state->writing = true;
+		return true;
+	}
+
+	/// Peak and RMS values are linear. Clip latches outlive meter reports.
+	@realtime
+	class bool writeTrackMeter(struct AudioSnapshotView view, int track, float peakL, float peakR, float rmsL, float rmsR) {
+		var state = AudioSnapshots.borrow(view);
+		if (state == null || !state->writing || track < 0 || track >= state->tracks) { return false; }
+		if (peakL >= 1.0f || peakR >= 1.0f) { state->clips[track].store(1, MemoryOrder.RELEASE); }
+		if (state->staging >= 0 && state->meterSeq < 9223372036854775807LL) {
+			struct AudioMeterTrack report = {state->meterSeq + 1LL, peakL, peakR, rmsL, rmsR};
+			state->values[state->staging * state->capacity + track] = report;
+		}
+		return true;
+	}
+
+	/// Publish output and input levels, three K-weighted mean squares
+	/// and linear true peak. A false result keeps the previous report.
+	@realtime
+	class bool endMeters(struct AudioSnapshotView view, float peakL, float peakR, float rmsL, float rmsR, float inputPeakL, float inputPeakR, float inputRmsL, float inputRmsR, float momentary, float shortTerm, float integrated, float truePeak) {
+		var state = AudioSnapshots.borrow(view);
+		if (state == null || !state->writing) { return false; }
+		state->writing = false;
+		if (peakL >= 1.0f || peakR >= 1.0f) { state->clips[state->capacity].store(1, MemoryOrder.RELEASE); }
+		int bank = state->staging;
+		if (bank < 0 || state->meterSeq == 9223372036854775807LL) { return false; }
+		state->meterSeq += 1LL;
+		float levels[12] = {peakL, peakR, rmsL, rmsR, inputPeakL, inputPeakR, inputRmsL, inputRmsR, momentary, shortTerm, integrated, truePeak};
+		state->summary[bank].seq = state->meterSeq;
+		state->summary[bank].tracks = state->tracks;
+		for (int i = 0; i < 12; i++) { state->summary[bank].levels[i] = levels[i]; }
+		BankSwitches.publish(state->meters, bank);
+		return true;
+	}
+
+	/// Publish an idle callback in constant time. Latches remain set.
+	@realtime
+	class bool silence(struct AudioSnapshotView view) {
+		return AudioSnapshots.beginMeters(view, 0) && AudioSnapshots.endMeters(view, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+
+	private int visible(int first, int count, int room) {
+		var state = self._state.borrow();
+		if (first < 0 || first >= state->capacity || count <= 0) { return 0; }
+		int available = state->capacity - first;
+		int n = count < available ? count : available;
+		return n < room ? n : room;
+	}
+
+	private void copyTracks(int bank, int first, int n, int stride, Array<float> out) {
+		var state = self._state.borrow();
+		for (int i = 0; i < n; i++) {
+			struct AudioMeterTrack value = {};
+			if (bank >= 0 && first + i < state->summary[bank].tracks) {
+				int index = bank * state->capacity + first + i;
+				if (state->values[index].seq == state->summary[bank].seq) { value = state->values[index]; }
+			}
+			out.set(i * stride, value.peakL);
+			out.set(i * stride + 1, value.peakR);
+			if (stride == 4) {
+				out.set(i * stride + 2, value.rmsL);
+				out.set(i * stride + 3, value.rmsR);
+			}
+		}
+	}
+
+	private void copyMaster(int bank, Array<float> out) {
+		int n = out.length < 12 ? out.length : 12;
+		var state = self._state.borrow();
+		for (int i = 0; i < n; i++) { out.set(i, bank < 0 ? 0.0f : state->summary[bank].levels[i]); }
+	}
+
+	// Pin once for both destinations. Distinguish closed (-1) from a live
+	// engine with no report yet (0), which still supplies silent track pairs.
+	private long long readLevels(int first, int n, int stride, Array<float> out, Array<float>? master) {
+		bool closed = self.isClosed();
+		int bank = closed ? -1 : self._meters.enter();
+		long long seq = 0LL;
+		try {
+			if (bank >= 0) { seq = self._state.borrow()->summary[bank].seq; }
+			if (n > 0) { self.copyTracks(bank, first, n, stride, out); }
+			if (master != null) { self.copyMaster(bank, master); }
+		} finally { self._meters.leave(bank); }
+		return closed ? -1LL : seq;
+	}
+
+	/// Copy peak L/R and RMS L/R for the visible tracks. Supply a separate
+	/// master buffer to copy the same report's summary under one pin.
+	/// Count zero queries the sequence without touching the track buffer.
+	public long long readMeters(int first, int count, Array<float> out, Array<float>? master = null) {
+		int n = self.visible(first, count, out.length / 4);
+		long long seq = self.readLevels(first, n, 4, out, master);
+		return seq < 0LL ? 0LL : seq;
+	}
+
+	/// Fill stereo peak pairs and optionally a separate master prefix from
+	/// one report, even when no tracks are visible. Missing tracks read as
+	/// silence. Returns the number of complete pairs, zero after close.
+	public int readPeaks(int first, int count, Array<float> out, Array<float>? master = null) {
+		int n = self.visible(first, count, out.length / 2);
+		if (n == 0 && master == null) { return 0; }
+		return self.readLevels(first, n, 2, out, master) < 0LL ? 0 : n;
+	}
+
+	/// Copy up to twelve raw linear values in endMeters order.
+	public bool readMaster(Array<float> out) {
+		return self.readLevels(0, 0, 4, out, out) > 0LL;
+	}
+
+	public int readClipLatches(int first, int count, Array<int> out) {
+		if (self.isClosed()) { return 0; }
+		int n = self.visible(first, count, out.length);
+		var clips = self._clips.borrow();
+		for (int i = 0; i < n; i++) { out.set(i, clips[first + i].load(MemoryOrder.ACQUIRE)); }
+		return n;
+	}
+
+	/// Clear one track, the master at index trackCapacity, or all for -1.
+	public void clearClipLatch(int track) {
+		if (self.isClosed()) { return; }
+		var state = self._state.borrow();
+		if (track < 0) {
+			for (int i = 0; i <= state->capacity; i++) { state->clips[i].store(0, MemoryOrder.RELEASE); }
+		} else if (track <= state->capacity) { state->clips[track].store(0, MemoryOrder.RELEASE); }
+	}
+
+	public bool masterClipLatched() {
+		if (self.isClosed()) { return false; }
+		var state = self._state.borrow();
+		return state->clips[state->capacity].load(MemoryOrder.ACQUIRE) != 0;
+	}
+}
+
+/// A completed publication from one recording epoch. preRollFrames and
+/// capturedFrames count accepted frames, droppedFrames counts omissions.
+/// acceptedFrames is the full queue drain position including preroll.
+/// The pass position includes frames the queue could not accept.
+struct RecordingProgress {
+	int epoch;
+	long long preRollFrames;
+	long long capturedFrames;
+	long long droppedFrames;
+	int passIndex;
+	long long passFrames;
+	long long acceptedFrames;
+};
+
+struct RecordingProgressSlots {
+	struct RecordingProgress reports[3];
+	struct RecordingProgress total;
+	int writer;
+};
+
+/// Borrowed by one producer. Retain the meter until the callback drains.
+struct RecordingProgressView {
+	struct RecordingProgressSlots* _slots;
+	Atomic<int>* _middle;
+};
+
+/// One recording producer and one control owner. Each owns a private slot.
+/// They trade with the third slot by atomic exchange, so a reader can keep
+/// its last complete report even while another callback is publishing.
+class RecordingProgressMeter {
+	private OwnedBuffer<struct RecordingProgressSlots> _slots;
+	private AtomicBuffer<int> _middle;
+	private int _reader = 0;
+
+	public RecordingProgressMeter() {
+		self._slots = new OwnedBuffer<struct RecordingProgressSlots>((size_t)1);
+		self._middle = new AtomicBuffer<int>((size_t)1);
+		if (!self._slots.opened() || !self._middle.opened()) { throw "Cannot allocate recording progress"; }
+		self._slots.prefault();
+		var slots = self._slots.borrow();
+		slots->writer = 2;
+		var middle = self._middle.borrow();
+		middle->init(1);
+	}
+
+	public struct RecordingProgressView view() {
+		struct RecordingProgressView result = {self._slots.borrow(), self._middle.borrow()};
+		return result;
+	}
+
+	/// Publish deltas after queuing this callback's frames. Use a new
+	/// positive epoch for each run. The pass index and position are absolute.
+	/// The producer alone changes the running totals, including on restart.
+	@realtime
+	class bool publish(struct RecordingProgressView view, int epoch, int preroll, int captured, int dropped, int passIndex = -1, long long passFrames = 0LL) {
+		if (view._slots == null || view._middle == null || epoch <= 0 || preroll < 0 || captured < 0 || dropped < 0 || passIndex < -1 || passFrames < 0) { return false; }
+		var slots = view._slots;
+		struct RecordingProgress next = {};
+		if (slots->total.epoch == epoch) { next = slots->total; }
+		long long accepted = (long long)preroll + (long long)captured;
+		// The combined count bounds both accepted subtotals. Reject an
+		// unrepresentable report before publishing any of its fields.
+		if (accepted > 9223372036854775807LL - next.acceptedFrames || (long long)dropped > 9223372036854775807LL - next.droppedFrames) { return false; }
+		next.epoch = epoch;
+		next.preRollFrames += (long long)preroll;
+		next.capturedFrames += (long long)captured;
+		next.droppedFrames += (long long)dropped;
+		next.passIndex = passIndex;
+		next.passFrames = passFrames;
+		next.acceptedFrames += accepted;
+		slots->total = next;
+		int writer = slots->writer;
+		slots->reports[writer] = next;
+		// The low two bits identify the middle slot. Bit 2 marks unread data.
+		slots->writer = view._middle->exchange(writer | 4, MemoryOrder.ACQ_REL) & 3;
+		return true;
+	}
+
+	/// Obtain the latest completed callback or the previous complete result
+	/// if the publisher is still writing. At stop, drain only through this
+	/// report's acceptedFrames. Frames from a different epoch are stale.
+	public struct RecordingProgress snapshot(int epoch) {
+		var middle = self._middle.borrow();
+		if ((middle->load(MemoryOrder.ACQUIRE) & 4) != 0) {
+			self._reader = middle->exchange(self._reader, MemoryOrder.ACQ_REL) & 3;
+		}
+		var slots = self._slots.borrow();
+		struct RecordingProgress report = slots->reports[self._reader];
+		if (epoch > 0 && report.epoch == epoch) { return report; }
+		struct RecordingProgress absent = {};
+		absent.passIndex = -1;
+		return absent;
+	}
+}
+
+/// Assemble interleaved PCM after draining the capture queue. The recording
+/// worker owns the vectors. These operations never run in a device callback.
+class RecordingSamples {
+	/// Extend a pass with silent frames up to the next captured position.
+	/// Use a zero-based frame offset within the pass, including dropped frames.
+	/// Returns the number inserted. Earlier positions never truncate audio.
+	class int padToFrame(Vector<float> samples, int channels, int frame) {
+		if (samples == null || channels <= 0 || frame < 0) { throw "Invalid recording position"; }
+		long long end = (long long)frame * (long long)channels;
+		int filled = samples.length;
+		if (end == (long long)filled) { return 0; }
+		if (end > 2147483647LL || filled % channels != 0) { throw "Invalid recording frame extent"; }
+		if (end < (long long)filled) { return 0; }
+		int target = (int)end;
+		samples.reserve(target);
+		for (int i = filled; i < target; i++) { samples.push(0.0f); }
+		return (target - filled) / channels;
+	}
+
+	/// Copy a channel pair into an interleaved stereo buffer. Use the same
+	/// zero-based index twice for mono. Return the next destination frame.
+	/// Start at a negative frame to trim the head once across multiple blocks,
+	/// passing the returned position to each subsequent call. Validate the
+	/// entire source and destination range before writing either channel.
+	class int appendStereo(Vector<float> source, int channels, int left, int right, Array<float> destination, int startFrame = 0) {
+		if (source == null || destination == null || channels <= 0 || left < 0 || right < 0 || left >= channels || right >= channels) { throw "Invalid recording channel"; }
+		if (source.length % channels != 0 || (destination.length & 1) != 0) { throw "Incomplete recording frame"; }
+		int frames = source.length / channels;
+		if (startFrame > destination.length / 2 - frames) { throw "Recording exceeds the stereo buffer"; }
+		int end = startFrame + frames;
+		if (end <= 0) { return end; }
+		int skip = startFrame < 0 ? -startFrame : 0;
+		int offset = skip * channels;
+		for (int frame = startFrame + skip; frame < end; frame++) {
+			float first = source.get(offset + left);
+			destination.set(frame * 2, first);
+			destination.set(frame * 2 + 1, left == right ? first : source.get(offset + right));
+			offset += channels;
+		}
+		return end;
 	}
 }

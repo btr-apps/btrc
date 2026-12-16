@@ -1,0 +1,1116 @@
+//! Sparse stereo playback over immutable source revisions. Build and seal
+//! on the control thread, then retain the bank until the last worker
+//! using the published view has drained. Each streamed asset holds
+//! a loan on its reader, group, source revision and cache.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.IntervalIndex;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.MixWindow;
+import Library.Media.DSP.Signal;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Transport.StreamingCache;
+
+struct PcmRegionSource {
+	float* left;
+	float* right;
+	struct StreamingReaderView reader;
+	long long frames;
+};
+
+struct PcmRegion {
+	struct PcmRegionSource source;
+	long long start;
+	long long end;
+	// Slice bounds select audible frames. Cuts never move these anchors.
+	long long origin;
+	long long envelopeStart;
+	long long envelopeEnd;
+	long long offset;
+	long long sourceEnd;
+	long long fadeIn;
+	long long fadeOut;
+	long long inStart;
+	long long inEnd;
+	long long outStart;
+	long long outEnd;
+	long long outerInStart;
+	long long outerInEnd;
+	long long outerOutStart;
+	long long outerOutEnd;
+	float outerRise;
+	float outerFall;
+	float gain;
+	float leftScale;
+	float rightScale;
+	// Assigned on placement. A negative input goes straight to the bus.
+	int input;
+	double ratio;
+	float rise;
+	float fall;
+	float crossIn;
+	float crossOut;
+};
+
+// Preorder interval tree. A long region covering the whole song cannot
+// force a seek to scan every shorter region that ended before this block.
+struct PcmRegionNode {
+	long long start;
+	long long end;
+	int region;
+	int skip;
+};
+
+struct PcmRegionInput {
+	float left;
+	float right;
+	float weight;
+	int first;
+	int limit;
+};
+
+struct PcmRegionLane {
+	struct PcmRegionNode* nodes;
+	struct PcmRegion* regions;
+	int first;
+	int limit;
+	float* left;
+	float* right;
+	// One scratch bus for the current input, independent of input count.
+	float* bus;
+	struct PcmRegionInput* inputs;
+	int inputCount;
+	DspAggregationMode mode;
+	float ceiling;
+	bool sliced;
+	int fade;
+	// An ordered tree of placements, or of cuts for a sliced mix.
+	int groupFirst;
+	int groupLimit;
+};
+
+/// A borrowed render plan. Each lane has an independent scratch window.
+/// Different lanes can render simultaneously, with one worker per lane.
+struct PcmRegionView {
+	struct PcmRegionLane* lanes;
+	int count;
+	int blockFrames;
+};
+
+// The decoder's usual 32 KiB transfer can hold this many stereo doubles.
+// Borrow the same window for the whole offline call, including high ratios.
+const int PCM_MIX_WINDOW = 2048;
+
+struct PcmMixWindow {
+	long long first;
+	long long end;
+	float* left;
+	float* right;
+};
+
+/// Place, interpolate and mix a region in live playback or offline.
+/// Only read and has operate on a pinned realtime bank.
+class PcmRegions {
+	/// Keep the rate in double precision until the final sample fraction.
+	class double ratio(int sourceRate, int targetRate) {
+		if (sourceRate <= 0 || targetRate <= 0 || sourceRate == targetRate) { return 1.0; }
+		return (double)sourceRate / (double)targetRate;
+	}
+
+	/// Frames are half-open on the destination timeline. The source offset
+	/// is in native source frames. Crossfades have absolute bounds.
+	class struct PcmRegion placement(long long start, long long end, long long sourceOffset, float gain, double rateRatio,
+			long long fadeIn, long long fadeOut, long long inStart, long long inEnd, long long outStart, long long outEnd) {
+		struct PcmRegion region = {};
+		region.start = start;
+		region.end = end;
+		region.origin = start;
+		region.envelopeStart = start;
+		region.envelopeEnd = end;
+		region.offset = sourceOffset;
+		region.gain = gain;
+		region.leftScale = 1.0f;
+		region.rightScale = 1.0f;
+		region.input = -1;
+		region.ratio = rateRatio > 0.0 && Math.isFinite(rateRatio) ? rateRatio : 1.0;
+		region.fadeIn = fadeIn;
+		region.fadeOut = fadeOut;
+		region.rise = fadeIn > 0LL ? 1.0f / (float)fadeIn : 0.0f;
+		region.fall = fadeOut > 0LL ? 1.0f / (float)fadeOut : 0.0f;
+		region.inStart = inStart;
+		region.inEnd = inEnd;
+		region.outStart = outStart;
+		region.outEnd = outEnd;
+		PcmRegions.validate(region);
+		if (inEnd > inStart) { region.crossIn = 1.0f / (float)(inEnd - inStart); }
+		if (outEnd > outStart) { region.crossOut = 1.0f / (float)(outEnd - outStart); }
+		return region;
+	}
+
+	/// Select a slice without rounding its source phase or restarting fades.
+	/// The three anchors are timeline frames. The exclusive source limit is
+	/// in file frames so interpolation cannot read into a later take.
+	class struct PcmRegion window(struct PcmRegion region, long long origin, long long envelopeStart,
+			long long envelopeEnd, long long sourceEnd = 0LL) {
+		region.origin = origin;
+		region.envelopeStart = envelopeStart;
+		region.envelopeEnd = envelopeEnd;
+		region.sourceEnd = sourceEnd;
+		PcmRegions.validate(region);
+		return region;
+	}
+
+	/// Track joins multiply the take's own equal-power crossfade.
+	class struct PcmRegion outerFade(struct PcmRegion region, long long inStart, long long inEnd,
+			long long outStart, long long outEnd) {
+		region.outerInStart = inStart;
+		region.outerInEnd = inEnd;
+		region.outerOutStart = outStart;
+		region.outerOutEnd = outEnd;
+		PcmRegions.validate(region);
+		region.outerRise = inEnd > inStart ? 1.0f / (float)(inEnd - inStart) : 0.0f;
+		region.outerFall = outEnd > outStart ? 1.0f / (float)(outEnd - outStart) : 0.0f;
+		return region;
+	}
+
+	/// Apply independent channel weights after interpolation and the common
+	/// gain envelope. The source remains shared by all placements.
+	class struct PcmRegion balance(struct PcmRegion region, float left, float right) {
+		region.leftScale = left;
+		region.rightScale = right;
+		PcmRegions.validate(region);
+		return region;
+	}
+
+	/// A negative timeline start is valid when all frame distances fit.
+	class void validate(struct PcmRegion region) {
+		if (region.end <= region.start || region.offset < 0LL || region.fadeIn < 0LL || region.fadeOut < 0LL ||
+			region.ratio <= 0.0 || !Math.isFinite(region.ratio) || !Math.isFiniteFloat(region.gain) ||
+			!Math.isFiniteFloat(region.leftScale) || !Math.isFiniteFloat(region.rightScale) ||
+			region.origin > region.start || region.envelopeStart > region.start || region.envelopeEnd < region.end ||
+			(region.sourceEnd != 0LL && region.sourceEnd <= region.offset) ||
+			(region.origin < 0LL && region.end > 9223372036854775807LL + region.origin) ||
+			(region.envelopeStart < 0LL && region.envelopeEnd > 9223372036854775807LL + region.envelopeStart) ||
+			(region.inStart < 0LL && region.inEnd > 9223372036854775807LL + region.inStart) ||
+			(region.outerInStart < 0LL && region.outerInEnd > 9223372036854775807LL + region.outerInStart) ||
+			(region.outerOutStart < 0LL && region.outerOutEnd > 9223372036854775807LL + region.outerOutStart) ||
+			(region.outStart < 0LL && region.outEnd > 9223372036854775807LL + region.outStart)) {
+			throw "Invalid PCM region";
+		}
+	}
+
+	/// Whether this lane has regions anywhere on its timeline.
+	@realtime
+	class bool has(struct PcmRegionView view, int lane) {
+		if (lane < 0 || lane >= view.count || view.lanes == null) { return false; }
+		var track = &view.lanes[lane];
+		return track->first < track->limit || (track->bus != null && track->groupFirst < track->groupLimit);
+	}
+
+	@realtime
+	private class float crossfade(float gain, long long frame, long long inStart, long long inEnd, float rise,
+			long long outStart, long long outEnd, float fall) {
+		if (rise > 0.0f && frame >= inStart && frame < inEnd) {
+			gain *= sinf((float)(frame - inStart) * rise * 1.5707963267948966f);
+		}
+		if (fall > 0.0f && frame >= outStart && frame < outEnd) {
+			gain *= cosf((float)(frame - outStart) * fall * 1.5707963267948966f);
+		}
+		return gain;
+	}
+
+	@realtime
+	private class float envelope(struct PcmRegion* r, long long frame) {
+		float gain = r->gain;
+		long long elapsed = frame - r->envelopeStart;
+		long long remaining = r->envelopeEnd - frame;
+		if (elapsed < r->fadeIn) { gain *= (float)elapsed * r->rise; }
+		if (remaining < r->fadeOut) { gain *= (float)remaining * r->fall; }
+		gain = PcmRegions.crossfade(gain, frame, r->inStart, r->inEnd, r->crossIn, r->outStart, r->outEnd, r->crossOut);
+		return PcmRegions.crossfade(gain, frame, r->outerInStart, r->outerInEnd, r->outerRise,
+			r->outerOutStart, r->outerOutEnd, r->outerFall);
+	}
+
+	@realtime
+	private class long long sourceFrame(struct PcmRegion* r, long long t, float* fraction) {
+		long long elapsed = t - r->origin;
+		long long available = r->source.frames - r->offset;
+		long long index = elapsed;
+		if (r->ratio != 1.0) {
+			double position = (double)elapsed * r->ratio;
+			if (position >= (double)available) { return -1LL; }
+			index = (long long)position;
+			*fraction = (float)(position - (double)index);
+		}
+		return index >= available ? -1LL : r->offset + index;
+	}
+
+	// Include a neighbour for interpolation. A high ratio can consume
+	// several bounded windows in one call. Each starts at an absolute
+	// source frame so no fractional error accumulates across chunks.
+	@realtime
+	private class bool request(struct PcmRegion* r, struct PcmMixWindow* window, long long t, long long end, int capacity) {
+		float ignored = 0.0f;
+		long long first = PcmRegions.sourceFrame(r, t, &ignored);
+		if (first < 0LL) { return false; }
+		long long last = PcmRegions.sourceFrame(r, end - 1LL, &ignored);
+		if (last < 0LL) { last = r->source.frames - 1LL; }
+		else if (r->ratio != 1.0 && last < r->source.frames - 1LL) { last++; }
+		long long count = last - first + 1LL;
+		window->first = first;
+		window->end = first + (count > (long long)capacity ? (long long)capacity : count);
+		return true;
+	}
+
+	// Advance through exactly the samples covered by this source window.
+	@realtime
+	private class long long accumulate(struct PcmRegion* r, struct PcmMixWindow* window, long long first, long long end,
+			long long targetStart, Span<float> target, int channels) {
+		for (long long t = first; t < end; t++) {
+			float fraction = 0.0f;
+			long long index = PcmRegions.sourceFrame(r, t, &fraction);
+			if (index < 0LL) { return end; }
+			bool interpolate = r->ratio != 1.0 && index < r->source.frames - 1LL;
+			if (index + (interpolate ? 1LL : 0LL) >= window->end) { return t; }
+			size_t k = (size_t)(index - window->first);
+			float left = window->left[k];
+			float right = window->right[k];
+			if (interpolate) {
+				left += (window->left[k + (size_t)1] - left) * fraction;
+				right += (window->right[k + (size_t)1] - right) * fraction;
+			}
+			float gain = PcmRegions.envelope(r, t);
+			size_t dst = (size_t)(t - targetStart) * (size_t)channels;
+			float a = 0.0f;
+			target.tryGet(dst, &a);
+			target.trySet(dst, a + left * gain * r->leftScale);
+			if (channels > 1) {
+				float b = 0.0f;
+				target.tryGet(dst + (size_t)1, &b);
+				target.trySet(dst + (size_t)1, b + right * gain * r->rightScale);
+			}
+		}
+		return end;
+	}
+
+	@realtime
+	private class void mix(struct PcmRegion* r, struct PcmRegionLane* lane, long long frame, long long end, Span<float> stereo) {
+		long long t = frame > r->start ? frame : r->start;
+		long long limit = end < r->end ? end : r->end;
+		if (t >= limit) { return; }
+		struct PcmMixWindow window = {0LL, r->source.frames, r->source.left, r->source.right};
+		if (window.left != null) {
+			PcmRegions.accumulate(r, &window, t, limit, frame, stereo, 2);
+			return;
+		}
+		window.left = lane->left;
+		window.right = lane->right;
+		int capacity = (int)(limit - t) + 1;
+		while (t < limit && PcmRegions.request(r, &window, t, limit, capacity)) {
+			size_t count = (size_t)(window.end - window.first);
+			if (StreamingReaders.readRange(r->source.reader, window.first, Span(window.left, count), Span(window.right, count)) < 0) { return; }
+			t = PcmRegions.accumulate(r, &window, t, limit, frame, stereo, 2);
+		}
+	}
+
+	private class long long outputLimit(struct PcmRegion region, long long start, Array<float> output, int channels, int frames) {
+		if (output == null || channels <= 0 || frames < 0 || frames > output.length / channels) { throw "Invalid PCM destination"; }
+		PcmRegions.validate(region);
+		if (region.gain == 0.0f || frames == 0) { return start; }
+		long long end = start > 9223372036854775807LL - (long long)frames ? 9223372036854775807LL : start + (long long)frames;
+		return end < region.end ? end : region.end;
+	}
+
+	/// Bind once before rendering. The reader and interpolation neighbour
+	/// share this limit, without changing the underlying asset.
+	class long long sourceLimit(struct PcmRegion region, long long frames) {
+		return region.sourceEnd > 0LL && region.sourceEnd < frames ? region.sourceEnd : frames;
+	}
+
+	/// Add a resident region to the first two channels. Mono feeds both
+	/// sides. Only the specified frames of each array are in use.
+	class void mixSamples(struct PcmRegion region, Array<float> samples, int channels, int frames,
+			long long targetStart, Array<float> output, int outputChannels, int outputFrames) {
+		long long end = PcmRegions.outputLimit(region, targetStart, output, outputChannels, outputFrames);
+		long long t = targetStart > region.start ? targetStart : region.start;
+		if (t >= end) { return; }
+		if (samples == null || channels <= 0 || frames < 0 || frames > samples.length / channels) { throw "Invalid PCM samples"; }
+		region.source.frames = PcmRegions.sourceLimit(region, (long long)frames);
+		float left[PCM_MIX_WINDOW];
+		float right[PCM_MIX_WINDOW];
+		struct PcmMixWindow window = {0LL, 0LL, &left[0], &right[0]};
+		while (t < end && PcmRegions.request(&region, &window, t, end, PCM_MIX_WINDOW)) {
+			PcmRegionAsset.deinterleave(samples, channels, (int)window.first, (int)(window.end - window.first), window.left, window.right);
+			t = PcmRegions.accumulate(&region, &window, t, end, targetStart, Span(output), outputChannels);
+		}
+	}
+
+	/// Add a file region without a playback cache. An empty intersection
+	/// performs no I/O. On failure discard the render, including earlier
+	/// chunks. Reuse PcmFileRegion.makeScratch() on the rendering worker.
+	@blocking(io)
+	class bool mixFile(struct PcmRegion region, PcmFileRegion file, long long targetStart,
+			Array<float> output, int outputChannels, int outputFrames, Bytes? scratch = null) {
+		long long end = PcmRegions.outputLimit(region, targetStart, output, outputChannels, outputFrames);
+		long long t = targetStart > region.start ? targetStart : region.start;
+		if (t >= end) { return true; }
+		if (file == null) { return false; }
+		region.source.frames = PcmRegions.sourceLimit(region, file.frameCount());
+		float left[PCM_MIX_WINDOW];
+		float right[PCM_MIX_WINDOW];
+		struct PcmMixWindow window = {0LL, 0LL, &left[0], &right[0]};
+		var bytes = scratch ?? PcmFileRegion.makeScratch();
+		while (t < end && PcmRegions.request(&region, &window, t, end, PCM_MIX_WINDOW)) {
+			int count = (int)(window.end - window.first);
+			if (file.decodeInto(window.first, Span(window.left, (size_t)count), Span(window.right, (size_t)count), bytes) != count) { return false; }
+			t = PcmRegions.accumulate(&region, &window, t, end, targetStart, Span(output), outputChannels);
+		}
+		return true;
+	}
+
+	// Leaves are in render order. For grouped inputs this is input order
+	// first, then timeline order. Each subtree covers both extrema even
+	// when a later input has clips earlier in the song.
+	@realtime
+	private class int next(struct PcmRegionLane* track, int index, int limit, long long first, long long end) {
+		while (index < limit) {
+			var node = &track->nodes[index];
+			if (node->start >= end || node->end <= first) { index = node->skip; }
+			else if (node->region >= 0) { return index; }
+			else { index++; }
+		}
+		return limit;
+	}
+
+	@realtime
+	private class void placements(struct PcmRegionLane* track, int first, int limit, long long start, long long end, Span<float> target) {
+		int index = PcmRegions.next(track, first, limit, start, end);
+		while (index < limit) {
+			PcmRegions.mix(&track->regions[track->nodes[index].region], track, start, end, target);
+			index = PcmRegions.next(track, index + 1, limit, start, end);
+		}
+	}
+
+	@realtime
+	private class void balanceInput(struct PcmRegionLane* track, int input, int frames) {
+		var slot = &track->inputs[input];
+		if (slot->left == 1.0f && slot->right == 1.0f) { return; }
+		for (int i = 0; i < frames; i++) {
+			size_t pos = (size_t)i * (size_t)2;
+			track->bus[pos] *= slot->left;
+			track->bus[pos + (size_t)1] *= slot->right;
+		}
+	}
+
+	// Visit only the input placements intersecting this block. A silent
+	// input still counts in the average and annihilates a ring product.
+	@realtime
+	private class void reduce(struct PcmRegionLane* track, long long start, long long end, Span<float> output, int frames) {
+		var samples = Span(track->bus, output.length);
+		int count = 0;
+		int limit = track->groupLimit;
+		int i = PcmRegions.next(track, track->groupFirst, limit, start, end);
+		while (i < limit) {
+			int input = track->regions[track->nodes[i].region].input;
+			for (size_t k = 0u; k < output.length; k++) { track->bus[k] = 0.0f; }
+			while (i < limit && track->regions[track->nodes[i].region].input == input) {
+				PcmRegions.mix(&track->regions[track->nodes[i].region], track, start, end, samples);
+				i = PcmRegions.next(track, i + 1, limit, start, end);
+			}
+			PcmRegions.balanceInput(track, input, frames);
+			MixSamples.add(output, samples, track->mode, count, track->inputs[input].weight);
+			count++;
+		}
+		int active = track->mode == DSP_AGG_RING_MOD && count < track->inputCount ? 0 : track->inputCount;
+		MixSamples.finish(output, 2, frames, false, track->mode, active, track->ceiling);
+	}
+
+	@realtime
+	private class long long relative(long long position, long long origin) {
+		if (origin > 0LL && position < -9223372036854775807LL - 1LL + origin) { return -9223372036854775807LL - 1LL; }
+		if (origin < 0LL && position > 9223372036854775807LL + origin) { return 9223372036854775807LL; }
+		return position - origin;
+	}
+
+	// Only cuts within half a fade of the block can contribute. Their
+	// original lengths set the fade, regardless of callback boundaries.
+	@realtime
+	private class void slices(struct PcmRegionLane* track, long long start, long long end, Span<float> output, int frames) {
+		long long margin = (long long)MixCuts.margin(track->fade);
+		long long first = PcmRegions.relative(start, margin);
+		long long last = PcmRegions.relative(end, -margin);
+		var samples = Span(track->bus, output.length);
+		bool seeded = false;
+		long long previous = 0LL;
+		long long previousEnd = 0LL;
+		int limit = track->groupLimit;
+		int i = PcmRegions.next(track, track->groupFirst, limit, first, last);
+		while (i < limit) {
+			var cut = &track->nodes[i];
+			long long a = PcmRegions.relative(cut->start, start);
+			long long b = PcmRegions.relative(cut->end, start);
+			var edge = MixCuts.transition(previous, previousEnd, a, b, track->fade, frames);
+			if (seeded && edge.start >= frames) { break; }
+			var input = &track->inputs[cut->region];
+			for (size_t k = 0u; k < output.length; k++) { track->bus[k] = 0.0f; }
+			PcmRegions.placements(track, input->first, input->limit, start, end, samples);
+			PcmRegions.balanceInput(track, cut->region, frames);
+			if (seeded) { MixSamples.fade(output, samples, output, 2, frames, edge.start, edge.length, true, true); }
+			else { MixSamples.add(output, samples, DSP_AGG_SUM, 0, 1.0f); }
+			MixCuts.gap(output, 2, frames, previousEnd, a);
+			previous = a;
+			previousEnd = b;
+			seeded = true;
+			i = PcmRegions.next(track, i + 1, limit, first, last);
+		}
+		MixCuts.gap(output, 2, frames, previousEnd, (long long)frames);
+	}
+
+	/// Can a placement contribute during this half-open timeline range?
+	/// Reads only the published interval trees. A hit says nothing about
+	/// gain, cache residency or sample values. Process effect tails separately.
+	@realtime
+	class bool intersects(struct PcmRegionView view, int lane, long long firstFrame, int frameCount) {
+		if (frameCount <= 0 || !PcmRegions.has(view, lane)) { return false; }
+		long long end = PcmRegions.relative(firstFrame, -(long long)frameCount);
+		if (end <= firstFrame) { return false; }
+		var track = &view.lanes[lane];
+		if (PcmRegions.next(track, track->first, track->limit, firstFrame, end) < track->limit) { return true; }
+		int limit = track->groupLimit;
+		if (track->bus == null || track->groupFirst >= limit) { return false; }
+		int active = PcmRegions.next(track, track->groupFirst, limit, firstFrame, end);
+		if (active >= limit || !track->sliced) { return active < limit; }
+		// At a join, either neighbouring take can supply the fade even
+		// when its cut is just outside the requested block.
+		long long margin = (long long)MixCuts.margin(track->fade);
+		long long first = PcmRegions.relative(firstFrame, margin);
+		long long last = PcmRegions.relative(end, -margin);
+		int i = PcmRegions.next(track, track->groupFirst, limit, first, last);
+		while (i < limit) {
+			var input = &track->inputs[track->nodes[i].region];
+			if (PcmRegions.next(track, input->first, input->limit, firstFrame, end) < input->limit) { return true; }
+			i = PcmRegions.next(track, i + 1, limit, first, last);
+		}
+		return false;
+	}
+
+	/// Overwrite an interleaved stereo block. Missing cache pages and gaps
+	/// contribute silence without suppressing other regions.
+	@realtime
+	class void read(struct PcmRegionView view, int lane, long long songFrame, Span<float> stereo) {
+		if (!stereo.isValid()) { return; }
+		for (size_t i = (size_t)0; i < stereo.length; i++) { stereo.trySet(i, 0.0f); }
+		if (!PcmRegions.has(view, lane) || (stereo.length & (size_t)1) != (size_t)0) { return; }
+		size_t frames = stereo.length >> 1;
+		if (frames == (size_t)0 || frames > (size_t)view.blockFrames) { return; }
+		long long end = PcmRegions.relative(songFrame, -(long long)frames);
+		struct PcmRegionLane* track = &view.lanes[lane];
+		if (track->bus != null && track->groupFirst < track->groupLimit) {
+			if (track->sliced) { PcmRegions.slices(track, songFrame, end, stereo, (int)frames); }
+			else { PcmRegions.reduce(track, songFrame, end, stereo, (int)frames); }
+		}
+		PcmRegions.placements(track, track->first, track->limit, songFrame, end, stereo);
+	}
+}
+
+class PcmRegionAsset {
+	public string identity = "";
+	public StreamingReader? reader = null;
+	public OwnedBuffer<float>? samples = null;
+	public StreamingReaderLease? stream = null;
+	public int channels = 0;
+	public struct PcmRegionSource source;
+
+	public PcmRegionAsset(long long frames) {
+		struct PcmRegionSource initial = {};
+		initial.frames = frames;
+		self.source = initial;
+	}
+
+	class float amplitude(float value) {
+		if (!Math.isFiniteFloat(value)) { return 0.0f; }
+		return value < -16.0f ? -16.0f : (value > 16.0f ? 16.0f : value);
+	}
+
+	class void deinterleave(Array<float> data, int channels, int first, int frames, float* left, float* right) {
+		for (int i = 0; i < frames; i++) {
+			int base = (first + i) * channels;
+			left[i] = PcmRegionAsset.amplitude(data[base]);
+			right[i] = channels == 1 ? left[i] : PcmRegionAsset.amplitude(data[base + 1]);
+		}
+	}
+
+	public void copySamples(Array<float> data, int channels, int frames) {
+		var memory = new OwnedBuffer<float>((size_t)frames * (size_t)2);
+		if (!memory.opened()) { throw "Cannot allocate region samples"; }
+		self.samples = memory;
+		self.channels = channels;
+		float* left = memory.borrow();
+		float* right = left + frames;
+		PcmRegionAsset.deinterleave(data, channels, 0, frames, left, right);
+		self.source.left = left;
+		self.source.right = right;
+	}
+}
+
+/// Source-independent placements for one arrangement revision. Keep source
+/// owners in the same ordinal order. A live stage can read regions directly,
+/// while an offline worker builds the optional interval index once.
+class PcmRegionIndex {
+	private OwnedBuffer<struct PcmRegion>? _regions = null;
+	private IntervalIndex? _index = null;
+	private int _count = 0;
+	private bool _chronological = false;
+
+	/// Reserve placement storage, including the empty-track case.
+	public PcmRegionIndex(int capacity) {
+		if (capacity < 0) { throw "Invalid PCM region capacity"; }
+		if (capacity > 0) {
+			var storage = new OwnedBuffer<struct PcmRegion>((size_t)capacity);
+			if (!storage.opened()) { throw "Cannot reserve PCM regions"; }
+			self._regions = storage;
+		}
+	}
+
+	public int count() { return self._count; }
+
+	/// Append a placement before binding it to borrowed PCM. The interval
+	/// tree stores doubles, so both endpoints must be exact integer frames.
+	/// Another append invalidates the index and any previous result.
+	public int append(struct PcmRegion region) {
+		PcmRegions.validate(region);
+		if (region.source.left != null || region.source.right != null || region.source.reader.storage != null) { throw "A PCM index cannot own borrowed samples"; }
+		if (region.start < -9007199254740992LL || region.end > 9007199254740992LL) { throw "PCM placement exceeds exact interval bounds"; }
+		var storage = self._regions;
+		int ordinal = self._count;
+		if (storage == null || !storage.set((size_t)ordinal, region)) { throw "PCM region capacity exhausted"; }
+		self._count++;
+		self._index = null;
+		return ordinal;
+	}
+
+	/// Return a copy without requiring a build or exposing storage.
+	public struct PcmRegion region(int ordinal) {
+		var storage = self._regions;
+		if (storage == null || ordinal < 0 || ordinal >= self._count) { throw "PCM region out of bounds"; }
+		return storage.get((size_t)ordinal);
+	}
+
+	/// Only indexed readers pay for the search tree. Reserve its query
+	/// scratch here so playback windows can reuse it without allocation.
+	/// Chronological order matches the live bank's sum of overlapping
+	/// placements, including author order when several start together.
+	public void build(bool chronological = false) {
+		if (self._count == 0) { return; }
+		var existing = self._index;
+		if (existing != null) {
+			if (self._chronological != chronological) {
+				existing.build(chronological);
+				self._chronological = chronological;
+			}
+			return;
+		}
+		var index = IntervalIndex(self._count);
+		for (int i = 0; i < self._count; i++) {
+			var placement = self.region(i);
+			index.set(i, (double)placement.start, (double)placement.end);
+		}
+		index.build(chronological);
+		self._chronological = chronological;
+		self._index = index;
+	}
+
+	/// Find intersections with [first, end). One reader owns the results
+	/// until the next query. Before build there are no indexed regions.
+	@alloc(none)
+	public int query(long long first, long long end) {
+		var index = self._index;
+		if (index == null) { return 0; }
+		return index.query((double)first, (double)end);
+	}
+
+	/// A hit always names its original append ordinal.
+	@alloc(none)
+	public int resultAt(int position) {
+		var index = self._index;
+		if (index == null) { return -1; }
+		return index.resultAt(position);
+	}
+}
+
+class PcmPlacement {
+	public int lane;
+	public int order;
+	public int group;
+	public int asset;
+	public struct PcmRegion region;
+
+	public PcmPlacement(int lane, int order, struct PcmRegion region, int group = -1, int asset = -1) {
+		self.asset = asset;
+		self.lane = lane;
+		self.order = order;
+		self.region = region;
+		self.group = group;
+	}
+
+	class bool earlier(PcmPlacement a, PcmPlacement b) {
+		if (a.lane != b.lane) { return a.lane < b.lane; }
+		if (a.group != b.group) { return a.group < b.group; }
+		if (a.group >= 0 && a.region.input != b.region.input) { return a.region.input < b.region.input; }
+		if (a.region.start != b.region.start) { return a.region.start < b.region.start; }
+		return a.order < b.order;
+	}
+}
+
+/// Dense input settings live as long as the immutable lane edition.
+/// A sliced lane indexes each input separately. Other reductions store
+/// all placements in one ordered tree, including rings and averages.
+class PcmInputPlan {
+	private OwnedBuffer<struct PcmRegionInput>? _slots = null;
+	public int count;
+	public DspAggregationMode mode;
+	public float ceiling;
+	public bool sliced;
+	public int fade;
+
+	public PcmInputPlan(int count, DspAggregationMode mode, float ceiling, bool sliced, int fade) {
+		self.count = count;
+		self.mode = mode;
+		self.ceiling = ceiling;
+		self.sliced = sliced;
+		self.fade = fade;
+		if (count == 0) { return; }
+		var memory = new OwnedBuffer<struct PcmRegionInput>((size_t)count);
+		if (!memory.opened()) { throw "Cannot allocate PCM input controls"; }
+		var inputs = memory.borrow();
+		for (int i = 0; i < count; i++) {
+			inputs[i].left = 1.0f;
+			inputs[i].right = 1.0f;
+			inputs[i].weight = 1.0f;
+		}
+		self._slots = memory;
+	}
+
+	public struct PcmRegionInput* controls() {
+		var slots = self._slots;
+		if (slots == null) { throw "Missing PCM input controls"; }
+		return slots.borrow();
+	}
+}
+
+// An edition has no reference to a bank or a previous generation. Its
+// pointers describe immutable placements and controls. Each borrowing
+// bank supplies its own decode planes and input accumulator at seal.
+class PcmLaneEdition {
+	private OwnedBuffer<struct PcmRegion> _regions;
+	private OwnedBuffer<struct PcmRegionNode> _nodes;
+	public struct PcmRegionLane track;
+	public PcmInputPlan? group = null;
+	public Map<int, PcmRegionAsset> assets = {};
+	public bool streamed = false;
+	public long long bytes;
+
+	public PcmLaneEdition(int count, long long nodes) {
+		if (count <= 0 || nodes <= 0LL || nodes > 2147483647LL) { throw "PCM lane exceeds addressable storage"; }
+		self._regions = new OwnedBuffer<struct PcmRegion>((size_t)count);
+		self._nodes = new OwnedBuffer<struct PcmRegionNode>((size_t)nodes);
+		if (!self._regions.opened() || !self._nodes.opened()) { throw "Cannot allocate PCM lane intervals"; }
+		struct PcmRegionLane initial = {};
+		initial.regions = self._regions.borrow();
+		initial.nodes = self._nodes.borrow();
+		self.track = initial;
+		self.bytes = nodes * (long long)sizeof(struct PcmRegionNode) + (long long)count * (long long)sizeof(struct PcmRegion);
+	}
+}
+
+/// Prepare the next edition beside the playing one. An identity names
+/// immutable PCM content, not a file path or a mutable track. Sharing a
+/// resident asset never retains an earlier plan or its streaming readers.
+class PcmRegionBank {
+	private int _lanes;
+	private int _block;
+	private long long _bytes = 0LL;
+	private bool _sealed = false;
+	private bool _closed = false;
+	private Vector<PcmRegionAsset> _assets = [];
+	private Map<string, int> _ids = {};
+	private Map<string, PcmRegionAsset> _resident = {};
+	private Map<string, PcmRegionAsset> _previous = {};
+	private Vector<PcmPlacement> _pending = [];
+	private Vector<PcmPlacement> _cuts = [];
+	private Map<int, PcmInputPlan> _groups = {};
+	// 0 empty, 1 staged locally, 2 borrowed and immutable.
+	private Array<int> _state;
+	private Array<PcmLaneEdition?> _editions;
+	private OwnedBuffer<struct PcmRegionLane>? _tracks = null;
+	private OwnedBuffer<float>? _scratch = null;
+	private struct PcmRegionView _view;
+
+	/// The prior edition must be sealed. Its resident sources are candidates
+	/// for reuse until seal discards all unreferenced candidates.
+	public PcmRegionBank(int lanes, int blockFrames = 32, PcmRegionBank? previous = null) {
+		if (lanes < 0 || blockFrames <= 0 || blockFrames >= 2147483647) { throw "Invalid PCM bank dimensions"; }
+		self._lanes = lanes;
+		self._block = blockFrames;
+		self._state = Array(lanes);
+		self._editions = Array(lanes);
+		if (previous != null) {
+			if (!previous._sealed || previous._closed) { throw "Cannot borrow from an unavailable PCM bank"; }
+			self._previous = previous._resident;
+		}
+	}
+
+	private void requireOpen() {
+		if (self._sealed || self._closed) { throw "The PCM bank cannot accept further edits"; }
+	}
+
+	private int registerAsset(string identity, PcmRegionAsset asset) {
+		if (asset.samples != null) {
+			self._resident.put(identity, asset);
+			self._bytes += 2LL * asset.source.frames * (long long)sizeof(float);
+		}
+		int id = self._assets.length;
+		self._assets.push(asset);
+		self._ids.put(identity, id);
+		return id;
+	}
+
+	/// Reuse one unchanged lane at the same index, including an empty
+	/// lane. Call before staging anything on that lane. The caller owns
+	/// timeline identity and must rebuild if the clock, routing, reader
+	/// registrations or stream group changed. Keep staging the group's
+	/// read-ahead windows for reused lanes.
+	///
+	/// On false the lane is untouched. On success the old bank can close
+	/// after its own readers drain. The new bank holds the lane's assets
+	/// and loans directly. It never keeps the previous bank alive.
+	public bool reuseLane(PcmRegionBank previous, int lane) {
+		self.requireOpen();
+		if (previous == null || previous._closed || !previous._sealed || previous._block != self._block ||
+			previous._lanes != self._lanes || lane < 0 || lane >= self._lanes || self._state.get(lane) != 0) { return false; }
+		var edition = previous._editions.get(lane);
+		if (edition != null) {
+			// Validate every distinct binding before changing the destination.
+			// Several placements or inputs may share one source revision.
+			for id, asset in edition.assets {
+				var reader = asset.reader;
+				if (reader != null && reader.view().storage == null) { return false; }
+				if (!self._ids.has(asset.identity)) { continue; }
+				var bound = self._assets.get(self._ids.get(asset.identity));
+				if (bound != asset && (reader == null || bound.reader != reader || bound.source.frames != asset.source.frames)) { return false; }
+			}
+			for id, asset in edition.assets {
+				if (!self._ids.has(asset.identity)) { self.registerAsset(asset.identity, asset); }
+			}
+			self._editions.set(lane, edition);
+		}
+		self._state.set(lane, 2);
+		return true;
+	}
+
+	/// Copy at most the first two channels. Mono appears on both outputs.
+	/// An identical revision already in either edition uses its existing planes.
+	public int resident(string identity, Array<float> interleaved, int channels, int frames) {
+		self.requireOpen();
+		if (identity.isEmpty() || channels <= 0 || frames <= 0 || frames > interleaved.length / channels) {
+			throw "Invalid resident PCM source";
+		}
+		PcmRegionAsset asset;
+		if (self._ids.has(identity)) { asset = self._assets.get(self._ids.get(identity)); }
+		else if (self._previous.has(identity)) { asset = self._previous.get(identity); }
+		else {
+			asset = PcmRegionAsset((long long)frames);
+			asset.identity = identity;
+			asset.copySamples(interleaved, channels, frames);
+		}
+		if (asset.channels != channels || asset.source.frames != (long long)frames) { throw "PCM identity has conflicting formats"; }
+		if (self._ids.has(identity)) { return self._ids.get(identity); }
+		return self.registerAsset(identity, asset);
+	}
+
+	/// Borrow a reader for the placement's lifetime. Explicit close of the
+	/// reader, group or source defers release through the final shared lane.
+	public int stream(string identity, StreamingReader reader, long long frames) {
+		self.requireOpen();
+		if (identity.isEmpty() || reader == null || frames <= 0LL) { throw "Invalid streaming PCM source"; }
+		if (self._ids.has(identity)) {
+			int id = self._ids.get(identity);
+			var existing = self._assets.get(id);
+			if (existing.reader != reader || existing.source.frames != frames) { throw "PCM identity has conflicting sources"; }
+			return id;
+		}
+		var lease = reader.lease();
+		var source = lease.view();
+		if (frames > source.frames) {
+			lease.close();
+			throw "Streaming PCM exceeds the source length";
+		}
+		var asset = PcmRegionAsset(frames);
+		asset.identity = identity;
+		asset.reader = reader;
+		asset.stream = lease;
+		asset.source.reader = source;
+		return self.registerAsset(identity, asset);
+	}
+
+	/// Place [start,end) on the timeline. Offsets are source frames. Edge
+	/// fades are linear durations. Crossfades use absolute, half-open bounds.
+	public void add(int lane, int asset, long long start, long long end, long long sourceOffset, float gain, double rateRatio,
+			long long fadeIn, long long fadeOut, long long inStart, long long inEnd, long long outStart, long long outEnd) {
+		self.place(lane, asset, PcmRegions.placement(start, end, sourceOffset, gain, rateRatio, fadeIn, fadeOut,
+			inStart, inEnd, outStart, outEnd));
+	}
+
+	/// Declare all enabled inputs, including silent ones, before their
+	/// placements. Sliced lanes play only their authored cuts. Ordinary
+	/// placements on this lane are summed after the input reduction.
+	public void inputMix(int lane, int count, DspAggregationMode mode, float ceiling = 0.98f, bool sliced = false, int fade = 96) {
+		self.requireOpen();
+		if (lane < 0 || lane >= self._lanes || self._state.get(lane) == 2 || count < 0 || self._groups.has(lane) ||
+			!Math.isFiniteFloat(ceiling) || (int)mode < (int)DSP_AGG_SUM || (int)mode > (int)DSP_AGG_WEIGHTED_SUM) {
+			throw "Invalid or duplicate PCM input mix";
+		}
+		self._groups.put(lane, PcmInputPlan(count, mode, ceiling, sliced, fade < 0 ? 0 : fade));
+		self._state.set(lane, 1);
+	}
+
+	private PcmInputPlan plan(int lane, int input) {
+		if (!self._groups.has(lane)) { throw "Missing PCM input mix"; }
+		var group = self._groups.get(lane);
+		if (input < 0 || input >= group.count) { throw "Invalid PCM input index"; }
+		return group;
+	}
+
+	/// Balance the complete input after summing its overlapping clips.
+	public void input(int lane, int input, float left, float right, float weight = 1.0f) {
+		self.requireOpen();
+		if (!Math.isFiniteFloat(left) || !Math.isFiniteFloat(right) || !Math.isFiniteFloat(weight)) { throw "Invalid PCM input gain"; }
+		var controls = self.plan(lane, input).controls();
+		controls[input].left = left;
+		controls[input].right = right;
+		controls[input].weight = weight;
+	}
+
+	/// Half-open output-frame interval. Neighboring cuts can overlap
+	/// during the fade even if the selected intervals only touch.
+	public void cut(int lane, int input, long long first, long long end) {
+		self.requireOpen();
+		if (!self.plan(lane, input).sliced || first >= end) { throw "Invalid PCM input cut"; }
+		struct PcmRegion region = {};
+		region.start = first;
+		region.end = end;
+		region.input = input;
+		self._cuts.push(PcmPlacement(lane, self._cuts.length, region));
+	}
+
+	/// Bind an offline or live placement to an asset owned by this edition.
+	public void place(int lane, int asset, struct PcmRegion region, int input = -1) {
+		self.requireOpen();
+		if (lane < 0 || lane >= self._lanes || asset < 0 || asset >= self._assets.length || input < -1) { throw "Invalid PCM lane or asset"; }
+		if (self._state.get(lane) == 2) { throw "Cannot edit a reused PCM lane"; }
+		PcmRegions.validate(region);
+		region.source = self._assets.get(asset).source;
+		region.source.frames = PcmRegions.sourceLimit(region, region.source.frames);
+		region.input = input;
+		int group = input < 0 ? -1 : (self.plan(lane, input).sliced ? input : 0);
+		self._pending.push(PcmPlacement(lane, self._pending.length, region, group, asset));
+		self._state.set(lane, 1);
+	}
+
+	private class int indexRange(struct PcmRegionLane* track, int cursor, int first, int limit, Vector<PcmPlacement>? cuts = null) {
+		struct PcmRegionNode* node = &track->nodes[cursor];
+		if (limit == first + 1) {
+			if (cuts == null) {
+				node->start = track->regions[first].start;
+				node->end = track->regions[first].end;
+				node->region = first;
+			} else {
+				var cut = cuts.get(first);
+				node->start = cut.region.start;
+				node->end = cut.region.end;
+				node->region = cut.region.input;
+			}
+			node->skip = cursor + 1;
+		} else {
+			int middle = first + (limit - first) / 2;
+			int left = cursor + 1;
+			int right = PcmRegionBank.indexRange(track, left, first, middle, cuts);
+			node->skip = PcmRegionBank.indexRange(track, right, middle, limit, cuts);
+			node->region = -1;
+			node->start = track->nodes[left].start < track->nodes[right].start ? track->nodes[left].start : track->nodes[right].start;
+			node->end = track->nodes[left].end > track->nodes[right].end ? track->nodes[left].end : track->nodes[right].end;
+		}
+		return node->skip;
+	}
+
+	// All indexes, including input and cut roots, are local to this lane.
+	// A later edit can share the entire tree without rebasing its nodes.
+	private PcmLaneEdition buildLane(int lane, int first, int limit, int cutFirst, int cutLimit) {
+		long long roots = cutFirst < cutLimit ? 1LL : 0LL;
+		int lastGroup = -2;
+		for (int i = first; i < limit; i++) {
+			int group = self._pending.get(i).group;
+			if (group != lastGroup) { roots++; lastGroup = group; }
+		}
+		int count = limit - first;
+		long long nodes = 2LL * ((long long)count + (long long)(cutLimit - cutFirst)) - roots;
+		var edition = PcmLaneEdition(count, nodes);
+		struct PcmRegionLane track = edition.track;
+		int index = first;
+		int cursor = 0;
+		while (index < limit) {
+			int start = index;
+			int group = self._pending.get(index).group;
+			while (index < limit) {
+				var item = self._pending.get(index);
+				if (item.group != group) { break; }
+				track.regions[index - first] = item.region;
+				if (!edition.assets.has(item.asset)) { edition.assets.put(item.asset, self._assets.get(item.asset)); }
+				if (item.region.source.left == null) { edition.streamed = true; }
+				index++;
+			}
+			int next = PcmRegionBank.indexRange(&track, cursor, start - first, index - first);
+			if (group < 0) {
+				track.first = cursor;
+				track.limit = next;
+			} else {
+				if (track.inputs == null) {
+					var plan = self._groups.get(lane);
+					edition.group = plan;
+					edition.bytes += (long long)plan.count * (long long)sizeof(struct PcmRegionInput);
+					track.inputs = plan.controls();
+					track.inputCount = plan.count;
+					track.mode = plan.mode;
+					track.ceiling = plan.ceiling;
+					track.sliced = plan.sliced;
+					track.fade = plan.fade;
+				}
+				if (track.sliced) {
+					track.inputs[group].first = cursor;
+					track.inputs[group].limit = next;
+				} else {
+					track.groupFirst = cursor;
+					track.groupLimit = next;
+				}
+			}
+			cursor = next;
+		}
+		if (cutFirst < cutLimit) {
+			track.groupFirst = cursor;
+			track.groupLimit = PcmRegionBank.indexRange(&track, cursor, cutFirst, cutLimit, self._cuts);
+		}
+		edition.track = track;
+		return edition;
+	}
+
+	/// Sort and index newly staged placements only. Each bank gets its own
+	/// decode and input scratch, even when all lane indexes are shared.
+	public void seal() {
+		self.requireOpen();
+		self._pending.sortBy(PcmPlacement.earlier);
+		self._cuts.sortBy(PcmPlacement.earlier);
+		int index = 0;
+		int cut = 0;
+		int streamed = 0;
+		int grouped = 0;
+		long long storage = 0LL;
+		for (int lane = 0; lane < self._lanes; lane++) {
+			int first = index;
+			int cutFirst = cut;
+			while (index < self._pending.length && self._pending.get(index).lane == lane) { index++; }
+			while (cut < self._cuts.length && self._cuts.get(cut).lane == lane) { cut++; }
+			if (index > first) {
+				self._editions.set(lane, self.buildLane(lane, first, index, cutFirst, cut));
+			}
+			var edition = self._editions.get(lane);
+			if (edition == null) { continue; }
+			if (edition.streamed) { streamed++; }
+			if (edition.group != null) { grouped++; }
+			storage += edition.bytes;
+		}
+		long long samples = (long long)streamed * 2LL * ((long long)self._block + 1LL);
+		long long inputSamples = (long long)grouped * 2LL * (long long)self._block;
+		if (samples > 9223372036854775807LL / 4LL - inputSamples) { throw "PCM plan exceeds addressable storage"; }
+		samples += inputSamples;
+		if ((long long)(size_t)samples != samples) { throw "PCM work buffers exceed addressable storage"; }
+		struct PcmRegionView view = {};
+		view.count = self._lanes;
+		view.blockFrames = self._block;
+		if (self._lanes > 0) {
+			var tracks = new OwnedBuffer<struct PcmRegionLane>((size_t)self._lanes);
+			if (!tracks.opened()) { throw "Cannot allocate PCM lanes"; }
+			self._tracks = tracks;
+			view.lanes = tracks.borrow();
+		}
+		float* scratch = null;
+		if (samples > 0LL) {
+			var memory = new OwnedBuffer<float>((size_t)samples);
+			if (!memory.opened()) { throw "Cannot allocate PCM streaming windows"; }
+			memory.prefault();
+			self._scratch = memory;
+			scratch = memory.borrow();
+		}
+		for (int lane = 0; lane < self._lanes; lane++) {
+			var edition = self._editions.get(lane);
+			if (edition == null) { continue; }
+			view.lanes[lane] = edition.track;
+			var track = &view.lanes[lane];
+			if (edition.streamed) {
+				track->left = scratch;
+				track->right = scratch + (self._block + 1);
+				scratch = track->right + (self._block + 1);
+			}
+			if (edition.group != null) {
+				track->bus = scratch;
+				scratch = scratch + self._block + self._block;
+			}
+		}
+		self._bytes += storage + samples * (long long)sizeof(float) + (long long)self._lanes * (long long)sizeof(struct PcmRegionLane);
+		self._view = view;
+		self._pending = [];
+		self._cuts = [];
+		self._groups = {};
+		self._previous = {};
+		self._ids = {};
+		self._sealed = true;
+	}
+
+	/// Borrow the sealed plan until the caller releases the bank.
+	public struct PcmRegionView view() {
+		if (!self._sealed || self._closed) { throw "PCM bank is unavailable"; }
+		return self._view;
+	}
+
+	/// Drop this edition after all users of its view have drained. Other
+	/// editions retain their own loans and any shared resident planes.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		struct PcmRegionView empty = {};
+		self._view = empty;
+		self._tracks = null;
+		self._editions.fill(null);
+		self._scratch = null;
+		self._pending.clear();
+		self._cuts.clear();
+		self._groups = {};
+		self._previous = {};
+		self._resident = {};
+		self._ids = {};
+		self._assets.clear();
+		self._bytes = 0LL;
+	}
+
+	/// Number of unique source revisions, including streamed assets.
+	public int assetCount() { return self._assets.length; }
+
+	/// Total reachable sample and render storage. Includes reused resident
+	/// planes but excludes the separate streaming cache and managed metadata.
+	public long long storageBytes() { return self._bytes; }
+
+	/// Saturating legacy counter for consumers with signed 32-bit telemetry.
+	public int allocatedBytes() { return self._bytes > 2147483647LL ? 2147483647 : (int)self._bytes; }
+}

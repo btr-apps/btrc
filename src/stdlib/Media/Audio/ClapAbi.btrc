@@ -1,0 +1,289 @@
+//! CLAP 1.2 ABI shared by isolated audio hosts and plug-ins. The entry
+//! symbol is a constant ClapEntry record. Its callbacks and all extension
+//! tables are plain C function pointers, with no implicit object context.
+//!
+//! Keep the library loaded from entry.init through entry.deinit. Stop
+//! processing, deactivate and destroy all instances before deinit.
+//! Descriptors, extension tables and their strings belong to the library.
+//! Event lists and audio buffers are borrowed only during process or flush.
+
+const uint CLAP_VERSION_MAJOR = 1u;
+const uint CLAP_VERSION_MINOR = 2u;
+const uint CLAP_VERSION_REVISION = 0u;
+const uint CLAP_INVALID_ID = 0xffffffffu;
+/// Host callback requests can be coalesced until the next command turn.
+const uint CLAP_REQUEST_RESTART = 1u;
+const uint CLAP_REQUEST_PROCESS = 2u;
+const uint CLAP_REQUEST_CALLBACK = 4u;
+const int CLAP_NAME_SIZE = 256;
+const int CLAP_PATH_SIZE = 1024;
+
+const char* CLAP_PLUGIN_FACTORY_ID = "clap.plugin-factory";
+const char* CLAP_EXT_PARAMS = "clap.params";
+const char* CLAP_EXT_LATENCY = "clap.latency";
+const char* CLAP_EXT_STATE = "clap.state";
+const char* CLAP_EXT_AUDIO_PORTS = "clap.audio-ports";
+const char* CLAP_EXT_NOTE_PORTS = "clap.note-ports";
+
+const uint CLAP_CORE_EVENT_SPACE_ID = 0u;
+const uint CLAP_EVENT_NOTE_ON = 0u;
+const uint CLAP_EVENT_NOTE_OFF = 1u;
+const uint CLAP_EVENT_NOTE_CHOKE = 2u;
+const uint CLAP_EVENT_NOTE_END = 3u;
+const uint CLAP_EVENT_NOTE_EXPRESSION = 4u;
+const uint CLAP_EVENT_PARAM_VALUE = 5u;
+const uint CLAP_EVENT_PARAM_MOD = 6u;
+const uint CLAP_EVENT_PARAM_GESTURE_BEGIN = 7u;
+const uint CLAP_EVENT_PARAM_GESTURE_END = 8u;
+const uint CLAP_EVENT_TRANSPORT = 9u;
+const uint CLAP_EVENT_MIDI = 10u;
+
+const uint CLAP_TRANSPORT_HAS_TEMPO = 1u << 0;
+const uint CLAP_TRANSPORT_HAS_BEATS_TIMELINE = 1u << 1;
+const uint CLAP_TRANSPORT_HAS_SECONDS_TIMELINE = 1u << 2;
+const uint CLAP_TRANSPORT_HAS_TIME_SIGNATURE = 1u << 3;
+const uint CLAP_TRANSPORT_IS_PLAYING = 1u << 4;
+const uint CLAP_TRANSPORT_IS_RECORDING = 1u << 5;
+const uint CLAP_TRANSPORT_IS_LOOP_ACTIVE = 1u << 6;
+const uint CLAP_TRANSPORT_IS_WITHIN_PRE_ROLL = 1u << 7;
+const int64_t CLAP_BEATTIME_FACTOR = 2147483648LL;
+const int64_t CLAP_SECTIME_FACTOR = 2147483648LL;
+
+const uint CLAP_NOTE_DIALECT_CLAP = 1u << 0;
+const uint CLAP_NOTE_DIALECT_MIDI = 1u << 1;
+const uint CLAP_NOTE_DIALECT_MIDI_MPE = 1u << 2;
+const uint CLAP_NOTE_DIALECT_MIDI2 = 1u << 3;
+const uint CLAP_AUDIO_PORT_IS_MAIN = 1u << 0;
+const uint CLAP_AUDIO_PORT_SUPPORTS_64BITS = 1u << 1;
+const uint CLAP_AUDIO_PORT_PREFERS_64BITS = 1u << 2;
+const uint CLAP_AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE = 1u << 3;
+
+const int CLAP_PROCESS_ERROR = 0;
+const int CLAP_PROCESS_CONTINUE = 1;
+const int CLAP_PROCESS_CONTINUE_IF_NOT_QUIET = 2;
+const int CLAP_PROCESS_TAIL = 3;
+const int CLAP_PROCESS_SLEEP = 4;
+
+struct ClapVersion {
+	uint32_t major;
+	uint32_t minor;
+	uint32_t revision;
+};
+
+/// Look up the address of clap_entry as a pointer to this record.
+/// Only a successful init requires a matching deinit.
+struct ClapEntry {
+	struct ClapVersion clap_version;
+	CFunction<bool, const char*> init;
+	CFunction<void> deinit;
+	CFunction<const void*, const char*> get_factory;
+};
+
+typedef const char* ClapText;
+
+/// Each string ends with a zero byte. A null pointer ends the feature list.
+struct ClapPluginDescriptor {
+	struct ClapVersion clap_version;
+	const char* id;
+	const char* name;
+	const char* vendor;
+	const char* url;
+	const char* manual_url;
+	const char* support_url;
+	const char* version;
+	const char* description;
+	const ClapText* features;
+};
+
+/// The host and host_data outlive the instance created with this table.
+struct ClapHost {
+	struct ClapVersion clap_version;
+	void* host_data;
+	const char* name;
+	const char* vendor;
+	const char* url;
+	const char* version;
+	CFunction<const void*, const struct ClapHost*, const char*> get_extension;
+	CFunction<void, const struct ClapHost*> request_restart;
+	CFunction<void, const struct ClapHost*> request_process;
+	CFunction<void, const struct ClapHost*> request_callback;
+};
+
+/// Non-interleaved channel pointers. Use the negotiated sample precision.
+struct ClapAudioBuffer {
+	float** data32;
+	double** data64;
+	uint32_t channel_count;
+	uint32_t latency;
+	uint64_t constant_mask;
+};
+
+/// time is a frame offset in the current block. Check space_id, type and
+/// size before interpreting the rest of the event.
+struct ClapEventHeader {
+	uint32_t size;
+	uint32_t time;
+	uint16_t space_id;
+	uint16_t type;
+	uint32_t flags;
+};
+
+struct ClapEventNote {
+	struct ClapEventHeader header;
+	int32_t note_id;
+	int16_t port_index;
+	int16_t channel;
+	int16_t key;
+	double velocity;
+};
+
+struct ClapEventMidi {
+	struct ClapEventHeader header;
+	uint16_t port_index;
+	uint8_t data[3];
+};
+
+struct ClapEventParamValue {
+	struct ClapEventHeader header;
+	uint32_t param_id;
+	void* cookie;
+	int32_t note_id;
+	int16_t port_index;
+	int16_t channel;
+	int16_t key;
+	double value;
+};
+
+struct ClapInputEvents {
+	void* ctx;
+	CFunction<uint32_t, const struct ClapInputEvents*> size;
+	CFunction<const struct ClapEventHeader*, const struct ClapInputEvents*, uint32_t> get;
+};
+
+struct ClapOutputEvents {
+	void* ctx;
+	CFunction<bool, const struct ClapOutputEvents*, const struct ClapEventHeader*> try_push;
+};
+
+/// The flags identify valid clock fields. Beat and second positions are
+/// signed fixed-point values scaled by the corresponding CLAP factors.
+struct ClapEventTransport {
+	struct ClapEventHeader header;
+	uint32_t flags;
+	int64_t song_pos_beats;
+	int64_t song_pos_seconds;
+	double tempo;
+	double tempo_inc;
+	int64_t loop_start_beats;
+	int64_t loop_end_beats;
+	int64_t loop_start_seconds;
+	int64_t loop_end_seconds;
+	int64_t bar_start;
+	int32_t bar_number;
+	uint16_t tsig_num;
+	uint16_t tsig_denom;
+};
+
+struct ClapProcess {
+	int64_t steady_time;
+	uint32_t frames_count;
+	const struct ClapEventTransport* transport;
+	const struct ClapAudioBuffer* audio_inputs;
+	struct ClapAudioBuffer* audio_outputs;
+	uint32_t audio_inputs_count;
+	uint32_t audio_outputs_count;
+	const struct ClapInputEvents* in_events;
+	const struct ClapOutputEvents* out_events;
+};
+
+/// The plug-in owns plugin_data until destroy. The host must stop all
+/// calls into this instance before destroying it.
+struct ClapPlugin {
+	const struct ClapPluginDescriptor* desc;
+	void* plugin_data;
+	CFunction<bool, const struct ClapPlugin*> init;
+	CFunction<void, const struct ClapPlugin*> destroy;
+	CFunction<bool, const struct ClapPlugin*, double, uint32_t, uint32_t> activate;
+	CFunction<void, const struct ClapPlugin*> deactivate;
+	CFunction<bool, const struct ClapPlugin*> start_processing;
+	CFunction<void, const struct ClapPlugin*> stop_processing;
+	CFunction<void, const struct ClapPlugin*> reset;
+	CFunction<int32_t, const struct ClapPlugin*, const struct ClapProcess*> process;
+	CFunction<const void*, const struct ClapPlugin*, const char*> get_extension;
+	CFunction<void, const struct ClapPlugin*> on_main_thread;
+};
+
+struct ClapPluginFactory {
+	CFunction<uint32_t, const struct ClapPluginFactory*> get_plugin_count;
+	CFunction<const struct ClapPluginDescriptor*, const struct ClapPluginFactory*, uint32_t> get_plugin_descriptor;
+	CFunction<const struct ClapPlugin*, const struct ClapPluginFactory*, const struct ClapHost*, const char*> create_plugin;
+};
+
+/// IDs are unsigned and stable across enumeration. CLAP_INVALID_ID is
+/// reserved. A cookie is an optional fast path owned by the plug-in.
+struct ClapParamInfo {
+	uint32_t id;
+	uint32_t flags;
+	void* cookie;
+	char name[CLAP_NAME_SIZE];
+	char module[CLAP_PATH_SIZE];
+	double min_value;
+	double max_value;
+	double default_value;
+};
+
+struct ClapPluginParams {
+	CFunction<uint32_t, const struct ClapPlugin*> count;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, struct ClapParamInfo*> get_info;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, double*> get_value;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, double, char*, uint32_t> value_to_text;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, const char*, double*> text_to_value;
+	CFunction<void, const struct ClapPlugin*, const struct ClapInputEvents*, const struct ClapOutputEvents*> flush;
+};
+
+struct ClapPluginLatency {
+	CFunction<uint32_t, const struct ClapPlugin*> get;
+};
+
+/// Stream callbacks may make a partial transfer and return the byte count.
+/// Negative results indicate an error. A read of zero indicates EOF.
+struct ClapIStream {
+	void* ctx;
+	CFunction<int64_t, const struct ClapIStream*, void*, uint64_t> read;
+};
+
+struct ClapOStream {
+	void* ctx;
+	CFunction<int64_t, const struct ClapOStream*, const void*, uint64_t> write;
+};
+
+struct ClapPluginState {
+	CFunction<bool, const struct ClapPlugin*, const struct ClapOStream*> save;
+	CFunction<bool, const struct ClapPlugin*, const struct ClapIStream*> load;
+};
+
+struct ClapAudioPortInfo {
+	uint32_t id;
+	char name[CLAP_NAME_SIZE];
+	uint32_t flags;
+	uint32_t channel_count;
+	const char* port_type;
+	uint32_t in_place_pair;
+};
+
+struct ClapPluginAudioPorts {
+	CFunction<uint32_t, const struct ClapPlugin*, bool> count;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, bool, struct ClapAudioPortInfo*> get;
+};
+
+struct ClapNotePortInfo {
+	uint32_t id;
+	uint32_t supported_dialects;
+	uint32_t preferred_dialect;
+	char name[CLAP_NAME_SIZE];
+};
+
+struct ClapPluginNotePorts {
+	CFunction<uint32_t, const struct ClapPlugin*, bool> count;
+	CFunction<bool, const struct ClapPlugin*, uint32_t, bool, struct ClapNotePortInfo*> get;
+};

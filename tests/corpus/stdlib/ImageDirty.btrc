@@ -59,6 +59,31 @@ void verifyMarkAndRestore() {
 	Expect.isTrue(packed.dirtyWidth() == 12 && packed.dirtyHeight() == 6);
 }
 
+void verifyTileCopies() {
+	var tile = Image(4, 3);
+	for (int y = 0; y < 3; y++) {
+		for (int x = 0; x < 4; x++) { tile.setPixel(x, y, RGBA(x, y, 10 + x + y, 0)); }
+	}
+	var stage = Image(7, 5);
+	stage.trackDirty(true);
+	Expect.isTrue(stage.copyRectFrom(tile, 1, 0, 3, 3, 4, 2));
+	Expect.isTrue(stage.pixel(6, 4) == RGBA(3, 2, 15, 0));
+	Expect.isTrue(stage.dirtyLeft() == 4 && stage.dirtyTop() == 2 && stage.dirtyWidth() == 3 && stage.dirtyHeight() == 3);
+	stage.clearDirty();
+	Expect.isFalse(stage.copyRectFrom(tile, 0, 0, 4, 3, 4, 2));
+	Expect.isFalse(stage.copyRectFrom(tile, 1, 0, 2147483647, 1, 0, 0));
+	Expect.isFalse(stage.copyRectFrom(tile, 0, 0, 1, 1, 0, 2147483647));
+	Expect.isFalse(stage.hasDirty());
+	Expect.isTrue(stage.copyRectFrom(stage, 4, 2, 3, 3, 3, 1));
+	Expect.isTrue(stage.copyRectFrom(stage, 3, 1, 3, 3, 4, 2));
+	Expect.isTrue(stage.copyRectFrom(stage, 4, 2, 3, 3, 3, 2));
+	for (int y = 0; y < 3; y++) {
+		for (int x = 0; x < 3; x++) { Expect.isTrue(stage.pixel(x + 3, y + 2) == tile.pixel(x + 1, y)); }
+	}
+	Expect.isTrue(stage.copyRectFrom(stage, 0, 2, 7, 3, 0, 1));
+	Expect.isTrue(stage.pixel(5, 3) == RGBA(3, 2, 15, 0));
+}
+
 void verifyBands() {
 	Image image = Image(64, 16);
 	image.trackDirty(true, 4);
@@ -88,6 +113,7 @@ int main() {
 	verifyDefaultsOff();
 	verifyBoxWidens();
 	verifyMarkAndRestore();
+	verifyTileCopies();
 	verifyBands();
 	print("PASS: test_stdlib_image_dirty");
 	return 0;

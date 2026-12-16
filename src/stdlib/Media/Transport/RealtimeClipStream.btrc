@@ -1,16 +1,74 @@
 //! Borrowed callbacks for disk-backed clips in a realtime transport.
 
+/// Source reads protected while this period is running. A wrapped
+/// interval is separate so a long loop never pins its entire duration.
+struct RealtimeClipStreamPeriod {
+	long long first;
+	long long end;
+	long long wrap;
+	long long wrapEnd;
+};
+
 /// Publishes the playhead once before a block reads any samples.
-typedef RealtimeFunction<void, void*, long long, double> RealtimeClipStreamBegin;
+typedef RealtimeFunction<void, void*, long long, double, struct RealtimeClipStreamPeriod*> RealtimeClipStreamBegin;
 
 /// Reads a sample at the device rate and sets the miss flag on starvation.
 typedef RealtimeFunction<float, void*, long long, int, bool*> RealtimeClipStreamSample;
+
+/// A prepared range in device frames. The stream owns this storage.
+/// Only the control thread writes it, before publishing a command.
+/// After publication the renderer owns the range until it releases
+/// the flag. A second interval covers the beginning of a loop.
+struct RealtimeClipStreamWindow {
+	Atomic<uint>* held;
+	int index;
+	long long requested;
+	long long first;
+	long long end;
+	long long loopStart;
+	long long loopEnd;
+	long long wrapEnd;
+};
+
+/// Control-thread proposal. A full command queue leaves it available
+/// for retry. Only the immutable window pointer travels in a command.
+struct RealtimeClipStreamAdmission {
+	struct RealtimeClipStreamWindow* candidate;
+	bool ready;
+};
+
+/// A proposed move is private to the controller. A queued command owns
+/// its window even if it is applied many callbacks later. The renderer
+/// returns that slot after consuming the period or superseding the move.
+class RealtimeClipStreamWindows {
+	@realtime
+	class bool covers(struct RealtimeClipStreamWindow* move, long long frame) {
+		return move != null && ((frame >= move->first && frame < move->end) ||
+			(frame >= move->loopStart && frame < move->wrapEnd));
+	}
+
+	@realtime
+	class void release(struct RealtimeClipStreamWindow* move) {
+		if (move != null) { move->held[0].store(0u, MemoryOrder.RELEASE); }
+	}
+
+	class void cancel(struct RealtimeClipStreamAdmission* admission) {
+		if (admission == null) { return; }
+		RealtimeClipStreamWindows.release(admission->candidate);
+		admission->candidate = null;
+		admission->ready = false;
+	}
+}
 
 /// Borrowed playback operations for a stream. The transport stores this
 /// descriptor in a fixed control slot until the callback retires its token.
 struct RealtimeClipStreamView {
 	void* context;
 	long long frames;
+	/// The transport sets the maximum source reach of one opening block
+	/// before attachment. A long loop needs only its head kept warm.
+	int openingFrames;
 	RealtimeClipStreamBegin beginBlock;
 	RealtimeClipStreamSample sample;
+	struct RealtimeClipStreamAdmission* admission;
 };

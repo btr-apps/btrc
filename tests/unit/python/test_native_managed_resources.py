@@ -996,6 +996,123 @@ int main() {
     run_native_executable(compiled.c_source, source.parent.parent, sdk, triple, sanitized, frameworks=())
 
 
+@pytest.mark.parametrize("slot", ["ItemRef*", "ItemRef const*", "ItemRef", "void**"])
+def test_typed_reference_output_preserves_sdk_slot(checked_resource_project, native_compile, slot):
+    source, _, _ = checked_resource_project
+    root = source.parent.parent
+    header = root / "Foundation.h"
+    header.write_text(header.read_text() + f"\nint CopyItem(int mode, {slot} output);\n")
+    manifest = root / "btrc.toml"
+    manifest.write_text(
+        manifest.read_text().replace("symbols = [", 'symbols = ["CopyItem", ')
+        + '\n[native.bindings.rename]\nCopyItem = "copyItemAlias"\n'
+        + '\n[native.bindings.owned-outputs."CopyItem.output"]\nresult = "ItemResult"\n'
+    )
+    source.write_text("""import ./Foundation.btrc;
+void projectionReenter() { throw "native output failed"; }
+int main() {
+    ItemResult result = copyItemAlias(1);
+    int status = result.status;
+    ItemRef? value = result.value;
+    release result;
+    if (value != null) { status += 1; }
+    release value;
+    return status;
+}
+""")
+    compiled = native_compile(source)
+    if slot != "ItemRef*":
+        assert not compiled.successful and not compiled.c_source
+        assert "owned-outputs requires" in str(compiled.failure) + str(compiled.diagnostics)
+        return
+    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    # The SDK receives a typed pointer to a protected, initially null slot.
+    assert re.search(r"\bItemRef\s+__btrc_native_output_value\s*=\s*NULL", compiled.c_source)
+    assert re.search(r"\bCopyItem\([^,]+,\s*\(&__btrc_native_output_value\)\)", compiled.c_source)
+    assert "__btrc_unique_ItemRef_new" not in compiled.c_source
+
+
+@pytest.mark.parametrize("mutation", ["valid", "unguarded", "duplicate", "bad-owner", "bad-selector", "short-size"])
+def test_record_property_projects_only_present_resources(checked_resource_project, native_compile, mutation):
+    source, _, _ = checked_resource_project
+    root = source.parent.parent
+    header = root / "Foundation.h"
+    size = "unsigned short" if mutation == "short-size" else "unsigned int"
+    header.write_text(
+        header.read_text()
+        + """
+enum { kProperty = 1, kOwned = 8, kNamed = 2, kCustom = 4 };
+typedef struct PropertyInfo {
+    char name[12];
+    ItemRef unit;
+    int mode;
+    ItemRef label;
+    unsigned int flags;
+} PropertyInfo;
+"""
+        + f"int ReadProperty(int context, unsigned int key, void* storage, {size}* bytes);\n"
+    )
+    mappings = """
+[native.bindings.owned-outputs."ReadProperty.storage"]
+result = "ReadValueResult"
+resource = "RootRef"
+size = "bytes"
+name = "readValue"
+[native.bindings.record-properties.readInfo]
+output = "ReadProperty.storage"
+size = "bytes"
+selector = "key.kProperty"
+record = "PropertyInfo"
+result = "InfoResult"
+owned-flag = "flags.kOwned"
+present-flags = ["label.flags.kNamed"]
+present-values = ["unit.mode.kCustom"]
+"""
+    changes = {
+        "unguarded": ('"label.flags.kNamed"', ""),
+        "duplicate": ("unit.mode.kCustom", "label.mode.kCustom"),
+        "bad-owner": ("flags.kOwned", "missing.kOwned"),
+        "bad-selector": ("key.kProperty", "missing.kProperty"),
+    }
+    if mutation in changes:
+        mappings = mappings.replace(*changes[mutation])
+    manifest = root / "btrc.toml"
+    manifest.write_text(
+        manifest.read_text().replace(
+            "symbols = [", 'symbols = ["PropertyInfo", "ReadProperty", "kProperty", "kOwned", "kNamed", "kCustom", '
+        )
+        + mappings
+    )
+    source.write_text("""import ./Foundation.btrc;
+void projectionReenter() { throw "native output failed"; }
+int main() {
+    InfoResult info = readInfo(1);
+    if (info.status != 0 || !info.sizeValid) { return 1; }
+    string title = info.name;
+    ItemRef? label = info.label;
+    ItemRef? unit = info.unit;
+    int mode = info.mode;
+    release info;
+    return title == "" && label == null && unit == null ? 0 : mode;
+}
+""")
+    compiled = native_compile(source)
+    if mutation != "valid":
+        assert not compiled.successful and not compiled.c_source
+        assert "record-properties" in str(compiled.failure) + str(compiled.diagnostics)
+        return
+    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    body = compiled.c_source
+    assert re.search(r"\bReadProperty\([^,]+,\s*kProperty,", body)
+    assert "sizeof(PropertyInfo)" in body
+    assert re.search(r"\.flags\s*&\s*kNamed", body)
+    assert re.search(r"\.mode\s*==\s*kCustom", body)
+    assert re.search(r"\.flags\s*&\s*kOwned", body)
+    assert "__btrc_native_ItemRef_retain" in body
+    assert re.search(r"sizeof\([^)]*\.name\)", body)
+    assert "__btrc_string_alloc" in body
+
+
 @pytest.mark.parametrize("sanitized", [False, True])
 def test_sized_erased_resource_output_lifetime(checked_resource_project, native_compile, sanitized):
     source, sdk, triple = checked_resource_project

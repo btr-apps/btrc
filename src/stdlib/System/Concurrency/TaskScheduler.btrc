@@ -63,9 +63,11 @@
 
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
 import Library.Media.Realtime.MPSC;
 import Library.Media.Realtime.SPSC;
 import Library.System.Concurrency.NativeWorker;
+import Library.System.Concurrency.ThreadId;
 import Library.System.Concurrency.WakeSignal;
 
 /// Work a `TaskScheduler` runs for one client.
@@ -78,10 +80,178 @@ interface ITaskHandler {
 	///
 	/// @param subject the task's subject, as submitted
 	/// @param argument its argument
-	/// @param worker the worker running it, 0 to `workerCount - 1`, for
-	/// per-worker scratch space
+	/// @param worker the physical worker index or, for a client that requested
+	/// compact slots, an exclusive scratch slot valid for this call
 	/// @returns a result code handed back in the completion
 	@blocking(io, gpuWait, threadWait, compute, spawn) int runTask(long long subject, int argument, int worker);
+}
+
+/// Optional worker-to-owner notification. The completion is already queued.
+/// The signal carries no result and may coalesce multiple arrivals. Its
+/// implementation must tolerate concurrent calls and owner retirement.
+interface ITaskCompletionSignal {
+	void completionReady();
+}
+
+/// A worker may still be returning from a notification after the owner
+/// has consumed its last result. The registration owns the signal until
+/// the final call returns, so the owner releases UI references itself.
+class TaskCompletionPort {
+	private ITaskCompletionSignal? _signal;
+	private Atomic<int> _publishing;
+
+	public TaskCompletionPort(ITaskCompletionSignal signal) {
+		self._signal = signal;
+		self._publishing.init(0);
+	}
+
+	public void begin() { self._publishing.fetchAdd(1, MemoryOrder.ACQ_REL); }
+
+	private void notify() {
+		var signal = self._signal;
+		if (signal != null) { signal.completionReady(); }
+	}
+
+	public void finish() {
+		try { self.notify(); }
+		catch (string ignored) { /* A closed host cannot terminate a worker. */ }
+		self._publishing.fetchAdd(-1, MemoryOrder.RELEASE);
+	}
+
+	public bool detach() {
+		if (self._publishing.load(MemoryOrder.ACQUIRE) != 0) { return false; }
+		self._signal = null;
+		return true;
+	}
+}
+
+/// An owner stops admission before handing its leases to a retirement.
+interface ITaskRetirementWork {
+	/// One nonblocking check on the owner thread. A false result keeps the
+	/// leases in the scope without occupying a worker.
+	bool readyToRetire();
+
+	/// Release the leases off the owner thread. A retry after an exception
+	/// must tolerate resources already released by the first attempt.
+	@blocking(io, threadWait) void retireOnWorker();
+}
+
+/// Receives retirement results on the thread that owns the callback scope.
+interface ITaskRetired {
+	/// Called once after all leases have been released.
+	void taskRetired();
+	/// Called once per failed attempt. The scope retains the leases for retry.
+	void taskRetirementFailed(string reason);
+}
+
+/// A single handoff to the scheduler, retained by its callback scope.
+/// Polling the scope retries admission under contention and dispatches the
+/// result on the owner. Cancelling means finish cleanup, never abandon it.
+class TaskRetirement implements ICallbackRegistration, ITaskHandler {
+	private ThreadId _owner;
+	private TaskScheduler? _scheduler;
+	private ITaskRetirementWork? _work;
+	private ITaskRetired? _handler;
+	private CallbackCancellation _state = CALLBACK_CANCELLATION_NOT_REQUESTED;
+	private int _client = -1;
+	private string _error = "";
+	private string _workerError = "";
+
+	/// Track before transferring ownership. Call cancel once after the
+	/// transfer. A null work item has already released its leases.
+	public TaskRetirement(CallbackScope scope, TaskScheduler scheduler, ITaskRetirementWork? work, ITaskRetired? handler = null) {
+		self._owner = ThreadId.current();
+		self._scheduler = scheduler;
+		self._work = work;
+		self._handler = handler;
+		if (work != null) { scope.track(self); }
+		else if (!scope.isOpen()) { throw "Retirement needs an open callback scope"; }
+	}
+
+	private void requireOwner() {
+		if (!self._owner.isCurrent()) { throw "Retirement requires the scope owner"; }
+	}
+
+	/// The most recent failure, or an empty string.
+	public string error() { self.requireOwner(); return self._error; }
+
+	/// True until the first request.
+	public bool isOpen() { self.requireOwner(); return self._state == CALLBACK_CANCELLATION_NOT_REQUESTED; }
+
+	/// Roll back an uncommitted transfer. The original owner must still
+	/// hold the resources. No worker or completion handler runs. The
+	/// enclosing scope forgets the ticket on its next sweep. Once cancel
+	/// has requested retirement, even a pending or failed job must finish.
+	public bool withdraw() {
+		self.requireOwner();
+		if (self._state != CALLBACK_CANCELLATION_NOT_REQUESTED || self._work == null) { return false; }
+		self._state = CALLBACK_CANCELLATION_COMPLETE;
+		self._work = null;
+		self._scheduler = null;
+		self._handler = null;
+		return true;
+	}
+
+	/// Whether release succeeded or the transfer was withdrawn, without
+	/// advancing the scope.
+	public bool completed() { self.requireOwner(); return self._state == CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Internal worker entry. Only the completion publishes the result.
+	@blocking(io, threadWait)
+	public int runTask(long long subject, int argument, int worker) {
+		var work = self._work;
+		if (work == null) { return -1; }
+		try { work.retireOnWorker(); }
+		catch (string reason) { self._workerError = reason; return -1; }
+		return 0;
+	}
+
+	/// Start or explicitly retry release. The work never runs inline.
+	public CallbackCancellation cancel() {
+		self.requireOwner();
+		if (self._state == CALLBACK_CANCELLATION_COMPLETE) { return self._state; }
+		self._state = CALLBACK_CANCELLATION_PENDING;
+		self._error = "";
+		return self.pollCompletion();
+	}
+
+	/// Advance one step. The owner can also poll the enclosing scope.
+	public CallbackCancellation pollCompletion() {
+		self.requireOwner();
+		if (self._state != CALLBACK_CANCELLATION_PENDING) { return self._state; }
+		var handler = self._handler;
+		var work = self._work;
+		try {
+			if (work != null) {
+				var scheduler = self._scheduler;
+				if (scheduler == null) { throw "Retirement needs a scheduler"; }
+				if (self._client < 0) {
+					if (!work.readyToRetire()) { return self._state; }
+					self._workerError = "";
+					self._client = scheduler.startRetirement(self);
+					return self._state;
+				}
+				TaskCompletion done = scheduler.collectRetirement(self, self._client);
+				if (done.task < 0) { return self._state; }
+				self._client = -1;
+				if (!done.ran || done.result != 0) {
+					throw self._workerError.isEmpty() ? "Retirement worker did not complete" : self._workerError;
+				}
+			}
+		} catch (string reason) {
+			self._state = CALLBACK_CANCELLATION_RETRYABLE_FAILURE;
+			self._error = reason;
+			if (handler == null) { throw reason; }
+			handler.taskRetirementFailed(reason);
+			return self._state;
+		}
+		self._state = CALLBACK_CANCELLATION_COMPLETE;
+		self._work = null;
+		self._scheduler = null;
+		self._handler = null;
+		if (handler != null) { handler.taskRetired(); }
+		return self._state;
+	}
 }
 
 /// Priority classes, most urgent first.
@@ -107,9 +277,21 @@ enum TaskLane {
 	TASK_IO = 1
 };
 
+/// Admission for a client driven by completion events instead of a frame loop.
+enum TaskPostOutcome {
+	/// The owner still has the work. Retry on a later turn.
+	TASK_POST_BUSY = 0,
+	/// The scheduler owns the work. A worker will signal the owner.
+	TASK_POST_ACCEPTED = 1,
+	/// Work is queued, but no worker can wake this client yet. Retry collection.
+	TASK_POST_QUEUED = 2,
+	/// The scheduler or registration is no longer available.
+	TASK_POST_CLOSED = 3
+};
+
 /// A finished task, from `poll`.
 struct TaskCompletion {
-	/// The task number, or -1 when nothing had finished.
+	/// The task number, -1 when empty, or -2 when `tryCollect` needs another turn.
 	int task;
 	/// The task's subject.
 	long long subject;
@@ -119,6 +301,10 @@ struct TaskCompletion {
 	int result;
 	/// Whether the handler ran: false when the task was cancelled first.
 	bool ran;
+	/// The generation at submission, or -1 for an empty poll. A handler
+	/// can finish after cancellation, so compare this with generation(client)
+	/// before publishing a result even when ran is true.
+	int generation;
 };
 
 /// A pending task's class and score, for `ITaskRanker`.
@@ -156,8 +342,67 @@ enum TaskSlotState {
 	TASK_SLOT_DONE = 3
 };
 
+/// An object whose lifetime must end on the thread that created it.
+interface ITaskWorkerResource {
+	/// Release the resource between tasks or at worker shutdown.
+	@blocking(io, gpuWait, threadWait, compute, spawn) void close();
+}
+
+/// One resource per physical worker, independent of the client's scratch
+/// slot. Create a scope per owner and explicitly close it on retirement.
+/// The worker retains only the scope and its own resource.
+class TaskWorkerScope {
+	private weak TaskScheduler? _scheduler = null;
+	private Atomic<int> _closed;
+
+	/// Bind to the scheduler running the owner's jobs.
+	public TaskWorkerScope(TaskScheduler scheduler) {
+		self._scheduler = scheduler;
+		self._closed.init(0);
+	}
+
+	/// Closed scopes admit no further borrows.
+	public bool isClosed { get { return self._closed.load(MemoryOrder.ACQUIRE) != 0; } }
+
+	/// Borrow only for this task. Returns null outside this scheduler.
+	public ITaskWorkerResource? current() {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self.isClosed) { return null; }
+		return scheduler.workerResource(self);
+	}
+
+	/// Hand ownership to this worker. On failure the caller still owns it.
+	public bool bind(ITaskWorkerResource resource) {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self.isClosed) { return false; }
+		return scheduler.bindWorkerResource(self, resource);
+	}
+
+	/// Wake idle owners. A busy worker finishes its current task first.
+	public void close() {
+		if (self._closed.exchange(1, MemoryOrder.ACQ_REL) != 0) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler != null) { scheduler.retireWorkerResources(); }
+	}
+}
+
+/// Only the owning worker accesses a binding.
+class TaskWorkerBinding {
+	public TaskWorkerScope scope;
+	public ITaskWorkerResource resource;
+
+	public TaskWorkerBinding(TaskWorkerScope scope, ITaskWorkerResource resource) {
+		self.scope = scope;
+		self.resource = resource;
+	}
+}
+
 /// One worker thread of a lane.
 class TaskWorker implements INativeWorkerBody {
+	private Atomic<long long> _thread;
+	private Vector<TaskWorkerBinding> _bindings = [];
+	private int _limit;
+
 	/// The scheduler, until it closes.
 	public TaskScheduler? owner = null;
 	/// The worker's number across all lanes.
@@ -170,10 +415,42 @@ class TaskWorker implements INativeWorkerBody {
 	/// @param owner the scheduler
 	/// @param index the worker's number
 	/// @param lane its lane
-	public TaskWorker(TaskScheduler owner, int index, int lane) {
+	/// @param limit maximum active resources for the worker
+	public TaskWorker(TaskScheduler owner, int index, int lane, int limit) {
+		self._thread.init(0LL);
+		self._limit = limit;
 		self.owner = owner;
 		self.index = index;
 		self.lane = lane;
+	}
+
+	/// Zero outside the lifetime of the native worker.
+	public long long threadNumber { get { return self._thread.load(MemoryOrder.ACQUIRE); } }
+
+	/// Search only this worker's small set of live resources.
+	public ITaskWorkerResource? findResource(TaskWorkerScope scope) {
+		for binding in self._bindings {
+			if (binding.scope == scope) { return binding.resource; }
+		}
+		return null;
+	}
+
+	/// One entry per scope, bounded by scheduler client capacity.
+	public bool bindResource(TaskWorkerScope scope, ITaskWorkerResource resource) {
+		if (scope.isClosed || self._bindings.length >= self._limit || self.findResource(scope) != null) { return false; }
+		self._bindings.push(TaskWorkerBinding(scope, resource));
+		return true;
+	}
+
+	/// Closing a resource must never strand the remaining jobs or bindings.
+	@blocking(io, gpuWait, threadWait, compute, spawn)
+	public void releaseResources(bool all) {
+		for (int i = self._bindings.length - 1; i >= 0; i--) {
+			var binding = self._bindings[i];
+			if (!all && !binding.scope.isClosed) { continue; }
+			self._bindings.remove(i);
+			try { binding.resource.close(); } catch (string failed) {}
+		}
 	}
 
 	/// Runs tasks from this worker's inbox until the scheduler stops.
@@ -182,7 +459,12 @@ class TaskWorker implements INativeWorkerBody {
 	public int workLoop() {
 		var owner = self.owner;
 		if (owner == null) { return 0; }
-		owner.serve(self.index, self.lane);
+		self._thread.store(ThreadId.currentNumber(), MemoryOrder.RELEASE);
+		try { owner.serve(self.index, self.lane); }
+		finally {
+			self._thread.store(0LL, MemoryOrder.RELEASE);
+			self.releaseResources(true);
+		}
 		return 0;
 	}
 }
@@ -206,12 +488,18 @@ class TaskScheduler {
 	private Vector<NativeWorker> _threads = [];
 	private Vector<TaskWorker> _bodies = [];
 	private Vector<ITaskHandler?> _handlers = [];
+	private Vector<TaskCompletionPort?> _signals = [];
+	private Atomic<int> _eventPending;
 	private Array<bool> _accepting;
 	private WakeSignal _cpuSignal;
 	private WakeSignal _ioSignal;
 	private WakeSignal _doneSignal;
 	private Atomic<bool> _stopping;
+	private Atomic<int> _resourceEpoch;
 	private Atomic<bool> _interacting;
+	// One interaction bit per registered client. A view can release its own
+	// hold without resuming idle work while another view is still moving.
+	private unsigned long long _interactionMask = 0ULL;
 	private bool _shared = false;
 	private Atomic<int> _guard;
 	private struct SPSCQueueStorage** _inboxes = null;
@@ -219,6 +507,7 @@ class TaskScheduler {
 	private Atomic<int>* _generations = null;
 	private int _maxClients = 64;
 	private int _clients = 0;
+	private int _retirements = 0;
 	/* Task tables, indexed by task number. */
 	private Array<long long> _subject;
 	private Array<int> _argument;
@@ -229,8 +518,17 @@ class TaskScheduler {
 	private Array<int> _result;
 	private Array<int> _state;
 	private Array<int> _worker;
+	// By default a handler sees the physical worker. A capped client may
+	// instead borrow a dense slot for scratch independent of thread choice.
+	private Array<int> _handlerSlot;
+	private Array<bool> _compact;
+	private Array<int> _freeSlots;
 	private Array<int> _heapPosition;
 	private Array<double> _score;
+	// Pending tasks are linked by client so a playback seek or scroll never
+	// visits other clients' queues. Completions reuse the same next link.
+	private Array<int> _pendingHead;
+	private Array<int> _previous;
 	private Array<int> _next;
 	private Array<unsigned char> _ran;
 	private Array<int> _freeTasks;
@@ -245,10 +543,14 @@ class TaskScheduler {
 	private Array<int> _doneHead;
 	private Array<int> _doneTail;
 	private Array<int> _clientPending;
-	/* Each client's generation as the last `pump` saw it, and room to
-	 * collect the tasks a sweep or `rescore` moves. */
+	private Array<int> _clientLimit;
+	private Array<int> _clientRunning;
+	// A saturated client can leave a heap with no runnable task. Skip
+	// that heap until a new entry or a relevant completion wakes it.
+	private Array<int> _clientWaiting;
+	private int _sleepingHeaps = 0;
 	private Array<int> _seenGeneration;
-	private Array<int> _gathered;
+	private Array<int> _held;
 	private long long _dispatched = 0LL;
 	private long long _cancelled = 0LL;
 	/* Stop admission before shutdown. A nonempty thread list while
@@ -276,12 +578,15 @@ class TaskScheduler {
 		self._cpuWorkers = cpu;
 		self._workerCount = cpu + io;
 		self._stopping.init(false);
+		self._resourceEpoch.init(0);
 		self._interacting.init(false);
 		self._shared = shared;
 		self._guard.init(0);
 		self._handlers.reserve(self._maxClients);
+		self._signals.reserve(self._maxClients);
+		self._eventPending.init(0);
 		self._accepting = Array(self._maxClients);
-		for (int client = 0; client < self._maxClients; client++) { self._handlers.push(null); }
+		for (int client = 0; client < self._maxClients; client++) { self._handlers.push(null); self._signals.push(null); }
 		self._cpuSignal = WakeSignal();
 		self._ioSignal = WakeSignal();
 		self._doneSignal = WakeSignal();
@@ -295,8 +600,14 @@ class TaskScheduler {
 		self._result = Array(capacity);
 		self._state = Array(capacity);
 		self._worker = Array(capacity);
+		self._handlerSlot = Array(capacity);
+		self._compact = Array(self._maxClients);
+		self._freeSlots = Array(self._maxClients * self._workerCount);
 		self._heapPosition = Array(capacity);
 		self._score = Array(capacity);
+		self._pendingHead = Array(self._maxClients);
+		self._pendingHead.fill(-1);
+		self._previous = Array(capacity);
 		self._next = Array(capacity);
 		self._ran = Array(capacity);
 		self._freeTasks = Array(capacity);
@@ -314,8 +625,11 @@ class TaskScheduler {
 		self._doneHead.fill(-1);
 		self._doneTail.fill(-1);
 		self._clientPending = Array(self._maxClients);
+		self._clientLimit = Array(self._maxClients);
+		self._clientRunning = Array(self._maxClients);
+		self._clientWaiting = Array(self._maxClients);
 		self._seenGeneration = Array(self._maxClients);
-		self._gathered = Array(capacity);
+		self._held = Array(capacity);
 		self._generations = (Atomic<int>*)calloc((size_t)self._maxClients, sizeof(Atomic<int>));
 		self._inboxes = (struct SPSCQueueStorage**)calloc((size_t)self._workerCount, sizeof(struct SPSCQueueStorage*));
 		if (self._generations == null || self._inboxes == null) {
@@ -333,7 +647,10 @@ class TaskScheduler {
 		}
 		self._closed = false;
 		for (int worker = 0; worker < self._workerCount; worker++) {
-			var body = TaskWorker(self, worker, worker < cpu ? (int)TASK_CPU : (int)TASK_IO);
+			self._bodies.push(TaskWorker(self, worker, worker < cpu ? (int)TASK_CPU : (int)TASK_IO, self._maxClients));
+		}
+		for (int worker = 0; worker < self._workerCount; worker++) {
+			var body = self._bodies[worker];
 			var thread = NativeWorker();
 			if (thread.start(body) != NATIVE_WORKER_STARTED) {
 				/* The caller never receives a partially constructed scheduler
@@ -341,7 +658,6 @@ class TaskScheduler {
 				if (!self.finishClose()) { self.close(); }
 				throw f"TaskScheduler cannot start worker {worker}";
 			}
-			self._bodies.push(body);
 			self._threads.push(thread);
 		}
 	}
@@ -379,18 +695,48 @@ class TaskScheduler {
 		}
 	}
 
+	/// Physical worker of this call. Compact task slots can migrate between
+	/// threads. The body table is immutable from first start to destruction.
+	private TaskWorker? currentWorker() {
+		long long number = ThreadId.currentNumber();
+		if (number == 0LL) { return null; }
+		for body in self._bodies {
+			if (body.threadNumber == number) { return body; }
+		}
+		return null;
+	}
+
+	/// Resolve only on the caller's own worker.
+	public ITaskWorkerResource? workerResource(TaskWorkerScope scope) {
+		var worker = self.currentWorker();
+		if (worker == null || scope.isClosed) { return null; }
+		return worker.findResource(scope);
+	}
+
+	/// Register only on the caller's own worker.
+	public bool bindWorkerResource(TaskWorkerScope scope, ITaskWorkerResource resource) {
+		var worker = self.currentWorker();
+		return worker != null && worker.bindResource(scope, resource);
+	}
+
+	/// Publish scope retirement before waking either lane. Shutdown drains
+	/// every binding even if it has already stopped accepting notifications.
+	public void retireWorkerResources() {
+		self.enter();
+		if (!self._closed) {
+			self._resourceEpoch.fetchAdd(1, MemoryOrder.ACQ_REL);
+			self._cpuSignal.notify();
+			self._ioSignal.notify();
+		}
+		self.leave();
+	}
+
 	/// Whether calls synchronize across threads.
 	public bool isShared { get { return self._shared; } }
 
-	/// Whether `close` has begun.
-	public bool isClosed {
-		get {
-			self.enter();
-			bool closed = self._closed;
-			self.leave();
-			return closed;
-		}
-	}
+	/// Whether shutdown has begun. Safe to sample between worker reads
+	/// while the owner is waiting for the worker to finish.
+	public bool isClosed { get { return self._stopping.load(MemoryOrder.ACQUIRE); } }
 
 	/// Workers across both lanes.
 	public int workerCount { get { return self._workerCount; } }
@@ -431,25 +777,80 @@ class TaskScheduler {
 	/// Adds a client and its handler.
 	///
 	/// @param handler the work the client's tasks run
+	/// @param maxRunning maximum dispatched tasks for this client across both
+	/// lanes. Zero shares all available workers. A cap limits concurrent
+	/// scratch memory without reserving workers or limiting queued requests.
+	/// @param compactSlots when maxRunning limits the worker count, give
+	/// the handler an exclusive scratch slot below that limit. Otherwise
+	/// keep the physical worker index. Slots can move between threads.
 	/// @returns the client number for `submit`, `poll` and `cancel`
 	/// @throws when closing or 64 clients are already registered
-	public int addClient(ITaskHandler handler) {
+	/// @param signal optional completion wake for an event-driven shared client
+	public int addClient(ITaskHandler handler, int maxRunning = 0, bool compactSlots = false, ITaskCompletionSignal? signal = null) {
+		if (signal != null && !self._shared) { throw "Event delivery requires a shared scheduler"; }
+		TaskCompletionPort? port = signal == null ? null : TaskCompletionPort(signal);
 		self.enter();
-		if (self._closed) {
-			self.leave();
-			throw "TaskScheduler is closed";
+		try {
+			int client = self.addClientHeld(handler, maxRunning, compactSlots);
+			self._signals[client] = port;
+			return client;
 		}
+		finally { self.leave(); }
+	}
+
+	private int addClientHeld(ITaskHandler handler, int maxRunning, bool compactSlots) {
+		if (self._closed) { throw "TaskScheduler is closed"; }
 		int client = 0;
 		while (client < self._clients && self._handlers[client] != null) { client++; }
 		if (client >= self._maxClients) {
-			self.leave();
 			throw f"TaskScheduler holds at most {self._maxClients} clients";
 		}
 		self._handlers[client] = handler;
+		self._clientLimit[client] = maxRunning > 0 ? maxRunning : self._capacity;
+		self._compact[client] = compactSlots && maxRunning > 0 && maxRunning < self._workerCount;
+		if (self._compact[client]) {
+			for (int slot = 0; slot < maxRunning; slot++) { self._freeSlots[client * self._workerCount + slot] = slot; }
+		}
+		self._clientWaiting[client] = 0;
 		self._accepting[client] = true;
 		if (client == self._clients) { self._clients++; }
-		self.leave();
 		return client;
+	}
+
+	/// Internal to TaskRetirement. Claim a client and a task together, or
+	/// leave the work in the scope for its next turn.
+	public int startRetirement(TaskRetirement retirement) {
+		if (!self.tryEnter()) { return -1; }
+		try {
+			if (self._closed) { throw "TaskScheduler closed before retirement"; }
+			if (self._freeCount == 0) { self.pumpHeld(true); return -1; }
+			int client = self.addClientHeld(retirement, 1, false);
+			self.submitHeld(client, TASK_NEAR, 0.0, 0LL, 0, TASK_IO);
+			self._accepting[client] = false;
+			self._retirements++;
+			self.pumpHeld(true);
+			return client;
+		} finally { self.leave(); }
+	}
+
+	/// Internal to TaskRetirement. The single completion is also the barrier
+	/// for dropping the handler. No removeClient wait is necessary.
+	public TaskCompletion collectRetirement(TaskRetirement retirement, int client) {
+		struct TaskCompletion pending = {-1, 0LL, 0, 0, false, -1};
+		if (!self.tryEnter()) { return pending; }
+		try {
+			ITaskHandler handler = retirement;
+			if (self._closed || client < 0 || client >= self._clients || self._handlers[client] != handler) {
+				throw "Retirement lost its scheduler registration";
+			}
+			self.pumpHeld(true);
+			TaskCompletion done = self.pollHeld(client);
+			if (done.task >= 0) {
+				self._handlers[client] = null;
+				self._retirements--;
+			}
+			return done;
+		} finally { self.leave(); }
 	}
 
 	/// Cancels one client's queue and waits for its running handlers to
@@ -470,17 +871,41 @@ class TaskScheduler {
 			return;
 		}
 		self._accepting[client] = false;
+		self._interactionMask &= ~(1ULL << client);
 		self.cancel(client);
 		while (true) {
 			self.pumpHeld();
 			while (self._doneHead[client] >= 0) { self.pollHeld(client); }
-			if (self._clientPending[client] == 0) { break; }
+			if (self._clientPending[client] == 0 && self.releaseClientHeld(client)) { break; }
 			self.leave();
 			self.waitForCompletion(2);
 			self.enter();
 		}
-		self._handlers[client] = null;
 		self.leave();
+	}
+
+	private bool releaseClientHeld(int client) {
+		var port = self._signals[client];
+		if (port != null && !port.detach()) { return false; }
+		self._signals[client] = null;
+		self._handlers[client] = null;
+		return true;
+	}
+
+	/// Stop admission and detach a drained client without waiting for a worker.
+	/// A false result means retry on a later owner turn. The owner must poll
+	/// and release any completed slots before the registration can be reused.
+	public bool tryDetach(int client, ITaskHandler handler) {
+		if (!self.tryEnter()) { return false; }
+		try {
+			if (self._closed) { return self._threads.length == 0; }
+			if (client < 0 || client >= self._clients || self._handlers[client] != handler) { return true; }
+			if (self._clientPending[client] != 0 || self._doneHead[client] >= 0) { return false; }
+			if (!self.releaseClientHeld(client)) { return false; }
+			self._accepting[client] = false;
+			self._interactionMask &= ~(1ULL << client);
+			return true;
+		} finally { self.leave(); }
 	}
 
 	/// Caps how many tasks of a class run at once across all lanes.
@@ -497,6 +922,22 @@ class TaskScheduler {
 	///
 	/// @param interacting whether the user is scrolling, dragging or typing
 	public void setInteracting(bool interacting) { self._interacting.store(interacting, MemoryOrder.RELEASE); }
+
+	/// Holds back idle work until every interacting client and the application
+	/// have released their holds. Removing a client releases its hold.
+	///
+	/// @param client the registered client
+	/// @param interacting whether this client is handling an interaction
+	@alloc(none)
+	public void setClientInteracting(int client, bool interacting) {
+		self.enter();
+		if (!self._closed && client >= 0 && client < self._clients && self._accepting[client]) {
+			unsigned long long bit = 1ULL << client;
+			if (interacting) { self._interactionMask |= bit; }
+			else { self._interactionMask &= ~bit; }
+		}
+		self.leave();
+	}
 
 	/// A client's current generation.
 	///
@@ -542,8 +983,13 @@ class TaskScheduler {
 		self._state[task] = (int)TASK_SLOT_PENDING;
 		self._result[task] = 0;
 		self._ran[task] = (unsigned char)0;
-		self._next[task] = -1;
+		int head = self._pendingHead[client];
+		self._previous[task] = -1;
+		self._next[task] = head;
+		if (head >= 0) { self._previous[head] = task; }
+		self._pendingHead[client] = task;
 		self._clientPending[client]++;
+		if (self._signals[client] != null) { self._eventPending.fetchAdd(1, MemoryOrder.RELEASE); }
 		self.heapPush(chosen * 5 + (int)priority, task);
 		return task;
 	}
@@ -576,10 +1022,11 @@ class TaskScheduler {
 
 	private int rescoreHeld(int client, ITaskRanker ranker) {
 		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
-		int count = self.gather(client, false);
 		int kept = 0;
-		for (int index = 0; index < count; index++) {
-			int task = self._gathered[index];
+		int cursor = self._pendingHead[client];
+		while (cursor >= 0) {
+			int task = cursor;
+			cursor = self._next[task];
 			if (self._generation[task] != current) {
 				self.cancelHeld(task);
 				continue;
@@ -599,7 +1046,8 @@ class TaskScheduler {
 		return kept;
 	}
 
-	/// The generation a task was submitted under.
+	/// The generation of an outstanding task. After poll frees the slot,
+	/// read the returned TaskCompletion.generation instead.
 	///
 	/// @param task the task
 	/// @returns the generation, compared with `generation(client)`
@@ -650,6 +1098,37 @@ class TaskScheduler {
 		int task = self.submitHeld(client, priority, score, subject, argument, lane);
 		self.leave();
 		return task;
+	}
+
+	/// Offer one job without waiting for the shared lock or a worker wake.
+	/// The owner keeps the slot only on BUSY or CLOSED. A queued job must
+	/// never be submitted again, even when another owner turn is needed.
+	@alloc(none)
+	public TaskPostOutcome tryPost(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
+		if (!self.tryEnter()) { return TASK_POST_BUSY; }
+		TaskPostOutcome outcome = TASK_POST_CLOSED;
+		if (!self._closed && client >= 0 && client < self._clients && self._accepting[client] && self._signals[client] != null) {
+			int task = self.submitHeld(client, priority, score, subject, argument, lane);
+			self.pumpHeld(true);
+			if (task < 0) { outcome = TASK_POST_BUSY; }
+			else { outcome = self._clientRunning[client] == 0 ? TASK_POST_QUEUED : TASK_POST_ACCEPTED; }
+		}
+		self.leave();
+		return outcome;
+	}
+
+	/// Collect one completion without waiting. Retry on a later turn if
+	/// the lock was busy or admission still needs a worker wake.
+	@alloc(none)
+	public TaskCompletion tryCollect(int client) {
+		struct TaskCompletion next = {-2, 0LL, 0, 0, false, -1};
+		if (!self.tryEnter()) { return next; }
+		if (!self._closed) { self.pumpHeld(true); }
+		next = self.pollHeld(client);
+		if (!self._closed && next.task < 0 && client >= 0 && client < self._clients &&
+			self._clientRunning[client] == 0 && self._pendingHead[client] >= 0) { next.task = -2; }
+		self.leave();
+		return next;
 	}
 
 	/// Queues a task due by a monotonic time: earliest deadline first
@@ -713,7 +1192,7 @@ class TaskScheduler {
 	public int rescore(int client, ITaskRanker ranker) {
 		self.enter();
 		try {
-			return self._closed ? 0 : self.rescoreHeld(client, ranker);
+			return self._closed || client < 0 || client >= self._clients || !self._accepting[client] ? 0 : self.rescoreHeld(client, ranker);
 		} finally {
 			self.leave();
 		}
@@ -745,6 +1224,7 @@ class TaskScheduler {
 	}
 
 	/// Takes the oldest finished task of a client and frees its number.
+	/// The completion keeps its submission generation across slot reuse.
 	///
 	/// @param client the client
 	/// @returns the completion; its task is -1 when none had finished
@@ -754,6 +1234,12 @@ class TaskScheduler {
 		TaskCompletion completion = self.pollHeld(client);
 		self.leave();
 		return completion;
+	}
+
+	private bool tryEnter() {
+		if (!self._shared) { return true; }
+		int expected = 0;
+		return self._guard.compareExchangeStrong(&expected, 1, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED);
 	}
 
 	/* The shared scheduler's lock: a spin lock, since every call holds it
@@ -775,23 +1261,14 @@ class TaskScheduler {
 		if (self._shared) { self._guard.store(0, MemoryOrder.RELEASE); }
 	}
 
-	/* Collects a client's pending tasks into `_gathered`, or only those of
-	 * an older generation when `staleOnly`. */
 	@alloc(none)
-	private int gather(int client, bool staleOnly) {
-		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
-		int count = 0;
-		for (int heap = 0; heap < 10; heap++) {
-			int base = heap * self._capacity;
-			int size = self._heapSize[heap];
-			for (int position = 0; position < size; position++) {
-				int task = self._heaps[base + position];
-				if (self._client[task] != client || (staleOnly && self._generation[task] == current)) { continue; }
-				self._gathered[count] = task;
-				count++;
-			}
-		}
-		return count;
+	private void unlinkPending(int task) {
+		if (self._signals[self._client[task]] != null) { self._eventPending.fetchAdd(-1, MemoryOrder.RELEASE); }
+		int previous = self._previous[task];
+		int next = self._next[task];
+		if (previous < 0) { self._pendingHead[self._client[task]] = next; }
+		else { self._next[previous] = next; }
+		if (next >= 0) { self._previous[next] = previous; }
 	}
 
 	/* Completes the pending tasks of clients that cancelled since the last
@@ -802,8 +1279,12 @@ class TaskScheduler {
 			int current = self._generations[client].load(MemoryOrder.ACQUIRE);
 			if (current == self._seenGeneration[client]) { continue; }
 			self._seenGeneration[client] = current;
-			int count = self.gather(client, true);
-			for (int index = 0; index < count; index++) { self.cancelHeld(self._gathered[index]); }
+			int cursor = self._pendingHead[client];
+			while (cursor >= 0) {
+				int task = cursor;
+				cursor = self._next[task];
+				if (self._generation[task] != current) { self.cancelHeld(task); }
+			}
 		}
 	}
 
@@ -859,6 +1340,7 @@ class TaskScheduler {
 
 	@alloc(none)
 	private void heapPush(int heap, int task) {
+		self._sleepingHeaps &= ~(1 << heap);
 		int size = self._heapSize[heap];
 		self.heapPlace(heap * self._capacity, size, task);
 		self._heapSize[heap] = size + 1;
@@ -895,6 +1377,7 @@ class TaskScheduler {
 
 	@alloc(none)
 	private void finish(int task, bool ran, int result) {
+		if (self._state[task] == (int)TASK_SLOT_PENDING) { self.unlinkPending(task); }
 		int client = self._client[task];
 		self._state[task] = (int)TASK_SLOT_DONE;
 		self._ran[task] = ran ? (unsigned char)1 : (unsigned char)0;
@@ -908,31 +1391,57 @@ class TaskScheduler {
 	}
 
 	@alloc(none)
-	private int pumpHeld() {
+	private int pumpHeld(bool nonblocking = false) {
 		int done = 0;
 		while (self._finished.tryPop(&done)) {
 			int worker = self._worker[done];
 			self._workerRunning[worker]--;
 			self._laneRunning[self._lane[done]]--;
 			self._classRunning[self._priority[done]]--;
+			int client = self._client[done];
+			self._clientRunning[client]--;
+			if (self._compact[client]) {
+				self._freeSlots[client * self._workerCount + self._clientRunning[client]] = self._handlerSlot[done];
+			}
+			self._sleepingHeaps &= ~self._clientWaiting[client];
+			self._clientWaiting[client] = 0;
 			self.finish(done, self._ran[done] != (unsigned char)0, self._result[done]);
 		}
 		self.sweepCancelled();
 		int sent = 0;
-		bool interacting = self._interacting.load(MemoryOrder.ACQUIRE);
+		bool interacting = self._interactionMask != 0ULL || self._interacting.load(MemoryOrder.ACQUIRE);
 		for (int lane = 0; lane < 2; lane++) {
 			int first = lane == 0 ? 0 : self._cpuWorkers;
 			int end = lane == 0 ? self._cpuWorkers : self._workerCount;
 			if (first == end) { continue; }
 			int room = (end - first) * self._depth - self._laneRunning[lane];
 			int laneSent = 0;
+			bool reserved = false;
 			for (int priority = 0; priority < 5 && room > 0; priority++) {
 				if (priority == (int)TASK_IDLE && interacting) { break; }
 				int heap = lane * 5 + priority;
+				int bit = 1 << heap;
+				if ((self._sleepingHeaps & bit) != 0) { continue; }
+				int held = 0;
 				while (room > 0 && self._heapSize[heap] > 0 && self._classRunning[priority] < self._classLimit[priority]) {
+					// In a scope poll, reserve the lane wake before the first
+					// inbox push. A failed try leaves even the heap head intact.
+					if (nonblocking && !reserved) {
+						reserved = lane == 0 ? self._cpuSignal.tryBeginPublish() : self._ioSignal.tryBeginPublish();
+						if (!reserved) { room = 0; break; }
+					}
 					int task = self.heapPop(heap);
 					if (self._generations[self._client[task]].load(MemoryOrder.ACQUIRE) != self._generation[task]) {
 						self.finish(task, false, 0);
+						continue;
+					}
+					// A capped client must not hide another client's runnable
+					// task at the same priority. Keep skipped tasks linked to
+					// their owners until they actually enter a worker inbox.
+					int owner = self._client[task];
+					if (self._clientRunning[owner] >= self._clientLimit[owner]) {
+						self._clientWaiting[owner] |= bit;
+						self._held[held++] = task;
 						continue;
 					}
 					/* The least busy worker of the lane takes it. */
@@ -941,6 +1450,7 @@ class TaskScheduler {
 						if (self._workerRunning[worker] < self._workerRunning[chosen]) { chosen = worker; }
 					}
 					self._worker[task] = chosen;
+					self._handlerSlot[task] = self._compact[owner] ? self._freeSlots[owner * self._workerCount + self._clientRunning[owner]] : chosen;
 					self._state[task] = (int)TASK_SLOT_RUNNING;
 					if (!SPSCQueues.tryPushBorrowed(self._inboxes[chosen], &task)) {
 						self._state[task] = (int)TASK_SLOT_PENDING;
@@ -948,7 +1458,9 @@ class TaskScheduler {
 						room = 0;
 						break;
 					}
+					self.unlinkPending(task);
 					self._workerRunning[chosen]++;
+					self._clientRunning[owner]++;
 					self._laneRunning[lane]++;
 					self._classRunning[priority]++;
 					self._dispatched++;
@@ -956,8 +1468,16 @@ class TaskScheduler {
 					laneSent++;
 					sent++;
 				}
+				if (held > 0) {
+					bool saturated = self._heapSize[heap] == 0;
+					for (int i = 0; i < held; i++) { self.heapPush(heap, self._held[i]); }
+					if (saturated) { self._sleepingHeaps |= bit; }
+				}
 			}
-			if (laneSent > 0) {
+			if (reserved) {
+				if (lane == 0) { self._cpuSignal.finishPublish(laneSent > 0); }
+				else { self._ioSignal.finishPublish(laneSent > 0); }
+			} else if (laneSent > 0) {
 				if (lane == 0) { self._cpuSignal.notify(); } else { self._ioSignal.notify(); }
 			}
 		}
@@ -972,7 +1492,8 @@ class TaskScheduler {
 		completion.argument = 0;
 		completion.result = 0;
 		completion.ran = false;
-		if (self._closed) { return completion; }
+		completion.generation = -1;
+		if (self._closed || client < 0 || client >= self._clients) { return completion; }
 		int task = self._doneHead[client];
 		if (task < 0) { return completion; }
 		self._doneHead[client] = self._next[task];
@@ -982,6 +1503,7 @@ class TaskScheduler {
 		completion.argument = self._argument[task];
 		completion.result = self._result[task];
 		completion.ran = self._ran[task] != (unsigned char)0;
+		completion.generation = self._generation[task];
 		self._state[task] = (int)TASK_SLOT_FREE;
 		self._freeTasks[self._freeCount] = task;
 		self._freeCount++;
@@ -1007,8 +1529,14 @@ class TaskScheduler {
 	public void serve(int worker, int lane) {
 		var signal = lane == (int)TASK_CPU ? self._cpuSignal : self._ioSignal;
 		struct SPSCQueueStorage* inbox = self._inboxes[worker];
+		int retired = 0;
 		while (true) {
 			int seen = signal.generation;
+			int epoch = self._resourceEpoch.load(MemoryOrder.ACQUIRE);
+			if (epoch != retired) {
+				self._bodies[worker].releaseResources(false);
+				retired = epoch;
+			}
 			int task = 0;
 			if (SPSCQueues.tryPopBorrowed(inbox, &task)) {
 				int client = self._client[task];
@@ -1019,7 +1547,7 @@ class TaskScheduler {
 					if (handler == null) { current = false; }
 					else {
 						try {
-							result = handler.runTask(self._subject[task], self._argument[task], worker);
+							result = handler.runTask(self._subject[task], self._argument[task], self._handlerSlot[task]);
 						} catch (string message) {
 							result = -1;
 						}
@@ -1027,8 +1555,15 @@ class TaskScheduler {
 				}
 				self._result[task] = result;
 				self._ran[task] = current ? (unsigned char)1 : (unsigned char)0;
+				// Pin the notification before handing the slot back to its owner.
+				var wake = self._signals[client];
+				if (wake != null) { wake.begin(); }
 				while (!self._finished.tryPush(task)) { btrcSyncThreadYield(); }
 				self._doneSignal.notify();
+				// An event-driven client may be waiting for capacity held by a
+				// different client, with no frame loop available to dispatch it.
+				if (self._shared && self._eventPending.load(MemoryOrder.ACQUIRE) > 0) { self.pump(); }
+				if (wake != null) { wake.finish(); }
 				continue;
 			}
 			if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
@@ -1040,6 +1575,16 @@ class TaskScheduler {
 		if (self._closed && self._threads.length == 0) { return true; }
 		if (!self._closed) {
 			self.enter();
+			if (self._retirements != 0) {
+				self.leave();
+				throw "Finish pending retirements before closing TaskScheduler";
+			}
+			for (int client = 0; client < self._clients; client++) {
+				if (self._signals[client] != null) {
+					self.leave();
+					throw "Detach event clients before closing TaskScheduler";
+				}
+			}
 			self._closed = true;
 			self._stopping.store(true, MemoryOrder.RELEASE);
 			self.leave();
@@ -1056,8 +1601,8 @@ class TaskScheduler {
 		if (!joined) { return false; }
 		for body in self._bodies { body.owner = null; }
 		self._threads.clear();
-		self._bodies.clear();
 		self._handlers.clear();
+		self._signals.clear();
 		self.freeTables();
 		self._cpuSignal.close();
 		self._ioSignal.close();

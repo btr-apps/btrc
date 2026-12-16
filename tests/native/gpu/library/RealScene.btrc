@@ -1,0 +1,221 @@
+/* Real offscreen scene. Tests the scene-to-surface seam without an event
+ * loop, application shaders, frame callbacks or a platform window. */
+import Library.Core.Time.Timer;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Game.Scene.Scene;
+import Library.Game.Scene.Camera;
+import Library.Game.Render.SceneGeometry;
+import Library.Game.Render.SceneLayer;
+import Library.Game.Render.SceneRenderer;
+import Library.Game.Render.SceneText;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.Pixels;
+
+Image renderScene(Scene scene, Camera camera, SceneRenderer renderer, GPUSurfaceRenderer surface, GPUTexture2D target) {
+	var deadline = MonotonicClock.deadlineAfter(10000LL);
+	while (MonotonicClock.before(deadline)) {
+		if (!renderer.warm(scene, surface)) { continue; }
+		var status = surface.beginFrame(0.0, 0.0, 0.0, 1.0);
+		if (status == GPU_SURFACE_FRAME_RETRY) { continue; }
+		if (status != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
+		if (!renderer.draw(scene, camera, surface, 1.0)) { surface.discardFrame(); continue; }
+		if (!surface.present()) { throw surface.error(); }
+		return target.readbackImage(10000L);
+	}
+	throw "Scene renderer did not become ready";
+}
+
+bool imageWindow() {
+	var layer = SceneLayer(3);
+	var atlas = layer.asset();
+	if (layer.imageRegion(atlas, 0, 0, 4, 4, 0.0, 0.0)) { return false; }
+	atlas.setImage(Image(16, 8), 1ULL);
+	if (!layer.imageRegion(atlas, 4, 2, 8, 4, 5.0, 6.0, tint=RGBA(0, 255, 0))) { return false; }
+	var sprite = layer.planes.get(0);
+	if (sprite.rect.z != 8.0f || sprite.rect.w != 4.0f || sprite.color.x != 0.0f || sprite.color.y != 1.0f) { return false; }
+	if (sprite.uv.x != 0.25f || sprite.uv.y != 0.25f || sprite.uv.z != 0.5f || sprite.uv.w != 0.5f) { return false; }
+	// Neighboring partial tiles retain their scale on every clipped edge.
+	if (!layer.imageRegion(atlas, -2, -2, 8, 4, 0.0, 0.0, 24.0, 8.0)) { return false; }
+	var a = layer.planes.get(1);
+	if (a.rect.x != 6.0f || a.rect.y != 4.0f || a.rect.z != 18.0f || a.rect.w != 4.0f) { return false; }
+	if (a.uv.x != 0.0f || a.uv.y != 0.0f || a.uv.z != 0.375f || a.uv.w != 0.25f) { return false; }
+	if (!layer.imageRegion(atlas, 12, 6, 8, 4, 24.0, 4.0, 24.0, 8.0)) { return false; }
+	var b = layer.planes.get(2);
+	if (b.rect.x != a.rect.x + a.rect.z || b.rect.z != 12.0f || b.rect.w != 4.0f || b.uv.z != 0.25f || b.uv.w != 0.25f) { return false; }
+	unsigned long long version = layer.revision;
+	if (layer.imageRegion(atlas, -8, 0, 8, 4, 0.0, 0.0) || layer.imageRegion(atlas, 0, 8, 8, 4, 0.0, 0.0)) { return false; }
+	if (layer.revision != version || layer.overflowed() || layer.count() != 3 || layer.runs() != 1) { return false; }
+	layer.reset();
+	layer.place(3.0, -4.0, 2.0, 0.5);
+	if (!layer.imageRegion(atlas, -2, -2, 8, 4, 0.0, 0.0, 24.0, 8.0)) { return false; }
+	layer.place(5.0, 6.0);
+	if (!layer.imageRegion(atlas, 0, 0, 8, 4, 1.0, 2.0)) { return false; }
+	var placed = layer.planes.get(0);
+	if (placed.rect.x != 15.0f || placed.rect.y != -2.0f || placed.rect.z != 36.0f || placed.rect.w != 2.0f) { return false; }
+	if (placed.uv.z != 0.375f || placed.uv.w != 0.25f) { return false; }
+	if (layer.planes.get(1).rect.x != 6.0f || layer.planes.get(1).rect.y != 8.0f) { return false; }
+	layer.reset();
+	if (!layer.imageRegion(atlas, 0, 0, 8, 4, 1.0, 2.0)) { return false; }
+	return layer.planes.get(0).rect.x == 1.0f && layer.planes.get(0).rect.y == 2.0f;
+}
+
+bool visibleSpans() {
+	var layer = SceneLayer(5);
+	var a = layer.asset();
+	var b = layer.asset();
+	a.setImage(Image(8, 8), 1ULL);
+	b.setImage(Image(8, 8), 1ULL);
+	var live = SceneLayerWindow(layer);
+	var capture = SceneLayerWindow(layer);
+	layer.image(a, 8.0, 0.0, 8.0, 8.0);
+	layer.fill(0.0, 0.0, 2.0, 2.0, RGBA(255, 255, 255));
+	layer.image(b, -8.0, 0.0, 8.0, 8.0);
+	layer.image(a, -1.0, 2.0, 8.0, 8.0);
+	if (!live.update(8, 8) || live.draws() != 2 || live.uploads() != 1) { return false; }
+	var fill = live.span(0);
+	if (fill.first != 1 || fill.count != 1 || fill.slot != -1 || live.span(1).first != 3) { return false; }
+	if (!capture.update(16, 8) || capture.span(0).first != 0 || capture.span(0).count != 2) { return false; }
+	if (capture.uploads() != 1 || capture.source(0) != a.slot) { return false; }
+	a.setImage(Image(8, 8), 2ULL);
+	if (live.update(8, 8) || live.span(0).slot != -1 || live.source(0) != a.slot) { return false; }
+	layer.image(b, 2.0, 0.0, 8.0, 8.0);
+	if (!live.update(8, 8) || live.uploads() != 2 || live.source(1) != b.slot) { return false; }
+	if (!live.update(0, 8) || live.uploads() != 0 || live.draws() != 0) { return false; }
+	layer.reset();
+	layer.image(b, 0.0, 0.0, 8.0, 8.0);
+	return live.update(8, 8) && live.draws() == 1 && live.uploads() == 1 && live.source(0) == b.slot;
+}
+
+bool textWindow() {
+	var layer = SceneLayer(4);
+	var text = SceneText(layer, 24, 10, 3);
+	var ink = Image(6, 8);
+	var white = RGBA(255, 255, 255);
+	ink.fill(white);
+	var first = text.add("Am", ink, 12);
+	if (first == null) { return false; }
+	var asset = layer.assetAt(0);
+	unsigned long long version = asset.version;
+	var middle = text.stage(SceneGlyph("Am", 18), ink);
+	var last = text.stage(SceneGlyph("Am", -18), ink);
+	if (middle == null || last == null || asset.version != version) { return false; }
+	text.commit();
+	if (asset.version != version + 1ULL || asset.left != 8 || asset.dirtyWidth != 16) { return false; }
+	// Later planes must not release the atlas space of an earlier label.
+	if (!text.draw(first, 0.0, 0.0, 6.0, 8.0, white) || !text.draw(middle, 6.0, 0.0, 6.0, 8.0, white)) { return false; }
+	if (!layer.fill(0.0, 8.0, 12.0, 1.0, white)) { return false; }
+	if (text.add("New", ink) != null || !text.full()) { return false; }
+	if (!text.draw(last, 12.0, 0.0, 6.0, 8.0, white) || !text.full()) { return false; }
+
+	layer.reset();
+	if (text.full() || !text.draw(middle, 0.0, 0.0, 6.0, 8.0, white)) { return false; }
+	var replacement = text.add("New", ink);
+	if (replacement == null || text.find("Am", 12) != null || text.draw(first, 0.0, 0.0, 6.0, 8.0, white)) { return false; }
+	if (text.find("Am", 18) != middle || text.find("Am", -18) != last || asset.left != 0 || asset.dirtyWidth != 8) { return false; }
+	// A wider label may cover multiple old rectangles after a reset,
+	// but cannot overwrite the label still in the current display list.
+	var wide = Image(18, 8);
+	if (text.add("Wide", wide) != null || text.find("Am", -18) != last) { return false; }
+	layer.reset();
+	if (text.add("Wide", wide) == null || text.find("New") != null || text.find("Am", -18) != null) { return false; }
+	if (text.draw(middle, 0.0, 0.0, 6.0, 8.0, white)) { return false; }
+	var pixels = asset.pixels;
+	return pixels != null && pixels.pixel(9, 2).alpha == 0;
+}
+
+int main() {
+	if (!textWindow()) { return 10; }
+	if (!imageWindow()) { return 11; }
+	if (!visibleSpans()) { return 19; }
+	if (!GPUDevice.isAvailable()) { print("requires a GPU device"); return 77; }
+	var scene = Scene();
+	var eye = scene.create("Eye");
+	eye.transform.setPosition(0.0f, 0.0f, -2.0f);
+	var camera = eye.addComponent(Camera(eye.transform));
+	var world = scene.create("World").addComponent(SceneGeometry(2));
+	world.viewport(0.0f, 0.0f, 0.5f, 0.5f);
+	/* A nearer red disc covers part of a later blue box. The box extends
+	 * outside the component viewport and must be clipped at its edges. */
+	world.disc2d(Float2(0.0f), 8.0f, Float4(1.0f, 0.0f, 0.0f, 1.0f), 0.2f);
+	world.marker2d(Float2(0.0f), Float2(28.0f), 0.0f, Float4(0.0f, 0.0f, 1.0f, 1.0f), 0.8f);
+
+	var group = scene.create("Controls");
+	var object = scene.create("Overlay", group);
+	var layer = object.addComponent(SceneLayer(5));
+	var source = layer.asset();
+	var pixels = Image(16, 16);
+	pixels.fill(RGBA(255, 0, 0));
+	source.setImage(pixels, 1ULL);
+	var text = SceneText(layer, 16, 16, 1);
+	if (text.add("Oversized", Image(16, 16)) != null || text.full()) { return 1; }
+	var shape = Image(8, 8);
+	shape.fill(RGBA(255, 255, 255));
+	var glyph = text.add("Block", shape);
+	if (glyph == null || text.find("Block") != glyph || text.add("Full", shape) != null || !text.full()) { return 1; }
+	layer.fill(0.0, 0.0, 16.0, 16.0, RGBA(0, 0, 255));
+	layer.imageRegion(source, 0, 0, 16, 16, 0.0, 0.0);
+	layer.fill(2.0, 2.0, 2.0, 2.0, RGBA(255, 255, 0));
+	text.draw(glyph, 52.0, 2.0, 8.0, 8.0, RGBA(0, 255, 0));
+	layer.fill(52.0, 14.0, 8.0, 2.0, RGBA(255, 255, 255));
+	if (layer.count() != 5 || layer.runs() != 3 || layer.overflowed()) { return 2; }
+
+	var device = GPUDevice.open();
+	var target = GPUTexture2D.create(device, 64, 48, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE);
+	var surface = GPUSurfaceRenderer.offscreen(device, target);
+	surface.configure(GPUViewConfiguration().depth(GPU_DEPTH_FLOAT32));
+	var renderer = SceneRenderer();
+	try {
+		var initial = renderScene(scene, camera, renderer, surface, target);
+		if (initial.pixel(32, 24).red < 250 || initial.pixel(44, 24).blue < 250 || initial.pixel(52, 24).blue > 5) { return 3; }
+		if (initial.pixel(8, 8).red < 250 || initial.pixel(3, 3).green < 250 || initial.pixel(56, 6).green < 250) { return 4; }
+		// Attaching an earlier component must preserve the later layer's
+		// partial upload history. Each object still has an independent stream.
+		var extra = eye.addComponent(SceneGeometry(1));
+		extra.marker2d(Float2(-0.8f, -0.8f), Float2(3.0f), 0.0f, Float4(0.0f, 1.0f, 0.0f, 1.0f), 0.1f);
+		var additional = renderScene(scene, camera, renderer, surface, target);
+		if (additional.pixel(6, 43).green < 250 || additional.pixel(32, 24).red < 250) { return 12; }
+		pixels.fill(RGBA(0, 255, 0));
+		source.setImageRegion(pixels, 2ULL, 6, 6, 4, 4);
+		var patch = renderScene(scene, camera, renderer, surface, target);
+		if (patch.pixel(8, 8).green < 250 || patch.pixel(12, 12).red < 250) { return 5; }
+		if (!eye.removeComponent<SceneGeometry>()) { return 13; }
+		var restored = renderScene(scene, camera, renderer, surface, target);
+		if (restored.pixel(6, 43).green > 5 || restored.pixel(12, 12).red < 250) { return 14; }
+		unsigned long long before = RuntimeCounters.allocations();
+		group.visible = false;
+		if (!renderer.warm(scene, surface)) { return 15; }
+		group.visible = true;
+		if (!renderer.warm(scene, surface) || RuntimeCounters.allocations() != before) { return 16; }
+		group.visible = false;
+		var hidden = renderScene(scene, camera, renderer, surface, target);
+		if (hidden.pixel(8, 8).green > 5 || hidden.pixel(56, 6).green > 5) { return 6; }
+		group.visible = true;
+		layer.reset();
+		var empty = renderScene(scene, camera, renderer, surface, target);
+		if (empty.pixel(8, 8).green > 5 || empty.pixel(56, 6).green > 5) { return 20; }
+		layer.fill(8.0, 8.0, 8.0, 8.0, RGBA(255, 0, 0));
+		var refill = renderScene(scene, camera, renderer, surface, target);
+		if (refill.pixel(12, 12).red < 250) { return 21; }
+		if (!object.removeComponent<SceneLayer>()) { return 7; }
+		var removed = renderScene(scene, camera, renderer, surface, target);
+		if (removed.pixel(12, 12).red > 5) { return 8; }
+		surface.configure(GPUViewConfiguration());
+		var flat = renderScene(scene, camera, renderer, surface, target);
+		if (flat.pixel(44, 24).blue < 250) { return 17; }
+		surface.configure(GPUViewConfiguration().depth(GPU_DEPTH_FLOAT32));
+		var depth = renderScene(scene, camera, renderer, surface, target);
+		if (depth.pixel(32, 24).red < 250) { return 18; }
+		layer.reset();
+		text.clear();
+		if (text.draw(glyph, 1.0, 1.0, 2.0, 2.0, RGBA(255, 255, 255))) { return 9; }
+	} finally {
+		renderer.close();
+		surface.close();
+		target.close();
+		device.close();
+	}
+	print("PASS: scene renderer");
+	return 0;
+}

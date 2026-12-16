@@ -101,6 +101,9 @@ class CNativeLowerer:
         if any(isinstance(callback, NativeInstantiatedProjection) for callback in contract.callbacks):
             self._objc.emit_instantiated_adapter(declaration, contract)
             return
+        if declaration.source_file.language == "objective-c" and contract.resource_result:
+            self._objc.emit_factory(declaration, name)
+            return
         if contract.callback_table is not None:
             self._emit_callback_table_adapter(declaration, contract)
             return
@@ -272,7 +275,7 @@ class CNativeLowerer:
             call = None
         elif contract.owned_output:
             self._native_owned_output(
-                declaration, contract.owned_output, arguments, parameters, statements, releases, cleanup
+                declaration, callee_name, contract.owned_output, arguments, parameters, statements, releases, cleanup
             )
             call = None
         elif self._boundary.unique_resource(contract.resource_result):
@@ -473,12 +476,12 @@ class CNativeLowerer:
             )
         statements.extend([*releases, *cleanup, IRReturn(result)])
 
-    def _native_owned_output(self, declaration, output, arguments, parameters, statements, releases, cleanup):
+    def _native_owned_output(self, declaration, callee, output, arguments, parameters, statements, releases, cleanup):
         if output.initializer:
-            self._native_initializer(declaration, output, arguments, parameters, statements, releases, cleanup)
+            self._native_initializer(declaration, callee, output, arguments, parameters, statements, releases, cleanup)
             return
-        if output.sized_resource:
-            self._native_resource_output(declaration, output, arguments, parameters, statements, releases, cleanup)
+        if not self._boundary.unique_resource(output.resource) and not self._boundary.com_resource(output.resource):
+            self._native_resource_output(declaration, callee, output, arguments, parameters, statements, releases, cleanup)
             return
         name = "__btrc_native_owned_output"
         while any(parameter.name == name for parameter in parameters):
@@ -506,7 +509,7 @@ class CNativeLowerer:
                     IRAssign(
                         IRFieldAccess(owner, "status", arrow=True),
                         self._exceptions.native_value(
-                            IRCall(declaration.name, arguments), self._types.render(output.status_type)
+                            IRCall(callee, arguments), self._types.render(output.status_type)
                         ),
                     ),
                     IRAssign(
@@ -565,7 +568,7 @@ class CNativeLowerer:
             IRAssign(
                 IRFieldAccess(owner, "status", arrow=True),
                 self._exceptions.native_value(
-                    IRCall(declaration.name, arguments), self._types.render(output.status_type)
+                    IRCall(callee, arguments), self._types.render(output.status_type)
                 ),
             )
         )
@@ -654,7 +657,7 @@ class CNativeLowerer:
             ]
         )
 
-    def _native_initializer(self, declaration, output, arguments, parameters, statements, releases, cleanup):
+    def _native_initializer(self, declaration, callee, output, arguments, parameters, statements, releases, cleanup):
         name = "__btrc_native_initializer"
         while any(parameter.name == name for parameter in parameters):
             name += "_"
@@ -730,7 +733,7 @@ class CNativeLowerer:
                         IRAssign(
                             status,
                             self._exceptions.native_value(
-                                IRCall(declaration.name, arguments), self._types.render(output.status_type)
+                                IRCall(callee, arguments), self._types.render(output.status_type)
                             ),
                         ),
                         IRAssign(called, IRLiteral("true")),
@@ -759,7 +762,56 @@ class CNativeLowerer:
         )
         statements.extend([*releases, *cleanup, IRReturn(owner)])
 
-    def _native_resource_output(self, declaration, output, arguments, parameters, statements, releases, cleanup):
+    def _native_property_fields(self, record, owner, value, names):
+        """Read only initialized fields. Adopt all references before allocating any copied text."""
+        self._session.module.native_external_names.update((record.selector, record.owner_flag))
+        copied = []
+        strings = []
+        borrowed = IRBinOp(
+            IRBinOp(IRFieldAccess(value, record.owner_field), "&", IRVar(record.owner_flag)), "==", IRLiteral("0")
+        )
+        for field in record.fields:
+            native = IRFieldAccess(value, field.name)
+            target = IRFieldAccess(owner, field.name, arrow=True)
+            if field.guard:
+                self._session.module.native_external_names.add(field.constant)
+                guard = IRFieldAccess(value, field.guard)
+                constant = IRVar(field.constant)
+                present = (
+                    IRBinOp(IRBinOp(guard, "&", constant), "!=", IRLiteral("0"))
+                    if field.masked else IRBinOp(guard, "==", constant)
+                )
+                managed = IRCast(CType(self._types.render(field.value_type)), native)
+                retain = IRExprStmt(self._lifetime.retain_value(managed, field.value_type))
+                copied.append(IRIf(present, IRBlock([IRIf(borrowed, IRBlock([retain])), IRAssign(target, managed)])))
+            elif field.text:
+                self._session.require_helper("__btrc_string_alloc")
+                name = "__btrc_native_length_" + field.name
+                while name in names:
+                    name += "_"
+                names.add(name)
+                length = IRVar(name)
+                strings.extend([
+                    IRVarDecl(CType("size_t"), name, init=IRLiteral("0")),
+                    IRWhile(
+                        IRBinOp(
+                            IRBinOp(length, "<", IRSizeof(operand=native)), "&&",
+                            IRBinOp(IRDeref(IRBinOp(native, "+", length)), "!=", IRLiteral("0")),
+                        ),
+                        IRBlock([IRAssign(length, IRBinOp(length, "+", IRLiteral("1")))]),
+                    ),
+                    IRAssign(target, IRCall("__btrc_string_alloc", [IRCast(CType("int"), length)])),
+                    IRExprStmt(IRCall("memcpy", [target, native, length])),
+                ])
+            else:
+                copied.append(IRAssign(target, native))
+        valid = IRBinOp(
+            IRBinOp(IRFieldAccess(owner, "status", arrow=True), "==", IRLiteral("0")),
+            "&&", IRFieldAccess(owner, "sizeValid", arrow=True),
+        )
+        return IRIf(valid, IRBlock([*copied, *strings]))
+
+    def _native_resource_output(self, declaration, callee, output, arguments, parameters, statements, releases, cleanup):
         names = {parameter.name for parameter in parameters}
         slots = []
         for stem in ("owner", "value", "size"):
@@ -770,61 +822,72 @@ class CNativeLowerer:
             slots.append(name)
         owner_name, value_name, size_name = slots
         owner_type = declaration.return_type
-        value_type = TypeExpr(base=output.resource, is_nullable=True, pointer_depth=1)
+        sized = output.sized_resource
+        record = sized.record_property if sized else None
+        storage = record.record if record else output.resource
         owner_slot = IRVarDecl(
             CType(self._types.render(owner_type)), owner_name, init=IRCall(output.result_name + "_new", [])
         )
-        value_slot = IRVarDecl(CType(output.resource), value_name, init=IRLiteral("NULL"))
-        size_slot = IRVarDecl(
-            CType(self._types.render(output.sized_resource.size_type)),
-            size_name,
-            init=IRSizeof(operand=CType(output.resource)),
-        )
+        initial = IRInitializerList([IRLiteral("0")]) if record else IRLiteral("NULL")
+        value_slot = IRVarDecl(CType(storage), value_name, init=initial)
         owner, value, size = IRVar(owner_name), IRVar(value_name), IRVar(size_name)
         statements.extend(
             [
                 owner_slot,
                 self._boundary.protect_slot(owner_slot, owner_type),
                 value_slot,
-                self._boundary.protect_slot(value_slot, value_type),
-                size_slot,
             ]
         )
-        native_arguments = []
-        cursor = 0
-        for index in range(len(arguments) + 2):
-            if index == output.parameter_index:
-                native_arguments.append(IRCast(CType("void*"), IRAddressOf(value)))
-            elif index == output.sized_resource.size_index:
-                native_arguments.append(
-                    IRCast(CType(self._types.render(output.sized_resource.size_type) + "*"), IRAddressOf(size))
-                )
-            else:
-                native_arguments.append(arguments[cursor])
-                cursor += 1
-        statements.extend(
-            [
-                IRAssign(
-                    IRFieldAccess(owner, "status", arrow=True),
-                    self._exceptions.native_value(
-                        IRCall(output.sized_resource.native_function, native_arguments),
-                        self._types.render(output.status_type),
+        if not record:
+            value_type = TypeExpr(base=output.resource, is_nullable=True, pointer_depth=1)
+            statements.append(self._boundary.protect_slot(value_slot, value_type))
+        # A typed out slot is already the exact SDK typedef. Only an
+        # erased storage contract carries a separate size parameter.
+        if sized is None:
+            native_arguments = list(arguments)
+            native_arguments.insert(output.parameter_index, IRAddressOf(value))
+            function = callee
+        else:
+            function = sized.native_function
+            size_type = self._types.render(sized.size_type)
+            statements.append(IRVarDecl(CType(size_type), size_name, init=IRSizeof(operand=CType(storage))))
+            native_arguments = []
+            cursor = 0
+            for index in range(len(arguments) + (3 if record else 2)):
+                if index == output.parameter_index:
+                    native_arguments.append(IRCast(CType("void*"), IRAddressOf(value)))
+                elif index == sized.size_index:
+                    native_arguments.append(IRCast(CType(size_type + "*"), IRAddressOf(size)))
+                elif record and index == record.selector_index:
+                    native_arguments.append(IRVar(record.selector))
+                else:
+                    native_arguments.append(arguments[cursor])
+                    cursor += 1
+        statements.append(
+            IRAssign(
+                IRFieldAccess(owner, "status", arrow=True),
+                self._exceptions.native_value(IRCall(function, native_arguments), self._types.render(output.status_type)),
+            )
+        )
+        if sized is not None:
+            statements.extend(
+                [
+                    IRAssign(IRFieldAccess(owner, "size", arrow=True), size),
+                    IRAssign(
+                        IRFieldAccess(owner, "sizeValid", arrow=True),
+                        IRBinOp(size, "==", IRSizeof(operand=CType(storage))),
                     ),
-                ),
-                IRAssign(IRFieldAccess(owner, "size", arrow=True), size),
-                IRAssign(
-                    IRFieldAccess(owner, "sizeValid", arrow=True),
-                    IRBinOp(size, "==", IRSizeof(operand=CType(output.resource))),
-                ),
-                IRAssign(
-                    IRFieldAccess(owner, "value", arrow=True), IRCast(CType(self._types.render(value_type)), value)
-                ),
-                IRAssign(value, IRLiteral("NULL")),
-                *releases,
-                *cleanup,
-                IRReturn(owner),
-            ]
-        )
+                ]
+            )
+        if record:
+            statements.append(self._native_property_fields(record, owner, value, names))
+        else:
+            # Until transfer the protected slot owns any claim written
+            # before a reentrant throw. Adopt it on every status.
+            managed = IRCast(CType(self._types.render(value_type)), value)
+            statements.append(IRAssign(IRFieldAccess(owner, "value", arrow=True), managed))
+            statements.append(IRAssign(value, IRLiteral("NULL")))
+        statements.extend([*releases, *cleanup, IRReturn(owner)])
 
     def _native_record_snapshot(self, declaration, snapshot, arguments, parameters, statements, releases, cleanup):
         failure = [*releases, *cleanup, IRReturn(IRLiteral("NULL"))]

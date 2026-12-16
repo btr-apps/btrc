@@ -84,8 +84,11 @@ class ToolkitTeardown implements IApplicationWork {
 		Expect.isTrue(self.countAmberPixels(panelCapture, 376, 12, 424, 60) > 12, "tinted progress indicator renders amber spokes on dark panel");
 		Expect.isTrue(self.countAmberPixels(panelCapture, 16, 134, 160, 158) > 12, "accent-colored slider renders amber active track");
 		self._spinner.setColor(null);
-		self._slider.setAccentColor(null);
 		self._slider.setTrackColor(null);
+		var accentOnly = GUI.capture(self._root, layers);
+		Expect.isTrue(self.countAmberPixels(accentOnly, 16, 134, 160, 158) > 12, "restoring the system track keeps the custom accent");
+		self._slider.setAccentColor(null);
+		Expect.isTrue(self._slider.value() == 15.0 && self._slider.defaultValue() == 10.0, "restoring system colors preserves the edit and reset value");
 
 		/* Verify async file and directory picker validation and clean scope cancellation. */
 		var pickerScope = CallbackScope();

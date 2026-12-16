@@ -4,9 +4,14 @@
 //! Reset after a seek. A preset transition runs both signal paths only for
 //! the duration of the crossfade.
 
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.RealtimeEffectMath;
+
+/// Nominal host compensation for the studio amp's two-stage 4x oversampler.
+/// Its all-pass filters have frequency-dependent group delay.
+const int DRIVE_AMP_LATENCY = 4;
 
 /// Smooth cubic clip with zero slope at the rails.
 @dsp(elementwise) float dspDriveSoftClip(float x) {
@@ -113,6 +118,18 @@ struct DriveChannel {
 	float integrators[12];
 };
 
+/// Four consecutive high-rate samples in time order. A nonlinear kernel
+/// transforms these in place between the two halves of the oversampler.
+struct DrivePhases {
+	float values[4];
+};
+
+struct DriveWeights {
+	float input[8];
+	float bias[8];
+	float output[8];
+};
+
 /// One active or fading drive effect.
 struct DrivePath {
 	struct RealtimeDriveParams params;
@@ -134,20 +151,69 @@ struct RealtimeDriveState {
 	struct EffectRamp transition;
 	struct EffectRamp active;
 	struct RealtimeDriveParams pending;
+	/// Zero is empty, -1 is an automatic edit, positive lengths are preset fades.
 	int pendingFrames;
+	bool primed;
 };
 
 /// Stereo processor with independent memories and frame-synchronous controls.
 class RealtimeDrive {
+	/// The amp and pedal use different model numbers and gain scales.
+	class EffectPreset ampPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 6; i++) { controls.push(RealtimeDrive.ampControl(i)); }
+		return EffectPreset(EffectModels.studioDrive(), controls);
+	}
+
+	class EffectPreset pedalPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 5; i++) { controls.push(RealtimeDrive.pedalControl(i)); }
+		return EffectPreset(EffectModels.pedalDrive(), controls);
+	}
+
+	/// Prepare the selected model off the render thread. Fast math affects
+	/// the studio amp only. The pedal can disable oversampling.
+	class struct RealtimeDriveParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false, bool oversample = true) {
+		if (preset.model() == EffectModels.pedalDrive()) {
+			return RealtimeDrive.pedal(sampleRate, preset.integer("drive_permille"), preset.integer("tone_permille"), preset.integer("level_permille"), preset.integer("model"), preset.integer("mix_permille"), oversample);
+		}
+		preset.requireModel(EffectModels.studioDrive());
+		return RealtimeDrive.ampParams(sampleRate, preset.integer("model"), preset.getParameter("drive"), preset.getParameter("tone"), preset.integer("cab_select"), preset.getParameter("output_db"), preset.getParameter("mix"), fast);
+	}
+
 	/// Amp controls in their persistent index order.
 	class EffectControl ampControl(int index) {
-		if (index == 0) { return EffectControl("model", "Model", "0:OD 1:Fuzz 2:Tube 3:Clean 4:Crunch 5:HiGain 6:Bass", 0.0f, 6.0f, 4.0f, 0.0f, false, 1.0f); }
+		if (index == 0) { return EffectControl("model", "Model", "0:OD 1:Fuzz 2:Tube 3:Clean 4:Crunch 5:HiGain 6:Bass", 0.0f, 6.0f, 4.0f, 12.0f, false, 1.0f); }
 		if (index == 1) { return EffectControl("drive", "Drive", "x", 0.5f, 12.0f, 3.5f, 12.0f); }
 		if (index == 2) { return EffectControl("tone", "Tone", "%", 0.0f, 1.0f, 0.55f, 12.0f); }
-		if (index == 3) { return EffectControl("cab_select", "Cabinet", "0:Off 1:1x12 2:4x12 3:8x10", 0.0f, 3.0f, 2.0f, 0.0f, false, 1.0f); }
+		if (index == 3) { return EffectControl("cab_select", "Cabinet", "0:Off 1:1x12 2:4x12 3:8x10", 0.0f, 3.0f, 2.0f, 12.0f, false, 1.0f); }
 		if (index == 4) { return EffectControl("output_db", "Output", "dB", -24.0f, 12.0f, -2.0f, 12.0f); }
 		if (index == 5) { return EffectControl("mix", "Mix", "%", 0.0f, 1.0f, 1.0f, 12.0f); }
 		throw "drive control index out of range";
+	}
+
+	/// The pedal's drive and tone travel twice the range of its wet control.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("drive_permille", "Drive", "‰", 0.0f, 2000.0f, 200.0f, 12.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("tone_permille", "Tone", "‰", 0.0f, 2000.0f, 500.0f, 12.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("level_permille", "Level", "‰", 0.0f, 2000.0f, 1000.0f, 12.0f, false, 1.0f); }
+		if (index == 3) { return EffectControl("model", "Model", "0:Overdrive 1:Clean 2:Tube 3:Lead 4:Bass", 0.0f, 4.0f, 0.0f, 0.0f, false, 1.0f); }
+		if (index == 4) { return EffectControl("mix_permille", "Mix", "‰", 0.0f, 1000.0f, 1000.0f, 12.0f, false, 1.0f); }
+		throw "Invalid pedal drive control";
+	}
+
+	/// Convert authored pedal units before preparing the filter coefficients.
+	/// A full drive sweep covers linear gains of 1 through 19.
+	class struct RealtimeDriveParams pedal(int sampleRate, int drivePermille = 200, int tonePermille = 500, int levelPermille = 1000, int model = 0, int mixPermille = 1000, bool oversample = true) {
+		if (sampleRate < 8000 || sampleRate > 768000 || drivePermille < 0 || drivePermille > 2000 || tonePermille < 0 || tonePermille > 2000 || levelPermille < 0 || levelPermille > 2000 || mixPermille < 0 || mixPermille > 1000) { throw "Invalid pedal drive settings"; }
+		return RealtimeDrive.pedalRealtime(sampleRate, drivePermille, tonePermille, levelPermille, model, mixPermille, oversample);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct RealtimeDriveParams pedalRealtime(int sampleRate, int drivePermille, int tonePermille, int levelPermille, int model, int mixPermille, bool oversample = true) {
+		float drive = 1.0f + (float)drivePermille / 2000.0f * 18.0f;
+		return RealtimeDrive.guitarParams(sampleRate, model, drive, (float)tonePermille / 2000.0f, (float)levelPermille * 0.001f, (float)mixPermille / 1000.0f, oversample);
 	}
 
 	@realtime
@@ -209,6 +275,12 @@ class RealtimeDrive {
 		}
 	}
 
+	/// A 15 Hz blocker at the host rate follows the studio oversampler.
+	@realtime
+	class float dcPole(int sampleRate) {
+		return (float)exp(-6.28318530717958647692 * 15.0 / (double)(sampleRate > 0 ? sampleRate : 48000));
+	}
+
 	/// Builds amp parameters from normalized tone, gain in dB and wet fraction.
 	/// Models 3 to 6 are clean, crunch, high-gain and bass neural amps.
 	@realtime
@@ -226,7 +298,7 @@ class RealtimeDrive {
 		p.toneG = (float)tan(3.14159265358979323846 * fc / rate);
 		p.outputGain = expf(Math.fclamp(outputDb, -24.0f, 12.0f) * 0.11512925465f);
 		p.mix = Math.fclamp(mix, 0.0f, 1.0f);
-		p.dcPole = (float)exp(-6.28318530717958647692 * 15.0 / rate);
+		p.dcPole = RealtimeDrive.dcPole(p.sampleRate);
 		p.smoothingPole = EffectControls.smoothingPole(p.sampleRate, 12.0f);
 		RealtimeDrive.modelWeights(&p);
 		return p;
@@ -267,22 +339,7 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class float zeroResponse(struct RealtimeDriveParams* p) {
-		float result = 0.0f;
-		if (!p->guitar && p->model >= 3) {
-			for (int h = 0; h < 8; h++) {
-				result += p->wOut[h] * RealtimeDrive.neuralTanh(p->bias[h], p->fast);
-			}
-		}
-		return result;
-	}
-
-	@realtime
-	private class float shape(struct DrivePath* lane, float x) {
-		struct RealtimeDriveParams* p = &lane->params;
-		if (p->guitar) { return dspDriveShape(x, lane->drive, p->model); }
-		if (p->model < 3) { return RealtimeDrive.ampShape(x, lane->drive, p->model, p->fast); }
-		float driven = x * lane->drive;
+	private class float network(struct RealtimeDriveParams* p, float driven) {
 		float sum = 0.0f;
 		for (int h = 0; h < 8; h++) {
 			// Reference presets round the product before adding the bias.
@@ -291,7 +348,28 @@ class RealtimeDrive {
 			float input = p->fast ? driven * p->wIn[h] + p->bias[h] : partial + p->bias[h];
 			sum += p->wOut[h] * RealtimeDrive.neuralTanh(input, p->fast);
 		}
-		return RealtimeDrive.neuralTanh((sum - lane->center) * 1.15f, p->fast);
+		return sum;
+	}
+
+	@realtime
+	private class float zeroResponse(struct RealtimeDriveParams* p) {
+		return !p->guitar && p->model >= 3 ? RealtimeDrive.network(p, 0.0f) : 0.0f;
+	}
+
+	/// The amp models have different weights, drive envelopes and final
+	/// saturation gains. They share the same centered eight-unit network.
+	@realtime
+	class float neuralShape(struct DrivePath* lane, float driven, float gain) {
+		float sum = RealtimeDrive.network(&lane->params, driven);
+		return RealtimeDrive.neuralTanh((sum - lane->center) * gain, lane->params.fast);
+	}
+
+	@realtime
+	private class float shape(struct DrivePath* lane, float x) {
+		struct RealtimeDriveParams* p = &lane->params;
+		if (p->guitar) { return dspDriveShape(x, lane->drive, p->model); }
+		if (p->model < 3) { return RealtimeDrive.ampShape(x, lane->drive, p->model, p->fast); }
+		return RealtimeDrive.neuralShape(lane, x * lane->drive, 1.15f);
 	}
 
 	/* Two equivalent state-variable implementations are retained for preset
@@ -466,41 +544,72 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class float ampPair(struct DrivePath* lane, float* memory, float x) {
-		float a = RealtimeDrive.ampInner(&memory[12], false, x);
-		float b = RealtimeDrive.ampInner(&memory[16], true, x);
-		float s0 = RealtimeDrive.clean(RealtimeDrive.shape(lane, a));
-		float s1 = RealtimeDrive.clean(RealtimeDrive.shape(lane, b));
-		float even = RealtimeDrive.ampInner(&memory[20], false, s1);
-		float odd = RealtimeDrive.ampInner(&memory[24], true, s0);
+	class struct DrivePhases upsample4x(struct DriveChannel* state, float x) {
+		float* memory = &state->allpass[0];
+		float a = RealtimeDrive.ampOuter(memory, false, x);
+		float b = RealtimeDrive.ampOuter(&memory[6], true, x);
+		struct DrivePhases phases = {};
+		phases.values[0] = RealtimeDrive.ampInner(&memory[12], false, a);
+		phases.values[1] = RealtimeDrive.ampInner(&memory[16], true, a);
+		phases.values[2] = RealtimeDrive.ampInner(&memory[12], false, b);
+		phases.values[3] = RealtimeDrive.ampInner(&memory[16], true, b);
+		return phases;
+	}
+
+	@realtime
+	private class float downPair(float* memory, float s0, float s1) {
+		float even = RealtimeDrive.ampInner(&memory[20], false, RealtimeDrive.clean(s1));
+		float odd = RealtimeDrive.ampInner(&memory[24], true, RealtimeDrive.clean(s0));
 		return 0.5f * (even + odd);
+	}
+
+	/// Finish one input frame. Use the same channel for both halves and
+	/// reject the DC introduced by asymmetric saturation at the host rate.
+	@realtime
+	class float downsample4x(struct DriveChannel* state, struct DrivePhases phases, float dcPole) {
+		float* memory = &state->allpass[0];
+		float even = RealtimeDrive.downPair(memory, phases.values[0], phases.values[1]);
+		float odd = RealtimeDrive.downPair(memory, phases.values[2], phases.values[3]);
+		float downA = RealtimeDrive.ampOuter(&memory[28], false, odd);
+		float downB = RealtimeDrive.ampOuter(&memory[34], true, even);
+		return RealtimeDrive.dc(state, RealtimeDrive.flush(0.5f * (downA + downB)), dcPole, true);
+	}
+
+	/// Prepare an independent neural voice with a studio cabinet. Each
+	/// weight array has eight entries. Reconfiguring leaves histories live.
+	@realtime
+	class void configureNetwork(struct DrivePath* lane, int sampleRate, int cab, struct DriveWeights weights) {
+		lane->params.sampleRate = sampleRate;
+		lane->params.fast = true;
+		lane->params.cab = cab;
+		RealtimeDrive.copyWeights(&lane->params, weights.input, weights.bias, weights.output);
+		lane->center = RealtimeDrive.network(&lane->params, 0.0f);
+		RealtimeDrive.cabinet(lane);
+	}
+
+	@realtime
+	class float cabinetSample(struct DrivePath* lane, struct DriveChannel* state, float sample) {
+		if (lane->params.cab <= 0) { return sample; }
+		float y = sample;
+		for (int i = 0; i < 5; i++) {
+			if (!lane->params.fast || i == 0) { y = RealtimeDrive.clean(y); }
+			y = RealtimeDrive.filter(&lane->cabinet[i], &state->integrators[2 + i * 2], y);
+		}
+		return RealtimeDrive.clean(y);
 	}
 
 	@realtime
 	private class float ampChannel(struct DrivePath* lane, struct DriveChannel* state, float dry) {
-		float shaped = 0.0f;
+		float y = 0.0f;
 		if (lane->params.oversample) {
-			float* memory = &state->allpass[0];
-			float a = RealtimeDrive.ampOuter(memory, false, dry);
-			float b = RealtimeDrive.ampOuter(&memory[6], true, dry);
-			float even = RealtimeDrive.ampPair(lane, memory, a);
-			float odd = RealtimeDrive.ampPair(lane, memory, b);
-			float downA = RealtimeDrive.ampOuter(&memory[28], false, odd);
-			float downB = RealtimeDrive.ampOuter(&memory[34], true, even);
-			shaped = RealtimeDrive.flush(0.5f * (downA + downB));
+			var phases = RealtimeDrive.upsample4x(state, dry);
+			for (int i = 0; i < 4; i++) { phases.values[i] = RealtimeDrive.shape(lane, phases.values[i]); }
+			y = RealtimeDrive.downsample4x(state, phases, lane->params.dcPole);
 		} else {
-			shaped = RealtimeDrive.shape(lane, dry);
+			y = RealtimeDrive.dc(state, RealtimeDrive.shape(lane, dry), lane->params.dcPole, true);
 		}
-		float y = RealtimeDrive.dc(state, shaped, lane->params.dcPole, true);
 		y = RealtimeDrive.filter(&lane->lowPass, &state->integrators[0], y);
-		if (lane->params.cab > 0) {
-			for (int i = 0; i < 5; i++) {
-				if (!lane->params.fast || i == 0) { y = RealtimeDrive.clean(y); }
-				y = RealtimeDrive.filter(&lane->cabinet[i], &state->integrators[2 + i * 2], y);
-			}
-			y = RealtimeDrive.clean(y);
-		}
-		return y * lane->gain;
+		return RealtimeDrive.cabinetSample(lane, state, y) * lane->gain;
 	}
 
 	@realtime
@@ -550,6 +659,7 @@ class RealtimeDrive {
 		EffectControls.reset(&state->transition, 1.0f);
 		EffectControls.reset(&state->active, 1.0f);
 		state->pendingFrames = 0;
+		state->primed = false;
 	}
 
 	/// Clears all audible histories after a seek. Keeps the newest requested
@@ -558,19 +668,44 @@ class RealtimeDrive {
 	class void reset(struct RealtimeDriveState* state) {
 		if (state == null) { return; }
 		struct RealtimeDriveParams params = state->current.params;
-		if (state->pendingFrames > 0) { params = state->pending; }
+		if (state->pendingFrames != 0) { params = state->pending; }
 		float active = state->active.target;
 		RealtimeDrive.prepare(state, params);
 		EffectControls.reset(&state->active, active);
 	}
 
-	/// Applies automation before the next frame. Continuous controls follow
-	/// their smoothing pole. At zero frames, changing the amp model or cabinet
-	/// keeps the live filter and oversampler histories. Supply a positive frame
-	/// count to crossfade presets with independent histories.
-	/// During a fade only the most recent queued preset is kept.
+	/// A model or cabinet switch starts both sides from the same live history.
+	/// A reversal reuses both running paths. A third sound replaces the one
+	/// pending target until a path becomes available.
 	@realtime
-	class void setParams(struct RealtimeDriveState* state, struct RealtimeDriveParams params, int transitionFrames = 0) {
+	private class bool switchAmp(struct RealtimeDriveState* state, struct RealtimeDriveParams params) {
+		int frames = EffectControls.rampFrames(params.sampleRate);
+		if (state->transition.remaining == 0) {
+			state->fading = state->current;
+			EffectControls.reset(&state->transition, 0.0f);
+		} else {
+			struct RealtimeDriveParams* back = &state->fading.params;
+			if (back->guitar || back->model != params.model || back->cab != params.cab || back->sampleRate != params.sampleRate || back->oversample != params.oversample || back->fast != params.fast) {
+				state->pending = params;
+				state->pendingFrames = -1;
+				return false;
+			}
+			struct DrivePath previous = state->current;
+			state->current = state->fading;
+			state->fading = previous;
+			frames = (int)((float)frames * state->transition.value + 0.5f);
+			EffectControls.reset(&state->transition, 1.0f - state->transition.value);
+		}
+		EffectControls.setTarget(&state->transition, 1.0f, frames);
+		return true;
+	}
+
+	/// Applies automation before the next frame. By default a running studio
+	/// amp blends model and cabinet changes over 12 ms. Zero frames switches
+	/// immediately with live histories. Positive lengths crossfade presets
+	/// with independent histories. Continuous controls retain their poles.
+	@realtime
+	class void setParams(struct RealtimeDriveState* state, struct RealtimeDriveParams params, int transitionFrames = -1) {
 		if (state == null) { return; }
 		if (transitionFrames > 0 && state->active.value > 0.0f) {
 			if (state->transition.remaining > 0) {
@@ -585,11 +720,19 @@ class RealtimeDrive {
 			return;
 		}
 		struct RealtimeDriveParams* old = &state->current.params;
-		bool cabinetChanged = old->cab != params.cab;
-		bool pedalChanged = old->guitar && (old->model != params.model || cabinetChanged);
-		if (old->guitar != params.guitar || pedalChanged || old->oversample != params.oversample || old->sampleRate != params.sampleRate || old->fast != params.fast || state->active.value == 0.0f) {
+		bool changed = old->model != params.model || old->cab != params.cab;
+		bool restart = old->guitar != params.guitar || (old->guitar && changed) || old->oversample != params.oversample || old->sampleRate != params.sampleRate || old->fast != params.fast || state->active.value == 0.0f;
+		if (restart || transitionFrames == 0) {
+			state->pendingFrames = 0;
+			EffectControls.reset(&state->transition, 1.0f);
+		} else if (!params.guitar && state->primed) {
+			state->pendingFrames = 0;
+			if (changed && !RealtimeDrive.switchAmp(state, params)) { return; }
+		}
+		if (restart || !state->primed) {
 			RealtimeDrive.startPath(&state->current, params);
 		} else {
+			bool cabinetChanged = old->cab != params.cab;
 			state->current.params = params;
 			state->current.center = RealtimeDrive.zeroResponse(&state->current.params);
 			if (cabinetChanged) { RealtimeDrive.cabinet(&state->current); }
@@ -613,6 +756,7 @@ class RealtimeDrive {
 		if (state == null || (state->active.value == 0.0f && state->active.remaining == 0)) { return dry; }
 		float active = EffectControls.next(&state->active);
 		if (active == 0.0f) { RealtimeDrive.reset(state); return dry; }
+		state->primed = true;
 		float l = RealtimeDrive.clean(left);
 		float r = RealtimeDrive.clean(right);
 		struct EffectStereoFrame frame = RealtimeDrive.render(&state->current, l, r);
@@ -623,7 +767,7 @@ class RealtimeDrive {
 				frame.left = previous.left * (1.0f - t) + frame.left * t;
 				frame.right = previous.right * (1.0f - t) + frame.right * t;
 			}
-			if (state->transition.remaining == 0 && state->pendingFrames > 0) {
+			if (state->transition.remaining == 0 && state->pendingFrames != 0) {
 				int length = state->pendingFrames;
 				state->pendingFrames = 0;
 				RealtimeDrive.setParams(state, state->pending, length);
@@ -670,5 +814,94 @@ class RealtimeDrive {
 			if (channels == 2) { interleaved.trySet(index + (size_t)1, frame.right); }
 		}
 		return true;
+	}
+}
+
+struct RealtimeTapeParams {
+	float saturation;
+	float outputGain;
+	float pole;
+	float dcPole;
+};
+
+struct RealtimeTapeState {
+	struct DriveChannel left;
+	struct DriveChannel right;
+	struct RealtimeTapeParams target;
+	float saturation;
+	float gain;
+};
+
+/// Asymmetric tape saturation. The nonlinear stage runs at four times
+/// the source rate and shares the amp's latency and DC rejection.
+class RealtimeTape {
+	class EffectPreset preset() {
+		Vector<EffectControl> controls = [
+			EffectControl("saturation", "Tape Saturation", "x", 0.5f, 4.0f, 1.35f, 12.0f),
+			EffectControl("output_db", "Output", "dB", -12.0f, 6.0f, 0.0f, 12.0f)
+		];
+		return EffectPreset(EffectModels.studioTape(), controls);
+	}
+
+	class struct RealtimeTapeParams fromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel(EffectModels.studioTape());
+		return RealtimeTape.params(sampleRate, preset.getParameter("saturation"), preset.getParameter("output_db"));
+	}
+
+	@realtime
+	class struct RealtimeTapeParams params(int sampleRate, float saturation, float outputDb) {
+		struct RealtimeTapeParams p = {};
+		p.saturation = Math.fclamp(saturation, 0.5f, 4.0f);
+		p.outputGain = Math.exp(Math.fclamp(outputDb, -12.0f, 6.0f) * 0.11512925465f);
+		p.pole = EffectControls.smoothingPole(sampleRate, 12.0f);
+		p.dcPole = RealtimeDrive.dcPole(sampleRate);
+		return p;
+	}
+
+	@realtime
+	class void prepare(struct RealtimeTapeState* state, struct RealtimeTapeParams p) {
+		struct RealtimeTapeState empty = {};
+		*state = empty;
+		state->target = p;
+		state->saturation = p.saturation;
+		state->gain = p.outputGain;
+	}
+
+	@realtime
+	class void setParams(struct RealtimeTapeState* state, struct RealtimeTapeParams p) {
+		state->target = p;
+	}
+
+	/// Mono/stereo, in place or between separate buffers. Additional
+	/// shared channels use the right path for legacy multichannel presets.
+	@realtime
+	class bool processInto(struct RealtimeTapeState* state, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+		if (state == null || !RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
+		int width = inputChannels < outputChannels ? inputChannels : outputChannels;
+		for (int i = 0; i < frames; i++) {
+			state->saturation = EffectControls.smooth(state->saturation, state->target.saturation, state->target.pole);
+			state->gain = EffectControls.smooth(state->gain, state->target.outputGain, state->target.pole);
+			float inverse = 1.0f / Math.fmax(0.5f, state->saturation);
+			size_t source = (size_t)i * (size_t)inputChannels;
+			size_t dest = (size_t)i * (size_t)outputChannels;
+			for (int c = 0; c < width; c++) {
+				struct DriveChannel* channel = c == 0 ? &state->left : &state->right;
+				float x = 0.0f;
+				input.tryGet(source + (size_t)c, &x);
+				var phases = RealtimeDrive.upsample4x(channel, RealtimeEffectMath.studioSample(x, true));
+				for (int k = 0; k < 4; k++) {
+					float d = phases.values[k] * state->saturation;
+					phases.values[k] = RealtimeEffectMath.fastTanh(d + 0.06f * d * d) * inverse;
+				}
+				float y = RealtimeDrive.downsample4x(channel, phases, state->target.dcPole);
+				output.trySet(dest + (size_t)c, RealtimeEffectMath.studioSample(y * state->gain, true));
+			}
+		}
+		return true;
+	}
+
+	@realtime
+	class bool processBlock(struct RealtimeTapeState* state, Span<float> samples, int channels, int frames) {
+		return RealtimeTape.processInto(state, samples, channels, samples, channels, frames);
 	}
 }

@@ -141,9 +141,13 @@ class FeNativeHeaderDescriptions {
 	}
 
 	/* The reader's arguments, independent of the checkout. */
-	class Vector<string> arguments(Vector<string> values, string root) {
+	class Vector<string> arguments(Vector<string> values, string root, FeNativeBinding binding) {
 		Vector<string> result = [];
-		for value in values { result.push(FeNativeHeaderDescriptions.relative(value, root)); }
+		for value in values {
+			if (!binding.sdkProjection.isEmpty() && value == binding.header) {
+				result.push("native-projections-v1/" + PathTools.basename(value));
+			} else { result.push(FeNativeHeaderDescriptions.relative(value, root)); }
+		}
 		return result;
 	}
 
@@ -236,8 +240,8 @@ class FeNativeDeclarationImporter {
 	private FeSourceFileReader sourceFiles;
 	private bool cacheable = true;
 
-	/* Only consumed after resolve succeeds, so unchecked reader responses can
-	 * never authorize reuse. Binding policy is covered by source-file identity. */
+	/* Only consumed after resolve succeeds. Both the checked response and
+	 * the selected binding's projection policy contribute to this identity. */
 	public string cacheIdentity() { return self.cacheable ? self.resolvedIdentity.finish() : ""; }
 
 	private FeNativeHeaderReader headerReader;
@@ -376,8 +380,7 @@ class FeNativeDeclarationImporter {
 
 	private Map<string, FeNativeHeaderRead> prepareReaders(string reader, Vector<Vector<string>> commands, Vector<Vector<int>> groups) {
 		Map<string, FeNativeHeaderRead> prepared = {};
-		string root = Environment.get("BTRC_CACHE_DIR", "");
-		if (root.isEmpty()) { root = PathTools.join(Environment.get("HOME", ""), ".cache/btrc"); }
+		string root = FeNativeBinding.cacheRoot();
 		if (!root.isEmpty() && !PathTools.isAbsolute(root)) { root = FeCanonicalPath.absolute(root); }
 		if (!PathTools.isAbsolute(root)) { return prepared; }
 		string directory = PathTools.join(root, "native-headers-v1");
@@ -520,6 +523,7 @@ class FeNativeDeclarationImporter {
 	}
 
 	private Vector<string> readerArguments(FeNativeBinding binding, FeNativeLinkPlan plan, string target, string sysroot, FeNativeReaderFlags flags) {
+		binding.prepareHeader();
 		Vector<string> arguments = [];
 		for name in binding.symbols { arguments.push("--symbol=" + name); }
 		if (binding.language == "c++") {
@@ -662,7 +666,7 @@ class FeNativeDeclarationImporter {
 			var flags = projected.getOrDefault(FeNativeReaderFlags.scope(binding.packageName), empty);
 			if (binding.language != "c" && binding.language != "objective-c" && binding.language != "c++") { self.state.fail("Objective-C++ call adapters are not implemented"); }
 			if (described) {
-				commands.push(FeNativeHeaderDescriptions.arguments(self.readerArguments(binding, plan, target, sysroot, flags), roots.get(binding.packageName)));
+				commands.push(FeNativeHeaderDescriptions.arguments(self.readerArguments(binding, plan, target, sysroot, flags), roots.get(binding.packageName), binding));
 				continue;
 			}
 			if (self.headerReader == null) { self.state.fail("SDK header scanning is unavailable in this compiler host build"); }
@@ -702,8 +706,7 @@ class FeNativeDeclarationImporter {
 			string respHash = BtrccFastDigest.digest(response);
 			self.resolvedIdentity.appendText(respHash);
 			self.resolvedIdentity.appendText(readerHash);
-			if (!self.moduleDigestBuilders.has(binding.module)) { self.moduleDigestBuilders.put(binding.module, StringBuilder()); }
-			StringBuilder modBuf = self.moduleDigestBuilders.get(binding.module);
+			StringBuilder modBuf = self.bindingIdentity(binding);
 			modBuf.append(respHash);
 			modBuf.append(readerHash);
 			for argument in commands.get(index) {
@@ -718,6 +721,15 @@ class FeNativeDeclarationImporter {
 		self.pendingTarget = target;
 		for binding in javaBindings { self.prepareJavaBinding(binding, allBindings, target); }
 		BtrccPhaseTimer.mark("n-bindings");
+	}
+
+	private StringBuilder bindingIdentity(FeNativeBinding binding) {
+		if (binding.policyDigest.isEmpty()) { self.cacheable = false; }
+		if (!self.moduleDigestBuilders.has(binding.module)) { self.moduleDigestBuilders.put(binding.module, StringBuilder()); }
+		var stamp = self.moduleDigestBuilders.get(binding.module);
+		stamp.append(binding.policyDigest);
+		self.resolvedIdentity.appendText(binding.policyDigest);
+		return stamp;
 	}
 
 	private Vector<FeNativeBinding> pendingJavaBindings = [];
@@ -764,8 +776,7 @@ class FeNativeDeclarationImporter {
 		string respHash = BtrccFastDigest.digest(response);
 		self.resolvedIdentity.appendText("java\x1f" + identity);
 		self.resolvedIdentity.appendText(respHash);
-		if (!self.moduleDigestBuilders.has(binding.module)) { self.moduleDigestBuilders.put(binding.module, StringBuilder()); }
-		StringBuilder modBuf = self.moduleDigestBuilders.get(binding.module);
+		StringBuilder modBuf = self.bindingIdentity(binding);
 		modBuf.append("java\x1f" + identity);
 		modBuf.append(respHash);
 		for argument in arguments {
@@ -883,7 +894,12 @@ class FeNativeDeclarationImporter {
 			}
 			self.c.prepareRecordFields(binding);
 			self.c.prepareStringViews(binding);
-			for declaration in decoded.exports { self.c.importDeclaration(declaration); }
+			Map<string, bool> privateRecords = {};
+			for row in binding.recordProperties { privateRecords.put(row.record, true); }
+			for declaration in decoded.exports {
+				if (!privateRecords.has(declaration.name)) { self.c.importDeclaration(declaration); }
+			}
+			self.c.projectRecordProperties(binding);
 			self.c.projectEnums(binding);
 			self.c.projectMacroWrappers(binding);
 			self.c.projectVtables(binding);
@@ -930,6 +946,7 @@ class FeNativeDeclarationImporter {
 			if (imported.declaration.kind == NK_TYPEDEF_DECL && self.state.unmanagedOwners.has(imported.declaration.alias)) { imported.unmanagedRelease = self.state.unmanagedOwners.get(imported.declaration.alias); }
 		}
 		self.objc.validateSelectorStorage();
+		self.objc.validateResources();
 		self.state.declarations.extend(self.state.inputClasses);
 		return self.state.declarations;
 	}

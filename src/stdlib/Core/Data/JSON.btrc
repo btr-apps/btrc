@@ -117,6 +117,8 @@ class JSONValue {
 	private bool numIsInt;
 	private string strVal;
 	private Vector<JSONValue> arr;
+	private bool sharedArray = false;
+	private bool stringsOnly = true;
 	private Vector<string> objKeys;
 	private Vector<JSONValue> objVals;
 	private Map<string, int>? keyIndex;
@@ -258,7 +260,44 @@ class JSONValue {
 	/// @throws when the receiver is not an array
 	public void push(JSONValue child) {
 		if (self.tag != JSON_ARRAY) { throw "JSONValue.push needs an array"; }
+		if (self.sharedArray) {
+			self.arr = self.elements();
+			self.sharedArray = false;
+		}
 		self.arr.push(child);
+		if (!child.isString()) { self.stringsOnly = false; }
+	}
+
+	/// True for an empty array or one containing only strings. Appending a
+	/// value maintains this fact so a receiver need not scan an ID list.
+	public bool isStringArray() { return self.tag == JSON_ARRAY && self.stringsOnly; }
+
+	/// Captures this value before handing it to another owner. The two
+	/// trees may then change independently. String arrays share storage
+	/// until the first append. Take the snapshot on the current owner.
+	///
+	/// @throws when nesting exceeds the JSON writer's limit
+	public JSONValue snapshot() { return self.copyValue(0); }
+
+	private JSONValue copyValue(int depth) {
+		if (self.tag != JSON_ARRAY && self.tag != JSON_OBJECT) { return self; }
+		if (depth >= 512) { throw "JSON nesting exceeds 512 levels"; }
+		if (self.tag == JSON_OBJECT) {
+			var object = JSONValue.makeObject();
+			for (int i = 0; i < self.objKeys.length; i++) {
+				object.set(self.objKeys.get(i), self.objVals.get(i).copyValue(depth + 1));
+			}
+			return object;
+		}
+		var copy = JSONValue.makeArray();
+		if (self.stringsOnly) {
+			self.sharedArray = true;
+			copy.sharedArray = true;
+			copy.arr = self.arr;
+		} else {
+			for child in self.arr { copy.push(child.copyValue(depth + 1)); }
+		}
+		return copy;
 	}
 
 	/// Adds an object member or replaces its value in place. New keys retain insertion order.
@@ -369,6 +408,17 @@ class JSONValue {
 			return (int)self.numVal;
 		}
 		return 0;
+	}
+
+	/// Read a whole number that can round-trip through the JSON number representation.
+	/// Throws on missing, fractional or unsafe values instead of truncating a position.
+	public long long asExactInteger() {
+		if (self.tag != JSON_NUMBER || !(self.numVal >= -9007199254740991.0 && self.numVal <= 9007199254740991.0)) {
+			throw "Expected an integer in the exact JSON range";
+		}
+		long long value = (long long)self.numVal;
+		if ((double)value != self.numVal) { throw "Expected a whole number"; }
+		return value;
 	}
 
 	/// The value of a number as a double.
@@ -487,12 +537,18 @@ class JSONValue {
 	/// reports, for malformed input or null
 	class JSONValue parse(string text) {
 		if (text == null) { return JSONValue.makeError(); }
-		var p = JSONParser(text);
-		var value = p.parseValue();
-		if (!p.ok) { return JSONValue.makeError(); }
-		p.skipWs();
-		if (p.pos < p.length) { return JSONValue.makeError(); }
-		return value;
+		return JSONParser(text).document();
+	}
+
+	/// Read a metadata projection without retaining selected array elements.
+	/// Keys match direct members of the named root object, or the root itself
+	/// for an empty objectKey. Empty arrays stay empty. Nonempty arrays become
+	/// [null]. Parse the original text before writing back any changes.
+	class JSONValue parseSkippingArrays(string text, string objectKey, Vector<string> keys) {
+		if (text == null) { return JSONValue.makeError(); }
+		var parser = JSONParser(text);
+		parser.projectArrays(objectKey, keys);
+		return parser.document();
 	}
 
 	/* ---- Stringify ----------------------------------------------------- */
@@ -730,6 +786,53 @@ class JSONParser {
 	/// How many arrays and objects are open at `pos`; parsing fails past 512.
 	public int depth;
 
+	private Vector<string>? _projectKeys = null;
+	private string _projectObject = "";
+	private int _projectDepth = 0;
+	private int _skipDepth = 0;
+
+	/// Select array fields for a single document projection.
+	public void projectArrays(string objectKey, Vector<string> keys) {
+		self._projectKeys = keys;
+		self._projectObject = objectKey;
+		self._projectDepth = objectKey.isEmpty() ? 1 : 0;
+	}
+
+	/// Require exactly one value and trailing whitespace only.
+	public JSONValue document() {
+		var value = self.parseValue();
+		if (!self.ok) { return JSONValue.makeError(); }
+		self.skipWs();
+		if (self.pos < self.length) { return JSONValue.makeError(); }
+		return value;
+	}
+
+	private JSONValue member(string key) {
+		var keys = self._projectKeys;
+		if (keys == null || self._skipDepth != 0) { return self.parseValue(); }
+		if (self.depth == 1 && !self._projectObject.isEmpty() && key == self._projectObject) {
+			self.skipWs();
+			if (self.pos < self.length && self.text[self.pos] == '{') {
+				self._projectDepth = 2;
+				var child = self.parseValue();
+				self._projectDepth = 0;
+				return child;
+			}
+		}
+		if (self.depth == self._projectDepth) {
+			for candidate in keys {
+				if (key != candidate) { continue; }
+				self.skipWs();
+				if (self.pos >= self.length || self.text[self.pos] != '[') { break; }
+				self._skipDepth = self.depth + 1;
+				var projected = self.parseValue();
+				self._skipDepth = 0;
+				return projected;
+			}
+		}
+		return self.parseValue();
+	}
+
 	/// A cursor at the start of `text`.
 	///
 	/// @param text the JSON text; it is read up to its first NUL byte
@@ -812,9 +915,10 @@ class JSONParser {
 				self.ok = false; return obj;
 			}
 			self.pos++;  /* consume ':' */
-			var value = self.parseValue();
+			var value = self._projectKeys == null ? self.parseValue() : self.member(key);
 			if (!self.ok) { return obj; }
-			obj.set(key, value);
+			// Keep keys for duplicate detection, but do not retain their subtrees.
+			obj.set(key, self._skipDepth == 0 ? value : JSONValue.makeNull());
 			self.skipWs();
 			if (self.pos >= self.length) { self.ok = false; return obj; }
 			char d = self.text[self.pos];
@@ -840,7 +944,8 @@ class JSONParser {
 		while (true) {
 			var value = self.parseValue();
 			if (!self.ok) { return arr; }
-			arr.push(value);
+			if (self._skipDepth == 0) { arr.push(value); }
+			else if (self.depth == self._skipDepth && arr.length == 0) { arr.push(JSONValue.makeNull()); }
 			self.skipWs();
 			if (self.pos >= self.length) { self.ok = false; return arr; }
 			char d = self.text[self.pos];

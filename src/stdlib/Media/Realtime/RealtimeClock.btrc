@@ -18,6 +18,97 @@
 //!     if (mapping.mapDeviceFrame(1480LL, 0LL, 5100LL).data.Mapped.frame != 5100LL) { return 1; }
 //!     if (mapping.mapDeviceFrame(3001LL, 0LL, 100000LL).tag != RealtimeClockMapResult.DeltaOutOfRange) { return 1; }
 
+/// A callback's loop boundaries and accumulated displacement from wraps.
+/// Keep one copy on the transport and lend its value to render workers.
+/// An empty value projects a straight timeline.
+struct RealtimeLoop {
+	/// First source frame in the loop.
+	long long first;
+	/// First source frame beyond the loop.
+	long long end;
+	/// Total frame displacement from wraps since the last discontinuity.
+	long long elapsed;
+};
+
+/// Resolve the source position of audio arriving after an upstream delay.
+/// A short loop may have wrapped several times during that delay. Preserve
+/// the part of the signal that predates the first actual wrap.
+///
+/// @example A 64-frame delay after two wraps of a 20-frame loop
+///     import Library.Media.Realtime.RealtimeClock;
+///     struct RealtimeLoop history = {};
+///     history = RealtimeLoops.start(history, 100LL, 120LL, true);
+///     history = RealtimeLoops.wrap(RealtimeLoops.wrap(history));
+///     if (RealtimeLoops.source(history, 103LL - 64LL) != 79LL) { return 1; }
+class RealtimeLoops {
+	/// Start a render interval. Set reset on seek or a new stream. A
+	/// changed or disabled range always forgets earlier passes.
+	@realtime
+	class struct RealtimeLoop start(struct RealtimeLoop previous, long long first, long long end, bool reset = false) {
+		struct RealtimeLoop result = {};
+		if (first < 0LL || end <= first) { return result; }
+		result.first = first;
+		result.end = end;
+		if (!reset && previous.first == first && previous.end == end && previous.elapsed > 0LL) {
+			result.elapsed = previous.elapsed;
+		}
+		return result;
+	}
+
+	/// Record one jump from end back to first, once per transport wrap.
+	@realtime
+	class struct RealtimeLoop wrap(struct RealtimeLoop state) {
+		if (state.first < 0LL || state.end <= state.first) { return state; }
+		long long length = state.end - state.first;
+		if (state.elapsed > 9223372036854775807LL - length) { state.elapsed = 9223372036854775807LL; }
+		else { state.elapsed += length; }
+		return state;
+	}
+
+	// Reduce a nonnegative frame distance by a positive period. Shift
+	// only by as many bits as needed for the delay, never once per wrap.
+	@realtime
+	private class long long passOffset(long long distance, long long period) {
+		if ((period & (period - 1LL)) == 0LL) { return distance & (period - 1LL); }
+		long long step = period;
+		for (int bit = 0; bit < 62 && step <= (distance >> 1); bit++) { step += step; }
+		for (int bit = 0; bit < 63 && distance >= period; bit++) {
+			if (distance >= step) { distance -= step; }
+			step = step >> 1;
+		}
+		return distance;
+	}
+
+	/// Pass the transport frame minus the upstream delay. Negative
+	/// positions are valid during preroll. Each lookup is independent.
+	@realtime
+	class long long source(struct RealtimeLoop state, long long frameMinusDelay) {
+		if (state.elapsed <= 0LL || frameMinusDelay >= state.first || state.first < 0LL || state.end <= state.first) {
+			return frameMinusDelay;
+		}
+		// Compare before subtracting so even the lowest signed position
+		// can be projected without overflowing a frame distance.
+		if (frameMinusDelay <= state.first - state.elapsed) { return frameMinusDelay + state.elapsed; }
+		long long length = state.end - state.first;
+		long long distance = state.first - frameMinusDelay;
+		if (distance <= length) { return frameMinusDelay + (state.elapsed < length ? state.elapsed : length); }
+		// Count backwards from the last included frame. This also maps
+		// exact multiples to first, without rounding through a double.
+		long long wrapped = state.end - 1LL - RealtimeLoops.passOffset(distance - 1LL, length);
+		return frameMinusDelay < wrapped - state.elapsed ? frameMinusDelay + state.elapsed : wrapped;
+	}
+
+	/// Largest contiguous prefix of a requested block before its delayed
+	/// clock wraps. Pass source(...) and resolve again for the next slice.
+	@realtime
+	class int framesUntilWrap(struct RealtimeLoop state, long long resolvedFrame, int limit) {
+		if (limit <= 0) { return 0; }
+		if (state.first < 0LL || state.end <= state.first || resolvedFrame >= state.end ||
+			resolvedFrame <= state.end - (long long)limit) { return limit; }
+		return (int)(state.end - resolvedFrame);
+	}
+}
+
 /// The outcome of mapping a device frame to a transport position.
 ///
 /// Test `tag` against a variant and read the frame from `data.Mapped.frame`.
@@ -61,6 +152,31 @@ class RealtimeFrameRate {
 	///
 	/// @returns frames per second
 	public int framesPerSecond() { return self._framesPerSecond; }
+
+	/// Convert a stored playhead to a new sample rate, rounding half a
+	/// frame forward. Returns -1 for negative frames, nonpositive rates
+	/// or a position that does not fit in a signed 64-bit frame count.
+	@realtime
+	class long long convert(long long frame, int fromRate, int toRate) {
+		if (frame < 0LL || fromRate <= 0 || toRate <= 0) { return -1LL; }
+		if (fromRate == toRate) { return frame; }
+		// Carry the remainder through four base-65536 digits, rounding
+		// only at the end. Each numerator is below 2^48, even for the
+		// largest signed rates. Double division is precise enough to
+		// truncate to the exact quotient without a checked integer divide.
+		long long result = 0LL;
+		long long remainder = 0LL;
+		for (int i = 0; i < 4; i++) {
+			long long digit = (frame >> (48 - i * 16)) & 65535LL;
+			long long numerator = remainder * 65536LL + digit * (long long)toRate;
+			if (i == 3) { numerator += (long long)(fromRate >> 1); }
+			long long part = (long long)((double)numerator / (double)fromRate);
+			remainder = numerator - part * (long long)fromRate;
+			if (result > ((9223372036854775807LL - part) >> 16)) { return -1LL; }
+			result = result * 65536LL + part;
+		}
+		return result;
+	}
 
 	public bool __eq__(RealtimeFrameRate? other) {
 		if ((void*)self == (void*)other) { return true; }
@@ -211,5 +327,37 @@ class RealtimeClockMapping {
 		if (mapped < minimumTransportFrame) { mapped = minimumTransportFrame; }
 		if (mapped > maximumTransportFrame) { mapped = maximumTransportFrame; }
 		return RealtimeClockMapResult.Mapped(mapped);
+	}
+}
+
+/// Absolute callback deadlines for a control thread pacing an offline render.
+/// Carry fractional nanoseconds between callbacks. The accumulated duration
+/// is rounded down once, even when a buffer spans a fractional period.
+class RealtimeDeadline {
+	private long long _deadline;
+	private long long _whole;
+	private int _rate;
+	private int _remainder;
+	private int _carry = 0;
+
+	public RealtimeDeadline(long long startNanoseconds, int bufferFrames, int sampleRate) {
+		if (startNanoseconds < 0LL || bufferFrames <= 0) { throw "Invalid callback timing"; }
+		self._rate = RealtimeFrameRate(sampleRate).framesPerSecond();
+		long long numerator = (long long)bufferFrames * 1000000000LL;
+		self._whole = numerator / (long long)self._rate;
+		self._remainder = (int)(numerator % (long long)self._rate);
+		self._deadline = startNanoseconds;
+	}
+
+	/// Advance one buffer. Saturate when the next timestamp cannot fit.
+	public long long advance() {
+		long long step = self._whole;
+		self._carry += self._remainder;
+		if (self._carry >= self._rate) {
+			self._carry -= self._rate;
+			step++;
+		}
+		self._deadline = self._deadline > 9223372036854775807LL - step ? 9223372036854775807LL : self._deadline + step;
+		return self._deadline;
 	}
 }

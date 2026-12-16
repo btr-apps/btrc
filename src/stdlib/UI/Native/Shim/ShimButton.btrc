@@ -179,10 +179,12 @@ class ShimButton extends ShimNodeView implements IButton {
 	public ButtonRole role() { return self._role; }
 
 	public void setSelected(bool selected) {
-		self._selectable = true;
-		if (selected == self._selected) { return; }
-		self._selected = selected;
+		// The first false still establishes a checkable control and its
+		// off state for the native accessibility tree.
+		if (self._selectable && selected == self._selected) { return; }
 		btrcShimButtonSetSelected(self.control(), selected);
+		self._selectable = true;
+		self._selected = selected;
 	}
 
 	public bool isSelected() { return self._selectable && self._selected; }

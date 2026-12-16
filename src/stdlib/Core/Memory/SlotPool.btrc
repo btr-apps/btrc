@@ -4,14 +4,13 @@
 //! The pool owns slot headers and nothing else. A header names the item a
 //! slot holds, its stage (an LOD tier, say), its state and a generation. The
 //! payload lives wherever the slot number points: a texture-array layer, a
-//! row of an `Array`, a block of a buffer. Every array is allocated once, in
-//! the constructor; no call allocates afterwards.
+//! row of an `Array`, a block of a buffer. Allocate once at setup. For a
+//! sortable window, also call `reserveRingMap` before presenting it.
 //!
 //! A slot is placed one of two ways, chosen at construction.
-//! - `SLOT_PLACE_RING`: item `i` always lives in slot `i mod capacity`. A
-//!   `RingWindow` no wider than the pool then maps a sliding range of items
-//!   onto it with no index at all, and an item entering the window simply
-//!   replaces the one that left.
+//! - `SLOT_PLACE_RING`: item `i` takes bucket `i mod capacity`. Normally
+//!   the bucket is the slot. A sortable window can permute the buckets
+//!   after reordering to keep payloads in their original physical slots.
 //! - `SLOT_PLACE_KEYED`: any item takes any slot, found through an
 //!   open-addressed index. A full pool evicts with a clock hand, skipping
 //!   slots that are loading, touched since the hand last passed, or holding an
@@ -39,7 +38,7 @@ import Library.Core.Collections.Array;
 
 /// How a pool decides which slot an item takes.
 enum SlotPlacement {
-	/// Item `i` lives in slot `i mod capacity`.
+	/// Item `i` takes ring bucket `i mod capacity`.
 	SLOT_PLACE_RING,
 	/// Any item takes any free slot, found through an index, evicting by
 	/// clock when the pool is full.
@@ -130,14 +129,66 @@ class SlotPool {
 	/// How many times a slot holding an item was given to another.
 	public long long evictions { get { return self._evictions; } }
 
-	/// The ring slot of an item: `item mod capacity`, never negative.
-	///
-	/// @param item the item
-	/// @returns the slot
+	/// Reserve the bucket map once for a ring whose items can change order.
+	/// Other rings retain direct placement.
+	public void reserveRingMap() {
+		if (self._placement != SLOT_PLACE_RING) { throw "Only ring pools support remapping"; }
+		if (self._index.length != 0) { return; }
+		self._index = Array(self._capacity);
+		for (int i = 0; i < self._capacity; i++) { self._index[i] = i; }
+	}
+
+	/// The physical slot of an item, including any permutation after sorting.
 	@alloc(none)
 	public int ringSlot(long long item) {
 		long long slot = item % (long long)self._capacity;
-		return (int)(slot < 0LL ? slot + (long long)self._capacity : slot);
+		int bucket = (int)(slot < 0LL ? slot + (long long)self._capacity : slot);
+		return self._placement == SLOT_PLACE_RING && self._index.length != 0 ? self._index[bucket] : bucket;
+	}
+
+	/// Reassign a sortable ring in place. Keep only finished payloads and
+	/// revoke all prior leases. When two residents need the same bucket,
+	/// prefer the one inside the previous visible window.
+	///
+	/// @param positions new item number by physical slot, -1 for removed items
+	/// @param first first previously visible item
+	/// @param end one past the last previously visible item
+	@alloc(none)
+	public void remapRing(Array<int> positions, int first, int end) {
+		if (self._placement != SLOT_PLACE_RING || self._index.length != self._capacity || positions.length < self._capacity) {
+			throw "Ring remap requires a reserved map and one position per slot";
+		}
+		self._index.fill(-1);
+		for (int slot = 0; slot < self._capacity; slot++) {
+			int item = positions[slot];
+			if (self._state[slot] != (int)SLOT_RESIDENT || item < 0) {
+				self.evict(slot);
+				continue;
+			}
+			int bucket = item % self._capacity;
+			int prior = self._index[bucket];
+			if (prior >= 0) {
+				if (self._item[slot] < first || self._item[slot] >= end ||
+					(self._item[prior] >= first && self._item[prior] < end)) {
+					self.evict(slot);
+					continue;
+				}
+				self.evict(prior);
+			}
+			self._index[bucket] = slot;
+		}
+		/* Each discarded payload leaves one free slot and one hole. */
+		int next = 0;
+		for (int bucket = 0; bucket < self._capacity; bucket++) {
+			int slot = self._index[bucket];
+			if (slot < 0) {
+				while (self._state[next] != (int)SLOT_FREE) { next++; }
+				self._index[bucket] = next++;
+			} else {
+				self._item[slot] = (long long)positions[slot];
+				self._generation[slot] = self._generation[slot] + 1u;
+			}
+		}
 	}
 
 	/// The item a slot holds, or -1.

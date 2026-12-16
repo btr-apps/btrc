@@ -70,6 +70,120 @@ string trackRowToml(bool extraBadge) {
 	return "[prefab]\nname = \"LiveTrackRow\"\nheight = 32.0\n\n" + "[props.title]\ntype = \"string\"\ndefault = \"\"\n\n" + "[props.level]\ntype = \"level\"\ndefault = 0.0\n\n" + "[props.armed]\ntype = \"bool\"\ndefault = false\n\n" + "[body]\npreset = \"row\"\ngap = 6.0\nitems = [\n" + "\t{ preset = \"LiveSwatch\" },\n" + extra + "\t{ draw = \"text\", text = \"{title}\", grow = 1.0, truncate = \"end\" },\n" + "\t{ draw = \"meter\", value = \"{level}\", width = 64.0 },\n" + "\t{ preset = \"switch\", bind = \"armed\", native = \"focus\" },\n" + "\t{ preset = \"button\", title = \"Solo\", native = \"hover\" },\n" + "]\n";
 }
 
+// A native editor stays in its slot when its row moves to a new draw record.
+class EditableRows implements IPrefabSource, IPrefabSlotVariants, IPrefabMaterializer {
+	public long long revision = 0LL;
+	public int prepared = 0;
+	public int editor = -1;
+	public int writes = 0;
+	public int placements = 0;
+	public int retired = 0;
+	public double value = -1.0;
+	public BoundingBox frame;
+
+	public int count() { return 6; }
+
+	public long long key(int index) {
+		if (self.revision >= 1LL && (index == 1 || index == 2)) { return 3LL - (long long)index; }
+		return (long long)index;
+	}
+
+	public long long structure(long long generation, ChangeRanges out) {
+		if (generation != self.revision) { out.add(1, 3); }
+		return self.revision;
+	}
+
+	public long long slotVariant(int index) { return index == 2 && self.revision >= 2LL ? 1LL : 0LL; }
+
+	public void prepareVariant(int slot, int index, long long variant, PrefabGeometry geometry) { self.prepared++; }
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {}
+
+	public void hide(int slot) {}
+
+	public void materialize(int slot, int node, int index, long long key, BoundingBox box) {
+		if (key != 1LL || self.key(index) != key) { throw "Editor moved to the wrong row"; }
+		self.editor = slot;
+		self.frame = box;
+		self.placements++;
+	}
+
+	public void dematerialize(int slot, int node, long long key) {
+		if (slot != self.editor || key != 1LL) { throw "Retired a different editor"; }
+		self.editor = -1;
+		self.retired++;
+	}
+
+	public void change(int slot, int node, int input, double value) {
+		if (slot != self.editor) { throw "A native input reached the old owner before placement"; }
+		self.writes++;
+		self.value = value;
+	}
+}
+
+void retainedEditor(PrefabTemplate template, int node) {
+	var host = EditableRows();
+	var flags = DenseBoolColumn(host.count());
+	var levels = DenseDoubleColumn(host.count());
+	levels.set(1, 0.75);
+	levels.set(2, 0.25);
+	flags.set(1, true);
+	var rows = PrefabCollection(template, host, 4, 0, host).materializeWith(host);
+	rows.bind("title", DenseTextColumn(host.count())).bind("level", levels).bind("armed", flags);
+	rows.setFocusedRow(1LL);
+	rows.update(480.0, 64.0, 0.25);
+	Expect.isTrue(host.editor == rows.slot(1) && host.writes == 1 && host.value == 1.0, "mount receives exactly one coherent model");
+	int prepared = host.prepared;
+	int editor = host.editor;
+	int neighbor = rows.slot(2);
+	float top = host.frame.y;
+	rows.update(480.0, 64.0, 0.75);
+	Expect.isTrue(rows.placements == 0 && host.frame.y == top - 0.5f && host.writes == 1, "a fractional scroll moves the editor without rebinding rows");
+	rows.update(440.0, 64.0, 0.75);
+	Expect.isTrue(host.prepared == prepared && BoundingBoxes.same(host.frame, rows.box(1, node)), "resize keeps the mounted variant");
+	host.revision = 1LL;
+	levels.set(1, 0.25);
+	levels.set(2, 0.75);
+	rows.update(440.0, 64.0, 0.75);
+	Expect.isTrue(host.editor == rows.slot(2) && host.writes == 2 && host.value == 0.0 && host.retired == 0, "reordering follows the key and publishes the new value once");
+	Expect.isTrue(host.editor == editor && rows.slot(1) == neighbor && host.prepared == prepared && rows.activeMaterializedCount == 1, "a swap keeps both native subtrees intact");
+	int level = template.propIndex("level");
+	Expect.isTrue(rows.value(2, level) == 0.75 && rows.key(1) == 2LL && rows.key(2) == 1LL);
+	bool meter = false;
+	for (int op = 0; op < template.opCount; op++) {
+		int first = template.opFeedFirst.get(op);
+		for (int feed = first; feed < first + template.opFeedCount.get(op); feed++) {
+			if (template.feedProp.get(feed) != level) { continue; }
+			var records = rows.records.get(op);
+			int offset = template.feedOffset.get(feed);
+			Expect.isTrue(records.get(1, offset) == 0.25f && records.get(2, offset) == 0.75f, "meter records follow screen order");
+			meter = true;
+		}
+	}
+	Expect.isTrue(meter);
+	var wider = PrefabCollection(template, host, rows.capacity + 2, 0, host).materializeWith(host);
+	wider.bind("title", DenseTextColumn(host.count())).bind("level", levels).bind("armed", flags);
+	wider.inheritSlots(rows);
+	rows.dispose();
+	wider.update(440.0, 64.0, 0.75);
+	Expect.isTrue(wider.slot(2) == editor && wider.slot(1) == neighbor && host.prepared == prepared, "growing the ring keeps the permuted native slots");
+	Expect.isTrue(host.editor == editor && wider.activeMaterializedCount == 1 && host.retired == 0 && host.writes == 2, "a focused editor is transferred without replaying its input");
+	rows = wider;
+	host.revision = 2LL;
+	rows.update(440.0, 64.0, 0.75);
+	Expect.isTrue(host.prepared == prepared + 1 && host.writes == 3 && host.value == 0.0, "only the changed variant receives a complete replay");
+	int placed = host.placements;
+	flags.set(2, true);
+	rows.update(440.0, 64.0, 0.75);
+	Expect.isTrue(host.placements == placed && host.writes == 4 && host.value == 1.0, "a scalar edit does not reposition the native control");
+	rows.update(440.0, 20.0, 0.75);
+	Expect.isTrue(rows.placements == 0 && host.retired == 1 && rows.activeMaterializedCount == 0, "shrinking the viewport retires an editor without requiring a new arrival");
+	rows.update(440.0, 64.0, 0.75);
+	Expect.isTrue(host.writes == 5 && host.editor == rows.slot(2), "returning to the window restores focus by key");
+	rows.dispose();
+	Expect.isTrue(host.retired == 2);
+}
+
 int findControlNode(PrefabTemplate template, int mode) {
 	for (int n = 0; n < template.nodeCount; n++) {
 		if (template.nodeKind.get(n) == (int)PREFAB_NODE_CONTROL && template.nodeNative.get(n) == mode) {
@@ -77,6 +191,37 @@ int findControlNode(PrefabTemplate template, int mode) {
 		}
 	}
 	return -1;
+}
+
+void conditionalEditor() {
+	var toggle = Parts.use("Toggle").set("title", "Arm").bind("value", "armed").native(PART_NATIVE_FOCUS).width(100.0);
+	var body = Parts.when("shown", Parts.row("0", [toggle]));
+	var definition = PrefabDefinition("ConditionalRow").height(32.0).prop("shown", PROP_BOOL).prop("armed", PROP_BOOL).body(body);
+	var template = PrefabCompiler.compile(definition);
+	int node = findControlNode(template, (int)PART_NATIVE_FOCUS);
+	var host = EditableRows();
+	var shown = DenseBoolColumn(host.count());
+	var armed = DenseBoolColumn(host.count());
+	armed.set(1, true);
+	var rows = PrefabCollection(template, host, 2, 0, host).materializeWith(host);
+	rows.bind("shown", shown).bind("armed", armed);
+	rows.setFocusedRow(1LL);
+	rows.update(240.0, 32.0, 32.0);
+	var tree = AccessibilityTree();
+	tree.begin();
+	Expect.isTrue(host.editor == -1 && host.writes == 0 && rows.describeVisible(tree) == 0, "hidden ancestors suppress native and accessibility controls");
+	tree.end();
+	shown.set(1, true);
+	rows.update(240.0, 32.0, 32.0);
+	tree.begin();
+	Expect.isTrue(rows.placements == 0 && rows.isNodeMaterialized(1, node) && rows.describeVisible(tree) > 0);
+	tree.end();
+	Expect.isTrue(host.writes == 1 && host.value == 1.0, "revealing a focused item replays its current value once");
+	shown.set(1, false);
+	armed.set(1, false);
+	rows.update(240.0, 32.0, 32.0);
+	Expect.isTrue(host.writes == 1 && host.retired == 1 && !rows.isNodeMaterialized(1, node), "hiding an item suppresses a same-frame edit");
+	rows.dispose();
 }
 
 @blocking(io) int main() {
@@ -99,6 +244,8 @@ int findControlNode(PrefabTemplate template, int mode) {
 		int focusNode = findControlNode(initial, (int)PART_NATIVE_FOCUS);
 		int hoverNode = findControlNode(initial, (int)PART_NATIVE_HOVER);
 		Expect.isTrue(focusNode >= 0 && hoverNode >= 0, "compiled template retains focus and hover native modes");
+		retainedEditor(initial, focusNode);
+		conditionalEditor();
 
 		int count = 10000;
 		var titles = DenseTextColumn(count);
@@ -173,6 +320,7 @@ int findControlNode(PrefabTemplate template, int mode) {
 		int hidesBeforeStruct = slots.hides;
 		Expect.isTrue(FileSystem.writeText(rowPath, trackRowToml(true)), "wrote structural edit adding rect part");
 		Expect.isTrue(watcher.poll() == 1 && watcher.reloads == 2 && watcher.lastError.isEmpty(), "recovered cleanly from broken edit");
+		Expect.isTrue(collection.syncTemplate(), "host synchronized the template before its next layout");
 		Expect.isTrue(collection.update(480.0, 320.0, 640.0), "frame boundary applied structural reload");
 		Expect.isTrue(collection.structuralReloads == 1 && slots.hides > hidesBeforeStruct, "structural reload drained slot pool and rebuilt");
 		Expect.isTrue(collection.window.offset == 640.0 && collection.focusedRowKey == 25LL && collection.selectedRowKey == 24LL, "scroll, focus and selection survived structural reload");

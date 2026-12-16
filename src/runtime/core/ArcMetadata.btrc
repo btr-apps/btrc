@@ -1,0 +1,38 @@
+//! Read-only ARC policy. The target samples atomic fields and owns the
+//! lifetime of the immutable interface table supplied by the compiler.
+
+struct BtrcInterfaceEntry {
+	const char* name;
+	const void* methods;
+};
+
+@noThrow
+int strcmp(const char* left, const char* right);
+
+@noThrow
+const void* interface_lookup(const struct BtrcInterfaceEntry* entries, size_t count, const char* name) {
+	size_t first = 0;
+	size_t last = count;
+	while (first < last) {
+		size_t middle = first + (last - first) / 2;
+		int order = strcmp(entries[middle].name, name);
+		if (order == 0) { return entries[middle].methods; }
+		if (order < 0) { first = middle + 1; }
+		else { last = middle; }
+	}
+	return (const void*)0;
+}
+
+// A merge can temporarily leave live references in the owner's bias.
+// Only a locked sample can compare two counts or inspect incoming links.
+// A failed constructor may suppress a hook until destruction begins.
+@noThrow
+bool arc_header_valid(bool live, bool queued, bool destroying, int references, int edges,
+		bool merging, bool locked, bool deferred, bool linked, bool suppressed) {
+	if (live) {
+		return (references > 0 || merging) && edges >= 0
+			&& (!locked || merging || edges <= references) && !deferred;
+	}
+	if (references != 0 || edges != 0 || linked) { return false; }
+	return queued || (destroying && !deferred && !suppressed);
+}

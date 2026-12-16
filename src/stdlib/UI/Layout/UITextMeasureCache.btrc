@@ -21,6 +21,7 @@
 //!     int byId = cache.measureRef(name, table, 0, 10.0f, measure);
 //!     if (cache.lookupRef(name, 0, 10.0f) != byId || cache.naturalWidth(byId) != 4.0f * 10.0f * 0.58f) { return 1; }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.UI.Layout.IUITextMeasure;
 import Library.UI.Layout.TextTable;
 
@@ -110,10 +111,9 @@ class UITextMeasureCache {
 	/// @returns a non-zero 64-bit hash
 	@alloc(none)
 	class uint64_t key(string text, int textLength, int font, float size) {
-		uint64_t hash = 14695981039346656037ULL;
-		for (int position = 0; position < textLength; position++) { hash = (hash ^ (uint64_t)((int)text[position] & 0xFF)) * 1099511628211ULL; }
-		hash = (hash ^ (uint64_t)(uint32_t)font) * 1099511628211ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)(size * 64.0f)) * 1099511628211ULL;
+		uint64_t hash = Fnv1a64.appendText(Fnv1a64.basis(), text, textLength);
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)font);
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)(size * 64.0f));
 		return hash == 0ULL ? 1ULL : hash;
 	}
 
@@ -173,9 +173,9 @@ class UITextMeasureCache {
 	@alloc(none)
 	class uint64_t keyOfId(int id, int font, float size) {
 		uint64_t hash = 0x9E3779B97F4A7C15ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)id) * 1099511628211ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)font) * 1099511628211ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)(size * 64.0f)) * 1099511628211ULL;
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)id);
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)font);
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)(size * 64.0f));
 		return hash == 0ULL ? 1ULL : hash;
 	}
 

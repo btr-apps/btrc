@@ -11,6 +11,7 @@ here.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -44,6 +45,36 @@ EXPORTS = {
 }
 SUFFIX = ".dylib" if sys.platform == "darwin" else ".so"
 STRICT = ["-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
+
+ENTRY_LIBRARY = """\
+import Library.Media.Audio.ClapAbi;
+import Library.Media.Audio.ClapStereoEffect;
+
+@noThrow float fixtureLevel(double value) { return (float)value; }
+@noThrow bool fixtureFirstBlock() { return true; }
+const ClapText fixtureFeatures[] = {"audio-effect", "stereo", null};
+const struct ClapStereoEffect fixture = {
+    {clapStereoCount, clapStereoDescribe, clapStereoCreate},
+    {{1u, 2u, 0u}, "test.fixture", "Fixture", "Test", "", "", "", "1", "Gain", fixtureFeatures},
+    "Gain", 0.0, 2.0, 1.0, fixtureLevel, fixtureFirstBlock
+};
+@noThrow ClapExtension fixtureLookup(ClapText id) { return clapStereoFactory(id, &fixture); }
+@export("clap_entry")
+const struct ClapEntry clap_entry = {{1u, 2u, 0u}, clapStereoInit, clapStereoDeinit, fixtureLookup};
+"""
+
+
+class _Version(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in ("major", "minor", "revision")]
+
+
+class _Entry(ctypes.Structure):
+    _fields_ = [
+        ("version", _Version),
+        ("init", ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_char_p)),
+        ("deinit", ctypes.CFUNCTYPE(None)),
+        ("get_factory", ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)),
+    ]
 
 
 def _library(compiler: str, name: str, tmp_path: Path, request: pytest.FixtureRequest) -> Path:
@@ -112,6 +143,40 @@ def test_libraries_are_the_same_c_and_plan_on_both_frontends(
             assert plan.read_bytes() == reference_plan.read_bytes()
 
 
+def test_loader_finds_one_immutable_data_symbol_with_private_callbacks(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    """No main function or direct calls keep the table and its callbacks alive."""
+    source = tmp_path / "Entry.btrc"
+    source.write_text(ENTRY_LIBRARY)
+    reference = tmp_path / "reference.c"
+    generated = tmp_path / "entry.c"
+    reference_plan = _transpile("python", source, reference, request)
+    plan = _transpile("btrc", source, generated, request)
+    assert reference.read_bytes() == generated.read_bytes()
+    assert reference_plan.read_bytes() == plan.read_bytes()
+    assert json.loads(plan.read_text())["exports"] == ["clap_entry"]
+    definitions = re.findall(r"^__BTRC_EXPORT (.+)", generated.read_text(), re.MULTILINE)
+    assert len(definitions) == 1 and definitions[0].startswith("const struct ClapEntry clap_entry = {")
+    path = tmp_path / f"libentry{SUFFIX}"
+    NativePlanBuilder().build_library(
+        plan_path=plan, generated_c=generated, output=path, shared=True, compile_flags=STRICT
+    )
+    assert _defined_dynamic_symbols(path) == ["clap_entry"]
+    library = ctypes.CDLL(str(path))
+    entry = _Entry.in_dll(library, "clap_entry")
+    assert (entry.version.major, entry.version.minor, entry.version.revision) == (1, 2, 0)
+    assert entry.init(b"fixture")
+    try:
+        assert entry.get_factory(b"unknown") is None
+        factory = entry.get_factory(b"clap.plugin-factory")
+        assert factory
+        count = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p).from_address(factory)
+        assert count(factory) == 1
+    finally:
+        entry.deinit()
+
+
 def test_host_loads_both_libraries_and_sees_only_their_exports(
     compiler: str, tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
@@ -146,9 +211,12 @@ def test_windows_dlls_export_only_the_marked_functions(
         "BTRC_NATIVE_TARGET": triple,
         "BTRC_NATIVE_SYSROOT": str(zig_libc()),
     }
-    for name, symbols in EXPORTS.items():
+    for name, symbols in {**EXPORTS, "Entry": ["clap_entry"]}.items():
         source = tmp_path / f"{name}.btrc"
-        shutil.copyfile(FIXTURE / f"{name}.btrc", source)
+        if name == "Entry":
+            source.write_text(ENTRY_LIBRARY)
+        else:
+            shutil.copyfile(FIXTURE / f"{name}.btrc", source)
         built = _transpile_for(compiler, source, target, request, environment)
         assert built.returncode == 0, built.stderr
         library = tmp_path / f"{name}.dll"

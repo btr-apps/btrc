@@ -57,8 +57,113 @@ void captureAdmissionChecks() {
 	var terminal = credits.reserveRegistration(false, true); if (terminal == null) { throw "missing terminal registration"; } Expect.isTrue(credits.available() == 1 && !credits.canReserveKeyChange()); terminal.cancel(); queue.close();
 }
 
+void rollbackChecks() {
+	var queue = ControlEventQueue(1, ControlEventTerminalPool(6));
+	var target = SliderTarget();
+	var receiver = SliderReceiver();
+	var scope = CallbackScope();
+	var slider = SliderInteraction(0.0, 10.0, 10);
+	slider.onPreview(queue, target, receiver, scope);
+	slider.onCommit(queue, target, receiver, scope);
+	slider.onCancel(queue, target, receiver, scope);
+	slider.setValue(4.0);
+	Expect.isTrue(slider.begin(1LL) && slider.preview(5.0) && slider.preview(6.0));
+	while (queue.dispatchOne()) {}
+	var drag = receiver.events.get(0);
+	Expect.isTrue(drag.initialValue == 4.0 && drag.value == 6.0, "coalescing keeps the press baseline");
+	var other = SliderInteraction(0.0, 10.0, 10);
+	other.setValue(4.0);
+	Expect.isTrue(other.begin(1LL) && other.preview(6.0));
+	Expect.isFalse(other.restoreInteraction(drag, 1LL), "identical local counters on another slider cannot confer ownership");
+	other.commit();
+	Expect.isFalse(slider.restoreInteraction(drag, 2LL), "a recycled view owns a different generation");
+	Expect.isTrue(slider.restoreInteraction(drag, 1LL) && slider.value() == 4.0 && !slider.active());
+	slider.commitValue(9.0);
+	Expect.isTrue(!slider.isCurrent(drag, 1LL) && !slider.restoreInteraction(drag, 1LL) && queue.pendingCount() == 0, "quiet undo cannot publish a late release or another cancellation");
+	Expect.isTrue(slider.adjust(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, 1));
+	while (queue.dispatchOne()) {}
+	var key = receiver.events.get(1);
+	Expect.isTrue(key.initialValue == 4.0 && key.value == 5.0 && slider.restoreInteraction(key, 1LL) && slider.value() == 4.0, "a refused keyboard step rolls back without a preview");
+	Expect.isTrue(slider.begin(1LL) && slider.preview(7.0));
+	slider.commit();
+	while (queue.dispatchOne()) {}
+	var priorCommit = receiver.events.get(3);
+	Expect.isTrue(slider.begin(1LL) && slider.preview(9.0));
+	Expect.isTrue(!slider.restoreInteraction(priorCommit, 1LL) && slider.value() == 9.0, "late refusal cannot replace a newer drag");
+	Expect.isTrue(slider.setValue(2.0));
+	while (queue.dispatchOne()) {}
+	var obsolete = receiver.events.get(4);
+	Expect.isTrue(!slider.isCurrent(obsolete, 1LL) && !slider.restoreInteraction(obsolete, 1LL) && slider.value() == 2.0, "model publication wins over queued callbacks");
+	int next = receiver.events.length;
+	Expect.isTrue(slider.begin(1LL));
+	slider.commitValue(5.0);
+	slider.bindValue(5.0);
+	while (queue.dispatchOne()) {}
+	var oldTarget = receiver.events.get(next);
+	Expect.isFalse(slider.isCurrent(oldTarget, 1LL) || slider.restoreInteraction(oldTarget, 1LL), "a queued release cannot edit a different target with the same value");
+	Expect.isTrue(slider.begin(1LL) && slider.preview(6.0));
+	Expect.isFalse(slider.setValue(6.0), "refreshing the same target leaves tracking intact");
+	slider.bindValue(6.0);
+	while (queue.dispatchOne()) {}
+	var retired = receiver.events.get(receiver.events.length - 1);
+	Expect.isTrue(!slider.active() && retired.phase == CONTROL_PHASE_CANCEL && retired.cancelReason == CONTROL_CANCEL_MODEL_REPLACEMENT && slider.value() == 6.0);
+	scope.cancel();
+	queue.close();
+}
+
+void relativePrecision() {
+	var pitch = SliderInteraction(-24.0, 24.0, 0);
+	pitch.setValue(0.125);
+	pitch.setAdjustmentStep(0.01);
+	Expect.isTrue(pitch.value() == 0.125 && pitch.range().step == 0.0);
+	Expect.isTrue(pitch.adjust(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, 1) && pitch.value() == 0.125 + 0.01);
+	Expect.isTrue(pitch.adjust(1LL, UI_RANGE_ADJUST_LARGE_DECREMENT, 1) && pitch.value() == 0.125 + 0.01 - 0.1);
+	pitch.setValue(23.999);
+	Expect.isTrue(pitch.adjust(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, 1) && pitch.value() == 24.0);
+	pitch.setRange(-24.0, 24.0, 1.0);
+	Expect.isTrue(pitch.adjust(1LL, UI_RANGE_ADJUST_SMALL_DECREMENT, 1) && pitch.value() == 23.0, "a discrete range owns its step");
+}
+
+void heldAdjustment() {
+	var queue = ControlEventQueue(1, ControlEventTerminalPool(6));
+	var target = SliderTarget();
+	var receiver = SliderReceiver();
+	var scope = CallbackScope();
+	var control = SliderInteraction(-24.0, 24.0, 0);
+	control.setAdjustmentStep(0.01);
+	control.setValue(0.0);
+	control.onPreview(queue, target, receiver, scope);
+	control.onCommit(queue, target, receiver, scope);
+	control.onCancel(queue, target, receiver, scope);
+	Expect.isTrue(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, false));
+	Expect.isTrue(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, true));
+	Expect.isTrue(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, true));
+	control.commit();
+	control.commit();
+	while (queue.dispatchOne()) {}
+	Expect.isTrue(receiver.events.length == 2 && receiver.events.get(0).phase == CONTROL_PHASE_PREVIEW);
+	var committed = receiver.events.get(1);
+	Expect.isTrue(committed.phase == CONTROL_PHASE_COMMIT && committed.input == SLIDER_INPUT_RELATIVE_ADJUSTMENT);
+	Expect.isTrue(committed.initialValue == 0.0 && committed.value == 0.03 && committed.count == 3 && committed.adjustment == UI_RANGE_ADJUST_SMALL_INCREMENT);
+	Expect.isTrue(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_DECREMENT, false));
+	while (queue.dispatchOne()) {}
+	Expect.isTrue(control.restoreInteraction(receiver.events.get(2), 1LL));
+	Expect.isFalse(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_DECREMENT, true), "repeats cannot resurrect an undone edit");
+	control.commit();
+	Expect.isTrue(control.value() == committed.value && queue.pendingCount() == 0);
+	Expect.isTrue(control.previewAdjustment(1LL, UI_RANGE_ADJUST_SMALL_INCREMENT, false));
+	control.cancel(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_CAPTURE_LOSS);
+	while (queue.dispatchOne()) {}
+	Expect.isTrue(!control.adjusting() && control.value() == committed.value && receiver.events.get(4).phase == CONTROL_PHASE_CANCEL);
+	scope.cancel();
+	queue.close();
+}
+
 int main() {
+	relativePrecision();
+	heldAdjustment();
 	captureAdmissionChecks();
+	rollbackChecks();
 	var pool = ControlEventTerminalPool(6); var queue = ControlEventQueue(1, pool);
 	var target = SliderTarget(); var receiver = SliderReceiver(); var scope = CallbackScope();
 	var slider = SliderInteraction(0.0, 10.0, 10);

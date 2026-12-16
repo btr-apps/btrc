@@ -1,7 +1,7 @@
+import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudioRouter;
 import Library.Media.Audio.RealtimeAudio;
-
-#include <assert.h>
+import Library.Testing.Expect;
 
 struct SlowRouteContext {
 	Atomic<uint>* entered;
@@ -25,7 +25,17 @@ struct SlowRouteContext {
 	context->finished->store(1u, MemoryOrder.RELEASE);
 }
 
-int main() {
+class BarrierRouteOwner implements IRealtimeAudioRouteOwner {
+	public int calls = 0;
+	public RealtimeAudioRouteAttachment? route = null;
+
+	public void routeRetired(RealtimeAudioRouteAttachment attachment) {
+		self.route = attachment;
+		self.calls++;
+	}
+}
+
+void checkBarrier(bool polling, bool scoped = false) {
 	Atomic<uint> entered;
 	Atomic<uint> finished;
 	Atomic<uint> releaseSignal;
@@ -37,7 +47,7 @@ int main() {
 	RealtimeAudioRouter router = new RealtimeAudioRouter(1, 0);
 	RealtimeAudioProgram provider = router.providerProgram();
 	RealtimeAudioRouteAttachment attachment = router.attach(producer).attachment();
-	assert(router.activate(attachment).succeeded());
+	Expect.isTrue(router.activate(attachment).succeeded());
 	Thread<int> worker = spawn(() => {
 			RealtimeAudioProcess process = provider.invokePointer();
 			float output[1] = {-1.0f};
@@ -50,20 +60,53 @@ int main() {
 	float concurrentOutput[1] = {-1.0f};
 	struct AudioBlockView concurrentBlock = {0, 1, 1, 0ULL, 41ULL, 9ULL, 900ULL, 0u};
 	concurrentProcess(provider.context(), concurrentBlock, Span((const float*)null, (size_t)0), Span(concurrentOutput));
-	assert(concurrentOutput[0] == 0.0f);
-	assert(context.calls == 1);
-	assert(router.detach(attachment) == REALTIME_AUDIO_ROUTE_OK);
-	assert(finished.load(MemoryOrder.ACQUIRE) == 1u);
+	Expect.isTrue(concurrentOutput[0] == 0.0f);
+	Expect.isTrue(context.calls == 1);
+	if (scoped) {
+		var scope = CallbackScope();
+		var owner = BarrierRouteOwner();
+		Expect.isTrue(router.retireAsync(attachment, scope, owner) == REALTIME_AUDIO_ROUTE_OK);
+		Expect.isTrue(owner.calls == 0 && scope.pendingCount() == 1);
+		var state = scope.cancel();
+		if (state == CALLBACK_CANCELLATION_PENDING) {
+			Expect.isTrue(owner.calls == 0 && router.activate(attachment).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+		} else {
+			Expect.isTrue(state == CALLBACK_CANCELLATION_COMPLETE && finished.load(MemoryOrder.ACQUIRE) == 1u);
+		}
+		releaseSignal.store(1u, MemoryOrder.RELEASE);
+		Expect.isTrue(worker.join() == 0);
+		Expect.isTrue(scope.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(owner.calls == 1 && owner.route == attachment && scope.pendingCount() == 0);
+	} else if (polling) {
+		var status = router.tryDetach(attachment);
+		if (status == REALTIME_AUDIO_ROUTE_BUSY) {
+			Expect.isTrue(router.activate(attachment).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+			releaseSignal.store(1u, MemoryOrder.RELEASE);
+		} else {
+			Expect.isTrue(finished.load(MemoryOrder.ACQUIRE) == 1u);
+		}
+		Expect.isTrue(worker.join() == 0);
+		if (status == REALTIME_AUDIO_ROUTE_BUSY) { status = router.tryDetach(attachment); }
+		Expect.isTrue(status == REALTIME_AUDIO_ROUTE_OK);
+	} else {
+		Expect.isTrue(router.detach(attachment) == REALTIME_AUDIO_ROUTE_OK);
+		Expect.isTrue(worker.join() == 0);
+	}
+	Expect.isTrue(finished.load(MemoryOrder.ACQUIRE) == 1u);
 	int callsAfterBarrier = context.calls;
-	releaseSignal.store(1u, MemoryOrder.RELEASE);
-	assert(worker.join() == 0);
 	RealtimeAudioProcess process = provider.invokePointer();
 	float output[1] = {-1.0f};
 	struct AudioBlockView block = {0, 1, 1, 0ULL, 43ULL, 9ULL, 2000ULL, 0u};
 	process(provider.context(), block, Span((const float*)null, (size_t)0), Span(output));
-	assert(output[0] == 0.0f);
-	assert(context.calls == callsAfterBarrier);
-	assert(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(output[0] == 0.0f);
+	Expect.isTrue(context.calls == callsAfterBarrier);
+	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+}
+
+int main() {
+	checkBarrier(false);
+	checkBarrier(true);
+	checkBarrier(false, true);
 	print("PASS RealtimeAudioRouterBarrier");
 	return 0;
 }

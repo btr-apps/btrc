@@ -14,7 +14,7 @@ import Library.UI.Native.Shim.ShimControls;
 /* A two-axis viewport over a document: children arrange in document points,
  * the viewport clips and offsets them, the wheel scrolls, and a GTK scroll
  * bar stands along each edge the content overflows. */
-class ShimScrollView extends ShimContainerView implements IScrollView {
+class ShimScrollView extends ShimContainerView implements IScrollBarMetrics {
 	private double _contentHeight = 0.0;
 	private double _contentWidth = 0.0;
 	private double _offsetX = 0.0;
@@ -23,6 +23,8 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 	private long long _sequence = 0LL;
 	private long long _modelRevision = 1LL;
 	private ControlEventChannel<IScrollControlEventHandler, ScrollControlEvent>? _changes = null;
+	private weak IScrollViewportLayout? _layout;
+	private bool _userOnly = false;
 	private double _offset = 0.0;
 	private BtrcShimControl* _vertical;
 	private BtrcShimControl* _horizontal;
@@ -37,6 +39,10 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		self._vertical = btrcShimScrollbarCreate((unsigned int)self.node().id, true);
 		self._horizontal = btrcShimScrollbarCreate((unsigned int)self.node().id, false);
 		if (self._vertical == null || self._horizontal == null) { self.releaseNative(); throw "Cannot create native scroll bars"; }
+	}
+
+	public double scrollBarThickness() {
+		return self._vertical == null ? 0.0 : (double)btrcShimControlNaturalWidth(self._vertical);
 	}
 
 	private void releaseNative() {
@@ -67,7 +73,11 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		self.node().requireOpen();
 		if (self._changes != null && self._changes.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing scroll observer first"; }
 		var channel = new ControlEventChannel<IScrollControlEventHandler, ScrollControlEvent>(self.node().events(), ShimViewObservationTarget(self.node()), receiver, ShimScrollView.deliverOffset, owner, self.node().context.eventRole(CONTROL_CAPTURE_OBSERVER));
-		self.node().ownSemantic(channel); self._changes = channel; return channel;
+		self.node().ownSemantic(channel);
+		self._changes = channel;
+		self._layout = (IScrollViewportLayout?)receiver;
+		self._userOnly = (IUserScrollHandler?)receiver != null;
+		return channel;
 	}
 
 	private void applyOffsets(double x, double y, ControlOrigin origin) {
@@ -83,7 +93,7 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		self._observedWidth = width; self._observedHeight = height;
 		self.node().contentOffsetX = -clampedX; self.node().contentOffsetY = -clampedY; self.node().invalidatePlacement(); self.show();
 		var changes = self._changes;
-		if (changes != null && changes.isOpen()) {
+		if (changes != null && changes.isOpen() && (!self._userOnly || origin == CONTROL_ORIGIN_USER)) {
 			var context = ControlEventContext(); context.generation = self.node().generation(); context.interaction = 0LL;
 			context.sequence = self._sequence; context.modelRevision = self._modelRevision; context.origin = origin;
 			var event = ScrollControlEvent(); event.context = context; event.offset = self.offset(); event.visibleRect = self.visibleRect();
@@ -105,7 +115,7 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		double height = self.node().height;
 		bool tall = self._showVertical && (self._contentHeight > height || !self._autoHide) && self._vertical != null;
 		bool wide = self._showHorizontal && (self._contentWidth > width || !self._autoHide) && self._horizontal != null;
-		double thickness = self._vertical == null ? 0.0 : (double)btrcShimControlNaturalWidth(self._vertical);
+		double thickness = self.scrollBarThickness();
 		if (tall) { painter.place(self._vertical, x + width - thickness, y, thickness, wide ? height - thickness : height); }
 		if (wide) { painter.place(self._horizontal, x, y + height - thickness, tall ? width - thickness : width, thickness); }
 	}
@@ -124,7 +134,13 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		return true;
 	}
 
-	public void arrange(double x, double y, double width, double height) { self.node().arrange(x, y, width, height); self.applyOffsets(self._offsetX, self._offset, CONTROL_ORIGIN_SYSTEM); }
+	public void arrange(double x, double y, double width, double height) {
+		self.node().arrange(x, y, width, height);
+		self.applyOffsets(self._offsetX, self._offset, CONTROL_ORIGIN_SYSTEM);
+		var layout = self._layout;
+		var changes = self._changes;
+		if (layout != null && changes != null && changes.isOpen()) { layout.viewportResized(width, height); }
+	}
 
 	public void setContentSize(double width, double height) {
 		self.node().requireOpen();

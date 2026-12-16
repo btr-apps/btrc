@@ -118,6 +118,47 @@ int controls() {
 	return 0;
 }
 
+// An independent peak-meter refresh may split a gain ramp between any
+// two samples, including the one where a fast voice enters tolerance.
+@realtime int meterSplit(struct RealtimeLimiterParams p) {
+	struct RealtimeLimiterState whole = {};
+	struct RealtimeLimiterState single = {};
+	p.ceiling = 1.0f;
+	p.inputGain = 1.0f;
+	p.smoothingPole = 0.5f;
+	if (!RealtimeLimiter.prepare(&whole, p) || !RealtimeLimiter.prepare(&single, p)) { return 1; }
+	RealtimeLimiter.processFrame(&whole, 0.0f, 0.0f);
+	RealtimeLimiter.processFrame(&single, 0.0f, 0.0f);
+	p.inputGain = 1.125f;
+	p.ceiling = 0.875f;
+	if (!RealtimeLimiter.setParams(&whole, p) || !RealtimeLimiter.setParams(&single, p)) { return 2; }
+	for (int n = 0; n < LIMITER_LOOKAHEAD + 32; n++) {
+		RealtimeLimiter.beginBlock(&single);
+		struct EffectStereoFrame a = RealtimeLimiter.processFrame(&whole, 0.25f, -0.125f);
+		struct EffectStereoFrame b = RealtimeLimiter.processFrame(&single, 0.25f, -0.125f);
+		if (a.left != b.left || a.right != b.right) { return 3; }
+		if (whole.ceiling != single.ceiling || whole.inputGain != single.inputGain || whole.moving != single.moving) { return 4; }
+	}
+	if (whole.moving) { return 5; }
+	// A fast voice stops one binary step below the 1e-6 tolerance. The
+	// precise voice still reaches the requested value with this pole.
+	float gap = p.fast ? 0.00000095367431640625f : 0.0f;
+	if (whole.ceiling != p.ceiling + gap || whole.inputGain != p.inputGain - gap) { return 6; }
+	// A stalled single-precision pole should become idle, then respond
+	// immediately to a new target without a reset or a meter boundary.
+	p.smoothingPole = uintBitsToFloat(0x3f7fffffu);
+	p.inputGain = whole.inputGain + 0.01f;
+	p.ceiling = whole.ceiling;
+	if (!RealtimeLimiter.setParams(&whole, p)) { return 7; }
+	RealtimeLimiter.processFrame(&whole, 0.0f, 0.0f);
+	if (whole.moving || whole.inputGain != single.inputGain) { return 8; }
+	p.smoothingPole = 0.5f;
+	if (!RealtimeLimiter.setParams(&whole, p) || !whole.moving) { return 9; }
+	RealtimeLimiter.processFrame(&whole, 0.0f, 0.0f);
+	if (whole.inputGain <= single.inputGain) { return 10; }
+	return 0;
+}
+
 @realtime int split(struct RealtimeLimiterParams p, struct RealtimeLimiterParams edit, int channels) {
 	struct RealtimeLimiterState packed = {};
 	struct RealtimeLimiterState direct = {};
@@ -170,6 +211,8 @@ int main() {
 			if (status != 0) { return 20 + status; }
 			status = latency(p);
 			if (status != 0) { return 30 + status; }
+			status = meterSplit(p);
+			if (status != 0) { return 70 + status; }
 			for (int channels = 1; channels <= 2; channels++) {
 				status = split(p, edit, channels);
 				if (status != 0) { return 40 + status; }

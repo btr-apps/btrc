@@ -1,0 +1,290 @@
+//! Fixed work slots on the shared scheduler. The owner sets up a bounded
+//! window before the first request. A slot stays borrowed until its task
+//! returns, even if a seek made that task obsolete.
+
+import Library.Core.Collections.Vector;
+import Library.System.Concurrency.Cancellation;
+import Library.System.Concurrency.TaskScheduler;
+
+/// Keep only detached data in a preparation. The worker must never read
+/// the window or the document. Cancellation may arrive during either stage.
+interface IEditPreparation {
+	bool needsInput();
+	@blocking(io, threadWait) void readInput();
+	@blocking(io, threadWait) void compute();
+	void cancel();
+}
+
+/// The producer owns its inputs and outputs until its slot is free again.
+interface ITaskSlotWork {
+	/// Fill the slot. Only the owner may access thread-affine resources.
+	/// @param background true for a worker, false for an explicit owner path
+	void prepare(bool background);
+
+	/// Drop the input on the owner thread once it is safe to recycle.
+	/// Called exactly once for each valid request, including a full queue,
+	/// cancellation, an exception or a stale completion. Must not throw.
+	void releaseInput();
+}
+
+/// A producer whose work must never run on the requesting thread.
+/// An unavailable worker or a failed preparation leaves the slot failed.
+interface IBackgroundTaskSlotWork {
+	/// Fill the borrowed slot on a worker. Use TASK_IO for blocking I/O.
+	@blocking(io, gpuWait, threadWait, compute) void prepare();
+
+	/// Drop the input on the owner, exactly once per request. Must not throw.
+	void releaseInput();
+}
+
+/// A task and its result occupy the same slot across changes of subject.
+/// Only the pool updates the slot. A producer may borrow it as a
+/// cancellation token during prepare and must drop it in releaseInput.
+class TaskSlot implements ICancellationToken {
+	private Atomic<long long> _subject;
+	private TaskScheduler? _scheduler;
+	/// The owner-capable producer, absent for worker-only tasks.
+	public ITaskSlotWork? work;
+	private IBackgroundTaskSlotWork? _worker;
+	/// Stable position in the pool.
+	public int index;
+	/// Task number until the owner has consumed the completion.
+	public int task = -1;
+	/// Current content identity, or -1 after invalidation.
+	public long long subject { get { return self._subject.load(MemoryOrder.ACQUIRE); } }
+	/// Whether the current result can be displayed.
+	public bool ready = false;
+	/// Whether the worker failed on the last matching request.
+	public bool failed = false;
+
+	/// The pool creates one slot per producer.
+	public TaskSlot(ITaskSlotWork? work, int index, IBackgroundTaskSlotWork? worker = null, TaskScheduler? scheduler = null) {
+		if ((work == null) == (worker == null)) { throw "A task slot needs exactly one producer"; }
+		self._subject.init(-1LL);
+		self._scheduler = scheduler;
+		self.work = work;
+		self._worker = worker;
+		self.index = index;
+	}
+
+	/// One atomic identity serves both the worker's cancellation check and
+	/// the owner's stale-result check. A cancelled loan cannot be renewed.
+	public bool requested() {
+		return self.subject < 0LL || (self._scheduler != null && self._scheduler.isClosed);
+	}
+
+	/// The pool publishes a new identity only after the last writer returns.
+	public void beginRequest(long long subject) {
+		if (self.busy() || subject < 0LL) { throw "Invalid task slot request"; }
+		self.ready = false;
+		self.failed = false;
+		self._subject.store(subject, MemoryOrder.RELEASE);
+	}
+
+	/// Signal the borrowed worker without taking away its inputs.
+	public void invalidate() {
+		self._subject.store(-1LL, MemoryOrder.RELEASE);
+		self.ready = false;
+		self.failed = false;
+	}
+
+	/// Called on a worker, never on an owner retry.
+	@blocking(io, gpuWait, threadWait, compute)
+	public void prepareBackground() {
+		var worker = self._worker;
+		if (worker != null) { worker.prepare(); }
+		else if (self.work != null) { self.work.prepare(true); }
+	}
+
+	/// Release the current input after its writer has returned.
+	public void releaseInput() {
+		var worker = self._worker;
+		if (worker != null) { worker.releaseInput(); }
+		else if (self.work != null) { self.work.releaseInput(); }
+	}
+
+	/// A busy slot cannot be reassigned, even after cancellation.
+	public bool busy() { return self.task >= 0; }
+}
+
+/// An owner-thread window of tasks. Prepare all producers before submitting.
+/// Poll from the owner and keep calling close until every writer has retired.
+class TaskSlotPool implements ITaskHandler {
+	private Vector<TaskSlot> _slots = [];
+	private TaskScheduler? _scheduler = null;
+	private int _client = -1;
+	private int _pending = 0;
+	private bool _started = false;
+	private bool _closing = false;
+	private bool _retry = false;
+
+	/// @param background false for an owner-only provider
+	/// @param concurrency maximum simultaneous writers. One permits shared scratch.
+	/// @param scheduler optional scheduler owned by the caller
+	public TaskSlotPool(bool background = true, int concurrency = 1, TaskScheduler? scheduler = null) {
+		if (concurrency < 1) { throw "A task pool needs at least one writer"; }
+		if (!background) { return; }
+		if (scheduler != null) {
+			self._client = scheduler.addClient(self, concurrency);
+			self._scheduler = scheduler;
+			return;
+		}
+		try {
+			var shared = TaskScheduler.shared();
+			self._client = shared.addClient(self, concurrency);
+			self._scheduler = shared;
+		} catch (string error) {
+			/* The provider can still prepare on the owner when the
+			 * shared scheduler has no free client registration. */
+			self._scheduler = null;
+		}
+	}
+
+	private TaskSlot registerSlot(ITaskSlotWork? work, IBackgroundTaskSlotWork? worker) {
+		if (self._started || self._closing) { throw "Cannot grow an active task pool"; }
+		var slot = TaskSlot(work, self._slots.length, worker, self._scheduler);
+		self._slots.push(slot);
+		return slot;
+	}
+
+	/// Register a producer that can also run on the owner.
+	public TaskSlot add(ITaskSlotWork work) { return self.registerSlot(work, null); }
+
+	/// Register a worker-only producer. Retries also run on a worker.
+	public TaskSlot addWorker(IBackgroundTaskSlotWork work) { return self.registerSlot(null, work); }
+
+	/// Whether requests can run on a worker.
+	public bool background() { return self._scheduler != null; }
+
+	/// Includes cancelled tasks until their completions arrive.
+	public bool pending() { return self._pending > 0; }
+
+	/// Run only the producer. The owner checks identity before accepting its result.
+	@blocking(io, gpuWait, threadWait, compute)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			var slot = self._slots.get(argument);
+			if (slot.subject != subject) { return -1; }
+			slot.prepareBackground();
+		}
+		catch (string error) { return -1; }
+		return 0;
+	}
+
+	private void checkSlot(TaskSlot slot) {
+		if (slot.index < 0 || slot.index >= self._slots.length || self._slots.get(slot.index) != slot) {
+			throw "Task slot belongs to another pool";
+		}
+	}
+
+	/// Invalidate the entire window without waiting for workers.
+	public void cancel() {
+		var scheduler = self._scheduler;
+		if (scheduler != null && !scheduler.isClosed) { scheduler.cancel(self._client); }
+		self._retry = false;
+		for slot in self._slots { slot.invalidate(); }
+	}
+
+	/// Retire just one result while its visible neighbors remain valid.
+	public void retire(TaskSlot slot) {
+		self.checkSlot(slot);
+		var scheduler = self._scheduler;
+		bool pending = slot.busy() && slot.subject >= 0LL;
+		slot.invalidate();
+		if (scheduler != null && pending) { scheduler.cancelTask(slot.task); }
+	}
+
+	/// Update a queued request after scrolling or a direction change.
+	/// Running and retired slots keep their original loan. Returns false
+	/// when the scheduler can no longer change the order.
+	public bool reprioritize(TaskSlot slot, TaskPriority priority, double distance) {
+		self.checkSlot(slot);
+		var scheduler = self._scheduler;
+		return scheduler != null && !self._closing && slot.busy() && slot.subject >= 0LL &&
+			scheduler.reprioritize(slot.task, priority, distance);
+	}
+
+	/// A prefetched item has entered the visible window.
+	public void promote(TaskSlot slot, double distance) {
+		self.reprioritize(slot, TASK_VISIBLE, distance);
+	}
+
+	/// Request a free slot. Return true only for a completed owner-side request.
+	/// Only producers registered with add can retry on the owner. A full
+	/// queue leaves the slot free and asks the owner to retry at its next poll.
+	/// Use TASK_IO for blocking reads so CPU workers stay available.
+	public bool request(TaskSlot slot, long long subject, TaskPriority priority, double distance, TaskLane lane = TASK_CPU) {
+		self.checkSlot(slot);
+		if (self._closing) { throw "Task slot pool is closing"; }
+		var work = slot.work;
+		bool retry = work != null && slot.failed && slot.subject == subject;
+		slot.beginRequest(subject);
+		self._started = true;
+		var scheduler = self._scheduler;
+		if (scheduler == null || retry) {
+			try {
+				if (work == null) { slot.failed = true; return false; }
+				work.prepare(false);
+				slot.ready = true;
+				return true;
+			} finally { slot.releaseInput(); }
+		}
+		slot.task = scheduler.submit(self._client, priority, distance, subject, slot.index, lane);
+		if (slot.task < 0) {
+			slot.invalidate();
+			self._retry = true;
+			slot.releaseInput();
+			return false;
+		}
+		self._pending++;
+		return false;
+	}
+
+	/// Collect completions without waiting. True means the owner should
+	/// reconsider the window, including a previously full queue.
+	public bool poll() {
+		var scheduler = self._scheduler;
+		bool changed = self._retry;
+		self._retry = false;
+		if (scheduler == null) { return changed; }
+		if (scheduler.isClosed) {
+			/* Closing the scheduler discards completions. removeClient
+			 * refuses to release slots until all failed joins are retried. */
+			scheduler.removeClient(self._client);
+			self._scheduler = null;
+			self._closing = true;
+			self.cancel();
+			for slot in self._slots {
+				if (slot.busy()) { slot.task = -1; slot.releaseInput(); }
+			}
+			self._pending = 0;
+			return true;
+		}
+		if (self._pending == 0) { return changed; }
+		scheduler.pump();
+		while (self._pending > 0) {
+			TaskCompletion done = scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+			var slot = self._slots.get(done.argument);
+			if (slot.task != done.task) { throw "Task completion lost its slot"; }
+			self._pending--;
+			slot.task = -1;
+			slot.releaseInput();
+			changed = true;
+			if (done.subject != slot.subject || done.generation != scheduler.generation(self._client)) { continue; }
+			slot.ready = done.ran && done.result == 0;
+			slot.failed = done.ran && done.result != 0;
+		}
+		return changed;
+	}
+
+	/// Stop admission and release the client once all writers have returned.
+	public bool close() {
+		if (!self._closing) { self.cancel(); self._closing = true; }
+		self.poll();
+		if (self.pending()) { return false; }
+		var scheduler = self._scheduler;
+		if (scheduler != null) { scheduler.removeClient(self._client); self._scheduler = null; }
+		return true;
+	}
+}

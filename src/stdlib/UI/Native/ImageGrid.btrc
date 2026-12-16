@@ -22,7 +22,7 @@ import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
 import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Native.FilmstripScrubber;
-import Library.UI.Native.GPUFrameStream;
+import Library.GPU.GPUFrameStream;
 import Library.UI.Native.ImageTileCache;
 import Library.UI.Native.MediaPagerInteraction;
 import Library.Core.Math;
@@ -86,6 +86,9 @@ class ImageGridOptions {
 	public int previewCacheCapacity = 16;
 	/// Maximum requested edge length for a decoded preview.
 	public int previewMaxEdge = 2048;
+	/// Optional borrowed scheduler for tile downloads and decoding.
+	/// The application gallery uses the process scheduler by default.
+	public TaskScheduler? decodeScheduler = null;
 	/// Number of workers available for tile decoding.
 	public int workerCount = 4;
 	/// Limit on the number of tiles in a visible grid batch.
@@ -403,6 +406,8 @@ interface IImageGridOrderBinding {
 
 /// Optional pipeline preparation for a gallery's replacement grid.
 interface IImageGridPreparation {
+	/// Schedules the first visible tiles while the pipeline is being prepared.
+	void prefetchViewport(ImageGrid grid, float width, float height);
 	/// Polls the renderer for this frame's actual surface format.
 	bool readyForFormat(GPUTextureFormat format);
 }
@@ -520,6 +525,7 @@ class ImageGrid {
 	/// Vertical origin of the last viewer photo rectangle.
 	public float lastViewerPhotoY = 0.0f;
 	/// Width of the last viewer photo rectangle.
+	public int lastViewerItem = -1;
 	public float lastViewerPhotoW = 0.0f;
 	/// Height of the last viewer photo rectangle.
 	public float lastViewerPhotoH = 0.0f;
@@ -1403,6 +1409,7 @@ class ImageGrid {
 	/// Render the direct-manipulation multi-panel pager (live grid behind translucent backdrop + prev/current/next).
 	public ImageTileTier renderViewerPagerToSurface(GPUSurfaceRenderer surface, IImageGridSource source, Vector<int> visibleOrder, MediaPagerInteraction pager, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache, float viewportW, float viewportH, int overrideItemIdx = -1, GPUTexture2D? overrideTex = null) {
 		int total = visibleOrder.length;
+		self.lastViewerItem = -1;
 		if (total <= 0) { return IMAGE_TILE_MICRO; }
 		self.drawInto(surface.format());
 		int curPos = ((pager.index % total) + total) % total;
@@ -1470,6 +1477,7 @@ class ImageGrid {
 		float ch = baseH * zoom;
 		float cx0 = (viewportW - cw) * 0.5f + panX + pagePx;
 		float cy0 = (viewportH - ch) * 0.5f + panY + pullPx;
+		self.lastViewerItem = curItem;
 		self.lastViewerPhotoX = cx0;
 		self.lastViewerPhotoY = cy0;
 		self.lastViewerPhotoW = cw;
@@ -1489,6 +1497,18 @@ class ImageGrid {
 			surface.pass().draw(self._previewPipeline, 6, 1, wash, self._backdropTexture);
 		}
 		return curFb == 0 ? IMAGE_TILE_PREVIEW : (thumbnailAtlas.lookupSlot(curItem) >= 0 ? IMAGE_TILE_THUMBNAIL : IMAGE_TILE_MICRO);
+	}
+
+	/// Draw a refinement in the same photo coordinates and transfer mode
+	/// as the fitted override. The surface clips any offscreen border.
+	public void drawViewerDetail(GPUSurfaceRenderer surface, GPUTexture2D texture, float x, float y, float w, float h, float vw, float vh) {
+		float left = self.lastViewerPhotoX + self.lastViewerPhotoW * x;
+		float top = self.lastViewerPhotoY + self.lastViewerPhotoH * y;
+		float width = self.lastViewerPhotoW * w;
+		float height = self.lastViewerPhotoH * h;
+		if (left >= vw || top >= vh || left + width <= 0.0f || top + height <= 0.0f) { return; }
+		var params = ImageGrid.previewParams(left, top, width, height, vw, vh, IMAGE_PREVIEW_PHOTO, 1.0f);
+		surface.pass().draw(self._previewPipeline, 6, 1, params, texture);
 	}
 
 	/// Render the auto-hiding Dock-style bottom filmstrip scrubber (frosted pill/bar + one-draw thumbnails).

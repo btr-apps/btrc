@@ -1,10 +1,13 @@
 import Library.Testing.Expect;
 import Library.UI.Native;
+import Library.UI.Native.ContextInteraction;
+import Library.UI.Native.IButton;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSWindow;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.AppKitEvents;
+import Library.UI.Native.MacOS.AppKitText;
 import Library.Interop.Callback;
 import Library.Media.Image;
 
@@ -40,11 +43,29 @@ class PointerReceiver implements IViewPointerHandler {
 	}
 }
 
+class ContextReceiver implements IViewContextActionHandler {
+	public int calls = 0;
+	public bool consume = true;
+	public bool keyboard = false;
+	public bool contextAction(AppContextActionEvent event) {
+		self.calls++;
+		self.keyboard = event.triggerKind == CONTEXT_TRIGGER_KEYBOARD_MENU;
+		return self.consume;
+	}
+}
+
 class ScrollReceiver implements IViewScrollHandler {
 	public int calls = 0;
+	public int cancelled = 0;
 	public bool scroll(AppScrollEvent event) {
-		self.calls++;
 		Expect.isTrue(event.logicalX == 15.0 && event.logicalY == 20.0);
+		if (event.momentumPhase == APP_SCROLL_CANCELLED) {
+			Expect.isTrue(event.phase == APP_SCROLL_NONE && event.deltaX == 0.0 && event.deltaY == 0.0);
+			Expect.isTrue(event.precise && event.modifiers.shift);
+			self.cancelled++;
+			return true;
+		}
+		self.calls++;
 		Expect.isTrue(event.deltaX == -3.5 && event.deltaY == 8.25 && event.precise);
 		Expect.isTrue(event.phase == APP_SCROLL_CHANGED && event.momentumPhase == APP_SCROLL_BEGAN);
 		Expect.isTrue(event.modifiers.shift && !event.modifiers.command);
@@ -90,13 +111,41 @@ int main() {
 	var hoverScope = CallbackScope();
 	panel.onPointer(hover, hoverScope);
 	panel.onScroll(scroll, hoverScope);
+	// Register the outer menu first, as happens when a virtualized strip
+	// grows another row. Dispatch must still start at the nested button.
+	var outer = ContextReceiver();
+	var child = ContextReceiver();
+	var sibling = ContextReceiver();
+	panel.onContextAction(outer, hoverScope);
+	button.onContextAction(child, hoverScope);
+	var otherButton = GUI.createButton("Sibling");
+	panel.attach(otherButton);
+	otherButton.arrange(0.0, 62.0, 80.0, 34.0);
+	otherButton.onContextAction(sibling, hoverScope);
+	sendPointer(native, NSEventTypeRightMouseDown, 245.0, 60.0);
+	Expect.isTrue(child.calls == 1 && !child.keyboard && outer.calls == 0);
+	child.consume = false;
+	sendPointer(native, NSEventTypeRightMouseDown, 245.0, 60.0);
+	Expect.isTrue(child.calls == 2 && outer.calls == 1, "a declined menu bubbles to the containing panel");
+	var focus = (IToolbarButton?)otherButton;
+	if (focus == null) { throw "Missing native button focus"; }
+	focus.requestToolbarFocus();
+	Expect.isTrue(focus.hasToolbarFocus());
+	var point = native.nativeWindow().frame().origin;
+	point.x = 245.0; point.y = native.contentHeight() - 60.0;
+	var text = AppKitText.nativeValue("");
+	var menu = NSEvent.keyEventWithType(NSEventTypeKeyDown, point, 0UL, 0.0, native.nativeWindow().windowNumber(), null, text, text, false, (unsigned short)110);
+	if (menu == null) { throw "Cannot create a window-local Menu key event"; }
+	NSApplication.sharedApplication().sendEvent(menu);
+	Expect.isTrue(child.calls == 2 && outer.calls == 1 && sibling.calls == 1 && sibling.keyboard, "the keyboard targets focus, even over another button");
 	sendPointer(native, NSEventTypeMouseMoved, 245.0, 60.0);
 	Expect.isTrue(hover.entered == 1 && hover.x == 15.0 && hover.y == 20.0);
 	NativePointerEvents.scroll(native.nativeWindow(), 245.0, 60.0);
-	Expect.isTrue(scroll.calls == 2);
+	Expect.isTrue(scroll.calls == 2 && scroll.cancelled == 1, "a second momentum begin replaces the first stream");
 	root.detach(panel);
 	while (context.dispatchOne()) {}
 	Expect.isTrue(hover.exited == 1);
+	Expect.isTrue(scroll.cancelled == 2, "detaching the panel ends its momentum");
 	Expect.isTrue(panel.close() == CALLBACK_CANCELLATION_COMPLETE && !button.isOpen());
 	Expect.isTrue(hoverScope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 	sendPointer(native, NSEventTypeLeftMouseDown, 45.0, 60.0);

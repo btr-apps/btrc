@@ -90,11 +90,16 @@ interface IViewPointerHandler {
 	@ui bool pointer(AppPointerEvent event);
 }
 /// Receives a scroll event and reports whether the view handled it.
+/// On macOS, accepting a phased scroll captures it through lift and momentum.
+/// Returning false for a later sample leaves that capture intact. A wheel
+/// without phases is hit-tested independently for each event.
 interface IViewScrollHandler {
 	/// Handles a scroll delta and reports whether it was consumed.
 	@ui bool scroll(AppScrollEvent event);
 }
 /// Receives a magnification gesture and reports whether the view handled it.
+/// On macOS, accepting a pinch captures it until it ends or is cancelled,
+/// independently of any scrolling in progress.
 interface IViewMagnifyHandler {
 	/// Handles a magnification event and reports whether it was consumed.
 	@ui bool magnify(AppMagnifyEvent event);

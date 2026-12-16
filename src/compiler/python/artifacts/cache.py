@@ -716,7 +716,7 @@ class ToolchainSourceInventory:
             ("src/compiler/python", {".py"}),
             ("src/compiler/btrc", {".btrc"}),
             ("src/language", {".ebnf", ".asdl", ".toml"}),
-            ("src/runtime/core", {".c", ".h", ".toml"}),
+            ("src/runtime/core", {".btrc", ".c", ".h", ".toml"}),
             ("src/runtime/windows-win32", {".c", ".h"}),
             ("src/runtime/windows-posix", {".c", ".h"}),
             (
@@ -926,7 +926,8 @@ class CacheDirectory:
         return directory
 
     def resolve_modules(self, input_path: str | None = None) -> str:
-        configured = os.environ.get("BTRC_CACHE_DIR")
+        """Use a separate module store when the build driver supplies one."""
+        configured = os.environ.get("BTRC_MODULE_CACHE_DIR") or os.environ.get("BTRC_CACHE_DIR")
         if configured:
             return os.path.abspath(configured)
         start = os.path.dirname(os.path.realpath(input_path)) if input_path else os.path.realpath(os.getcwd())
@@ -1077,7 +1078,7 @@ class ModuleUnitStore:
         if record in {
             "stdlib-prebuilt-v3",
             "stdlib-complete-interface-v1",
-            "group-interface-v2",
+            "group-interface-v3",
             "group-summary-v2",
             "unit-header-v1",
         }:

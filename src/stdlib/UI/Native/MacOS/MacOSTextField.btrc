@@ -3,6 +3,7 @@ import Library.Interop.Callback;
 import Library.UI.Native.ControlEventQueue;
 import Library.UI.Native.ILabel;
 import Library.UI.Native.ITextField;
+import Library.UI.Native.MacOS.AppKitControlSize;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSRunLoop;
 import Library.UI.Native.MacOS.MacOSView;
@@ -25,7 +26,7 @@ class MacOSSearchAction implements IAppKitSearchAction {
  * MacOSView owns attachment, input and teardown; this owner adds editing and
  * ends any active field-editor session before the view closes. AppKit owns
  * selection, IME and field editing. */
-class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility, IAppKitTextEvents, IAppKitNotificationObserver, IAppKitTextAdmission, IAppKitSearchAdmission {
+class MacOSTextField implements ISearchEditor, IInlineTextEditor, IMacOSView, IMacOSViewEligibility, IAppKitTextEvents, IAppKitNotificationObserver, IAppKitTextAdmission, IAppKitSearchAdmission, IAppKitSecureAdmission {
 	private NSTextField? _control;
 	private MacOSView _view;
 	private CallbackScope _native = CallbackScope();
@@ -61,17 +62,25 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	private long long _reservedGeneration = 0LL;
 	private bool _borderless = false;
 	private bool _search = false;
-	private double _searchHeight = 0.0;
+	private bool _finishUnchanged = false;
+	private bool _secure = false;
+	private double _naturalHeight = 0.0;
+	private double _slotHeight = 0.0;
+	private double _fontSize = 0.0;
+	private unsigned long _savedFocusRing = 0UL;
 
-	public MacOSTextField(string text = "", string placeholder = "", bool search = false) {
+	public MacOSTextField(string text = "", string placeholder = "", bool search = false, bool secure = false) {
 		self._control = null;
 		self.requireMainThread();
 		if (text == null || placeholder == null) { throw "Native text field text is missing"; }
+		if (secure && (search || !text.isEmpty())) { throw "Secure fields must start empty"; }
 		self._accepted = text; self._plainDraft = text;
 		CGRect frame = {{0.0, 0.0}, {0.0, 0.0}};
 		self._search = search;
+		self._secure = secure;
 		NSTextField? control = null;
-		if (search) { control = NSSearchField.initWithFrame(self, self._native, frame); }
+		if (secure) { control = NSSecureTextField.initWithFrame(self, self._native, frame); }
+		else if (search) { control = NSSearchField.initWithFrame(self, self._native, frame); }
 		else { control = NSTextField.initWithFrame(self, self._native, frame); }
 		if (control == null) { throw "Cannot create native text field"; }
 		self._control = control; MacOSView? view = null;
@@ -83,7 +92,10 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			/* Preserve the convenience factory's single-line editable cell and
 			 * rounded bezel while constructing the scoped native subclass. */
 			if (!search) { control.setBezelStyle(NSTextFieldRoundedBezel); }
-			self.setPlaceholder(placeholder); control.setDelegate(self, self._native);
+			self.setPlaceholder(placeholder);
+			// AppKit alone owns secure drafts. Never subscribe to the field
+			// editor's storage or copy keystrokes into semantic events.
+			if (!secure) { control.setDelegate(self, self._native); }
 			if (search) {
 				// The large system size meets the toolbar hit target without stretching the bezel.
 				control.setControlSize(NSControlSizeLarge);
@@ -125,10 +137,19 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	public double fittingWidth() { self.nativeControl(); return self._view.fittingWidth(); }
 
 	public double fittingHeight() {
-		self.nativeControl();
-		if (!self._search || self._borderless) { return self._view.fittingHeight(); }
-		if (self._searchHeight == 0.0) { self._searchHeight = self._view.fittingHeight(); }
-		return self._searchHeight;
+		var control = self.nativeControl();
+		if (self._naturalHeight > 0.0) { return self._naturalHeight; }
+		// Search includes the system search and clear affordances. Plain
+		// and secure inputs can measure their single-line cells directly.
+		if (!self._search) {
+			var cell = (NSTextFieldCell?)control.cell();
+			if (cell != null) {
+				var size = cell.cellSize();
+				if (Math.isFinite(size.height) && size.height > 0.0) { self._naturalHeight = size.height; }
+			}
+		}
+		if (self._naturalHeight <= 0.0) { self._naturalHeight = self._view.fittingHeight(); }
+		return self._naturalHeight;
 	}
 
 	public bool isVisible() { self.nativeControl(); return self._view.isVisible(); }
@@ -160,17 +181,15 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	public string toolTip() { return self._view.toolTip(); }
 
 	public void arrange(double x, double y, double width, double height) {
-		var control = self.nativeControl();
-		if (self._search && !self._borderless) {
-			// A stretched NSSearchField can draw both the cell and frame outlines.
-			double natural = self.fittingHeight();
-			if (natural > 0.0 && height > natural) {
-				y += (height - natural) * 0.5;
-				height = natural;
-			}
-		}
-		self._view.arrange(x, y, width, height);
-		if (!self._search && !self._borderless) { control.btrcApplySingleBezelForHeight(height); }
+		if (self._borderless) { self._view.arrange(x, y, width, height); }
+		else { AppKitControlSize.arrange(self._view, x, y, width, height, self.fittingHeight()); }
+		self._slotHeight = height;
+	}
+
+	private void refit() {
+		self._naturalHeight = 0.0;
+		if (self._slotHeight <= 0.0) { return; }
+		AppKitControlSize.refit(self._view, self._slotHeight, self._borderless ? 0.0 : self.fittingHeight());
 	}
 
 	private string draftText() {
@@ -192,13 +211,28 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 		self.replaceText(control, text);
 	}
 
-	public void replaceQuery(string text) {
+	public void finishUnchangedEdits() { self._finishUnchanged = !self._search && !self._secure; }
+
+	public void bindText(string text) {
+		self.stateNode().requireMutation();
+		if (text == null) { throw "Native text field text is missing"; }
+		self.replaceText(self.nativeControl(), text);
+		self._selectionStart = 0UL; self._selectionLength = 0UL;
+		self._compositionOriginal = ""; self._lastDraft = null;
+		var draft = self._draft; if (draft != null) { draft.discardPending(); }
+		var commit = self._commit; if (commit != null) { commit.discardPending(); }
+		var cancel = self._cancel; if (cancel != null) { cancel.discardPending(); }
+	}
+
+	public long long replaceQuery(string text) {
 		self.stateNode().requireMutation(); var control = self.nativeControl();
 		if (text == null) { throw "Native search query is missing"; }
-		if (self.draftText() == text) { return; }
-		bool focused = control.currentEditor() != null;
-		self.replaceText(control, text);
-		if (focused) { self.focus(); }
+		if (self.draftText() != text) {
+			bool focused = control.currentEditor() != null;
+			self.replaceText(control, text);
+			if (focused) { self.focus(); }
+		} else if (!self._composing) { self._accepted = text; }
+		return self._sequence;
 	}
 
 	public void useSeparateClearButton() {
@@ -398,7 +432,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			// A search submits only on Return. Resigning focus settles the draft
 			// without submitting, and Return can repeat an unchanged search.
 			if (self._search && !submit) { self._accepted = draft; return; }
-			if (draft != self._accepted || (self._search && submit)) {
+			if (self._finishUnchanged || draft != self._accepted || (self._search && submit)) {
 				var event = self.snapshot(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE);
 				self._accepted = draft; var channel = self._commit; var ticket = self._commitTicket;
 				if (channel != null && channel.isOpen() && ticket != null) { channel.publishTerminal(event, self._interactionGeneration, self._interaction, ticket); }
@@ -407,6 +441,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	}
 
 	private void cancelInteraction(ControlOrigin origin, ControlCancelReason reason, bool restore) {
+		if (self._secure) { return; }
 		var control = self._control;
 		if (!self._editing && control != null && self.draftText() != self._accepted) {
 			var focused = (NSTextView?)control.currentEditor();
@@ -448,7 +483,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			throw error;
 		}
 		self.rememberSelection();
-		if (!self._interacting && self._plainDraft != self._accepted) {
+		if (!self._interacting && (self._finishUnchanged || self._plainDraft != self._accepted)) {
 			self.beginInteraction();
 			// Refocusing a retained draft starts a new interaction without changing it.
 			self._lastDraft = self._plainDraft; self._lastComposing = self._composing; self._lastDraftRevision = self._modelRevision;
@@ -465,7 +500,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 		try {
 			var context = self.stateNode().context();
 			if (!self._closing && !self._focusCancelled && self.stateNode().effectiveEligible() && (context == null || (!context.treeMutationActive() && !context.nativeFailed()))) {
-				admitted = self.reserveIntent();
+				admitted = self._secure || self.reserveIntent();
 				if (!admitted) { self.nativeFailure("Native text focus admission unavailable"); }
 			}
 		} catch (string error) { self.nativeFailure(error); }
@@ -491,7 +526,7 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 		try {
 			var control = self._control; var context = self.stateNode().context();
 			cancelled = cancelled || self._focusCancelled || self._closing || !self.stateNode().effectiveEligible() || (context != null && context.nativeFailed());
-			if (!cancelled) {
+			if (!cancelled && !self._secure) {
 				var editor = control == null ? null : (NSTextView?)control.currentEditor();
 				if (editor != null) { self.observeEditor(editor); }
 				else { if (self._focusEnding) { self.captureDraft(); self.commitInteraction(); } self.finishEditing(); }
@@ -583,6 +618,11 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	}
 
 	public void eligibilityLost() {
+		if (self._secure) {
+			try { MacOSTextField.eraseSecret(self.nativeControl()); }
+			catch (string error) { self.nativeFailure(error); }
+			return;
+		}
 		try { self.cancelInteraction(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_ELIGIBILITY_LOSS, false); }
 		catch (string error) { self.nativeFailure(error); }
 		finally { try { self.endEditing(false); } catch (string error) { self.nativeFailure(error); } }
@@ -598,11 +638,11 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 	public void setFont(double size) {
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native text field font size"; }
 		var control = self.nativeControl();
-		control.setControlSize((self._search && !self._borderless) || size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
+		if (self._fontSize == size) { return; }
+		control.setControlSize(self._search && !self._borderless ? NSControlSizeLarge : AppKitControlSize.forFont(size));
 		control.setFont(NSFont.systemFontOfSize(size));
-		self._searchHeight = 0.0;
-		var frame = control.frame();
-		if (!self._search && !self._borderless && frame.size.height > 0.0) { control.btrcApplySingleBezelForHeight(frame.size.height); }
+		self._fontSize = size;
+		self.refit();
 	}
 
 	public void setAlignment(TextAlignment alignment) {
@@ -614,20 +654,35 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 
 	public void setBorderless(bool borderless) {
 		var control = self.nativeControl();
+		if (self._borderless == borderless) { return; }
+		if (borderless) { self._savedFocusRing = control.focusRingType(); }
+		control.setBordered(false);
+		control.setBezeled(!borderless);
+		control.setDrawsBackground(!borderless);
+		control.setFocusRingType(borderless ? NSFocusRingTypeNone : self._savedFocusRing);
+		if (self._search) {
+			control.setControlSize(borderless && self._fontSize > 0.0 ? AppKitControlSize.forFont(self._fontSize) : NSControlSizeLarge);
+		} else if (!borderless) { control.setBezelStyle(NSTextFieldRoundedBezel); }
 		self._borderless = borderless;
-		self._searchHeight = 0.0;
-		var frame = control.frame();
-		control.btrcSetBorderless(borderless, frame.size.height);
+		self.refit();
+		control.setNeedsDisplay(true);
 	}
 
 	public void focus() {
 		self.stateNode().requireMutation();
 		var control = self.nativeControl();
+		// Re-focusing an active field can reset its selection and IME range.
+		if (control.currentEditor() != null) { return; }
 		var window = control.window();
 		if (window != null && self.stateNode().effectiveEligible()) { window.makeFirstResponder(control); }
 	}
 
 	public bool isEnabled() { return self.nativeControl().isEnabled(); }
+
+	class void eraseSecret(NSTextField control) {
+		if (control.currentEditor() != null && !control.abortEditing()) { throw "Cannot end secure text editing"; }
+		control.setStringValue(AppKitText.nativeValue(""));
+	}
 
 	public CallbackCancellation pollClose() {
 		self.requireMainThread(); if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
@@ -646,7 +701,13 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			try { self.cancelInteraction(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_SOURCE_CLOSING, false); }
 			catch (string error) { self.nativeFailure(error); }
 			self._changingNative = true;
-			try { var control = self._control; if (control != null) { control.abortEditing(); } }
+			try {
+				var control = self._control;
+				if (control != null) {
+					if (self._secure) { MacOSTextField.eraseSecret(control); }
+					else { control.abortEditing(); }
+				}
+			}
 			catch (string error) { self.nativeFailure(error); }
 			finally {
 				self._changingNative = false;
@@ -656,5 +717,25 @@ class MacOSTextField implements ISearchEditor, IMacOSView, IMacOSViewEligibility
 			}
 		}
 		return self.pollClose();
+	}
+}
+
+/// Only submission crosses the native to managed boundary with a value.
+class MacOSSecureTextField extends MacOSTextField implements ISecureTextField {
+	public MacOSSecureTextField(string placeholder) { super("", placeholder, false, true); }
+
+	public void clear() {
+		self.stateNode().requireMutation();
+		MacOSTextField.eraseSecret(self.nativeControl());
+	}
+
+	public string takeText() {
+		self.stateNode().requireMutation();
+		var control = self.nativeControl();
+		var editor = (NSTextView?)control.currentEditor();
+		if (editor != null && editor.hasMarkedText()) { throw "Finish entering the value first"; }
+		string value = editor == null ? AppKitText.ownedValue(control.stringValue()) : AppKitText.ownedValue(editor.string());
+		MacOSTextField.eraseSecret(control);
+		return value;
 	}
 }

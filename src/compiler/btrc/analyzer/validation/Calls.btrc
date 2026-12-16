@@ -307,6 +307,19 @@ class CallValidator {
 			if (argumentName != "") { TypeValidator.fail("'" + name + "()' does not accept named arguments", call); }
 		}
 		if (form == "gpu-only") { TypeValidator.fail("'" + name + "' is only available in GPU code", call); }
+		if (form == "simd") {
+			Vector<Node> argumentTypes = [];
+			for argument in call.args() {
+				Node? inferred = self.types.inferType(argument, vars);
+				argumentTypes.push(inferred == null ? SemanticTypeSystem.primitive("unknown") : inferred);
+			}
+			string signature = self.gpuValues.cpuMismatch(name, argumentTypes, call.args());
+			if (signature != "") {
+				TypeValidator.fail("'" + name + "()' expects " + signature, call);
+			}
+			self.state.analyzed.recordGpuValueCall(call);
+			return;
+		}
 		if (self.types.gpuCallOperation(call, vars) != null) {
 			self.state.analyzed.recordGpuValueCall(call);
 			return;
@@ -445,7 +458,7 @@ class CallValidator {
 					}
 					Node? payload = self.types.resolveAliases(self.types.inferType(call.args().get(0), vars));
 					if (payload != null && !self.types.atomicPayload(payload)) {
-						TypeValidator.fail("Atomic<T> payload must be bool, int, uint, or a raw pointer", call);
+						TypeValidator.fail("Atomic<T> payload " + SemanticTypeSystem.atomicPayloadRequirement(), call);
 					}
 					return;
 				}
@@ -939,6 +952,9 @@ class CallValidator {
 
 	public void addMethodSubstitutions(Node method, Node call, Map<string, Node> substitutions) {
 		if (method.genericParams().length == 0) { return; }
+		if (call.genericArgs().length > 0 && method.genericValueParams().length > 0) {
+			TypeValidator.fail("Method '" + method.name + "' requires a constant generic argument", call);
+		}
 		Vector<Node>? inferred = self.state.analyzed.methodCallArguments(call);
 		if (inferred == null) {
 			TypeValidator.fail("Cannot infer generic arguments for method '" + method.name + "'", call);
@@ -952,6 +968,41 @@ class CallValidator {
 		while (index < method.genericParams().length) {
 			substitutions.put(method.genericParams().get(index), arguments.get(index));
 			index = index + 1;
+		}
+	}
+
+	/* Erasure is local to a paired call. Neither copying a callable nor
+	 * assigning it to an unrelated variable may change its signature. */
+	private void bindRealtimeContext(Node expected, Node callback, Vector<Node> params, int position, Node call, int count, Map<string, Node> vars) {
+		if (callback.kind != NK_IDENTIFIER || position + 1 >= params.length || vars.has(callback.name) ||
+			!self.state.analyzed.funcTable.has(callback.name)) { return; }
+		/* Keep typedefs nested in the signature for the callback typedef
+		 * registry. The equality check resolves each component separately. */
+		Node? slot = SemanticTypeSystem.resolveOuterTypedefType(expected, self.state.analyzed.typedefTable);
+		if (slot == null || slot.base != "__realtime_fn_ptr" || slot.pointerDepth != 0 || slot.isArray) { return; }
+		Node target = self.state.analyzed.funcTable.get(callback.name);
+		if (!target.isRealtime || target.bodyNode == null || target.params().length == 0 ||
+			slot.genericArgs().length != target.params().length + 1) { return; }
+		Node opaque = SemanticTypeSystem.primitive("void");
+		opaque.pointerDepth = 1;
+		if (!self.types.aliasTypesSame(slot.genericArgs().get(1), opaque) ||
+			!self.types.aliasTypesSame(params.get(position + 1).type, opaque)) { return; }
+		Node direct = CallableSignature.sourceFunctionPointer(target);
+		Node? typed = self.types.resolveAliases(direct.genericArgs().get(1));
+		if (typed == null || !typed.base.startsWith("struct ") || typed.pointerDepth != 1 || typed.isArray ||
+			typed.isNullable || typed.isConst || typed.isVolatile) { return; }
+		for parameter in target.params() { if (parameter.keep_) { return; } }
+		direct.genericArgsMut().set(1, opaque);
+		if (!self.types.assignmentCompatible(slot, direct) || !self.types.callableConstLayersMatch(slot, direct)) { return; }
+		for (int i = 0; i < count; i++) {
+			string named = i < call.argNames().length ? call.argNames().get(i) : "";
+			if ((named.isEmpty() ? i : self.parameterIndex(params, named)) != position + 1) { continue; }
+			Node context = call.args().get(i);
+			if (context.kind != NK_NULL_LITERAL && !self.types.aliasTypesSame(typed, self.types.inferType(context, vars))) {
+				TypeValidator.fail(f"Realtime callback '{callback.name}' requires a matching '{typed.base}*' context or null", context);
+			}
+			self.types.bindRealtimeContext(callback, slot);
+			return;
 		}
 	}
 
@@ -1010,6 +1061,7 @@ class CallValidator {
 				bool genericBrace = argument.kind == NK_BRACE_INITIALIZER && aggregate.pointerDepth <= 1 && aggregate.genericArgs().length > 0 && self.state.analyzed.isGenericClass(aggregate.base);
 				acceptedAggregate = collection || contextualTernary || record || genericBrace;
 			}
+			self.bindRealtimeContext(expected, argument, params, parameterIndex, call, count, vars);
 			self.types.validateRealtimeFunctionValue(expected, argument, vars);
 			if (!self.types.contextualAggregateInitializer(argument)) {
 				Node? parameterValueType = self.storage.arrayParameterValueType(expected);

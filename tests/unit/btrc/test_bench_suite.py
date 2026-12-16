@@ -38,7 +38,7 @@ def test_exception_benchmark_selects_one_runtime_in_both_compilers(immutable_btr
         emitted = generated.read_bytes()
         assert emitted == reference.c_source.encode("utf-8")
         assert b"BTRC_SINGLE_THREADED" not in emitted and b"BTRC_BATCH_FAST_RUNTIME" not in emitted
-        assert (b"__btrc_fast_str_hdr" in emitted) == batch
+        assert (b"__btrc_string_slab_allocate" in emitted) == batch
         assert (b"__btrc_string_addr_bounds" in emitted) != batch
         NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=binary)
         run = subprocess.run([str(binary)], capture_output=True, check=True, timeout=RUN_TIMEOUT)

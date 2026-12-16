@@ -1,6 +1,8 @@
 /* Transitive, fail-closed realtime-effect analysis. */
 
 
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
 import ../frontend/Timing.btrc;
 import ../frontend/Models.btrc;
 import ../generated/ast/Node.btrc;
@@ -37,7 +39,102 @@ class RealtimeEvent {
 	}
 }
 
+/* Local integer snapshots whose nonpositive branch cannot fall through. */
+class RealtimePositiveDivisors {
+	private Map<string, bool> stable = {};
+	private Map<Node, bool> sites = {};
+	private bool jumped = false;
+
+	public RealtimePositiveDivisors() {}
+
+	private bool endsWithReturn(Node? statement) {
+		if (statement == null) { return false; }
+		if (statement.kind == NK_BLOCK) {
+			var statements = statement.statements();
+			return statements.length > 0 && self.endsWithReturn(statements.get(statements.length - 1));
+		}
+		if (statement.kind == NK_IF_STMT) {
+			return self.endsWithReturn(statement.thenBlock) && self.endsWithReturn(statement.elseBlock);
+		}
+		if (statement.kind == NK_ELSE_BLOCK) { return self.endsWithReturn(statement.bodyNode); }
+		if (statement.kind == NK_ELSE_IF) { return self.endsWithReturn(statement.ifStmt); }
+		return statement.kind == NK_RETURN_STMT;
+	}
+
+	public void afterStatement(Node? declaration, Node statement) {
+		if (declaration == null || declaration.kind != NK_VAR_DECL_STMT || statement.kind != NK_IF_STMT || statement.elseBlock != null) { return; }
+		Node? t = declaration.type;
+		if (declaration.isState || declaration.initializer == null || t == null || t.base != "int" ||
+			t.isStatic || t.isExtern || t.isVolatile || t.isNullable || t.isArray || t.pointerDepth != 0) { return; }
+		Node? test = statement.condition;
+		if (test == null || test.kind != NK_BINARY_EXPR || (test.op != "<=" && test.op != ">=" && test.op != "<" && test.op != ">")) { return; }
+		bool left = test.op == "<=" || test.op == "<";
+		Node value = left ? test.left : test.right;
+		Node limit = left ? test.right : test.left;
+		if (value.kind == NK_IDENTIFIER && value.name == declaration.name && limit.kind == NK_INT_LITERAL &&
+			limit.raw == ((test.op == "<=" || test.op == ">=") ? "0" : "1") && self.endsWithReturn(statement.thenBlock)) {
+			self.stable.put(value.name, true);
+		}
+	}
+
+	private void invalidate(string? name) {
+		if (name != null && self.stable.has(name)) { self.stable.put(name, false); }
+	}
+
+	public void observe(Node node) {
+		/* Jumps can bypass the guard. Later writes can reach earlier sites
+		 * on the next iteration of a bounded loop. */
+		if (node.kind == NK_GOTO_STMT) { self.jumped = true; }
+		if (self.stable.length == 0) { return; }
+		if (node.kind == NK_VAR_DECL_STMT) { self.invalidate(node.name); }
+		else if (node.kind == NK_FOR_IN_STMT) {
+			self.invalidate(node.varName);
+			self.invalidate(node.varName2);
+		} else if (node.kind == NK_ASSIGN_EXPR && node.target.kind == NK_IDENTIFIER) {
+			self.invalidate(node.target.name);
+		} else if (node.kind == NK_UNARY_EXPR && (node.op == "&" || node.op == "++" || node.op == "--") && node.operand.kind == NK_IDENTIFIER) {
+			self.invalidate(node.operand.name);
+		} else if (node.kind == NK_BINARY_EXPR && (node.op == "/" || node.op == "%") && node.right.kind == NK_IDENTIFIER) {
+			if (self.stable.has(node.right.name) && self.stable.get(node.right.name)) { self.sites.put(node, true); }
+		}
+	}
+
+	public bool proves(Node site) {
+		return !self.jumped && self.sites.has(site) && self.stable.get(site.right.name);
+	}
+}
+
 class RealtimeCallable {
+	/* Propagate each unsafe verdict once. Diagnostics still follow the
+	 * original event order, independent of the queue's seed order. */
+	class Map<string, bool> unsafeCallers(Map<string, RealtimeCallable> callables, Vector<string> keys, Map<string, bool>? initial = null) {
+		Map<string, bool> unsafe = {};
+		if (initial != null) { unsafe.merge(initial); }
+		for key in keys {
+			for event in callables.get(key).events {
+				if (event.isEffect) { unsafe.put(key, true); break; }
+			}
+		}
+		if (unsafe.length == 0) { return unsafe; }
+		Map<string, Vector<string>> callers = {};
+		for key in keys {
+			if (unsafe.has(key)) { continue; }
+			for event in callables.get(key).events {
+				if (!callers.has(event.target)) { Vector<string> row = []; callers.put(event.target, row); }
+				callers.get(event.target).push(key);
+			}
+		}
+		Vector<string> pending = unsafe.keys();
+		while (pending.length > 0) {
+			string target = pending.pop();
+			if (!callers.has(target)) { continue; }
+			for caller in callers.get(target) {
+				if (!unsafe.has(caller)) { unsafe.put(caller, true); pending.push(caller); }
+			}
+		}
+		return unsafe;
+	}
+
 	public string key;
 	public string label;
 	public string owner;
@@ -46,10 +143,12 @@ class RealtimeCallable {
 	public Map<string, Node> variables;
 	public Map<string, bool> localNames;
 	public Map<string, bool> addressTakenNames;
+	public RealtimePositiveDivisors? divisors = null;
 	public Vector<RealtimeEvent> events;
 	/* After its first effect a callable's verdict and witness are fixed; see
 	 * RealtimeAnalyzer.effect. */
 	public bool settled;
+	public bool replayed = false;
 	/* The bindings a lexical scope displaced in variables, innermost last,
 	 * so closing the scope restores each name's enclosing type. */
 	private Vector<string> displacedNames;
@@ -149,6 +248,21 @@ class RealtimeCallable {
 	}
 }
 
+/* A diagnostic owns its path after the traversal releases its queue. */
+class UiEffectPath {
+	public string path;
+	public string operation;
+	public int line;
+	public int col;
+
+	public UiEffectPath(string path, string operation, int line, int col) {
+		self.path = path;
+		self.operation = operation;
+		self.line = line;
+		self.col = col;
+	}
+}
+
 class RealtimeWitness {
 	public string category;
 	public string operation;
@@ -180,24 +294,46 @@ class RealtimeIntegralRange {
 		self.maxUnsigned = maxUnsigned;
 	}
 
-	class RealtimeIntegralRange forBase(string base) {
-		if (base == "char") { return RealtimeIntegralRange(true, false, 0LL, 127ULL); }
+	class RealtimeIntegralRange forBase(string declaredBase, Analyzed analyzed) {
+		string base = declaredBase;
+		if (base == "char") { base = analyzed.charSigned ? "signed char" : "unsigned char"; }
+		if (base == "long" || base == "long int" || base == "signed long" || base == "signed long int") { base = analyzed.longBits == 64 ? "int64_t" : "int32_t"; }
+		if (base == "unsigned long" || base == "unsigned long int") { base = analyzed.longBits == 64 ? "uint64_t" : "uint32_t"; }
+		if (base == "ssize_t" || base == "ptrdiff_t" || base == "intptr_t") { base = analyzed.pointerBits == 64 ? "int64_t" : "int32_t"; }
+		if (base == "size_t" || base == "uintptr_t") { base = analyzed.pointerBits == 64 ? "uint64_t" : "uint32_t"; }
 		if (base == "signed char" || base == "int8_t") { return RealtimeIntegralRange(true, true, -128LL, 127ULL); }
 		if (base == "unsigned char" || base == "uint8_t" || base == "byte") { return RealtimeIntegralRange(true, false, 0LL, 255ULL); }
 		if (base == "short" || base == "short int" || base == "signed short" || base == "signed short int" || base == "int16_t") { return RealtimeIntegralRange(true, true, -32768LL, 32767ULL); }
 		if (base == "unsigned short" || base == "unsigned short int" || base == "uint16_t") { return RealtimeIntegralRange(true, false, 0LL, 65535ULL); }
-		if (base == "int" || base == "signed" || base == "signed int" || base == "int32_t" || base == "long" || base == "long int" || base == "signed long" || base == "signed long int") { return RealtimeIntegralRange(true, true, -2147483648LL, 2147483647ULL); }
-		if (base == "unsigned" || base == "unsigned int" || base == "uint" || base == "uint32_t" || base == "unsigned long" || base == "unsigned long int") { return RealtimeIntegralRange(true, false, 0LL, 4294967295ULL); }
-		if (base == "long long" || base == "long long int" || base == "signed long long" || base == "signed long long int" || base == "int64_t" || base == "ssize_t" || base == "ptrdiff_t" || base == "intptr_t" || base == "intmax_t") { return RealtimeIntegralRange(true, true, -9223372036854775807LL - 1LL, 9223372036854775807ULL); }
-		if (base == "unsigned long long" || base == "unsigned long long int" || base == "uint64_t" || base == "size_t" || base == "uintptr_t" || base == "uintmax_t") { return RealtimeIntegralRange(true, false, 0LL, 18446744073709551615ULL); }
+		if (base == "int" || base == "signed" || base == "signed int" || base == "int32_t") { return RealtimeIntegralRange(true, true, -2147483648LL, 2147483647ULL); }
+		if (base == "unsigned" || base == "unsigned int" || base == "uint" || base == "uint32_t") { return RealtimeIntegralRange(true, false, 0LL, 4294967295ULL); }
+		if (base == "long long" || base == "long long int" || base == "signed long long" || base == "signed long long int" || base == "int64_t" || base == "intmax_t") { return RealtimeIntegralRange(true, true, -9223372036854775807LL - 1LL, 9223372036854775807ULL); }
+		if (base == "unsigned long long" || base == "unsigned long long int" || base == "uint64_t" || base == "uintmax_t") { return RealtimeIntegralRange(true, false, 0LL, 18446744073709551615ULL); }
 		return RealtimeIntegralRange();
 	}
 
-	class bool containsUnsigned(RealtimeIntegralRange range, unsigned long long value) { return range.valid && value <= range.maxUnsigned; }
+	/* Keep both endpoints representable. A counter's minimum is never
+	 * positive, so one suffices as the lower bound of any positive literal. */
+	class RealtimeIntegralRange forLiteral(Node? expression, int longBits) {
+		if (expression == null) { return RealtimeIntegralRange(); }
+		bool negative = expression.kind == NK_UNARY_EXPR && expression.op == "-";
+		Node? literal = negative ? expression.operand : expression;
+		if (literal == null || literal.kind != NK_INT_LITERAL) { return RealtimeIntegralRange(); }
+		IntegerLiteral parsed = IntegerLiteral(literal.raw);
+		string base = parsed.typeName(longBits);
+		if (base == "") { return RealtimeIntegralRange(); }
+		bool isSigned = !NumericSemantics.isUnsignedBase(base);
+		unsigned long long magnitude = parsed.details().magnitude;
+		if (negative) {
+			if (!isSigned) { return RealtimeIntegralRange(); }
+			return RealtimeIntegralRange(true, true, -(long long)magnitude, 0ULL);
+		}
+		return RealtimeIntegralRange(true, isSigned, magnitude == 0ULL ? 0LL : 1LL, magnitude);
+	}
 
-	class bool exceedsMax(RealtimeIntegralRange bound, RealtimeIntegralRange ind) { return bound.maxUnsigned > ind.maxUnsigned; }
-
-	class bool belowMin(RealtimeIntegralRange bound, RealtimeIntegralRange ind) { return bound.minSigned < ind.minSigned; }
+	public bool contains(RealtimeIntegralRange value) {
+		return self.valid && value.valid && value.minSigned >= self.minSigned && value.maxUnsigned <= self.maxUnsigned;
+	}
 }
 
 class RealtimeLoopProof {
@@ -303,7 +439,11 @@ class RealtimeCallGraphComponents {
 	}
 }
 
-class RealtimeAnalyzer {
+interface ICallableEffectScan {
+	void scanCallable(RealtimeCallable callable);
+}
+
+class RealtimeAnalyzer implements ICallableEffectScan {
 	private Node program;
 	private Analyzed analyzed;
 	private HostedAbiRepository hostedAbi;
@@ -317,13 +457,12 @@ class RealtimeAnalyzer {
 	private Node? jumpRoot = null;
 	private Map<string, JumpScopeIndex> jumpIndexes = {};
 	private IValidationRecords? records = null;
-	private Node? indexOwner = null;
-	/* Stage B: the top-level declaration each callable belongs to, and the
-	 * declarations (by identity) whose realtime scan replays a record. */
-	private Map<string, Node> ownerOfCallable = {};
+	/* All methods and accessors of a declaration share its replay decision. */
+	private bool replayOwner = false;
 	private Map<string, Vector<ValidationFact>> replays = {};
 	private Map<string, string> externalBlockingEffects = {};
 	private Map<string, bool> lastRecursive = {};
+	private Map<string, Node> sharedGlobals = {};
 	private bool summarize = false;
 
 	public RealtimeAnalyzer(Node program, Analyzed analyzed, HostedAbiRepository hostedAbi, SourceRuntimeSymbols runtimeSymbols, ExpressionTypeResolver expressionTypes) {
@@ -349,7 +488,7 @@ class RealtimeAnalyzer {
 	 * root, the bounded-loop marks lowering reads stay as if nothing ran. */
 	public void configureSummaries(bool summarize) { self.summarize = summarize; }
 
-	public void validate() {
+	public void validate(IParallelBodyRunner? runner = null) {
 		self.analyzed.hasRealtimeSafeCallable = false;
 		bool hasRealtimeRoot = false;
 		int index = 0;
@@ -375,8 +514,7 @@ class RealtimeAnalyzer {
 		self.installReplays();
 		/* Callables of one declaration are contiguous in `order`; each
 		 * declaration scanned live is journaled for a record when wanted. */
-		Map<string, Node> sharedGlobals = {};
-		sharedGlobals.merge(self.analyzed.globalVarTypes);
+		self.sharedGlobals.merge(self.analyzed.globalVarTypes);
 		Vector<string> worklist = [];
 		Map<string, bool> queued = {};
 		index = 0;
@@ -395,10 +533,8 @@ class RealtimeAnalyzer {
 			string key = worklist.get(head);
 			head = head + 1;
 			RealtimeCallable callable = self.callables.get(key);
-			Node declaration = self.ownerOfCallable.get(key);
-			string identity = AstIdentity.key(declaration);
-			if (!self.replays.has(identity)) {
-				self.scanCallable(callable, sharedGlobals);
+			if (!callable.replayed) {
+				self.scanCallable(callable);
 			}
 			for ev in callable.events {
 				if (!ev.isEffect && self.callables.has(ev.target) && !queued.has(ev.target)) {
@@ -427,21 +563,25 @@ class RealtimeAnalyzer {
 			index = index + 1;
 		}
 		if (self.summarize) {
-			self.summarizeAll(queued, sharedGlobals);
+			self.summarizeAll(queued, runner);
 			BtrccPhaseTimer.mark("r-summarize");
 		}
 	}
 
 	/* Prove the callables no root reached, then record the first witness
 	 * of each unsafe function, method and property accessor. */
-	private void summarizeAll(Map<string, bool> scanned, Map<string, Node> sharedGlobals) {
+	private void summarizeAll(Map<string, bool> scanned, IParallelBodyRunner? runner) {
 		Map<string, bool> bounded = {};
 		bounded.merge(self.analyzed.realtimeBoundedLoopKeys);
-		for key in self.order {
-			if (scanned.has(key)) { continue; }
-			RealtimeCallable callable = self.callables.get(key);
-			if (!self.replays.has(AstIdentity.key(self.ownerOfCallable.get(key)))) {
-				self.scanCallable(callable, sharedGlobals);
+		/* The root closure already carries its lowering proofs. Only the
+		 * remaining package summaries need independent event scans. */
+		bool complete = self.records == null && runner != null && runner.capacity() > 1 &&
+			CallableEffectRanges(self, "realtime-effects").scan(runner, self.order, self.callables, self.externalBlockingEffects, self.analyzed, scanned);
+		if (!complete) {
+			for key in self.order {
+				if (scanned.has(key)) { continue; }
+				RealtimeCallable callable = self.callables.get(key);
+				if (!callable.replayed) { self.scanCallable(callable); }
 			}
 		}
 		self.analyzed.realtimeBoundedLoopKeys.clear();
@@ -466,11 +606,14 @@ class RealtimeAnalyzer {
 		while (index < self.program.declarations().length) {
 			Node declaration = self.program.declarations().get(index);
 			IValidationRecords? records = self.records;
+			self.replayOwner = false;
 			if (records != null && (declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_CLASS_DECL)) {
 				Vector<ValidationFact>? facts = records.recorded(RECORD_PHASE_REALTIME, declaration);
-				if (facts != null) { self.replays.put(AstIdentity.key(declaration), facts); }
+				if (facts != null) {
+					self.replayOwner = true;
+					self.replays.put(AstIdentity.key(declaration), facts);
+				}
 			}
-			self.indexOwner = declaration;
 			if (declaration.kind == NK_FUNCTION_DECL) {
 				self.addCallable("function:" + declaration.name, declaration.name, declaration, declaration.bodyNode, "");
 			} else if (declaration.kind == NK_CLASS_DECL) {
@@ -514,7 +657,19 @@ class RealtimeAnalyzer {
 		if (callable.key.endsWith(":set")) {
 			callable.localNames.put("value", true);
 		}
-		self.collectLocals(callable.body, callable);
+		Node? body = callable.body;
+		if (callable.declaration.isRealtime && body != null && body.kind == NK_BLOCK) {
+			var proof = RealtimePositiveDivisors();
+			callable.divisors = proof;
+			Node? previous = null;
+			for statement in body.statements() {
+				self.collectLocals(statement, callable);
+				proof.afterStatement(previous, statement);
+				previous = statement;
+			}
+		} else {
+			self.collectLocals(body, callable);
+		}
 	}
 
 	private void addCallable(string key, string label, Node declaration, Node? body, string owner) {
@@ -522,9 +677,7 @@ class RealtimeAnalyzer {
 		RealtimeCallable callable = RealtimeCallable(key, label, declaration);
 		callable.owner = owner;
 		callable.body = body;
-		Node? indexed = self.indexOwner;
-		Node top = indexed == null ? declaration : indexed;
-		self.ownerOfCallable.put(key, top);
+		callable.replayed = self.replayOwner;
 		self.callables.put(key, callable);
 		self.order.push(key);
 		self.declarationKeys.put(AstIdentity.key(declaration), key);
@@ -533,7 +686,11 @@ class RealtimeAnalyzer {
 	private class bool isRealtimeLeaf(int kind) { return kind == NK_IDENTIFIER || kind == NK_INT_LITERAL || kind == NK_FLOAT_LITERAL || kind == NK_STRING_LITERAL || kind == NK_CHAR_LITERAL || kind == NK_BOOL_LITERAL || kind == NK_NULL_LITERAL || kind == NK_SELF_EXPR || kind == NK_SUPER_EXPR || kind == NK_BREAK_STMT || kind == NK_CONTINUE_STMT || kind == NK_F_STRING_TEXT || kind == NK_DOC_COMMENT || kind == NK_GOTO_STMT || kind == NK_LABEL_STMT; }
 
 	private void collectLocals(Node? node, RealtimeCallable callable) {
-		if (node == null || node.kind == NK_TYPE_EXPR || RealtimeAnalyzer.isRealtimeLeaf(node.kind)) { return; }
+		if (node == null || node.kind == NK_TYPE_EXPR) { return; }
+		if (RealtimeAnalyzer.isRealtimeLeaf(node.kind) && node.kind != NK_GOTO_STMT) { return; }
+		RealtimePositiveDivisors? proof = callable.divisors;
+		if (proof != null) { proof.observe(node); }
+		if (node.kind == NK_GOTO_STMT) { return; }
 		if (node.kind == NK_VAR_DECL_STMT) {
 			callable.localNames.put(node.name, true);
 		} else if (node.kind == NK_UNARY_EXPR && node.op == "&" && node.operand != null && node.operand.kind == NK_IDENTIFIER) {
@@ -542,7 +699,7 @@ class RealtimeAnalyzer {
 		self.collectChildren(node, callable, true);
 	}
 
-	private void scanCallable(RealtimeCallable callable, Map<string, Node> sharedGlobals) {
+	public void scanCallable(RealtimeCallable callable) {
 		Node declaration = callable.declaration;
 		if (self.analyzed.isElidedBody(callable.body)) {
 			if (self.analyzed.externalRealtimeWitnesses.has(callable.label)) {
@@ -602,7 +759,7 @@ class RealtimeAnalyzer {
 		if (callable.settled || callable.body == null) { return; }
 		self.prepareLocals(callable);
 		bool ownsMemo = self.expressionTypes.beginScopedMemo();
-		callable.enterScope(sharedGlobals, self.analyzed);
+		callable.enterScope(self.sharedGlobals, self.analyzed);
 		self.jumpRoot = callable.body;
 		self.visit(callable.body, callable);
 		self.jumpRoot = null;
@@ -1213,9 +1370,14 @@ class RealtimeAnalyzer {
 		return null;
 	}
 
-	/* Integer `/` and every `%` exit on a zero divisor; a floating quotient is plain IEEE division. */
 	private void checkedDivision(string op, Node? leftType, Node? rightType, Node site, RealtimeCallable callable) {
-		if (op == "/" && ((leftType != null && NumericSemantics.isFloating(leftType)) || (rightType != null && NumericSemantics.isFloating(rightType)))) {
+		/* Compound updates materialize the RHS in a temporary before arithmetic. */
+		string divisor = site.kind == NK_BINARY_EXPR && site.right.kind == NK_INT_LITERAL ? site.right.raw : "";
+		if (NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed)) { return; }
+		RealtimePositiveDivisors? proof = callable.divisors;
+		if (proof != null && proof.proves(site) && !callable.addressTakenNames.has(site.right.name) &&
+			rightType != null && rightType.base == "int" && NumericSemantics.isType(leftType, self.analyzed) && !NumericSemantics.isFloating(leftType)) {
+			self.analyzed.recordPositiveDivisor(site);
 			return;
 		}
 		self.effect(callable, "runtime", "checked '" + op + "' operator", site);
@@ -1292,17 +1454,18 @@ class RealtimeAnalyzer {
 			return RealtimeLoopProof();
 		}
 		Node? condition = loop.condition;
-		if (condition == null || condition.kind != NK_BINARY_EXPR || condition.op != "<" && condition.op != ">") {
+		if (condition == null || condition.kind != NK_BINARY_EXPR || condition.op != "<" && condition.op != ">" && condition.op != "<=" && condition.op != ">=") {
 			return RealtimeLoopProof();
 		}
 		/* Either side may name the induction variable; with a declarator on
 		 * each side, the one the update steps is it. */
+		bool ascending = condition.op == "<" || condition.op == "<=";
 		if (condition.left.kind == NK_IDENTIFIER) {
-			RealtimeLoopProof leftProof = self.canonicalInduction(loop, callable, condition.left.name, condition.right, condition.op == "<" ? "++" : "--");
+			RealtimeLoopProof leftProof = self.canonicalInduction(loop, callable, condition.left.name, condition.right, ascending ? "++" : "--");
 			if (leftProof.valid) { return leftProof; }
 		}
 		if (condition.right.kind == NK_IDENTIFIER) {
-			return self.canonicalInduction(loop, callable, condition.right.name, condition.left, condition.op == "<" ? "--" : "++");
+			return self.canonicalInduction(loop, callable, condition.right.name, condition.left, ascending ? "--" : "++");
 		}
 		return RealtimeLoopProof();
 	}
@@ -1320,69 +1483,64 @@ class RealtimeAnalyzer {
 		if (inductionIndex < 0) { return proof; }
 		Node declaration = declarations.get(inductionIndex);
 		Node? initExpr = declaration.initializer;
-		Node? initLiteral = null;
-		if (initExpr != null && initExpr.kind == NK_CAST_EXPR && initExpr.expr != null && initExpr.expr.kind == NK_INT_LITERAL && self.integralScalar(initExpr.targetType, {})) {
-			RealtimeIntegralRange castRange = self.integralRange(initExpr.targetType, {});
-			IntegerLiteralInfo castInfo = IntegerLiteral(initExpr.expr.raw).details();
-			if (!castRange.valid || !castInfo.valid || !RealtimeIntegralRange.containsUnsigned(castRange, castInfo.magnitude)) { return proof; }
-			initLiteral = initExpr.expr;
-		} else if (initExpr != null && initExpr.kind == NK_INT_LITERAL) {
-			initLiteral = initExpr;
-		}
-		if (initLiteral == null) {
+		if (initExpr == null) { return proof; }
+		RealtimeIntegralRange start = RealtimeIntegralRange.forLiteral(initExpr.kind == NK_CAST_EXPR ? initExpr.expr : initExpr, self.analyzed.longBits);
+		if (initExpr.kind == NK_CAST_EXPR && !self.integralRange(initExpr.targetType, {}).contains(start)) {
 			return proof;
 		}
 		Node? inductionType = declaration.type;
 		if (inductionType == null) {
 			inductionType = self.expressionTypes.infer(declaration.initializer, callable.variables);
 		}
-		if (!self.integralScalar(inductionType, {})) { return proof; }
 		RealtimeIntegralRange indRange = self.integralRange(inductionType, {});
-		if (!indRange.valid) { return proof; }
-		IntegerLiteralInfo startInfo = IntegerLiteral(initLiteral.raw).details();
-		if (!startInfo.valid || !RealtimeIntegralRange.containsUnsigned(indRange, startInfo.magnitude)) { return proof; }
+		if (!indRange.contains(start)) { return proof; }
 
 		string boundName = "";
+		RealtimeIntegralRange boundRange = RealtimeIntegralRange();
 		if (bound.kind == NK_IDENTIFIER) {
 			if (bound.name == declaration.name || callable.addressTakenNames.has(bound.name)) { return proof; }
 			Node? rawType = self.expressionTypes.infer(bound, callable.variables);
 			Node? boundType = SemanticTypeSystem.resolveTypedefType(rawType, self.analyzed.typedefTable);
-			RealtimeIntegralRange boundRange = self.integralRange(boundType, {});
+			boundRange = self.integralRange(boundType, {});
 			if (boundType == null || boundType.isVolatile || !boundRange.valid) { return proof; }
 			if (!self.analyzed.globalVarTypes.has(bound.name)) {
 				if (!callable.localNames.has(bound.name)) { return proof; }
 			} else if (!callable.shadowsGlobal(bound.name)) {
 				if (!boundType.isConst || !self.analyzed.globalInitializers.has(bound.name)) { return proof; }
 				Node initializer = self.analyzed.globalInitializers.get(bound.name);
-				if (initializer.kind == NK_INT_LITERAL) {
-					IntegerLiteralInfo value = IntegerLiteral(initializer.raw).details();
-					if (!value.valid || !RealtimeIntegralRange.containsUnsigned(boundRange, value.magnitude)) { return proof; }
-					boundRange.maxUnsigned = value.magnitude;
-					boundRange.minSigned = 0LL;
+				RealtimeIntegralRange value = RealtimeIntegralRange.forLiteral(initializer, self.analyzed.longBits);
+				if (value.valid) {
+					if (!boundRange.contains(value)) { return proof; }
+					boundRange.maxUnsigned = value.maxUnsigned;
+					boundRange.minSigned = value.minSigned;
 				}
 			}
-			if (direction == "++" && RealtimeIntegralRange.exceedsMax(boundRange, indRange)) { return proof; }
-			if (direction == "--" && RealtimeIntegralRange.belowMin(boundRange, indRange)) { return proof; }
 			boundName = bound.name;
-		} else if (bound.kind == NK_INT_LITERAL) {
-			IntegerLiteralInfo boundInfo = IntegerLiteral(bound.raw).details();
-			if (!boundInfo.valid) { return proof; }
-			if (direction == "++" && startInfo.magnitude < boundInfo.magnitude && !RealtimeIntegralRange.containsUnsigned(indRange, boundInfo.magnitude)) {
-				return proof;
-			}
 		} else if (bound.kind == NK_FIELD_ACCESS_EXPR && !bound.arrow && !bound.optional && bound.field == "length" && bound.obj != null && bound.obj.kind == NK_IDENTIFIER) {
 			Node? rawSpan = self.expressionTypes.infer(bound.obj, callable.variables);
 			Node? spanType = rawSpan == null ? null : SemanticTypeSystem.resolveTypedefType(rawSpan, self.analyzed.typedefTable);
-			RealtimeIntegralRange boundRange = self.integralRange(SemanticTypeSystem.primitive("size_t"), {});
+			boundRange = self.integralRange(SemanticTypeSystem.primitive("size_t"), {});
 			if (bound.obj.name == declaration.name || !callable.localNames.has(bound.obj.name) || callable.addressTakenNames.has(bound.obj.name) || spanType == null || spanType.base != "Span" || spanType.pointerDepth != 0 || spanType.isArray || spanType.genericArgs().length != 1 || !boundRange.valid) {
 				return proof;
 			}
-			if (direction == "++" && RealtimeIntegralRange.exceedsMax(boundRange, indRange)) { return proof; }
-			if (direction == "--" && RealtimeIntegralRange.belowMin(boundRange, indRange)) { return proof; }
 			boundName = bound.obj.name;
 		} else {
+			boundRange = RealtimeIntegralRange.forLiteral(bound, self.analyzed.longBits);
+			if (!boundRange.valid) { return proof; }
+		}
+
+		/* An inclusive test runs the step at equality. Compare the endpoints
+		 * directly so the proof itself cannot overflow. */
+		bool inclusive = loop.condition.op == "<=" || loop.condition.op == ">=";
+		if (direction == "++") {
+			if (boundRange.maxUnsigned > indRange.maxUnsigned || inclusive && boundRange.maxUnsigned == indRange.maxUnsigned) { return proof; }
+			if (!indRange.isSigned && boundRange.minSigned < 0LL && (inclusive || boundRange.maxUnsigned == 0ULL)) { return proof; }
+		} else if (boundRange.minSigned < indRange.minSigned || inclusive && boundRange.minSigned == indRange.minSigned) {
 			return proof;
 		}
+		/* Converting a negative counter to unsigned can keep the comparison
+		 * true, including after the final decrement through zero. */
+		if (!boundRange.isSigned && (start.minSigned < 0LL || direction == "--" && inclusive && boundRange.minSigned == 0LL)) { return proof; }
 
 		Vector<Node> updates = RealtimeAnalyzer.forUpdateOperands(loop.update);
 		int stepIndex = -1;
@@ -1410,7 +1568,7 @@ class RealtimeAnalyzer {
 		if (self.analyzed.typedefTable.has(typeExpr.base)) {
 			return self.integralRange(self.analyzed.typedefTable.get(typeExpr.base), self.nextSeen(seen, typeExpr.base));
 		}
-		return RealtimeIntegralRange.forBase(typeExpr.base);
+		return RealtimeIntegralRange.forBase(typeExpr.base, self.analyzed);
 	}
 
 	private bool integralScalar(Node? typeExpr, Map<string, bool> seen) {
@@ -1603,6 +1761,7 @@ class RealtimeAnalyzer {
 	 * with sites at their nodes' current positions, and its bounded-loop
 	 * proofs. */
 	private void installReplays() {
+		if (self.replays.length == 0) { return; }
 		for declaration in self.program.declarations() {
 			string identity = AstIdentity.key(declaration);
 			if (!self.replays.has(identity)) { continue; }
@@ -1611,6 +1770,10 @@ class RealtimeAnalyzer {
 				if (site == null) { self.replayMismatch(declaration); return; }
 				if (fact.kind == VALIDATION_BOUNDED_LOOP) {
 					self.analyzed.recordRealtimeBoundedLoop(site);
+					continue;
+				}
+				if (fact.kind == VALIDATION_POSITIVE_DIVISOR) {
+					self.analyzed.recordPositiveDivisor(site);
 					continue;
 				}
 				if ((fact.kind != VALIDATION_REALTIME_EFFECT && fact.kind != VALIDATION_REALTIME_EDGE) || !self.callables.has(fact.name)) { self.replayMismatch(declaration); return; }
@@ -1639,43 +1802,7 @@ class RealtimeAnalyzer {
 	private Map<string, bool> unsafeFixedPoint(Vector<string> keys) {
 		Map<string, bool> recursive = self.recursiveCallables(keys);
 		self.lastRecursive = recursive;
-		Map<string, bool> unsafe = {};
-		unsafe.merge(recursive);
-		int index = 0;
-		while (index < keys.length) {
-			string key = keys.get(index);
-			Vector<RealtimeEvent> events = self.callables.get(key).events;
-			int eventIndex = 0;
-			while (eventIndex < events.length) {
-				if (events.get(eventIndex).isEffect) {
-					unsafe.put(key, true);
-				}
-				eventIndex = eventIndex + 1;
-			}
-			index = index + 1;
-		}
-		bool changed = true;
-		while (changed) {
-			changed = false;
-			index = 0;
-			while (index < keys.length) {
-				string key = keys.get(index);
-				if (!unsafe.has(key)) {
-					Vector<RealtimeEvent> events = self.callables.get(key).events;
-					int eventIndex = 0;
-					while (eventIndex < events.length) {
-						RealtimeEvent event = events.get(eventIndex);
-						if (!event.isEffect && unsafe.has(event.target)) {
-							unsafe.put(key, true);
-							changed = true;
-						}
-						eventIndex = eventIndex + 1;
-					}
-				}
-				index = index + 1;
-			}
-		}
-		return unsafe;
+		return RealtimeCallable.unsafeCallers(self.callables, keys, recursive);
 	}
 
 	/* A callable is recursive when some call edge leads back to it. That is
@@ -1757,8 +1884,131 @@ class RealtimeAnalyzer {
 	}
 }
 
+/* Package summaries require every live body's effect edges. Scan coarse
+ * ranges against the completed callable table, then retire all events in
+ * source order before computing witnesses or publishing diagnostics. */
+class CallableEffectRanges implements IParallelCheckTask {
+	private ICallableEffectScan analyzer;
+	private string phase;
+	private Vector<RealtimeCallable> work = [];
+	private int width = 0;
+
+	public CallableEffectRanges(ICallableEffectScan analyzer, string phase) {
+		self.analyzer = analyzer;
+		self.phase = phase;
+	}
+
+	private int endOfRange(int start) {
+		return self.work.length - start < self.width ? self.work.length : start + self.width;
+	}
+
+	public string runCheck(int index) {
+		StringBuilder rows = StringBuilder();
+		int start = index * self.width;
+		int end = self.endOfRange(start);
+		for (int i = start; i < end; i++) {
+			RealtimeCallable source = self.work.get(i);
+			RealtimeCallable item = RealtimeCallable(source.key, source.label, source.declaration);
+			item.owner = source.owner;
+			item.body = source.body;
+			self.analyzer.scanCallable(item);
+			rows.append(f"{i}\t{item.events.length}\n");
+			for event in item.events {
+				if (event.isEffect) {
+					rows.append(f"E\t{event.line}\t{event.col}\t{event.category}\t{event.operation}\n");
+				} else {
+					rows.append(f"C\t{event.line}\t{event.col}\t{event.target}\n");
+				}
+			}
+		}
+		rows.append("!");
+		return rows.toString();
+	}
+
+	private int number(string text) {
+		if (text.isEmpty() || text.length > 10 || (text.length > 1 && text[0] == '0')) { return -1; }
+		long long value = 0;
+		for (int i = 0; i < text.length; i++) {
+			char c = text[i];
+			if (c < '0' || c > '9') { return -1; }
+			value = value * 10 + c - '0';
+			if (value > 2147483647LL) { return -1; }
+		}
+		return (int)value;
+	}
+
+	public bool scan(IParallelBodyRunner runner, Vector<string> order, Map<string, RealtimeCallable> callables, Map<string, string> imported, Analyzed analyzed, Map<string, bool>? scanned = null) {
+		if (order.length != callables.length) { return false; }
+		for key in order {
+			if (scanned != null && scanned.has(key)) { continue; }
+			RealtimeCallable item = callables.get(key);
+			if (item.body != null && !analyzed.isElidedBody(item.body) && item.declaration.uiEffect.isEmpty() && !item.declaration.uiBlocking &&
+				(!imported.has(item.label) || imported.get(item.label).isEmpty())) {
+				self.work.push(item);
+			}
+		}
+		int slices = self.work.length / 64;
+		int jobs = runner.capacity();
+		if (jobs < 2 || slices < 2) { return false; }
+		if (jobs <= slices / 2) { slices = 2 * jobs; }
+		self.width = (self.work.length - 1) / slices + 1;
+		int ranges = (self.work.length - 1) / self.width + 1;
+		Vector<string> replies = [];
+		if (!runner.runChecks(ranges, self, self.phase, replies) || replies.length != ranges) { return false; }
+		Map<string, Vector<RealtimeEvent>> pending = {};
+		for (int part = 0; part < ranges; part++) {
+			Vector<string> rows = Strings.split(replies.get(part), "\n");
+			int cursor = 0;
+			int start = part * self.width;
+			int end = self.endOfRange(start);
+			for (int i = start; i < end; i++) {
+				if (cursor >= rows.length) { return false; }
+				Vector<string> header = Strings.split(rows.get(cursor), "\t");
+				cursor++;
+				if (header.length != 2 || self.number(header.get(0)) != i) { return false; }
+				int count = self.number(header.get(1));
+				if (count < 0 || count > rows.length - cursor) { return false; }
+				Vector<RealtimeEvent> events = [];
+				for (int j = 0; j < count; j++) {
+					Vector<string> fields = Strings.split(rows.get(cursor), "\t");
+					cursor++;
+					if ((fields.length != 4 && fields.length != 5) || fields.get(3).isEmpty()) { return false; }
+					RealtimeEvent event = RealtimeEvent();
+					event.line = self.number(fields.get(1));
+					event.col = self.number(fields.get(2));
+					if (event.line < 0 || event.col < 0) { return false; }
+					if (fields.length == 4 && fields.get(0) == "C") {
+						event.target = fields.get(3);
+						if (!callables.has(event.target) || (j > 0 && events.get(j - 1).isEffect)) { return false; }
+					} else if (fields.length == 5 && fields.get(0) == "E") {
+						event.isEffect = true;
+						event.category = fields.get(3);
+						event.operation = fields.get(4);
+						if (event.operation.isEmpty()) { return false; }
+					} else { return false; }
+					events.push(event);
+				}
+				pending.put(self.work.get(i).key, events);
+			}
+			if (rows.length != cursor + 1 || rows.get(cursor) != "!") { return false; }
+		}
+		/* No owner mutation until every range has a complete response. */
+		for key in order {
+			if (scanned != null && scanned.has(key)) { continue; }
+			RealtimeCallable item = callables.get(key);
+			if (pending.has(key)) {
+				item.events = pending.get(key);
+				item.settled = item.events.length > 0 && item.events.get(item.events.length - 1).isEffect;
+			} else {
+				self.analyzer.scanCallable(item);
+			}
+		}
+		return true;
+	}
+}
+
 /// Transitive UI-thread effect proof for `@ui` roots and interface callbacks.
-class UiEffectAnalyzer {
+class UiEffectAnalyzer implements ICallableEffectScan {
 	private Node program;
 	private Analyzed analyzed;
 	private ExpressionTypeResolver expressionTypes;
@@ -1772,6 +2022,7 @@ class UiEffectAnalyzer {
 	private bool customEffects = false;
 	private string currentOwner;
 	private Map<string, string> externalBlockingEffects;
+	private Map<string, Node> sharedGlobals = {};
 
 	public UiEffectAnalyzer(Node program, Analyzed analyzed, ExpressionTypeResolver expressionTypes) {
 		self.program = program;
@@ -1787,11 +2038,27 @@ class UiEffectAnalyzer {
 		self.externalBlockingEffects = {};
 	}
 
-	public void validate(bool reportEscapes, bool warnUnmarkedBlocking, bool errorUnmarkedBlocking, Map<string, bool> exportedPackageFiles, bool collectBlockingEffects, Map<string, string> externalEffects, bool summarize = false) {
+	/* Already inside a post-analysis worker. No nested pool or spawn effect
+	 * can be reached from the read-only check task. */
+	public void validateRoots(Map<string, bool> exportedPackageFiles, Map<string, string> externalEffects) {
+		if (self.prepare(false, false, externalEffects)) {
+			self.finish(false, false, exportedPackageFiles, false, false, false);
+		}
+	}
+
+	public void validate(bool reportEscapes, bool warnUnmarkedBlocking, bool errorUnmarkedBlocking, Map<string, bool> exportedPackageFiles, bool collectBlockingEffects, Map<string, string> externalEffects, bool summarize = false, IParallelBodyRunner? runner = null) {
+		bool allBodies = warnUnmarkedBlocking || errorUnmarkedBlocking || collectBlockingEffects;
+		if (!self.prepare(reportEscapes, allBodies, externalEffects)) { return; }
+		/* Interface decorators can register new callables during traversal. */
+		bool scanned = allBodies && !self.customEffects && runner != null && runner.capacity() > 1 &&
+			CallableEffectRanges(self, "blocking-effects").scan(runner, self.order, self.callables, self.externalBlockingEffects, self.analyzed);
+		self.finish(warnUnmarkedBlocking, errorUnmarkedBlocking, exportedPackageFiles, collectBlockingEffects, summarize, scanned);
+	}
+
+	private bool prepare(bool reportEscapes, bool allBodies, Map<string, string> externalEffects) {
 		self.externalBlockingEffects = externalEffects;
 		if (reportEscapes) { self.reportUiEscapes(); }
 		self.collectInterfaceUiMethods();
-		bool checkUnmarked = warnUnmarkedBlocking || errorUnmarkedBlocking;
 		bool hasCustomEffects = false;
 		for aname in self.analyzed.annotationTable.keys() {
 			Node ann = self.analyzed.annotationTable.get(aname);
@@ -1800,10 +2067,15 @@ class UiEffectAnalyzer {
 		self.indexCallables();
 		/* Every override is checked against its base declarations, whether or
 		 * not a @ui root reaches it: another module's root may. */
-		if (!self.hasUiRoot() && !checkUnmarked && !collectBlockingEffects && !hasCustomEffects && !self.hasOverride()) { return; }
+		if (!self.hasUiRoot() && !allBodies && !hasCustomEffects && !self.hasOverride()) { return false; }
 		self.customEffects = hasCustomEffects;
-		Map<string, Node> sharedGlobals = {};
-		sharedGlobals.merge(self.analyzed.globalVarTypes);
+		self.sharedGlobals.merge(self.analyzed.globalVarTypes);
+		return true;
+	}
+
+	private void finish(bool warnUnmarkedBlocking, bool errorUnmarkedBlocking, Map<string, bool> exportedPackageFiles, bool collectBlockingEffects, bool summarize, bool scanned) {
+		bool checkUnmarked = warnUnmarkedBlocking || errorUnmarkedBlocking;
+		bool hasCustomEffects = self.customEffects;
 		Vector<string> activeOrder = self.order;
 		if (!checkUnmarked && !collectBlockingEffects && !hasCustomEffects) {
 			Vector<string> worklist = [];
@@ -1840,8 +2112,7 @@ class UiEffectAnalyzer {
 				string key = worklist.get(head);
 				head = head + 1;
 				RealtimeCallable callable = self.callables.get(key);
-				self.prepareLocals(callable);
-				self.scanCallable(callable, sharedGlobals);
+				self.scanCallable(callable);
 				for ev in callable.events {
 					if (!ev.isEffect && self.callables.has(ev.target) && !queued.has(ev.target)) {
 						queued.put(ev.target, true);
@@ -1850,16 +2121,15 @@ class UiEffectAnalyzer {
 				}
 			}
 			activeOrder = worklist;
-		} else {
+		} else if (!scanned) {
 			int index = 0;
 			while (index < self.order.length) {
 				RealtimeCallable callable = self.callables.get(self.order.get(index));
-				self.prepareLocals(callable);
-				self.scanCallable(callable, sharedGlobals);
+				self.scanCallable(callable);
 				index = index + 1;
 			}
 		}
-		Map<string, bool> unsafe = self.unsafeFixedPoint(activeOrder);
+		Map<string, bool> unsafe = RealtimeCallable.unsafeCallers(self.callables, activeOrder);
 		int index = 0;
 		while (index < activeOrder.length) {
 			string key = activeOrder.get(index);
@@ -2097,7 +2367,7 @@ class UiEffectAnalyzer {
 		self.declarationKeys.put(AstIdentity.key(declaration), key);
 	}
 
-	private void scanCallable(RealtimeCallable callable, Map<string, Node> sharedGlobals) {
+	public void scanCallable(RealtimeCallable callable) {
 		/* An interface signature's callable carries decorators, not a body. */
 		if (callable.key.startsWith("interface:")) { return; }
 		Node declaration = callable.declaration;
@@ -2113,6 +2383,7 @@ class UiEffectAnalyzer {
 			return;
 		}
 		if (callable.body == null || self.analyzed.isElidedBody(callable.body)) { return; }
+		self.prepareLocals(callable);
 		if (callable.key.startsWith("method:") || callable.key.startsWith("property:")) {
 			int dot = callable.label.indexOf(".");
 			self.currentOwner = dot > 0 ? callable.label.substring(0, dot) : "";
@@ -2120,7 +2391,7 @@ class UiEffectAnalyzer {
 			self.currentOwner = "";
 		}
 		bool ownsMemo = self.expressionTypes.beginScopedMemo();
-		callable.enterScope(sharedGlobals, self.analyzed);
+		callable.enterScope(self.sharedGlobals, self.analyzed);
 		self.visit(callable.body, callable);
 		callable.leaveScope();
 		self.expressionTypes.endScopedMemo(ownsMemo);
@@ -2435,7 +2706,10 @@ class UiEffectAnalyzer {
 						}
 					}
 					if (!missing.isEmpty()) {
-						FeDiagnosticSources.fail(DeclaredEffects.declare(DeclaredEffects.blocking(missing), labels.get(b), callable.label), callable.declaration.line, callable.declaration.col);
+						string message = DeclaredEffects.declare(DeclaredEffects.blocking(missing), labels.get(b), callable.label);
+						var hit = self.findEffectPath(key, missing);
+						if (hit != null) { message = message + f" (reaches '{hit.operation}' via {hit.path})"; }
+						FeDiagnosticSources.fail(message, callable.declaration.line, callable.declaration.col);
 					}
 				}
 				b = b + 1;
@@ -2654,42 +2928,6 @@ class UiEffectAnalyzer {
 		}
 	}
 
-	private Map<string, bool> unsafeFixedPoint(Vector<string> keys) {
-		Map<string, bool> unsafe = {};
-		int index = 0;
-		while (index < keys.length) {
-			string key = keys.get(index);
-			Vector<RealtimeEvent> events = self.callables.get(key).events;
-			int e = 0;
-			while (e < events.length) {
-				if (events.get(e).isEffect) { unsafe.put(key, true); }
-				e = e + 1;
-			}
-			index = index + 1;
-		}
-		bool changed = true;
-		while (changed) {
-			changed = false;
-			index = 0;
-			while (index < keys.length) {
-				string key = keys.get(index);
-				if (!unsafe.has(key)) {
-					Vector<RealtimeEvent> events = self.callables.get(key).events;
-					int e = 0;
-					while (e < events.length) {
-						RealtimeEvent ev = events.get(e);
-						if (!ev.isEffect && unsafe.has(ev.target)) {
-							unsafe.put(key, true);
-							changed = true;
-						}
-						e = e + 1;
-					}
-				}
-				index = index + 1;
-			}
-		}
-		return unsafe;
-	}
 
 	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting) {
 		if (visiting.has(key)) { return null; }
@@ -2752,60 +2990,43 @@ class UiEffectAnalyzer {
 		return tags;
 	}
 
-	private string findTagPath(string rootKey, string wantTag, Map<string, Map<string, bool>> callableTags, string* outTargetLabel) {
-		Vector<string> qKeys = [rootKey];
-		Vector<string> qPaths = [self.callables.get(rootKey).label];
-		Map<string, bool> visited = {};
-		visited.put(rootKey, true);
-		int head = 0;
-		while (head < qKeys.length) {
-			string curKey = qKeys.get(head);
-			string curPath = qPaths.get(head);
-			head = head + 1;
-			if (callableTags.has(curKey) && callableTags.get(curKey).has(wantTag)) {
-				*outTargetLabel = self.callables.get(curKey).label;
-				return curPath;
-			}
-			for ev in self.callables.get(curKey).events {
-				if (ev.isEffect) { continue; }
-				string nxt = ev.target;
-				if (!visited.has(nxt) && self.callables.has(nxt)) {
-					visited.put(nxt, true);
-					qKeys.push(nxt);
-					qPaths.push(curPath + " -> " + self.callables.get(nxt).label);
+	/* Follow edges in declaration order, keeping one predecessor per callable.
+	 * Only the first matching operation needs a formatted path. */
+	private UiEffectPath? findEffectPath(string rootKey, string wanted, Map<string, Map<string, bool>>? tags = null) {
+		Vector<string> queue = [rootKey];
+		Map<string, string> parent = {};
+		parent.put(rootKey, rootKey);
+		for (int head = 0; head < queue.length; head++) {
+			string key = queue.get(head);
+			var current = self.callables.get(key);
+			if (tags != null) {
+				if (tags.has(key) && tags.get(key).has(wanted)) {
+					return UiEffectPath(self.formatEffectPath(parent, key), current.label, current.declaration.line, current.declaration.col);
+				}
+			} else {
+				for ev in current.events {
+					if (ev.isEffect && ev.category == wanted) {
+						return UiEffectPath(self.formatEffectPath(parent, key), ev.operation, ev.line, ev.col);
+					}
 				}
 			}
-		}
-		return "";
-	}
-
-	private RealtimeEvent? findCategoryPath(string rootKey, string wantCat, string* outPath) {
-		Vector<string> qKeys = [rootKey];
-		Vector<string> qPaths = [self.callables.get(rootKey).label];
-		Map<string, bool> visited = {};
-		visited.put(rootKey, true);
-		int head = 0;
-		while (head < qKeys.length) {
-			string curKey = qKeys.get(head);
-			string curPath = qPaths.get(head);
-			head = head + 1;
-			for ev in self.callables.get(curKey).events {
-				if (ev.isEffect && ev.category == wantCat) {
-					*outPath = curPath;
-					return ev;
-				}
-			}
-			for ev in self.callables.get(curKey).events {
-				if (ev.isEffect) { continue; }
-				string nxt = ev.target;
-				if (!visited.has(nxt) && self.callables.has(nxt)) {
-					visited.put(nxt, true);
-					qKeys.push(nxt);
-					qPaths.push(curPath + " -> " + self.callables.get(nxt).label);
-				}
+			for ev in current.events {
+				if (ev.isEffect || parent.has(ev.target) || !self.callables.has(ev.target)) { continue; }
+				parent.put(ev.target, key);
+				queue.push(ev.target);
 			}
 		}
 		return null;
+	}
+
+	private string formatEffectPath(Map<string, string> parent, string leaf) {
+		string key = leaf;
+		string path = self.callables.get(key).label;
+		while (parent.get(key) != key) {
+			key = parent.get(key);
+			path = self.callables.get(key).label + " -> " + path;
+		}
+		return path;
 	}
 
 	private void checkCustomEffects(Map<string, bool> unsafe) {
@@ -2844,16 +3065,14 @@ class UiEffectAnalyzer {
 						}
 					} else if (forbidden.startsWith("blocking:")) {
 						string wantCat = forbidden.substring(9, forbidden.length - 9);
-						string cpath = "";
-						RealtimeEvent? hit = self.findCategoryPath(key, wantCat, &cpath);
+						var hit = self.findEffectPath(key, wantCat);
 						if (hit != null) {
-							FeDiagnosticSources.fail(f"@{ann.name} callable '{callable.label}' reaches forbidden @blocking({wantCat}) operation '{hit.operation}' via {cpath}", hit.line, hit.col);
+							FeDiagnosticSources.fail(f"@{ann.name} callable '{callable.label}' reaches forbidden @blocking({wantCat}) operation '{hit.operation}' via {hit.path}", hit.line, hit.col);
 						}
 					} else {
-						string targetLabel = "";
-						string path = self.findTagPath(key, forbidden, callableTags, &targetLabel);
-						if (!path.isEmpty()) {
-							FeDiagnosticSources.fail(f"@{ann.name} callable '{callable.label}' reaches forbidden @{forbidden} callable '{targetLabel}' via {path}", callable.declaration.line, callable.declaration.col);
+						var hit = self.findEffectPath(key, forbidden, callableTags);
+						if (hit != null) {
+							FeDiagnosticSources.fail(f"@{ann.name} callable '{callable.label}' reaches forbidden @{forbidden} callable '{hit.operation}' via {hit.path}", callable.declaration.line, callable.declaration.col);
 						}
 					}
 				}
@@ -3064,60 +3283,54 @@ class VerifiabilityAnalyzer {
 		return m;
 	}
 
-	private bool preparedHasNt = false;
-	private bool preparedHasNa = false;
-	private bool preparedHasAa = false;
-	private bool preparedAny = false;
+	private int noThrowTask = -1;
+	private int noAllocTask = -1;
+	private int arenaTask = -1;
+	private int firstCloseTask = 0;
+	private int closeSlices = 0;
+	private Vector<string> closeOrder = [];
 	private Map<string, Node> preparedGlobals = {};
 
-	public bool prepare() {
+	/* Freeze the reached callable index before launching independent checks.
+	 * Task order is diagnostic order, including the resource checks. */
+	public int prepareChecks(int capacity) {
 		self.collectMustCloseClasses();
 		bool hasNt = false;
 		bool hasNa = false;
 		bool hasAa = false;
 		self.hasEffectRoots(&hasNt, &hasNa, &hasAa);
-		self.preparedHasNt = hasNt;
-		self.preparedHasNa = hasNa;
-		self.preparedHasAa = hasAa;
-		if (!hasNt && !hasNa && !hasAa && self.mustCloseClasses.length == 0) {
-			self.preparedAny = false;
-			return false;
-		}
+		if (!hasNt && !hasNa && !hasAa && self.mustCloseClasses.length == 0) { return 0; }
 		self.indexCallables();
-		self.preparedGlobals = {};
 		self.preparedGlobals.merge(self.analyzed.globalVarTypes);
+		int count = 0;
+		if (hasNt && self.nothrowRoots.length > 0) { self.noThrowTask = count; count++; }
+		if (hasNa && self.noallocRoots.length > 0) { self.noAllocTask = count; count++; }
+		if (hasAa && self.allocArenaRoots.length > 0) { self.arenaTask = count; count++; }
+		self.firstCloseTask = count;
 		if (self.mustCloseClasses.length > 0) {
 			self.computeConsumingParams();
 			self.computeBorrowingReturns();
+			for name in self.order {
+				if (self.callables.get(name).body != null) { self.closeOrder.push(name); }
+			}
+			self.closeSlices = self.closeOrder.length < capacity ? self.closeOrder.length : capacity;
 		}
-		self.preparedAny = true;
-		return true;
+		return count + self.closeSlices;
 	}
 
-	public void checkEffects() {
-		if (!self.preparedAny) { return; }
-		if (self.preparedHasNt) { self.checkNothrow(self.preparedGlobals); }
-		if (self.preparedHasNa) { self.checkAlloc(false, self.preparedGlobals); }
-		if (self.preparedHasAa) { self.checkAlloc(true, self.preparedGlobals); }
-	}
-
-	public void checkNothrowOnly() {
-		if (self.preparedAny && self.preparedHasNt) { self.checkNothrow(self.preparedGlobals); }
-	}
-
-	public void checkNoallocOnly() {
-		if (self.preparedAny && self.preparedHasNa) { self.checkAlloc(false, self.preparedGlobals); }
-	}
-
-	public void checkAllocArenaOnly() {
-		if (self.preparedAny && self.preparedHasAa) { self.checkAlloc(true, self.preparedGlobals); }
-	}
-
-	public void checkMustCloseSlice(int sliceIndex, int sliceCount) {
-		if (!self.preparedAny || self.mustCloseClasses.length == 0) { return; }
-		int i = sliceIndex;
-		while (i < self.order.length) {
-			RealtimeCallable c = self.callables.get(self.order.get(i));
+	public void runCheck(int index) {
+		if (index == self.noThrowTask) { self.checkNothrow(self.preparedGlobals); return; }
+		if (index == self.noAllocTask) { self.checkAlloc(false, self.preparedGlobals); return; }
+		if (index == self.arenaTask) { self.checkAlloc(true, self.preparedGlobals); return; }
+		/* Consecutive ranges keep the first failing callable independent
+		 * of worker count. Split the remainder across the first ranges. */
+		int slice = index - self.firstCloseTask;
+		int width = self.closeOrder.length / self.closeSlices;
+		int extra = self.closeOrder.length % self.closeSlices;
+		int start = slice * width + (slice < extra ? slice : extra);
+		int end = start + width + (slice < extra ? 1 : 0);
+		for (int i = start; i < end; i++) {
+			RealtimeCallable c = self.callables.get(self.closeOrder.get(i));
 			Node? body = c.body;
 			if (body != null) {
 				self.currentOwner = self.ownerOf(c);
@@ -3137,15 +3350,8 @@ class VerifiabilityAnalyzer {
 					self.expressionTypes.endScopedMemo(ownsMemo);
 				}
 			}
-			i = i + sliceCount;
 		}
 		self.currentOwner = "";
-	}
-
-	public void validate() {
-		if (!self.prepare()) { return; }
-		self.checkEffects();
-		self.checkMustCloseSlice(0, 1);
 	}
 
 	private void collectMustCloseClasses() {
@@ -3399,42 +3605,6 @@ class VerifiabilityAnalyzer {
 		if (self.propertyKeys.has(pkey)) { self.addEdge(c, self.propertyKeys.get(pkey), access); }
 	}
 
-	private Map<string, bool> unsafeFixedPoint(Vector<string> keys) {
-		Map<string, bool> unsafe = {};
-		int index = 0;
-		while (index < keys.length) {
-			string key = keys.get(index);
-			Vector<RealtimeEvent> events = self.callables.get(key).events;
-			int e = 0;
-			while (e < events.length) {
-				if (events.get(e).isEffect) { unsafe.put(key, true); }
-				e = e + 1;
-			}
-			index = index + 1;
-		}
-		bool changed = true;
-		while (changed) {
-			changed = false;
-			index = 0;
-			while (index < keys.length) {
-				string key = keys.get(index);
-				if (!unsafe.has(key)) {
-					Vector<RealtimeEvent> events = self.callables.get(key).events;
-					int e = 0;
-					while (e < events.length) {
-						RealtimeEvent ev = events.get(e);
-						if (!ev.isEffect && unsafe.has(ev.target)) {
-							unsafe.put(key, true);
-							changed = true;
-						}
-						e = e + 1;
-					}
-				}
-				index = index + 1;
-			}
-		}
-		return unsafe;
-	}
 
 	private RealtimeWitness? firstWitness(string key, Map<string, bool> unsafe, Map<string, bool> visiting) {
 		if (visiting.has(key)) { return null; }
@@ -3523,7 +3693,7 @@ class VerifiabilityAnalyzer {
 				}
 			}
 		}
-		Map<string, bool> unsafe = self.unsafeFixedPoint(worklist);
+		Map<string, bool> unsafe = RealtimeCallable.unsafeCallers(self.callables, worklist);
 		i = 0;
 		while (i < worklist.length) {
 			string key = worklist.get(i);
@@ -3753,7 +3923,7 @@ class VerifiabilityAnalyzer {
 				self.currentOwner = "";
 			}
 		}
-		Map<string, bool> unsafe = self.unsafeFixedPoint(worklist);
+		Map<string, bool> unsafe = RealtimeCallable.unsafeCallers(self.callables, worklist);
 		string prefix = arenaAllowed ? "@alloc(arena)" : "@noalloc";
 		string kindWord = arenaAllowed ? "heap allocation" : "allocation";
 		i = 0;

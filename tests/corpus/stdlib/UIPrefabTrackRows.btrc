@@ -2,10 +2,56 @@
  * The header remains 66 points tall. Capture keys separately from props so
  * a recycled slot never directs a click to the old track. */
 import Library.UI.Declarative;
+import Library.Testing.Expect;
 import Library.UI.Layout;
 import Library.UI.Prefabs;
 import Library.UI.Render.PrefabPainter;
 import Library.UI.Render.UIRenderCommandBuffer;
+
+class ExpandedRows implements IPrefabRowMetrics {
+	public Vector<long long> order = [10LL, 20LL, 30LL];
+	public double leading = 0.0;
+	public int reads = 0;
+
+	public int count() { return self.order.length; }
+	public long long rowKey(int index) { return self.order.get(index); }
+	public double extraHeight(int index) {
+		self.reads++;
+		long long id = self.order.get(index);
+		return id == 20LL ? 36.0 : (id == 10LL ? self.leading : 0.0);
+	}
+}
+
+void expandedLayout() {
+	var source = ExpandedRows();
+	var rows = PrefabRowLayout();
+	rows.reflow(source, 40.0, 0.0);
+	Expect.isTrue(rows.top(2) == 116.0 && rows.height(1) == 76.0);
+	Expect.isTrue(rows.indexAt(115.75) == 1 && rows.indexAt(116.0) == 2);
+	Expect.isTrue(rows.indexAt(77.75, true) == 1 && rows.indexAt(78.0, true) == 2);
+	source.leading = 14.0;
+	source.order = [30LL, 10LL, 20LL];
+	double offset = rows.reflow(source, 40.0, 51.25);
+	Expect.isTrue(offset == 105.25 && rows.key(rows.indexAt(offset)) == 20LL, "a reorder and new detail above preserve the leading track");
+	int reads = source.reads;
+	offset = rows.reflow(source, 48.0, rows.top(2) + 44.0, false);
+	Expect.isTrue(offset == 162.0 && source.reads == reads, "header resizing preserves the point in a take without rereading any row");
+	source.leading = 30.0;
+	offset = rows.reflow(source, 48.0, offset, false, [1]);
+	Expect.isTrue(offset == 178.0 && rows.indexAt(offset) == 2 && source.reads == reads + 1, "growing an earlier take reads just its row");
+	var window = PrefabWindow();
+	window.selectRows(rows.length, rows, rows.top(1), rows.height(1), 0);
+	Expect.isTrue(window.visibleFirst == 1 && window.visibleEnd == 2, "detail ending on the viewport boundary excludes the next header");
+	source.leading = 0.0;
+	double footer = rows.reflow(source, 48.0, rows.top(rows.length) + 3.25, false, [1]);
+	Expect.isTrue(footer == rows.top(rows.length) + 3.25 && source.reads == reads + 2, "collapsing a take preserves the footer offset");
+	offset = rows.top(2) + 44.0;
+	source.order = [10LL, 30LL];
+	offset = rows.reflow(source, 48.0, offset);
+	Expect.isTrue(offset == rows.top(1) && rows.indexAt(rows.top(rows.length)) == rows.length, "a removed anchor falls back to a surviving row");
+	source.order.clear();
+	Expect.isTrue(rows.reflow(source, 48.0, offset) == 0.0 && rows.top(0) == 0.0);
+}
 
 class TrackFixture implements IPrefabSource, IPrefabOffsets, IPrefabSlots {
 	public int extra = 26;
@@ -58,6 +104,7 @@ class StereoMeter implements IPrefabPainter {
 }
 
 int main() {
+	expandedLayout();
 	PrefabLibrary.addAll();
 	var meter = StereoMeter();
 	var track = PrefabDefinition("AudioTrackRow").height(66.0);

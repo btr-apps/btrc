@@ -68,6 +68,7 @@ void btrcWebDomToolbarAddSpace(int toolbar, bool flexible);
 void btrcWebDomToolbarAddSeparator(int toolbar);
 void btrcWebDomToolbarSetItemEnabled(int toolbar, int item, bool enabled);
 void btrcWebDomToolbarSetItemChecked(int toolbar, int item, bool checked);
+void btrcWebDomToolbarFocusSearch(int toolbar, int item);
 void btrcWebDomToolbarSetSearchText(int toolbar, int item, const char* text);
 void btrcWebDomToolbarSetItemLabel(int toolbar, int item, const char* label);
 double btrcWebDomToolbarContentInset(int toolbar);

@@ -1,0 +1,258 @@
+//! Stable processor state with optional planar sample memory. Owners stay
+//! on the control thread. Only the borrowed state and planes enter a graph.
+//!
+//! To grow a graph while audio is running, keep the owners of surviving
+//! voices, prepare new voices, then publish their views in the inactive
+//! bank. Retire each removed owner after all banks borrowing it are idle.
+//! Two banks may refer to one voice if only one renderer advances it.
+
+import Library.Media.Realtime.OwnedBuffer;
+
+/// A transient override. A negative index means the underlying automation
+/// or preset still supplies the value.
+struct RealtimeParameterValue {
+	int index;
+	float value;
+};
+
+/// Borrow through the last callback that may read the override.
+struct RealtimeParameterView {
+	Atomic<long long>* _word;
+};
+
+class RealtimeParameters {
+	/// The index and all 32 float bits come from one publication.
+	@realtime
+	class struct RealtimeParameterValue read(struct RealtimeParameterView view) {
+		struct RealtimeParameterValue result = {-1, 0.0f};
+		if (view._word == null) { return result; }
+		long long word = view._word[0].load(MemoryOrder.ACQUIRE);
+		if (word >= 0LL) {
+			result.index = (int)(word >> 32);
+			result.value = uintBitsToFloat((uint)word);
+		}
+		return result;
+	}
+}
+
+/// Publish one live edit without replacing a prepared parameter bank.
+class RealtimeParameter {
+	private AtomicBuffer<long long> _word;
+
+	public RealtimeParameter() {
+		self._word = new AtomicBuffer<long long>((size_t)1);
+		if (!self._word.opened()) { throw "Cannot allocate a realtime parameter"; }
+		var word = self._word.borrow();
+		word[0].init(-1LL);
+	}
+
+	public struct RealtimeParameterView view() {
+		struct RealtimeParameterView result = {};
+		result._word = self._word.borrow();
+		return result;
+	}
+
+	public void set(int index, float value) {
+		long long bits = index < 0 ? -1LL : ((long long)index << 32) | (long long)floatBitsToUint(value);
+		var word = self._word.borrow();
+		word[0].store(bits, MemoryOrder.RELEASE);
+	}
+
+	public void clear() { self.set(-1, 0.0f); }
+}
+
+/// A bounded borrow of integer control and meter cells. The owner must
+/// outlive all callbacks using the view. A zero-initialized view is empty.
+struct RealtimeControlsView {
+	struct OwnedBufferStorage _cells;
+};
+
+/// Fixed, atomically accessible cells. Use load/store inside a pinned
+/// bank and acquire/storeRelease when a cell publishes other writes.
+class RealtimeControls {
+	class struct RealtimeControlsView view(AtomicBuffer<int> owner) {
+		struct RealtimeControlsView result = {};
+		if (owner == null || !owner.opened() || owner.length > (size_t)2147483647) { return result; }
+		result._cells.values = (unsigned char*)owner.borrow();
+		result._cells.count = owner.length;
+		result._cells.valueSize = sizeof(Atomic<int>);
+		return result;
+	}
+
+	/// Initialize exactly once before publishing the owner.
+	class bool initialize(struct RealtimeControlsView view) {
+		Atomic<int>* cells = (Atomic<int>*)OwnedBuffers.borrow(&view._cells, sizeof(Atomic<int>));
+		if (cells == null) { return false; }
+		for (size_t i = 0; i < view._cells.count; i++) { cells[i].init(0); }
+		return true;
+	}
+
+	@realtime
+	class int count(struct RealtimeControlsView view) { return (int)view._cells.count; }
+
+	@realtime
+	private class Atomic<int>* cell(struct RealtimeControlsView view, int index) {
+		if (index < 0 || (size_t)index >= view._cells.count) { return null; }
+		Atomic<int>* cells = (Atomic<int>*)OwnedBuffers.borrow(&view._cells, sizeof(Atomic<int>));
+		return cells == null ? null : &cells[index];
+	}
+
+	@realtime
+	class int load(struct RealtimeControlsView view, int index) {
+		var cell = RealtimeControls.cell(view, index);
+		return cell == null ? 0 : cell[0].load(MemoryOrder.RELAXED);
+	}
+
+	@realtime
+	class int acquire(struct RealtimeControlsView view, int index) {
+		var cell = RealtimeControls.cell(view, index);
+		return cell == null ? 0 : cell[0].load(MemoryOrder.ACQUIRE);
+	}
+
+	@realtime
+	class bool store(struct RealtimeControlsView view, int index, int value) {
+		var cell = RealtimeControls.cell(view, index);
+		if (cell == null) { return false; }
+		cell[0].store(value, MemoryOrder.RELAXED);
+		return true;
+	}
+
+	@realtime
+	class bool storeRelease(struct RealtimeControlsView view, int index, int value) {
+		var cell = RealtimeControls.cell(view, index);
+		if (cell == null) { return false; }
+		cell[0].store(value, MemoryOrder.RELEASE);
+		return true;
+	}
+}
+
+/// Borrowed sample storage for a graph. Keep the owner alive until every
+/// reader has left the graph. An empty plane is safe to read or write.
+struct SamplePlane {
+	struct OwnedBufferStorage _storage;
+};
+
+/// Bounded access to a call's interleaved samples or a persistent plane.
+class RealtimeSamples {
+	@realtime
+	class float at(Span<float> samples, int index) {
+		float value = 0.0f;
+		if (index >= 0) { samples.tryGet((size_t)index, &value); }
+		return value;
+	}
+
+	@realtime
+	class int frames(struct SamplePlane plane) { return (int)plane._storage.count; }
+
+	/// Borrow once per block while the render graph pins the voice. The
+	/// span aliases exactly this plane and is empty for an absent plane.
+	@realtime
+	class Span<float> span(struct SamplePlane plane) {
+		float* values = (float*)OwnedBuffers.borrow(&plane._storage, sizeof(float));
+		return Span(values, values == null ? (size_t)0 : plane._storage.count);
+	}
+
+	@realtime
+	class float atPlane(struct SamplePlane plane, int index) {
+		return RealtimeSamples.at(RealtimeSamples.span(plane), index);
+	}
+
+	@realtime
+	class bool set(struct SamplePlane plane, int index, float value) {
+		Span<float> samples = RealtimeSamples.span(plane);
+		return index >= 0 && samples.trySet((size_t)index, value);
+	}
+}
+
+/// Owns a contiguous array of plain states and, optionally, one contiguous
+/// block of equal-length float planes. Both start zeroed and are touched
+/// for writing during preparation. Their addresses stay fixed until close.
+///
+/// @example Preparing a stereo delay for publication
+///     import Library.Media.Realtime.RealtimeVoice;
+///     import Library.Media.DSP.RealtimeDelay;
+///
+///     var params = RealtimeDelay.pedal(48000);
+///     int frames = RealtimeDelay.requiredFrames(params);
+///     var voice = new RealtimeVoice<struct RealtimeDelayState>(1, frames, 2);
+///     if (!RealtimeDelay.bind(voice.state(), voice.plane(0), voice.plane(1), frames, params)) { return 1; }
+///     var state = voice.state();
+///     var sample = RealtimeDelay.processFrame(state, 0.5f, -0.5f);
+///     voice.close();
+///     if (sample.left != 0.5f || sample.right != -0.5f) { return 1; }
+class RealtimeVoice<T> {
+	private OwnedBuffer<T> _states;
+	private OwnedBuffer<float>? _samples;
+	private int _frames = 0;
+	private int _planes = 0;
+
+	/// Allocate before publication. Omit both plane arguments for a
+	/// processor without a delay line. On failure no borrow is published.
+	public RealtimeVoice(int stateCount, int planeFrames = 0, int planeCount = 0) {
+		if (stateCount <= 0 || planeFrames < 0 || planeCount < 0 || (planeFrames == 0) != (planeCount == 0)) {
+			throw "Invalid realtime voice layout";
+		}
+		if (planeFrames > 0 && (size_t)planeCount > (size_t)(-1) / sizeof(float) / (size_t)planeFrames) {
+			throw "Realtime voice sample size overflow";
+		}
+		self._states = new OwnedBuffer<T>((size_t)stateCount);
+		if (!self._states.opened()) { throw "Could not allocate realtime voice state"; }
+		if (planeCount > 0) {
+			var samples = new OwnedBuffer<float>((size_t)planeFrames * (size_t)planeCount);
+			if (!samples.opened()) {
+				self._states.close();
+				throw "Could not allocate realtime voice samples";
+			}
+			samples.prefault();
+			self._samples = samples;
+			self._frames = planeFrames;
+			self._planes = planeCount;
+		}
+		self._states.prefault();
+	}
+
+	public int stateCount() { return (int)self._states.length; }
+	public int planeFrames() { return self._frames; }
+	public int planeCount() { return self._planes; }
+
+	/// Borrow one state for a processor that accepts T*. Invalid or closed
+	/// slots return null. Do this once when preparing the graph's plain view.
+	public T* state(int index = 0) {
+		if (index < 0 || index >= self.stateCount()) { return null; }
+		return self._states.borrow() + index;
+	}
+
+	/// Borrow all states for a callback that traverses a checked span.
+	public Span<T> asSpan() { return self._states.asSpan(); }
+
+	/// Borrow the first sample of one plane. Invalid or closed planes return null.
+	public float* plane(int index = 0) {
+		var samples = self._samples;
+		if (samples == null || index < 0 || index >= self._planes) { return null; }
+		return samples.borrow() + (size_t)index * (size_t)self._frames;
+	}
+
+	/// Borrow a checked sample plane for a callback graph. No ownership
+	/// moves into the view. Invalid and closed planes return an empty view.
+	public struct SamplePlane planeView(int index = 0) {
+		struct SamplePlane view = {};
+		float* values = self.plane(index);
+		if (values != null) {
+			view._storage.values = (unsigned char*)values;
+			view._storage.count = (size_t)self._frames;
+			view._storage.valueSize = sizeof(float);
+		}
+		return view;
+	}
+
+	/// Release only after the last borrowing graph retires. Safe to repeat.
+	public void close() {
+		if (self._states != null) { self._states.close(); }
+		var samples = self._samples;
+		if (samples != null) { samples.close(); }
+		self._planes = 0;
+		self._frames = 0;
+	}
+
+	public void __del__() { self.close(); }
+}

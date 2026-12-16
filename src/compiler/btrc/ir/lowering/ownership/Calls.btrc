@@ -72,8 +72,7 @@ class OwnershipBoundary {
 
 	public void registerCleanup(IRNode declaration, string name, string runtimeType) {
 		if (declaration.name != name) {
-			fprintf(stderr, "internal compiler error: cleanup declaration/name mismatch: %s\n", name);
-			exit(1);
+			throw "internal compiler error: cleanup declaration/name mismatch: " + name;
 		}
 		self.lifetime.declareSlot(declaration, runtimeType, "");
 	}
@@ -173,12 +172,10 @@ class OwnershipBoundary {
 		}
 		if (opaqueResult) {
 			if (resolvedResultType != null) {
-				print("internal compiler error: opaque call result has a concrete type");
-				exit(1);
+				throw "internal compiler error: opaque call result has a concrete type";
 			}
 			if (opaqueResultSite == null) {
-				print("internal compiler error: opaque call result has no source site");
-				exit(1);
+				throw "internal compiler error: opaque call result has no source site";
 			}
 			if (self.suffix.length > 0) {
 				self.semantics.failOpaqueCallCleanup(opaqueResultSite);
@@ -354,7 +351,19 @@ class CallOwnershipLowerer {
 		return -1;
 	}
 
-	private Vector<OwnershipCallOperand> planOperands(Node call, CallTarget target, OwnershipOperandEnvironment environment, CallableFlowState callableFlow, bool opaqueResult) {
+	/* A callee can clear the last reference through another alias, including
+	 * for the receiver or the final argument. ARC elision can remove the pin
+	 * when the transitive write set proves the field chain stable. */
+	private bool replaceableBorrow(Node expression) {
+		Node current = expression;
+		while (current.kind == NK_CAST_EXPR) { current = current.expr; }
+		if (current.kind == NK_IDENTIFIER) {
+			return (self.analyzed.globalVarTypes.has(current.name) && !self.context.sourceCNameActive(self.context.sourceCName(current.name))) || self.context.addressedIdentifiers().has(AstIdentity.key(current));
+		}
+		return current.kind == NK_FIELD_ACCESS_EXPR || current.kind == NK_INDEX_EXPR || current.kind == NK_ASSIGN_EXPR || current.kind == NK_COMMA_EXPR || current.kind == NK_TERNARY_EXPR || (current.kind == NK_UNARY_EXPR && current.op == "*") || (current.kind == NK_BINARY_EXPR && current.op == "??");
+	}
+
+	private Vector<OwnershipCallOperand> planOperands(Node call, CallTarget target, OwnershipOperandEnvironment environment, CallableFlowState callableFlow, bool opaqueResult, bool mayReplace) {
 		Vector<OwnershipCallOperand> result = [];
 		Vector<Node> parameters = target.signature.parameters;
 		CallableBoundaryContext callableContext = callableFlow.boundaryContext(environment.variables(), environment.typeArguments(), environment.specializationActive());
@@ -393,7 +402,8 @@ class CallOwnershipLowerer {
 			bool managed = self.semantics.isManaged(argumentType, environment);
 			bool owned = managed && self.semantics.contextualUnconsumedOwnedResult(argument, argumentType, environment, callableFlow);
 			bool targetManaged = self.semantics.isManaged(targetType, environment);
-			result.push(OwnershipCallOperand(argument, argumentType, targetType, owned, targetManaged && keepValue, transferred, false, false, parameterIndex, flowEntry));
+			bool pin = managed && !owned && mayReplace && self.replaceableBorrow(argument);
+			result.push(OwnershipCallOperand(argument, argumentType, targetType, owned, (targetManaged && keepValue) || pin, transferred, false, false, parameterIndex, flowEntry));
 			callableFlow.applyEvaluation(argument, self.callableValues, callableContext);
 			index = index + 1;
 		}
@@ -492,7 +502,10 @@ class CallOwnershipLowerer {
 		result.resultOwned = self.semantics.contextualExpressionOwnsResult(call, result.resultType, environment, callableFlow);
 		result.declaration = result.target.declaration;
 		result.parameters = result.target.signature.parameters;
-		result.operands = self.planOperands(call, result.target, environment, callableFlow, result.resultType == null);
+		Node? declaration = result.declaration;
+		bool indirect = result.target.kind == CALL_TARGET_CALLABLE_VALUE || result.target.kind == CALL_TARGET_IMMEDIATE_LAMBDA;
+		bool mayReplace = !self.lifetime.realtimeBody && (declaration != null ? declaration.kind != NK_RICH_ENUM_VARIANT && !declaration.isRealtime : indirect);
+		result.operands = self.planOperands(call, result.target, environment, callableFlow, result.resultType == null, mayReplace);
 		Node? plannedReceiver = result.target.receiver;
 		result.receiver = plannedReceiver;
 		bool operandEffect = self.operandsHaveEffect(result.operands, environment);
@@ -505,7 +518,7 @@ class CallOwnershipLowerer {
 			if (receiverType == null) { receiverType = result.target.receiverType; }
 			result.receiverType = receiverType;
 			result.receiverOwned = self.semantics.isManaged(receiverType, environment) && self.semantics.contextualUnconsumedOwnedResult(receiver, receiverType, environment, callableFlow);
-			result.receiverPinned = self.semantics.isManaged(receiverType, environment) && !result.receiverOwned && receiver.kind != NK_SELF_EXPR && receiver.kind != NK_SUPER_EXPR && !StringConstant.isNode(receiver) && receiver.kind != NK_NULL_LITERAL && operandEffect;
+			result.receiverPinned = self.semantics.isManaged(receiverType, environment) && !result.receiverOwned && receiver.kind != NK_SELF_EXPR && receiver.kind != NK_SUPER_EXPR && !StringConstant.isNode(receiver) && receiver.kind != NK_NULL_LITERAL && (operandEffect || (mayReplace && self.replaceableBorrow(receiver)));
 		}
 		result.forceOrder = self.requiresOrder(result.receiver, result.operands, environment) && result.operands.length + (result.receiver == null ? 0 : 1) > 1;
 		return result;
@@ -525,8 +538,7 @@ class CallOwnershipLowerer {
 
 	public IRNode evaluatedDefaultValue(Node expression, string dependency) {
 		if (!self.context.hasExpressionOverride(expression)) {
-			fprintf(stderr, "error: default argument dependency '%s' was not evaluated before use\n", dependency);
-			exit(1);
+			throw f"error: default argument dependency '{dependency}' was not evaluated before use";
 		}
 		return self.context.expressionOverride(expression);
 	}

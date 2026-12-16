@@ -853,9 +853,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_ascii_upper',
         c_source=(
-            'static inline char __btrc_ascii_upper(char value) {\n    unsigned char by'
-            "te = (unsigned char)value;\n    return (byte >= 'a' && byte <= 'z') ? (ch"
-            "ar)(byte - 'a' + 'A') : value;\n}"
+            'static inline char __btrc_ascii_upper(char value) {\n    return (((value '
+            ">= 'a') && (value <= 'z')) ? ((char)((value - 'a') + 'A')) : value);\n}"
         ),
         depends_on=(),
         required_headers=(),
@@ -868,9 +867,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_ascii_lower',
         c_source=(
-            'static inline char __btrc_ascii_lower(char value) {\n    unsigned char by'
-            "te = (unsigned char)value;\n    return (byte >= 'A' && byte <= 'Z') ? (ch"
-            "ar)(byte - 'A' + 'a') : value;\n}"
+            'static inline char __btrc_ascii_lower(char value) {\n    return (((value '
+            ">= 'A') && (value <= 'Z')) ? ((char)((value - 'A') + 'a')) : value);\n}"
         ),
         depends_on=(),
         required_headers=(),
@@ -883,9 +881,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_ascii_space',
         c_source=(
-            'static inline bool __btrc_ascii_space(char value) {\n    unsigned char by'
-            "te = (unsigned char)value;\n    return byte == ' ' || (byte >= '\\t' && by"
-            "te <= '\\r');\n}"
+            'static inline bool __btrc_ascii_space(char value) {\n    return ((value ='
+            "= ' ') || ((((int)value) >= ((int)9)) && (((int)value) <= ((int)13))));\n"
+            '}'
         ),
         depends_on=(),
         required_headers=(),
@@ -896,21 +894,256 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='string',
+        name='__btrc_string_copy',
+        c_source=(
+            'static inline void __btrc_string_copy(char* dest, const char* source, in'
+            't count) {\n    {\n        int i = 0;\n        for (; (i < count); ((void)('
+            'i++))) {\n            char* __btrc_storage_receiver_1;\n            int __'
+            'btrc_storage_index_2;\n            (void)(((__btrc_storage_receiver_1 = d'
+            'est), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_st'
+            'orage_index_2] = source[i])));\n        }\n    }\n}'
+        ),
+        depends_on=(),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_slice',
+        c_source=(
+            'static inline char* __btrc_string_slice(const char* text, int first, int'
+            ' end) {\n    int length = (end - first);\n    char* result = __btrc_string'
+            '_alloc(length);\n    if (length > 0) {\n        (void)(__btrc_string_copy('
+            'result, (text + first), length));\n    }\n    return result;\n}'
+        ),
+        depends_on=('__btrc_string_alloc', '__btrc_string_copy'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_strip',
+        c_source=(
+            'static inline char* __btrc_string_strip(const char* text, bool left, boo'
+            'l right) {\n    int first = 0;\n    int end = __btrc_string_length(text);\n'
+            '    if (left) {\n        while (1) {\n            bool __btrc_cond_value_1'
+            ';\n            __btrc_cond_value_1 = (!(!(first < end)));\n            if '
+            '(__btrc_cond_value_1) {\n                bool __btrc_call_result_2;\n     '
+            '           (void)((__btrc_call_result_2 = __btrc_ascii_space(text[first]'
+            ')));\n                __btrc_cond_value_1 = (!(!__btrc_call_result_2));\n '
+            '           }\n            if (!__btrc_cond_value_1) {\n                bre'
+            'ak;\n            }\n            {\n                (void)((first++));\n     '
+            '       }\n        }\n    }\n    if (right) {\n        while (1) {\n          '
+            '  bool __btrc_cond_value_3;\n            __btrc_cond_value_3 = (!(!(first'
+            ' < end)));\n            if (__btrc_cond_value_3) {\n                bool _'
+            '_btrc_call_result_4;\n                (void)((__btrc_call_result_4 = __bt'
+            'rc_ascii_space(text[(end - 1)])));\n                __btrc_cond_value_3 ='
+            ' (!(!__btrc_call_result_4));\n            }\n            if (!__btrc_cond_'
+            'value_3) {\n                break;\n            }\n            {\n          '
+            '      (void)((end--));\n            }\n        }\n    }\n    char* __btrc_ca'
+            'll_result_5;\n    (void)((__btrc_call_result_5 = __btrc_string_slice(text'
+            ', first, end)));\n    return __btrc_call_result_5;\n}'
+        ),
+        depends_on=('__btrc_ascii_space', '__btrc_string_length', '__btrc_string_slice'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_runtime_fatal',
+        c_source=(
+            "/* Only the target's stderr and process-exit ABI live here. The provider"
+            '\n * supplies a static message, even when allocation cannot proceed. */\ns'
+            'tatic inline _Noreturn void __btrc_runtime_fatal(const char* message) {\n'
+            '    fprintf(stderr, "%s\\n", message);\n    exit(1);\n}'
+        ),
+        depends_on=(),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_matches',
+        c_source=(
+            'static inline bool __btrc_string_matches(const char* text, int length, c'
+            'onst char* part, int count, bool suffix) {\n    if (((part == NULL) || (t'
+            'ext == NULL)) || (count > length)) {\n        return false;\n    }\n    int'
+            ' start = (suffix ? (length - count) : 0);\n    {\n        int i = 0;\n     '
+            '   for (; (i < count); ((void)(i++))) {\n            if (text[(start + i)'
+            '] != part[i]) {\n                return false;\n            }\n        }\n  '
+            '  }\n    return true;\n}'
+        ),
+        depends_on=(),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_pad',
+        c_source=(
+            'static inline char* __btrc_string_pad(const char* text, int width, char '
+            'fill, int alignment, bool keepSign) {\n    if (text == NULL) {\n        ch'
+            'ar* __btrc_call_result_1;\n        (void)((__btrc_call_result_1 = __btrc_'
+            'string_alloc(0)));\n        return __btrc_call_result_1;\n    }\n    int le'
+            'ngth = __btrc_string_length(text);\n    if (width <= length) {\n        ch'
+            'ar* __btrc_call_result_2;\n        (void)((__btrc_call_result_2 = __btrc_'
+            'string_slice(text, 0, length)));\n        return __btrc_call_result_2;\n  '
+            '  }\n    int spare = (width - length);\n    int left = ((alignment < 0) ? '
+            '0 : ((alignment > 0) ? spare : (spare / 2)));\n    int sign = (((keepSign'
+            " && (length > 0)) && ((text[0] == '+') || (text[0] == '-'))) ? 1 : 0);\n "
+            '   char* result = __btrc_string_alloc(width);\n    if (sign != 0) {\n     '
+            '   char* __btrc_storage_receiver_3;\n        int __btrc_storage_index_4;\n'
+            '        (void)(((__btrc_storage_receiver_3 = result), (__btrc_storage_in'
+            'dex_4 = 0), (__btrc_storage_receiver_3[__btrc_storage_index_4] = text[0]'
+            ')));\n    }\n    {\n        int i = sign;\n        for (; (i < (sign + left)'
+            '); ((void)(i++))) {\n            char* __btrc_storage_receiver_5;\n       '
+            '     int __btrc_storage_index_6;\n            (void)(((__btrc_storage_rec'
+            'eiver_5 = result), (__btrc_storage_index_6 = i), (__btrc_storage_receive'
+            'r_5[__btrc_storage_index_6] = fill)));\n        }\n    }\n    {\n        int'
+            ' i = sign;\n        for (; (i < length); ((void)(i++))) {\n            cha'
+            'r* __btrc_storage_receiver_7;\n            int __btrc_storage_index_8;\n  '
+            '          (void)(((__btrc_storage_receiver_7 = result), (__btrc_storage_'
+            'index_8 = (left + i)), (__btrc_storage_receiver_7[__btrc_storage_index_8'
+            '] = text[i])));\n        }\n    }\n    {\n        int i = (left + length);\n '
+            '       for (; (i < width); ((void)(i++))) {\n            char* __btrc_sto'
+            'rage_receiver_9;\n            int __btrc_storage_index_10;\n            (v'
+            'oid)(((__btrc_storage_receiver_9 = result), (__btrc_storage_index_10 = i'
+            '), (__btrc_storage_receiver_9[__btrc_storage_index_10] = fill)));\n      '
+            '  }\n    }\n    return result;\n}'
+        ),
+        depends_on=('__btrc_string_alloc', '__btrc_string_length', '__btrc_string_slice'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_factor',
+        c_source=(
+            'static inline int __btrc_string_factor(const char* part, int size, bool '
+            'reverseOrder, int* period) {\n    int split = 0;\n    int candidate = 1;\n '
+            '   int matched = 0;\n    int stride = 1;\n    while (matched < (size - can'
+            'didate)) {\n        char a = part[(split + matched)];\n        char b = pa'
+            'rt[(candidate + matched)];\n        if (a == b) {\n            (void)((mat'
+            'ched++));\n            if (matched == stride) {\n                int __btr'
+            'c_update_old_1;\n                int __btrc_update_rhs_2;\n               '
+            ' int __btrc_update_new_3;\n                (void)(((__btrc_update_old_1 ='
+            ' candidate), (__btrc_update_rhs_2 = stride), (__btrc_update_new_3 = (__b'
+            'trc_update_old_1 + __btrc_update_rhs_2)), (candidate = __btrc_update_new'
+            '_3), __btrc_update_new_3));\n                (void)((matched = 0));\n     '
+            '       }\n        } else {\n            if ((a > b) != reverseOrder) {\n   '
+            '             int __btrc_update_old_4;\n                int __btrc_update_'
+            'rhs_5;\n                int __btrc_update_new_6;\n                (void)(('
+            '(__btrc_update_old_4 = candidate), (__btrc_update_rhs_5 = (matched + 1))'
+            ', (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), ('
+            'candidate = __btrc_update_new_6), __btrc_update_new_6));\n               '
+            ' (void)((matched = 0));\n                (void)((stride = (candidate - sp'
+            'lit)));\n            } else {\n                (void)((split = candidate))'
+            ';\n                (void)((candidate++));\n                (void)((matched'
+            ' = 0));\n                (void)((stride = 1));\n            }\n        }\n  '
+            '  }\n    (void)(((*period) = stride));\n    return split;\n}'
+        ),
+        depends_on=(),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_scan',
+        c_source=(
+            'static inline int __btrc_string_scan(const char* text, int length, const'
+            ' char* part, int size, int start, bool last, bool counting) {\n    int re'
+            'sult = (counting ? 0 : (-1));\n    if ((text == NULL) || (part == NULL)) '
+            '{\n        return result;\n    }\n    if (start < 0) {\n        (void)((star'
+            't = 0));\n    }\n    if (start > (length - size)) {\n        return result;'
+            '\n    }\n    if (size == 0) {\n        return (counting ? 0 : (last ? lengt'
+            'h : start));\n    }\n    if (size == 1) {\n        {\n            int i = st'
+            'art;\n            for (; (i < length); ((void)(i++))) {\n                i'
+            'f (text[i] != part[0]) {\n                    continue;\n                }'
+            '\n                if (counting) {\n                    (void)((result++));'
+            '\n                } else {\n                    if (last) {\n              '
+            '          (void)((result = i));\n                    } else {\n           '
+            '             return i;\n                    }\n                }\n         '
+            '   }\n        }\n        return result;\n    }\n    int period = 0;\n    int '
+            'otherPeriod = 0;\n    int split = __btrc_string_factor(part, size, false,'
+            ' (&period));\n    int other = __btrc_string_factor(part, size, true, (&ot'
+            'herPeriod));\n    if (other > split) {\n        (void)((split = other));\n '
+            '       (void)((period = otherPeriod));\n    }\n    int overlap = 0;\n    bo'
+            'ol __btrc_cond_value_1;\n    __btrc_cond_value_1 = (!(!(period <= (size -'
+            ' split))));\n    if (__btrc_cond_value_1) {\n        bool __btrc_call_resu'
+            'lt_2;\n        (void)((__btrc_call_result_2 = __btrc_string_matches((part'
+            ' + period), (size - period), part, split, false)));\n        __btrc_cond_'
+            'value_1 = (!(!__btrc_call_result_2));\n    }\n    if (__btrc_cond_value_1)'
+            ' {\n        (void)((overlap = (size - period)));\n    } else {\n        (vo'
+            'id)((period = ((split > (size - split)) ? split : ((size - split) + 1)))'
+            ');\n    }\n    int known = 0;\n    while (start <= (length - size)) {\n     '
+            '   int right = ((split > known) ? split : known);\n        while ((right '
+            '< size) && (text[(start + right)] == part[right])) {\n            (void)('
+            '(right++));\n        }\n        if (right < size) {\n            int __btrc'
+            '_update_old_3;\n            int __btrc_update_rhs_4;\n            int __bt'
+            'rc_update_new_5;\n            (void)(((__btrc_update_old_3 = start), (__b'
+            'trc_update_rhs_4 = ((right - split) + 1)), (__btrc_update_new_5 = (__btr'
+            'c_update_old_3 + __btrc_update_rhs_4)), (start = __btrc_update_new_5), _'
+            '_btrc_update_new_5));\n            (void)((known = 0));\n            conti'
+            'nue;\n        }\n        int left = split;\n        while ((left > known) &'
+            '& (text[((start + left) - 1)] == part[(left - 1)])) {\n            (void)'
+            '((left--));\n        }\n        if (left <= known) {\n            if (count'
+            'ing) {\n                (void)((result++));\n                int __btrc_up'
+            'date_old_6;\n                int __btrc_update_rhs_7;\n                int'
+            ' __btrc_update_new_8;\n                (void)(((__btrc_update_old_6 = sta'
+            'rt), (__btrc_update_rhs_7 = size), (__btrc_update_new_8 = (__btrc_update'
+            '_old_6 + __btrc_update_rhs_7)), (start = __btrc_update_new_8), __btrc_up'
+            'date_new_8));\n                (void)((known = 0));\n                conti'
+            'nue;\n            }\n            if (!last) {\n                return start'
+            ';\n            }\n            (void)((result = start));\n        }\n        '
+            'int __btrc_update_old_9;\n        int __btrc_update_rhs_10;\n        int _'
+            '_btrc_update_new_11;\n        (void)(((__btrc_update_old_9 = start), (__b'
+            'trc_update_rhs_10 = period), (__btrc_update_new_11 = (__btrc_update_old_'
+            '9 + __btrc_update_rhs_10)), (start = __btrc_update_new_11), __btrc_updat'
+            'e_new_11));\n        (void)((known = overlap));\n    }\n    return result;\n'
+            '}'
+        ),
+        depends_on=('__btrc_string_factor', '__btrc_string_matches'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
         name='__btrc_substring',
         c_source=(
-            'static inline char* __btrc_substring(const char* s, int start, int len) '
-            '{\n    if (!s) return __btrc_string_alloc(0);\n    int slen = __btrc_strin'
-            'g_length(s);\n    if (start < 0) start = 0;\n    if (start > slen) start ='
-            ' slen;\n    if (len < 0) len = 0;\n    if (len > slen - start) len = slen '
-            '- start;\n    char* result = __btrc_string_alloc(len);\n    /* The source '
-            'is an integer address for the reason given at\n     * __btrc_fast_str_hea'
-            'der: for a literal, GCC keeps the slab branch of\n     * __btrc_string_le'
-            'ngth, where the length is unknown, and then reports\n     * this copy as '
-            'reading past the literal (-Wstringop-overread). */\n    const char* from '
-            '= (const char*)((uintptr_t)(const void*)s + (uintptr_t)start);\n    memcp'
-            'y(result, from, (size_t)len);\n    return result;\n}'
+            'static inline char* __btrc_substring(const char* text, int start, int co'
+            'unt) {\n    int length = __btrc_string_length(text);\n    if (start < 0) {'
+            '\n        (void)((start = 0));\n    }\n    if (start > length) {\n        (v'
+            'oid)((start = length));\n    }\n    if (count < 0) {\n        (void)((count'
+            ' = 0));\n    }\n    if (count > (length - start)) {\n        (void)((count '
+            '= (length - start)));\n    }\n    char* __btrc_call_result_1;\n    (void)(('
+            '__btrc_call_result_1 = __btrc_string_slice(text, start, (start + count))'
+            '));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_length', '__btrc_string_slice'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -921,18 +1154,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_trim',
         c_source=(
-            'static inline char* __btrc_trim(const char* s) {\n    if (!s) return __bt'
-            'rc_string_alloc(0);\n    int slen = __btrc_string_length(s);\n    int star'
-            't = 0;\n    while (start < slen && __btrc_ascii_space(s[start])) start++;'
-            '\n    int end = slen;\n    while (end > start && __btrc_ascii_space(s[end '
-            '- 1])) end--;\n    int length = end - start;\n    char* result = __btrc_st'
-            'ring_alloc(length);\n    /* An integer address, as in __btrc_substring: G'
-            'CC 16 otherwise reports\n     * the copy as reading past a literal (-Warr'
-            'ay-bounds). */\n    const char* from = (const char*)((uintptr_t)(const vo'
-            'id*)s + (uintptr_t)start);\n    memcpy(result, from, (size_t)length);\n   '
-            ' return result;\n}'
+            'static inline char* __btrc_trim(const char* text) {\n    char* __btrc_cal'
+            'l_result_1;\n    (void)((__btrc_call_result_1 = __btrc_string_strip(text,'
+            ' true, true)));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_space'),
+        depends_on=('__btrc_string_strip',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -943,12 +1169,22 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_toUpper',
         c_source=(
-            'static inline char* __btrc_toUpper(const char* s) {\n    if (!s) return _'
-            '_btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    char* '
-            'result = __btrc_string_alloc(len);\n    for (int i = 0; i < len; i++) res'
-            'ult[i] = __btrc_ascii_upper(s[i]);\n    return result;\n}'
+            'static inline char* __btrc_toUpper(const char* text) {\n    int length = '
+            '__btrc_string_length(text);\n    char* result = __btrc_string_alloc(lengt'
+            'h);\n    {\n        int i = 0;\n        for (; (i < length); ((void)(i++)))'
+            ' {\n            char* __btrc_call_operand_1;\n            int __btrc_call_'
+            'operand_2;\n            char __btrc_call_result_5;\n            char* __bt'
+            'rc_storage_receiver_3;\n            int __btrc_storage_index_4;\n         '
+            '   (void)((__btrc_call_operand_1 = result));\n            (void)((__btrc_'
+            'call_operand_2 = i));\n            (void)((__btrc_storage_receiver_3 = __'
+            'btrc_call_operand_1));\n            (void)((__btrc_storage_index_4 = __bt'
+            'rc_call_operand_2));\n            char __btrc_call_result_6;\n            '
+            '(void)((__btrc_call_result_6 = __btrc_ascii_upper(text[i])));\n          '
+            '  (void)((__btrc_call_result_5 = (__btrc_storage_receiver_3[__btrc_stora'
+            'ge_index_4] = __btrc_call_result_6)));\n            (void)(__btrc_call_re'
+            'sult_5);\n        }\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_upper'),
+        depends_on=('__btrc_ascii_upper', '__btrc_string_alloc', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -959,12 +1195,22 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_toLower',
         c_source=(
-            'static inline char* __btrc_toLower(const char* s) {\n    if (!s) return _'
-            '_btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    char* '
-            'result = __btrc_string_alloc(len);\n    for (int i = 0; i < len; i++) res'
-            'ult[i] = __btrc_ascii_lower(s[i]);\n    return result;\n}'
+            'static inline char* __btrc_toLower(const char* text) {\n    int length = '
+            '__btrc_string_length(text);\n    char* result = __btrc_string_alloc(lengt'
+            'h);\n    {\n        int i = 0;\n        for (; (i < length); ((void)(i++)))'
+            ' {\n            char* __btrc_call_operand_1;\n            int __btrc_call_'
+            'operand_2;\n            char __btrc_call_result_5;\n            char* __bt'
+            'rc_storage_receiver_3;\n            int __btrc_storage_index_4;\n         '
+            '   (void)((__btrc_call_operand_1 = result));\n            (void)((__btrc_'
+            'call_operand_2 = i));\n            (void)((__btrc_storage_receiver_3 = __'
+            'btrc_call_operand_1));\n            (void)((__btrc_storage_index_4 = __bt'
+            'rc_call_operand_2));\n            char __btrc_call_result_6;\n            '
+            '(void)((__btrc_call_result_6 = __btrc_ascii_lower(text[i])));\n          '
+            '  (void)((__btrc_call_result_5 = (__btrc_storage_receiver_3[__btrc_stora'
+            'ge_index_4] = __btrc_call_result_6)));\n            (void)(__btrc_call_re'
+            'sult_5);\n        }\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_lower'),
+        depends_on=('__btrc_ascii_lower', '__btrc_string_alloc', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -975,25 +1221,40 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_replace',
         c_source=(
-            'static inline char* __btrc_replace(const char* s, const char* old, const'
-            ' char* rep) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = '
-            '__btrc_string_length(s);\n    if (!old || !old[0]) {\n        char* copy ='
-            ' __btrc_string_alloc(slen);\n        memcpy(copy, s, (size_t)slen);\n     '
-            '   return copy;\n    }\n    if (!rep) rep = "";\n    int oldlen = __btrc_st'
-            'ring_length(old);\n    int replen = __btrc_string_length(rep);\n    int ma'
-            'tches = 0;\n    const char* scan = s;\n    while ((scan = strstr(scan, old'
-            ')) != NULL) { matches++; scan += oldlen; }\n    long long total = (long l'
-            'ong)slen\n        + (long long)matches * ((long long)replen - (long long)'
-            'oldlen);\n    if (total < 0 || total > INT_MAX) {\n        fprintf(stderr,'
-            ' "btrc: string replace overflow\\n"); exit(1);\n    }\n    char* result = _'
-            '_btrc_string_alloc((int)total);\n    const char* input = s;\n    char* out'
-            'put = result;\n    const char* found;\n    while ((found = strstr(input, o'
-            'ld)) != NULL) {\n        size_t prefix = (size_t)(found - input);\n       '
-            ' memcpy(output, input, prefix); output += prefix;\n        memcpy(output,'
-            ' rep, (size_t)replen); output += replen;\n        input = found + oldlen;'
-            '\n    }\n    memcpy(output, input, strlen(input));\n    return result;\n}'
+            'static inline char* __btrc_replace(const char* text, const char* part, c'
+            'onst char* replacement) {\n    int length = __btrc_string_length(text);\n '
+            '   int size = __btrc_string_length(part);\n    if ((size == 0) || (size >'
+            ' length)) {\n        char* __btrc_call_result_1;\n        (void)((__btrc_c'
+            'all_result_1 = __btrc_string_slice(text, 0, length)));\n        return __'
+            'btrc_call_result_1;\n    }\n    int matches = __btrc_string_scan(text, len'
+            'gth, part, size, 0, false, true);\n    if (matches == 0) {\n        char* '
+            '__btrc_call_result_2;\n        (void)((__btrc_call_result_2 = __btrc_stri'
+            'ng_slice(text, 0, length)));\n        return __btrc_call_result_2;\n    }\n'
+            '    int width = __btrc_string_length(replacement);\n    long long total ='
+            ' (((long long)length) + (((long long)matches) * ((long long)(width - siz'
+            'e))));\n    if (total > 2147483647LL) {\n        (void)(__btrc_runtime_fat'
+            'al("btrc: string replace overflow"));\n        return NULL;\n    }\n    cha'
+            'r* result = __btrc_string_alloc(((int)total));\n    int start = 0;\n    in'
+            't used = 0;\n    {\n        int i = 0;\n        for (; (i < matches); ((voi'
+            'd)(i++))) {\n            int at = __btrc_string_scan(text, length, part, '
+            'size, start, false, false);\n            int prefix = (at - start);\n     '
+            '       if (prefix > 0) {\n                (void)(__btrc_string_copy((resu'
+            'lt + used), (text + start), prefix));\n            }\n            int __bt'
+            'rc_update_old_3;\n            int __btrc_update_rhs_4;\n            int __'
+            'btrc_update_new_5;\n            (void)(((__btrc_update_old_3 = used), (__'
+            'btrc_update_rhs_4 = prefix), (__btrc_update_new_5 = (__btrc_update_old_3'
+            ' + __btrc_update_rhs_4)), (used = __btrc_update_new_5), __btrc_update_ne'
+            'w_5));\n            if (width > 0) {\n                (void)(__btrc_string'
+            '_copy((result + used), replacement, width));\n            }\n            i'
+            'nt __btrc_update_old_6;\n            int __btrc_update_rhs_7;\n           '
+            ' int __btrc_update_new_8;\n            (void)(((__btrc_update_old_6 = use'
+            'd), (__btrc_update_rhs_7 = width), (__btrc_update_new_8 = (__btrc_update'
+            '_old_6 + __btrc_update_rhs_7)), (used = __btrc_update_new_8), __btrc_upd'
+            'ate_new_8));\n            (void)((start = (at + size)));\n        }\n    }\n'
+            '    if (start < length) {\n        (void)(__btrc_string_copy((result + us'
+            'ed), (text + start), (length - start)));\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_runtime_fatal', '__btrc_string_alloc', '__btrc_string_copy', '__btrc_string_length', '__btrc_string_scan', '__btrc_string_slice'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1004,27 +1265,43 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_split',
         c_source=(
-            'static inline char** __btrc_split(const char* s, const char* delim) {\n  '
-            '  if (!s || !delim) { char** r = (char**)__btrc_safe_realloc(NULL, sizeo'
-            'f(char*)); r[0] = NULL; return r; }\n    int slen = __btrc_string_length('
-            's);\n    int dlen = __btrc_string_length(delim);\n    if (dlen == 0) { fpr'
-            'intf(stderr, "Empty delimiter in split()\\n"); exit(1); }\n    int cap = 8'
-            ';\n    char** result = (char**)__btrc_safe_realloc(NULL, sizeof(char*) * '
-            '(size_t)cap);\n    int count = 0;\n    const char* p = s;\n    for (;;) {\n '
-            '       const char* found = strstr(p, delim);\n        int offset = (int)('
-            'p - s);\n        int seglen = found ? (int)(found - p) : slen - offset;\n '
-            '       if (count > INT_MAX - 2) { fprintf(stderr, "btrc: split result ov'
-            'erflow\\n"); exit(1); }\n        if (count + 2 > cap) {\n            if (ca'
-            'p > INT_MAX / 2\n                    || (size_t)(cap * 2) > SIZE_MAX / si'
-            'zeof(char*)) {\n                fprintf(stderr, "btrc: split result overf'
-            'low\\n"); exit(1);\n            }\n            cap *= 2;\n            result'
-            ' = (char**)__btrc_safe_realloc(\n                result, sizeof(char*) * '
-            '(size_t)cap);\n        }\n        result[count] = __btrc_string_alloc(segl'
-            'en);\n        memcpy(result[count], p, (size_t)seglen);\n        count++;\n'
-            '        if (!found) break;\n        p = found + dlen;\n    }\n    result[co'
-            'unt] = NULL;\n    return result;\n}'
+            'static inline char** __btrc_split(const char* text, const char* delimite'
+            'r) {\n    if ((text == NULL) || (delimiter == NULL)) {\n        void* __bt'
+            'rc_call_result_1;\n        (void)((__btrc_call_result_1 = __btrc_safe_cal'
+            'loc(((size_t)1), sizeof(char*))));\n        return ((char**)__btrc_call_r'
+            'esult_1);\n    }\n    int length = __btrc_string_length(text);\n    int siz'
+            'e = __btrc_string_length(delimiter);\n    if (size == 0) {\n        (void)'
+            '(__btrc_runtime_fatal("Empty delimiter in split()"));\n        return NUL'
+            'L;\n    }\n    int matches = __btrc_string_scan(text, length, delimiter, s'
+            'ize, 0, false, true);\n    if (matches > 2147483645) {\n        (void)(__b'
+            'trc_runtime_fatal("btrc: split result overflow"));\n        return NULL;\n'
+            '    }\n    char** fields = ((char**)__btrc_safe_calloc(((size_t)(matches '
+            '+ 2)), sizeof(char*)));\n    int start = 0;\n    {\n        int i = 0;\n    '
+            '    for (; (i < matches); ((void)(i++))) {\n            int end = __btrc_'
+            'string_scan(text, length, delimiter, size, start, false, false);\n       '
+            '     char** __btrc_call_operand_2;\n            int __btrc_call_operand_3'
+            ';\n            char* __btrc_call_result_6;\n            char** __btrc_stor'
+            'age_receiver_4;\n            int __btrc_storage_index_5;\n            (voi'
+            'd)((__btrc_call_operand_2 = fields));\n            (void)((__btrc_call_op'
+            'erand_3 = i));\n            (void)((__btrc_storage_receiver_4 = __btrc_ca'
+            'll_operand_2));\n            (void)((__btrc_storage_index_5 = __btrc_call'
+            '_operand_3));\n            char* __btrc_call_result_7;\n            (void)'
+            '((__btrc_call_result_7 = __btrc_string_slice(text, start, end)));\n      '
+            '      (void)((__btrc_call_result_6 = (__btrc_storage_receiver_4[__btrc_s'
+            'torage_index_5] = __btrc_call_result_7)));\n            (void)(__btrc_cal'
+            'l_result_6);\n            (void)((start = (end + size)));\n        }\n    }'
+            '\n    char** __btrc_call_operand_8;\n    int __btrc_call_operand_9;\n    ch'
+            'ar* __btrc_call_result_12;\n    char** __btrc_storage_receiver_10;\n    in'
+            't __btrc_storage_index_11;\n    (void)((__btrc_call_operand_8 = fields));'
+            '\n    (void)((__btrc_call_operand_9 = matches));\n    (void)((__btrc_stora'
+            'ge_receiver_10 = __btrc_call_operand_8));\n    (void)((__btrc_storage_ind'
+            'ex_11 = __btrc_call_operand_9));\n    char* __btrc_call_result_13;\n    (v'
+            'oid)((__btrc_call_result_13 = __btrc_string_slice(text, start, length)))'
+            ';\n    (void)((__btrc_call_result_12 = (__btrc_storage_receiver_10[__btrc'
+            '_storage_index_11] = __btrc_call_result_13)));\n    (void)(__btrc_call_re'
+            'sult_12);\n    return fields;\n}'
         ),
-        depends_on=('__btrc_safe_realloc', '__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_runtime_fatal', '__btrc_safe_calloc', '__btrc_string_length', '__btrc_string_scan', '__btrc_string_slice'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1035,16 +1312,27 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_repeat',
         c_source=(
-            'static inline char* __btrc_repeat(const char* s, int count) {\n    if (!s'
-            ') return __btrc_string_alloc(0);\n    if (count <= 0) return __btrc_strin'
-            'g_alloc(0);\n    int slen = __btrc_string_length(s);\n    if (slen == 0) r'
-            'eturn __btrc_string_alloc(0);\n    if (slen > 0 && count > INT_MAX / slen'
-            ') {\n        fprintf(stderr, "btrc: string repeat overflow\\n"); exit(1);\n'
-            '    }\n    int total = slen * count;\n    char* result = __btrc_string_all'
-            'oc(total);\n    for (int i = 0; i < count; i++)\n        memcpy(result + ('
-            'size_t)i * (size_t)slen, s, (size_t)slen);\n    return result;\n}'
+            'static inline char* __btrc_repeat(const char* text, int copies) {\n    if'
+            ' (copies <= 0) {\n        char* __btrc_call_result_1;\n        (void)((__b'
+            'trc_call_result_1 = __btrc_string_alloc(0)));\n        return __btrc_call'
+            '_result_1;\n    }\n    int length = __btrc_string_length(text);\n    if (le'
+            'ngth == 0) {\n        char* __btrc_call_result_2;\n        (void)((__btrc_'
+            'call_result_2 = __btrc_string_alloc(0)));\n        return __btrc_call_res'
+            'ult_2;\n    }\n    long long requested = (((long long)length) * ((long lon'
+            'g)copies));\n    if (requested > 2147483647LL) {\n        (void)(__btrc_ru'
+            'ntime_fatal("btrc: string repeat overflow"));\n        return NULL;\n    }'
+            '\n    int total = ((int)requested);\n    char* result = __btrc_string_allo'
+            'c(total);\n    (void)(__btrc_string_copy(result, text, length));\n    int '
+            'used = length;\n    while (used < total) {\n        int chunk = (((total -'
+            ' used) < used) ? (total - used) : used);\n        (void)(__btrc_string_co'
+            'py((result + used), result, chunk));\n        int __btrc_update_old_3;\n  '
+            '      int __btrc_update_rhs_4;\n        int __btrc_update_new_5;\n        '
+            '(void)(((__btrc_update_old_3 = used), (__btrc_update_rhs_4 = chunk), (__'
+            'btrc_update_new_5 = (__btrc_update_old_3 + __btrc_update_rhs_4)), (used '
+            '= __btrc_update_new_5), __btrc_update_new_5));\n    }\n    return result;\n'
+            '}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_runtime_fatal', '__btrc_string_alloc', '__btrc_string_copy', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1055,12 +1343,16 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_reverse',
         c_source=(
-            'static inline char* __btrc_reverse(const char* s) {\n    if (!s) return _'
-            '_btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    char* '
-            'result = __btrc_string_alloc(len);\n    for (int i = 0; i < len; i++) res'
-            'ult[i] = s[len - 1 - i];\n    return result;\n}'
+            'static inline char* __btrc_reverse(const char* text) {\n    int length = '
+            '__btrc_string_length(text);\n    char* result = __btrc_string_alloc(lengt'
+            'h);\n    {\n        int i = 0;\n        for (; (i < length); ((void)(i++)))'
+            ' {\n            char* __btrc_storage_receiver_1;\n            int __btrc_s'
+            'torage_index_2;\n            (void)(((__btrc_storage_receiver_1 = result)'
+            ', (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storag'
+            'e_index_2] = text[((length - 1) - i)])));\n        }\n    }\n    return res'
+            'ult;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_alloc', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1071,14 +1363,15 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_removePrefix',
         c_source=(
-            'static inline char* __btrc_removePrefix(const char* s, const char* prefi'
-            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = __btrc_st'
-            'ring_length(s);\n    int plen = __btrc_string_length(prefix);\n    if (!pr'
-            'efix || plen > slen || memcmp(s, prefix, (size_t)plen) != 0) plen = 0;\n '
-            '   int length = slen - plen;\n    char* result = __btrc_string_alloc(leng'
-            'th);\n    memcpy(result, s + plen, (size_t)length);\n    return result;\n}'
+            'static inline char* __btrc_removePrefix(const char* text, const char* pr'
+            'efix) {\n    int length = __btrc_string_length(text);\n    int count = __b'
+            'trc_string_length(prefix);\n    bool __btrc_call_result_1;\n    (void)((__'
+            'btrc_call_result_1 = __btrc_string_matches(text, length, prefix, count, '
+            'false)));\n    int first = (__btrc_call_result_1 ? count : 0);\n    char* '
+            '__btrc_call_result_2;\n    (void)((__btrc_call_result_2 = __btrc_string_s'
+            'lice(text, first, length)));\n    return __btrc_call_result_2;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_length', '__btrc_string_matches', '__btrc_string_slice'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1089,15 +1382,15 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_removeSuffix',
         c_source=(
-            'static inline char* __btrc_removeSuffix(const char* s, const char* suffi'
-            'x) {\n    if (!s) return __btrc_string_alloc(0);\n    int slen = __btrc_st'
-            'ring_length(s);\n    int suflen = __btrc_string_length(suffix);\n    if (!'
-            'suffix || suflen > slen\n            || memcmp(s + (slen - suflen), suffi'
-            'x, (size_t)suflen) != 0) suflen = 0;\n    int length = slen - suflen;\n   '
-            ' char* result = __btrc_string_alloc(length);\n    memcpy(result, s, (size'
-            '_t)length);\n    return result;\n}'
+            'static inline char* __btrc_removeSuffix(const char* text, const char* su'
+            'ffix) {\n    int length = __btrc_string_length(text);\n    int count = __b'
+            'trc_string_length(suffix);\n    bool __btrc_call_result_1;\n    (void)((__'
+            'btrc_call_result_1 = __btrc_string_matches(text, length, suffix, count, '
+            'true)));\n    int end = (__btrc_call_result_1 ? (length - count) : length'
+            ');\n    char* __btrc_call_result_2;\n    (void)((__btrc_call_result_2 = __'
+            'btrc_string_slice(text, 0, end)));\n    return __btrc_call_result_2;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_length', '__btrc_string_matches', '__btrc_string_slice'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1108,13 +1401,20 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_capitalize',
         c_source=(
-            'static inline char* __btrc_capitalize(const char* s) {\n    if (!s) retur'
-            'n __btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    cha'
-            'r* result = __btrc_string_alloc(len);\n    for (int i = 0; i < len; i++) '
-            'result[i] = __btrc_ascii_lower(s[i]);\n    if (len > 0) result[0] = __btr'
-            'c_ascii_upper(result[0]);\n    return result;\n}'
+            'static inline char* __btrc_capitalize(const char* text) {\n    char* resu'
+            'lt = __btrc_toLower(text);\n    if (((int)result[0]) != ((int)0)) {\n     '
+            '   char* __btrc_call_operand_1;\n        int __btrc_call_operand_2;\n     '
+            '   char __btrc_call_result_5;\n        char* __btrc_storage_receiver_3;\n '
+            '       int __btrc_storage_index_4;\n        (void)((__btrc_call_operand_1'
+            ' = result));\n        (void)((__btrc_call_operand_2 = 0));\n        (void)'
+            '((__btrc_storage_receiver_3 = __btrc_call_operand_1));\n        (void)((_'
+            '_btrc_storage_index_4 = __btrc_call_operand_2));\n        char __btrc_cal'
+            'l_result_6;\n        (void)((__btrc_call_result_6 = __btrc_ascii_upper(re'
+            'sult[0])));\n        (void)((__btrc_call_result_5 = (__btrc_storage_recei'
+            'ver_3[__btrc_storage_index_4] = __btrc_call_result_6)));\n        (void)('
+            '__btrc_call_result_5);\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_lower', '__btrc_ascii_upper'),
+        depends_on=('__btrc_ascii_upper', '__btrc_toLower'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1125,15 +1425,30 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_title',
         c_source=(
-            'static inline char* __btrc_title(const char* s) {\n    if (!s) return __b'
-            'trc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    char* re'
-            'sult = __btrc_string_alloc(len);\n    int cap_next = 1;\n    for (int i = '
-            '0; i < len; i++) {\n        if (__btrc_ascii_space(s[i])) { result[i] = s'
-            '[i]; cap_next = 1; }\n        else if (cap_next) { result[i] = __btrc_asc'
-            'ii_upper(s[i]); cap_next = 0; }\n        else { result[i] = __btrc_ascii_'
-            'lower(s[i]); }\n    }\n    return result;\n}'
+            'static inline char* __btrc_title(const char* text) {\n    int length = __'
+            'btrc_string_length(text);\n    char* result = __btrc_string_alloc(length)'
+            ';\n    bool first = true;\n    {\n        int i = 0;\n        for (; (i < le'
+            'ngth); ((void)(i++))) {\n            char value = text[i];\n            ch'
+            'ar* __btrc_call_operand_1;\n            int __btrc_call_operand_2;\n      '
+            '      char __btrc_call_result_5;\n            char* __btrc_storage_receiv'
+            'er_3;\n            int __btrc_storage_index_4;\n            (void)((__btrc'
+            '_call_operand_1 = result));\n            (void)((__btrc_call_operand_2 = '
+            'i));\n            (void)((__btrc_storage_receiver_3 = __btrc_call_operand'
+            '_1));\n            (void)((__btrc_storage_index_4 = __btrc_call_operand_2'
+            '));\n            int __btrc_cond_value_6;\n            if (first) {\n      '
+            '          char __btrc_call_result_7;\n                (void)((__btrc_call'
+            '_result_7 = __btrc_ascii_upper(value)));\n                __btrc_cond_val'
+            'ue_6 = __btrc_call_result_7;\n            } else {\n                char _'
+            '_btrc_call_result_8;\n                (void)((__btrc_call_result_8 = __bt'
+            'rc_ascii_lower(value)));\n                __btrc_cond_value_6 = __btrc_ca'
+            'll_result_8;\n            }\n            (void)((__btrc_call_result_5 = (_'
+            '_btrc_storage_receiver_3[__btrc_storage_index_4] = __btrc_cond_value_6))'
+            ');\n            (void)(__btrc_call_result_5);\n            bool __btrc_cal'
+            'l_result_9;\n            (void)((__btrc_call_result_9 = __btrc_ascii_spac'
+            'e(value)));\n            (void)((first = __btrc_call_result_9));\n        '
+            '}\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_lower', '__btrc_ascii_space', '__btrc_ascii_upper'),
+        depends_on=('__btrc_ascii_lower', '__btrc_ascii_space', '__btrc_ascii_upper', '__btrc_string_alloc', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1144,15 +1459,28 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_swapCase',
         c_source=(
-            'static inline char* __btrc_swapCase(const char* s) {\n    if (!s) return '
-            '__btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    char*'
-            ' result = __btrc_string_alloc(len);\n    for (int i = 0; i < len; i++) {\n'
-            "        unsigned char byte = (unsigned char)s[i];\n        if (byte >= 'A"
-            "' && byte <= 'Z') result[i] = __btrc_ascii_lower(s[i]);\n        else if "
-            "(byte >= 'a' && byte <= 'z') result[i] = __btrc_ascii_upper(s[i]);\n     "
-            '   else result[i] = s[i];\n    }\n    return result;\n}'
+            'static inline char* __btrc_swapCase(const char* text) {\n    int length ='
+            ' __btrc_string_length(text);\n    char* result = __btrc_string_alloc(leng'
+            'th);\n    {\n        int i = 0;\n        for (; (i < length); ((void)(i++))'
+            ') {\n            char value = text[i];\n            char* __btrc_call_oper'
+            'and_1;\n            int __btrc_call_operand_2;\n            char __btrc_ca'
+            'll_result_5;\n            char* __btrc_storage_receiver_3;\n            in'
+            't __btrc_storage_index_4;\n            (void)((__btrc_call_operand_1 = re'
+            'sult));\n            (void)((__btrc_call_operand_2 = i));\n            (vo'
+            'id)((__btrc_storage_receiver_3 = __btrc_call_operand_1));\n            (v'
+            'oid)((__btrc_storage_index_4 = __btrc_call_operand_2));\n            int '
+            "__btrc_cond_value_6;\n            if ((value >= 'A') && (value <= 'Z')) {"
+            '\n                char __btrc_call_result_7;\n                (void)((__bt'
+            'rc_call_result_7 = __btrc_ascii_lower(value)));\n                __btrc_c'
+            'ond_value_6 = __btrc_call_result_7;\n            } else {\n               '
+            ' char __btrc_call_result_8;\n                (void)((__btrc_call_result_8'
+            ' = __btrc_ascii_upper(value)));\n                __btrc_cond_value_6 = __'
+            'btrc_call_result_8;\n            }\n            (void)((__btrc_call_result'
+            '_5 = (__btrc_storage_receiver_3[__btrc_storage_index_4] = __btrc_cond_va'
+            'lue_6)));\n            (void)(__btrc_call_result_5);\n        }\n    }\n    '
+            'return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_lower', '__btrc_ascii_upper'),
+        depends_on=('__btrc_ascii_lower', '__btrc_ascii_upper', '__btrc_string_alloc', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1163,14 +1491,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_padLeft',
         c_source=(
-            'static inline char* __btrc_padLeft(const char* s, int width, char fill) '
-            '{\n    if (!s) return __btrc_string_alloc(0);\n    int len = __btrc_string'
-            '_length(s);\n    int result_len = len >= width ? len : width;\n    char* r'
-            'esult = __btrc_string_alloc(result_len);\n    int pad = result_len - len;'
-            '\n    memset(result, (unsigned char)fill, (size_t)pad);\n    memcpy(result'
-            ' + pad, s, (size_t)len);\n    return result;\n}'
+            'static inline char* __btrc_padLeft(const char* text, int width, char fil'
+            'l) {\n    char* __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = '
+            '__btrc_string_pad(text, width, fill, 1, false)));\n    return __btrc_call'
+            '_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_pad',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1181,14 +1507,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_padRight',
         c_source=(
-            'static inline char* __btrc_padRight(const char* s, int width, char fill)'
-            ' {\n    if (!s) return __btrc_string_alloc(0);\n    int len = __btrc_strin'
-            'g_length(s);\n    int result_len = len >= width ? len : width;\n    char* '
-            'result = __btrc_string_alloc(result_len);\n    memcpy(result, s, (size_t)'
-            'len);\n    memset(result + len, (unsigned char)fill, (size_t)(result_len '
-            '- len));\n    return result;\n}'
+            'static inline char* __btrc_padRight(const char* text, int width, char fi'
+            'll) {\n    char* __btrc_call_result_1;\n    (void)((__btrc_call_result_1 ='
+            ' __btrc_string_pad(text, width, fill, (-1), false)));\n    return __btrc_'
+            'call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_pad',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1199,16 +1523,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_center',
         c_source=(
-            'static inline char* __btrc_center(const char* s, int width, char fill) {'
-            '\n    if (!s) return __btrc_string_alloc(0);\n    int len = __btrc_string_'
-            'length(s);\n    int result_len = len >= width ? len : width;\n    char* re'
-            'sult = __btrc_string_alloc(result_len);\n    int left = (result_len - len'
-            ') / 2;\n    int right = result_len - len - left;\n    memset(result, (unsi'
-            'gned char)fill, (size_t)left);\n    memcpy(result + left, s, (size_t)len)'
-            ';\n    memset(result + left + len, (unsigned char)fill, (size_t)right);\n '
-            '   return result;\n}'
+            'static inline char* __btrc_center(const char* text, int width, char fill'
+            ') {\n    char* __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = _'
+            '_btrc_string_pad(text, width, fill, 0, false)));\n    return __btrc_call_'
+            'result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_pad',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1219,14 +1539,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_lstrip',
         c_source=(
-            'static inline char* __btrc_lstrip(const char* s) {\n    if (!s) return __'
-            'btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    int sta'
-            'rt = 0;\n    while (start < len && __btrc_ascii_space(s[start])) start++;'
-            '\n    int result_len = len - start;\n    char* result = __btrc_string_allo'
-            'c(result_len);\n    memcpy(result, s + start, (size_t)result_len);\n    re'
-            'turn result;\n}'
+            'static inline char* __btrc_lstrip(const char* text) {\n    char* __btrc_c'
+            'all_result_1;\n    (void)((__btrc_call_result_1 = __btrc_string_strip(tex'
+            't, true, false)));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_space'),
+        depends_on=('__btrc_string_strip',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1237,13 +1554,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_rstrip',
         c_source=(
-            'static inline char* __btrc_rstrip(const char* s) {\n    if (!s) return __'
-            'btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n    while ('
-            'len > 0 && __btrc_ascii_space(s[len - 1])) len--;\n    char* result = __b'
-            'trc_string_alloc(len);\n    memcpy(result, s, (size_t)len);\n    return re'
-            'sult;\n}'
+            'static inline char* __btrc_rstrip(const char* text) {\n    char* __btrc_c'
+            'all_result_1;\n    (void)((__btrc_call_result_1 = __btrc_string_strip(tex'
+            't, false, true)));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_ascii_space'),
+        depends_on=('__btrc_string_strip',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1254,16 +1569,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_zfill',
         c_source=(
-            'static inline char* __btrc_zfill(const char* s, int width) {\n    if (!s)'
-            ' return __btrc_string_alloc(0);\n    int len = __btrc_string_length(s);\n '
-            '   int result_len = len >= width ? len : width;\n    char* result = __btr'
-            "c_string_alloc(result_len);\n    int start = (len > 0 && (s[0] == '-' || "
-            "s[0] == '+')) ? 1 : 0;\n    int pad = result_len - len;\n    if (start) re"
-            "sult[0] = s[0];\n    memset(result + start, '0', (size_t)pad);\n    memcpy"
-            '(result + start + pad, s + start, (size_t)(len - start));\n    return res'
-            'ult;\n}'
+            'static inline char* __btrc_zfill(const char* text, int width) {\n    char'
+            '* __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_string'
+            "_pad(text, width, '0', 1, true)));\n    return __btrc_call_result_1;\n}"
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc'),
+        depends_on=('__btrc_string_pad',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1274,17 +1584,16 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_strcat',
         c_source=(
-            'static inline char* __btrc_strcat(const char* a, const char* b) {\n    if'
-            ' (!a && !b) return __btrc_string_alloc(0);\n    if (!a) return __btrc_str'
-            'dup(b);\n    if (!b) return __btrc_strdup(a);\n    int left_len = __btrc_s'
-            'tring_length(a);\n    int right_len = __btrc_string_length(b);\n    if (ri'
-            'ght_len > INT_MAX - left_len) {\n        fprintf(stderr, "btrc: string co'
-            'ncatenation overflow\\n"); exit(1);\n    }\n    int total = left_len + righ'
-            't_len;\n    char* result = __btrc_string_alloc(total);\n    memcpy(result,'
-            ' a, (size_t)left_len);\n    memcpy(result + left_len, b, (size_t)right_le'
-            'n);\n    return result;\n}'
+            'static inline char* __btrc_strcat(const char* left, const char* right) {'
+            '\n    int first = __btrc_string_length(left);\n    int second = __btrc_str'
+            'ing_length(right);\n    if (second > (2147483647 - first)) {\n        (voi'
+            'd)(__btrc_runtime_fatal("btrc: string concatenation overflow"));\n       '
+            ' return NULL;\n    }\n    char* result = __btrc_string_alloc((first + seco'
+            'nd));\n    if (first > 0) {\n        (void)(__btrc_string_copy(result, lef'
+            't, first));\n    }\n    if (second > 0) {\n        (void)(__btrc_string_cop'
+            'y((result + first), right, second));\n    }\n    return result;\n}'
         ),
-        depends_on=('__btrc_string_length', '__btrc_string_alloc', '__btrc_strdup'),
+        depends_on=('__btrc_runtime_fatal', '__btrc_string_alloc', '__btrc_string_copy', '__btrc_string_length'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1293,48 +1602,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='string',
-        name='__btrc_charAt',
+        name='__btrc_string_search',
         c_source=(
-            'static inline char __btrc_charAt(const char* s, int idx) {\n    if (!s) {'
-            ' fprintf(stderr, "String index on NULL\\n"); exit(1); }\n    int len = __b'
-            'trc_string_length(s);\n    if (idx < 0 || idx >= len) { fprintf(stderr, "'
-            'String index out of bounds: %d (length %d)\\n", idx, len); exit(1); }\n   '
-            ' return s[idx];\n}'
+            'static inline int __btrc_string_search(const char* text, const char* par'
+            't, int start, bool last, bool counting) {\n    const char* __btrc_call_op'
+            'erand_1;\n    int __btrc_call_operand_2;\n    const char* __btrc_call_oper'
+            'and_3;\n    int __btrc_call_operand_4;\n    int __btrc_call_operand_5;\n   '
+            ' bool __btrc_call_operand_6;\n    bool __btrc_call_operand_7;\n    int __b'
+            'trc_call_result_8;\n    (void)((__btrc_call_operand_1 = text));\n    (void'
+            ')((__btrc_call_operand_2 = __btrc_string_length(text)));\n    (void)((__b'
+            'trc_call_operand_3 = part));\n    (void)((__btrc_call_operand_4 = __btrc_'
+            'string_length(part)));\n    (void)((__btrc_call_operand_5 = start));\n    '
+            '(void)((__btrc_call_operand_6 = last));\n    (void)((__btrc_call_operand_'
+            '7 = counting));\n    (void)((__btrc_call_result_8 = __btrc_string_scan(__'
+            'btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btr'
+            'c_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_c'
+            'all_operand_7)));\n    return __btrc_call_result_8;\n}'
         ),
-        depends_on=('__btrc_string_length',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_indexOf',
-        c_source=(
-            'static inline int __btrc_indexOf(const char* s, const char* sub) {\n    i'
-            'f (!s || !sub) return -1;\n    (void)__btrc_string_length(s);\n    (void)_'
-            '_btrc_string_length(sub);\n    const char* found = strstr(s, sub);\n    re'
-            'turn found ? (int)(found - s) : -1;\n}'
-        ),
-        depends_on=('__btrc_string_length',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_lastIndexOf',
-        c_source=(
-            'static inline int __btrc_lastIndexOf(const char* s, const char* sub) {\n '
-            '   if (!s || !sub) return -1;\n    int slen = __btrc_string_length(s);\n  '
-            '  int sublen = __btrc_string_length(sub);\n    if (sublen == 0) return sl'
-            'en;\n    for (int i = slen - sublen; i >= 0; i--) {\n        if (memcmp(s '
-            '+ i, sub, (size_t)sublen) == 0) return i;\n    }\n    return -1;\n}'
-        ),
-        depends_on=('__btrc_string_length',),
+        depends_on=('__btrc_string_length', '__btrc_string_scan'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1345,8 +1630,8 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isEmpty',
         c_source=(
-            'static inline bool __btrc_isEmpty(const char* s) {\n    return !s || s[0]'
-            " == '\\0';\n}"
+            'static inline bool __btrc_isEmpty(const char* text) {\n    return ((text '
+            '== NULL) || (((int)text[0]) == ((int)0)));\n}'
         ),
         depends_on=(),
         required_headers=(),
@@ -1359,12 +1644,19 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_startsWith',
         c_source=(
-            'static inline bool __btrc_startsWith(const char* s, const char* prefix) '
-            '{\n    if (!s || !prefix) return false;\n    int slen = __btrc_string_leng'
-            'th(s);\n    int prefix_len = __btrc_string_length(prefix);\n    return pre'
-            'fix_len <= slen\n        && memcmp(s, prefix, (size_t)prefix_len) == 0;\n}'
+            'static inline bool __btrc_startsWith(const char* text, const char* prefi'
+            'x) {\n    const char* __btrc_call_operand_1;\n    int __btrc_call_operand_'
+            '2;\n    const char* __btrc_call_operand_3;\n    int __btrc_call_operand_4;'
+            '\n    bool __btrc_call_operand_5;\n    bool __btrc_call_result_6;\n    (voi'
+            'd)((__btrc_call_operand_1 = text));\n    (void)((__btrc_call_operand_2 = '
+            '__btrc_string_length(text)));\n    (void)((__btrc_call_operand_3 = prefix'
+            '));\n    (void)((__btrc_call_operand_4 = __btrc_string_length(prefix)));\n'
+            '    (void)((__btrc_call_operand_5 = false));\n    (void)((__btrc_call_res'
+            'ult_6 = __btrc_string_matches(__btrc_call_operand_1, __btrc_call_operand'
+            '_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)'
+            '));\n    return __btrc_call_result_6;\n}'
         ),
-        depends_on=('__btrc_string_length',),
+        depends_on=('__btrc_string_length', '__btrc_string_matches'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1375,13 +1667,51 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_endsWith',
         c_source=(
-            'static inline bool __btrc_endsWith(const char* s, const char* suffix) {\n'
-            '    if (!s || !suffix) return false;\n    int slen = __btrc_string_length'
-            '(s);\n    int suffix_len = __btrc_string_length(suffix);\n    return suffi'
-            'x_len <= slen\n        && memcmp(s + slen - suffix_len, suffix, (size_t)s'
-            'uffix_len) == 0;\n}'
+            'static inline bool __btrc_endsWith(const char* text, const char* suffix)'
+            ' {\n    const char* __btrc_call_operand_1;\n    int __btrc_call_operand_2;'
+            '\n    const char* __btrc_call_operand_3;\n    int __btrc_call_operand_4;\n '
+            '   bool __btrc_call_operand_5;\n    bool __btrc_call_result_6;\n    (void)'
+            '((__btrc_call_operand_1 = text));\n    (void)((__btrc_call_operand_2 = __'
+            'btrc_string_length(text)));\n    (void)((__btrc_call_operand_3 = suffix))'
+            ';\n    (void)((__btrc_call_operand_4 = __btrc_string_length(suffix)));\n  '
+            '  (void)((__btrc_call_operand_5 = true));\n    (void)((__btrc_call_result'
+            '_6 = __btrc_string_matches(__btrc_call_operand_1, __btrc_call_operand_2,'
+            ' __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));'
+            '\n    return __btrc_call_result_6;\n}'
         ),
-        depends_on=('__btrc_string_length',),
+        depends_on=('__btrc_string_length', '__btrc_string_matches'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_indexOf',
+        c_source=(
+            'static inline int __btrc_indexOf(const char* text, const char* part) {\n '
+            '   int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_s'
+            'tring_search(text, part, 0, false, false)));\n    return __btrc_call_resu'
+            'lt_1;\n}'
+        ),
+        depends_on=('__btrc_string_search',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_lastIndexOf',
+        c_source=(
+            'static inline int __btrc_lastIndexOf(const char* text, const char* part)'
+            ' {\n    int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __bt'
+            'rc_string_search(text, part, 0, true, false)));\n    return __btrc_call_r'
+            'esult_1;\n}'
+        ),
+        depends_on=('__btrc_string_search',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1392,51 +1722,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_strContains',
         c_source=(
-            'static inline bool __btrc_strContains(const char* s, const char* sub) {\n'
-            '    if (!s || !sub) return false;\n    (void)__btrc_string_length(s);\n   '
-            ' (void)__btrc_string_length(sub);\n    return strstr(s, sub) != NULL;\n}'
+            'static inline bool __btrc_strContains(const char* text, const char* part'
+            ') {\n    int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __b'
+            'trc_indexOf(text, part)));\n    return (__btrc_call_result_1 >= 0);\n}'
         ),
-        depends_on=('__btrc_string_length',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_count',
-        c_source=(
-            'static inline int __btrc_count(const char* s, const char* sub) {\n    if '
-            '(!s || !sub) return 0;\n    (void)__btrc_string_length(s);\n    int sublen'
-            ' = __btrc_string_length(sub);\n    if (sublen == 0) return 0;\n    int cou'
-            'nt = 0;\n    const char* cursor = s;\n    while ((cursor = strstr(cursor, '
-            'sub)) != NULL) {\n        count++; cursor += sublen;\n    }\n    return cou'
-            'nt;\n}'
-        ),
-        depends_on=('__btrc_string_length',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_find',
-        c_source=(
-            'static inline int __btrc_find(const char* s, const char* sub, int start)'
-            ' {\n    if (!s || !sub) return -1;\n    int len = __btrc_string_length(s);'
-            '\n    int sublen = __btrc_string_length(sub);\n    if (start < 0) start = '
-            '0;\n    if (start > len) return -1;\n    if (sublen == 0) return start;\n  '
-            '  /* The search starts back from the measured end, not forward from s. A'
-            '\n     * constant start past the end of a literal is already refused abov'
-            'e, but\n     * gcc cannot see that bound through the length helper, and `'
-            's + start`\n     * would then make it report -Warray-bounds on that dead '
-            'path. */\n    const char* end = s + len;\n    const char* found = strstr(e'
-            'nd - (len - start), sub);\n    return found ? (int)(found - s) : -1;\n}'
-        ),
-        depends_on=('__btrc_string_length',),
+        depends_on=('__btrc_indexOf',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1447,11 +1737,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isDigitStr',
         c_source=(
-            'static inline bool __btrc_isDigitStr(const char* s) {\n    if (!s || !*s)'
-            " return false;\n    for (; *s; s++) if (*s < '0' || *s > '9') return fals"
-            'e;\n    return true;\n}'
+            'static inline bool __btrc_isDigitStr(const char* text) {\n    bool __btrc'
+            '_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text))'
+            ');\n    if (__btrc_call_result_1) {\n        return false;\n    }\n    while'
+            " (((int)(*text)) != ((int)0)) {\n        if (((*text) < '0') || ((*text) "
+            "> '9')) {\n            return false;\n        }\n        (void)((text++));\n"
+            '    }\n    return true;\n}'
         ),
-        depends_on=(),
+        depends_on=('__btrc_isEmpty',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1462,12 +1755,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isAlphaStr',
         c_source=(
-            'static inline bool __btrc_isAlphaStr(const char* s) {\n    if (!s || !*s)'
-            ' return false;\n    for (; *s; s++) {\n        unsigned char byte = (unsig'
-            "ned char)*s;\n        if (!((byte >= 'A' && byte <= 'Z')\n                "
-            "|| (byte >= 'a' && byte <= 'z'))) return false;\n    }\n    return true;\n}"
+            'static inline bool __btrc_isAlphaStr(const char* text) {\n    bool __btrc'
+            '_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text))'
+            ');\n    if (__btrc_call_result_1) {\n        return false;\n    }\n    while'
+            ' (((int)(*text)) != ((int)0)) {\n        char lower = __btrc_ascii_lower('
+            "(*text));\n        if ((lower < 'a') || (lower > 'z')) {\n            retu"
+            'rn false;\n        }\n        (void)((text++));\n    }\n    return true;\n}'
         ),
-        depends_on=(),
+        depends_on=('__btrc_isEmpty', '__btrc_ascii_lower'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1478,9 +1773,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isBlank',
         c_source=(
-            'static inline bool __btrc_isBlank(const char* s) {\n    if (!s) return tr'
-            'ue;\n    for (; *s; s++) if (!__btrc_ascii_space(*s)) return false;\n    r'
-            'eturn true;\n}'
+            'static inline bool __btrc_isBlank(const char* text) {\n    if (text == NU'
+            'LL) {\n        return true;\n    }\n    while (((int)(*text)) != ((int)0)) '
+            '{\n        bool __btrc_call_result_1;\n        (void)((__btrc_call_result_'
+            '1 = __btrc_ascii_space((*text))));\n        if (!__btrc_call_result_1) {\n'
+            '            return false;\n        }\n        (void)((text++));\n    }\n    '
+            'return true;\n}'
         ),
         depends_on=('__btrc_ascii_space',),
         required_headers=(),
@@ -1493,12 +1791,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isUpper',
         c_source=(
-            "static inline bool __btrc_isUpper(const char* s) {\n    if (!s || *s == '"
-            "\\0') return false;\n    for (; *s; s++) {\n        unsigned char byte = (u"
-            "nsigned char)*s;\n        if (!(byte >= 'A' && byte <= 'Z') && !__btrc_as"
-            'cii_space(*s))\n            return false;\n    }\n    return true;\n}'
+            'static inline bool __btrc_isUpper(const char* text) {\n    bool __btrc_ca'
+            'll_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text)));\n'
+            '    if (__btrc_call_result_1) {\n        return false;\n    }\n    while (('
+            '(int)(*text)) != ((int)0)) {\n        bool __btrc_cond_value_2;\n        _'
+            "_btrc_cond_value_2 = (!(!(((*text) < 'A') || ((*text) > 'Z'))));\n       "
+            ' if (__btrc_cond_value_2) {\n            bool __btrc_call_result_3;\n     '
+            '       (void)((__btrc_call_result_3 = __btrc_ascii_space((*text))));\n   '
+            '         __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));\n        }\n'
+            '        if (__btrc_cond_value_2) {\n            return false;\n        }\n '
+            '       (void)((text++));\n    }\n    return true;\n}'
         ),
-        depends_on=('__btrc_ascii_space',),
+        depends_on=('__btrc_isEmpty', '__btrc_ascii_space'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1509,12 +1813,18 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isLower',
         c_source=(
-            "static inline bool __btrc_isLower(const char* s) {\n    if (!s || *s == '"
-            "\\0') return false;\n    for (; *s; s++) {\n        unsigned char byte = (u"
-            "nsigned char)*s;\n        if (!(byte >= 'a' && byte <= 'z') && !__btrc_as"
-            'cii_space(*s))\n            return false;\n    }\n    return true;\n}'
+            'static inline bool __btrc_isLower(const char* text) {\n    bool __btrc_ca'
+            'll_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text)));\n'
+            '    if (__btrc_call_result_1) {\n        return false;\n    }\n    while (('
+            '(int)(*text)) != ((int)0)) {\n        bool __btrc_cond_value_2;\n        _'
+            "_btrc_cond_value_2 = (!(!(((*text) < 'a') || ((*text) > 'z'))));\n       "
+            ' if (__btrc_cond_value_2) {\n            bool __btrc_call_result_3;\n     '
+            '       (void)((__btrc_call_result_3 = __btrc_ascii_space((*text))));\n   '
+            '         __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));\n        }\n'
+            '        if (__btrc_cond_value_2) {\n            return false;\n        }\n '
+            '       (void)((text++));\n    }\n    return true;\n}'
         ),
-        depends_on=('__btrc_ascii_space',),
+        depends_on=('__btrc_isEmpty', '__btrc_ascii_space'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1525,13 +1835,15 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_isAlnumStr',
         c_source=(
-            'static inline bool __btrc_isAlnumStr(const char* s) {\n    if (!s || *s ='
-            "= '\\0') return false;\n    for (; *s; s++) {\n        unsigned char byte ="
-            " (unsigned char)*s;\n        if (!((byte >= '0' && byte <= '9')\n         "
-            "       || (byte >= 'A' && byte <= 'Z')\n                || (byte >= 'a' &"
-            "& byte <= 'z'))) return false;\n    }\n    return true;\n}"
+            'static inline bool __btrc_isAlnumStr(const char* text) {\n    bool __btrc'
+            '_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text))'
+            ');\n    if (__btrc_call_result_1) {\n        return false;\n    }\n    while'
+            ' (((int)(*text)) != ((int)0)) {\n        char lower = __btrc_ascii_lower('
+            "(*text));\n        if (((lower < 'a') || (lower > 'z')) && ((lower < '0')"
+            " || (lower > '9'))) {\n            return false;\n        }\n        (void)"
+            '((text++));\n    }\n    return true;\n}'
         ),
-        depends_on=(),
+        depends_on=('__btrc_isEmpty', '__btrc_ascii_lower'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1542,63 +1854,28 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_utf8_charlen',
         c_source=(
-            'static inline int __btrc_utf8_charlen(const char* s) {\n    if (!s) retur'
-            'n 0;\n    int length = __btrc_string_length(s);\n    int count = 0;\n    in'
-            't index = 0;\n    while (index < length) {\n        int remaining = length'
-            ' - index;\n        unsigned char c0 = (unsigned char)s[index];\n        un'
-            'signed char c1 = remaining > 1 ? (unsigned char)s[index + 1] : 0;\n      '
-            '  unsigned char c2 = remaining > 2 ? (unsigned char)s[index + 2] : 0;\n  '
-            '      unsigned char c3 = remaining > 3 ? (unsigned char)s[index + 3] : 0'
-            ';\n        int advance = 1;\n        if (c0 >= 0xC2 && c0 <= 0xDF\n        '
-            '        && c1 >= 0x80 && c1 <= 0xBF) advance = 2;\n        else if (((c0 '
-            '== 0xE0 && c1 >= 0xA0 && c1 <= 0xBF)\n                    || (c0 >= 0xE1 '
-            '&& c0 <= 0xEC && c1 >= 0x80 && c1 <= 0xBF)\n                    || (c0 =='
-            ' 0xED && c1 >= 0x80 && c1 <= 0x9F)\n                    || (c0 >= 0xEE &&'
-            ' c0 <= 0xEF && c1 >= 0x80 && c1 <= 0xBF))\n                && c2 >= 0x80 '
-            '&& c2 <= 0xBF) advance = 3;\n        else if (((c0 == 0xF0 && c1 >= 0x90 '
-            '&& c1 <= 0xBF)\n                    || (c0 >= 0xF1 && c0 <= 0xF3 && c1 >='
-            ' 0x80 && c1 <= 0xBF)\n                    || (c0 == 0xF4 && c1 >= 0x80 &&'
-            ' c1 <= 0x8F))\n                && c2 >= 0x80 && c2 <= 0xBF\n              '
-            '  && c3 >= 0x80 && c3 <= 0xBF) advance = 4;\n        index += advance;\n  '
-            '      count++;\n    }\n    return count;\n}'
-        ),
-        depends_on=('__btrc_string_length',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_charLen',
-        c_source=(
-            'static inline int __btrc_charLen(const char* s) {\n    return __btrc_utf8'
-            '_charlen(s);\n}'
-        ),
-        depends_on=('__btrc_utf8_charlen',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_parseLong',
-        c_source=(
-            'static inline long __btrc_parseLong(const char* s) {\n    if (!s) return '
-            "0;\n    while (*s == ' ' || *s == '\\t' || *s == '\\n'\n            || *s =="
-            " '\\r' || *s == '\\v' || *s == '\\f') ++s;\n    bool negative = false;\n    i"
-            "f (*s == '-' || *s == '+') { negative = *s == '-'; ++s; }\n    unsigned l"
-            'ong limit = negative\n        ? (unsigned long)LONG_MAX + 1UL : (unsigned'
-            ' long)LONG_MAX;\n    unsigned long value = 0UL;\n    bool any = false;\n   '
-            " while (*s >= '0' && *s <= '9') {\n        unsigned long digit = (unsigne"
-            "d long)(*s - '0');\n        any = true;\n        if (value > (limit - digi"
-            't) / 10UL)\n            return negative ? LONG_MIN : LONG_MAX;\n        va'
-            'lue = value * 10UL + digit;\n        ++s;\n    }\n    if (!any) return 0L;\n'
-            '    if (!negative) return (long)value;\n    if (value == (unsigned long)L'
-            'ONG_MAX + 1UL) return LONG_MIN;\n    return -(long)value;\n}'
+            'static inline int __btrc_utf8_charlen(const char* text, int length) {\n  '
+            '  const unsigned char* bytes = ((const unsigned char*)text);\n    int cou'
+            'nt = 0;\n    int i = 0;\n    while (i < length) {\n        const unsigned c'
+            'har* __btrc_call_operand_1;\n        int __btrc_call_operand_2;\n        u'
+            'nsigned char __btrc_call_result_3;\n        int lead = ((int)((__btrc_cal'
+            'l_operand_1 = bytes), (__btrc_call_operand_2 = (i++)), (__btrc_call_resu'
+            'lt_3 = __btrc_call_operand_1[__btrc_call_operand_2]), __btrc_call_result'
+            '_3));\n        (void)((count++));\n        if ((lead < 0xc2) || (lead > 0x'
+            'f4)) {\n            continue;\n        }\n        int tail = ((lead < 0xe0)'
+            ' ? 1 : ((lead < 0xf0) ? 2 : 3));\n        if ((length - i) < tail) {\n    '
+            '        continue;\n        }\n        int second = ((int)bytes[i]);\n      '
+            '  if ((second < 0x80) || (second > 0xbf)) {\n            continue;\n      '
+            '  }\n        if (((((lead == 0xe0) && (second < 0xa0)) || ((lead == 0xed)'
+            ' && (second >= 0xa0))) || ((lead == 0xf0) && (second < 0x90))) || ((lead'
+            ' == 0xf4) && (second >= 0x90))) {\n            continue;\n        }\n      '
+            '  if ((tail >= 2) && ((bytes[(i + 1)] & 0xc0) != 0x80)) {\n            co'
+            'ntinue;\n        }\n        if ((tail == 3) && ((bytes[(i + 2)] & 0xc0) !='
+            ' 0x80)) {\n            continue;\n        }\n        int __btrc_update_old_'
+            '4;\n        int __btrc_update_rhs_5;\n        int __btrc_update_new_6;\n   '
+            '     (void)(((__btrc_update_old_4 = i), (__btrc_update_rhs_5 = tail), (_'
+            '_btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (i = '
+            '__btrc_update_new_6), __btrc_update_new_6));\n    }\n    return count;\n}'
         ),
         depends_on=(),
         required_headers=(),
@@ -1609,11 +1886,58 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='string',
+        name='__btrc_charLen',
+        c_source=(
+            'static inline int __btrc_charLen(const char* text) {\n    const char* __b'
+            'trc_call_operand_1;\n    int __btrc_call_operand_2;\n    int __btrc_call_r'
+            'esult_3;\n    (void)((__btrc_call_operand_1 = text));\n    (void)((__btrc_'
+            'call_operand_2 = __btrc_string_length(text)));\n    (void)((__btrc_call_r'
+            'esult_3 = __btrc_utf8_charlen(__btrc_call_operand_1, __btrc_call_operand'
+            '_2)));\n    return __btrc_call_result_3;\n}'
+        ),
+        depends_on=('__btrc_string_length', '__btrc_utf8_charlen'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_parseLong',
+        c_source=(
+            'static inline long __btrc_parseLong(const char* text) {\n    if (text == '
+            'NULL) {\n        return 0L;\n    }\n    while (1) {\n        bool __btrc_cal'
+            'l_result_1;\n        (void)((__btrc_call_result_1 = __btrc_ascii_space((*'
+            'text))));\n        if (!__btrc_call_result_1) {\n            break;\n      '
+            '  }\n        {\n            (void)((text++));\n        }\n    }\n    bool neg'
+            "ative = ((*text) == '-');\n    if (negative || ((*text) == '+')) {\n      "
+            '  (void)((text++));\n    }\n    unsigned long maximum = ((~0UL) >> 1);\n   '
+            ' unsigned long limit = (negative ? (maximum + 1UL) : maximum);\n    unsig'
+            "ned long value = 0UL;\n    while (((*text) >= '0') && ((*text) <= '9')) {"
+            "\n        unsigned long digit = ((unsigned long)((*text) - '0'));\n       "
+            ' if (value > ((limit - digit) / 10UL)) {\n            (void)((value = lim'
+            'it));\n            break;\n        }\n        (void)((value = ((value * 10U'
+            'L) + digit)));\n        (void)((text++));\n    }\n    if (!negative) {\n    '
+            '    return ((long)value);\n    }\n    if (value == limit) {\n        return'
+            ' ((-((long)maximum)) - 1L);\n    }\n    return (-((long)value));\n}'
+        ),
+        depends_on=('__btrc_ascii_space',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
         name='__btrc_parseInt',
         c_source=(
-            'static inline int __btrc_parseInt(const char* s) {\n    long value = __bt'
-            'rc_parseLong(s);\n    if (value > INT_MAX) return INT_MAX;\n    if (value '
-            '< INT_MIN) return INT_MIN;\n    return (int)value;\n}'
+            'static inline int __btrc_parseInt(const char* text) {\n    long value = _'
+            '_btrc_parseLong(text);\n    int maximum = ((int)((~0U) >> 1));\n    int mi'
+            'nimum = ((-maximum) - 1);\n    if (value > ((long)maximum)) {\n        ret'
+            'urn maximum;\n    }\n    if (value < ((long)minimum)) {\n        return min'
+            'imum;\n    }\n    return ((int)value);\n}'
         ),
         depends_on=('__btrc_parseLong',),
         required_headers=(),
@@ -1626,8 +1950,35 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_parseBool',
         c_source=(
-            'static inline bool __btrc_parseBool(const char* s) {\n    return s && *s '
-            '!= \'\\0\' && strcmp(s, "false") != 0\n        && strcmp(s, "0") != 0;\n}'
+            'static inline bool __btrc_parseBool(const char* text) {\n    bool __btrc_'
+            'call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_isEmpty(text)))'
+            ";\n    if (__btrc_call_result_1 || ((text[0] == '0') && (((int)text[1]) ="
+            '= ((int)0)))) {\n        return false;\n    }\n    return (!((((((text[0] ='
+            "= 'f') && (text[1] == 'a')) && (text[2] == 'l')) && (text[3] == 's')) &&"
+            " (text[4] == 'e')) && (((int)text[5]) == ((int)0))));\n}"
+        ),
+        depends_on=('__btrc_isEmpty',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_btrcDigits',
+        c_source=(
+            'static inline int __btrc_btrcDigits(char* reversed, unsigned long long v'
+            'alue, unsigned int base, bool upper) {\n    int length = 0;\n    while ((l'
+            'ength == 0) || (value != ((unsigned long long)0))) {\n        unsigned lo'
+            'ng long quotient = ((base == 10u) ? (value / 10ULL) : (value >> ((base ='
+            '= 8u) ? 3ULL : 4ULL)));\n        int digit = ((int)(value - (quotient * ('
+            '(unsigned long long)base))));\n        char* __btrc_storage_receiver_1;\n '
+            '       int __btrc_storage_index_2;\n        (void)(((__btrc_storage_recei'
+            'ver_1 = reversed), (__btrc_storage_index_2 = length), (__btrc_storage_re'
+            "ceiver_1[__btrc_storage_index_2] = ((char)((digit < 10) ? ('0' + digit) "
+            ": (((upper ? 'A' : 'a') + digit) - 10))))));\n        (void)((length++));"
+            '\n        (void)((value = quotient));\n    }\n    return length;\n}'
         ),
         depends_on=(),
         required_headers=(),
@@ -1638,12 +1989,68 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='string',
+        name='__btrc_decimal_digits',
+        c_source=(
+            'static inline int __btrc_decimal_digits(char* reversed, unsigned long lo'
+            'ng bits, bool negative) {\n    unsigned long long magnitude = (negative ?'
+            ' (0ULL - bits) : bits);\n    int count = __btrc_btrcDigits(reversed, magn'
+            'itude, 10u, false);\n    if (negative) {\n        char* __btrc_storage_rec'
+            'eiver_1;\n        int __btrc_storage_index_2;\n        (void)(((__btrc_sto'
+            'rage_receiver_1 = reversed), (__btrc_storage_index_2 = count), (__btrc_s'
+            "torage_receiver_1[__btrc_storage_index_2] = '-')));\n        (void)((coun"
+            't++));\n    }\n    return count;\n}'
+        ),
+        depends_on=('__btrc_btrcDigits',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_decimal_write',
+        c_source=(
+            'static inline void __btrc_decimal_write(char* dest, const char* reversed'
+            ', int count) {\n    {\n        int i = 0;\n        for (; (i < count); ((vo'
+            'id)(i++))) {\n            char* __btrc_storage_receiver_1;\n            in'
+            't __btrc_storage_index_2;\n            (void)(((__btrc_storage_receiver_1'
+            ' = dest), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btr'
+            'c_storage_index_2] = reversed[((count - 1) - i)])));\n        }\n    }\n}'
+        ),
+        depends_on=(),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_integer_text',
+        c_source=(
+            'static inline char* __btrc_integer_text(unsigned long long bits, bool ne'
+            'gative) {\n    char reversed[20];\n    int count = __btrc_decimal_digits(r'
+            'eversed, bits, negative);\n    char* result = __btrc_string_alloc(count);'
+            '\n    (void)(__btrc_decimal_write(result, reversed, count));\n    return r'
+            'esult;\n}'
+        ),
+        depends_on=('__btrc_decimal_digits', '__btrc_decimal_write', '__btrc_string_alloc'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
         name='__btrc_intToString',
         c_source=(
-            'static inline char* __btrc_intToString(int n) {\n    char* buf = __btrc_s'
-            'tring_alloc(31);\n    snprintf(buf, 32, "%d", n);\n    return buf;\n}'
+            'static inline char* __btrc_intToString(int n) {\n    char* __btrc_call_re'
+            'sult_1;\n    (void)((__btrc_call_result_1 = __btrc_integer_text(((unsigne'
+            'd long long)n), (n < 0))));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_alloc',),
+        depends_on=('__btrc_integer_text',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1654,10 +2061,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_longToString',
         c_source=(
-            'static inline char* __btrc_longToString(long n) {\n    char* buf = __btrc'
-            '_string_alloc(31);\n    snprintf(buf, 32, "%ld", n);\n    return buf;\n}'
+            'static inline char* __btrc_longToString(long n) {\n    char* __btrc_call_'
+            'result_1;\n    (void)((__btrc_call_result_1 = __btrc_integer_text(((unsig'
+            'ned long long)n), (n < 0L))));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_alloc',),
+        depends_on=('__btrc_integer_text',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1668,11 +2076,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_longLongToString',
         c_source=(
-            'static inline char* __btrc_longLongToString(long long n) {\n    char* buf'
-            ' = __btrc_string_alloc(31);\n    snprintf(buf, 32, "%lld", n);\n    return'
-            ' buf;\n}'
+            'static inline char* __btrc_longLongToString(long long n) {\n    char* __b'
+            'trc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_integer_tex'
+            't(((unsigned long long)n), (n < 0LL))));\n    return __btrc_call_result_1'
+            ';\n}'
         ),
-        depends_on=('__btrc_string_alloc',),
+        depends_on=('__btrc_integer_text',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -1683,99 +2092,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='string',
         name='__btrc_uintToString',
         c_source=(
-            'static inline char* __btrc_uintToString(unsigned int n) {\n    char* buf '
-            '= __btrc_string_alloc(31);\n    snprintf(buf, 32, "%u", n);\n    return bu'
-            'f;\n}'
+            'static inline char* __btrc_uintToString(unsigned int n) {\n    char* __bt'
+            'rc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_integer_text'
+            '(((unsigned long long)n), false)));\n    return __btrc_call_result_1;\n}'
         ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_ulongToString',
-        c_source=(
-            'static inline char* __btrc_ulongToString(unsigned long n) {\n    char* bu'
-            'f = __btrc_string_alloc(31);\n    snprintf(buf, 32, "%lu", n);\n    return'
-            ' buf;\n}'
-        ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_ulongLongToString',
-        c_source=(
-            'static inline char* __btrc_ulongLongToString(unsigned long long n) {\n   '
-            ' char* buf = __btrc_string_alloc(31);\n    snprintf(buf, 32, "%llu", n);\n'
-            '    return buf;\n}'
-        ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_floatToString',
-        c_source=(
-            'static inline char* __btrc_floatToString(float f) {\n    char* buf = __bt'
-            'rc_string_alloc(63);\n    snprintf(buf, 64, "%g", (double)f);\n    return '
-            'buf;\n}'
-        ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_doubleToString',
-        c_source=(
-            'static inline char* __btrc_doubleToString(double d) {\n    char* buf = __'
-            'btrc_string_alloc(63);\n    snprintf(buf, 64, "%g", d);\n    return buf;\n}'
-        ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_longDoubleToString',
-        c_source=(
-            'static inline char* __btrc_longDoubleToString(long double d) {\n    char*'
-            ' buf = __btrc_string_alloc(63);\n    snprintf(buf, 64, "%Lg", d);\n    ret'
-            'urn buf;\n}'
-        ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_charToString',
-        c_source=(
-            'static inline char* __btrc_charToString(char c) {\n    char* buf = __btrc'
-            "_string_alloc(1);\n    buf[0] = c; buf[1] = '\\0';\n    return buf;\n}"
-        ),
-        depends_on=('__btrc_string_alloc',),
+        depends_on=('__btrc_integer_text',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -19231,6 +19552,200 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '_acyclic(object, NULL);\n}'
         ),
     ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_ulongToString',
+        c_source=(
+            'static inline char* __btrc_ulongToString(unsigned long n) {\n    char* __'
+            'btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_integer_te'
+            'xt(((unsigned long long)n), false)));\n    return __btrc_call_result_1;\n}'
+        ),
+        depends_on=('__btrc_integer_text',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_ulongLongToString',
+        c_source=(
+            'static inline char* __btrc_ulongLongToString(unsigned long long n) {\n   '
+            ' char* __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_i'
+            'nteger_text(n, false)));\n    return __btrc_call_result_1;\n}'
+        ),
+        depends_on=('__btrc_integer_text',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_floatToString',
+        c_source=(
+            'static inline char* __btrc_floatToString(float f) {\n    char* buf = __bt'
+            'rc_string_alloc(63);\n    snprintf(buf, 64, "%g", (double)f);\n    return '
+            'buf;\n}'
+        ),
+        depends_on=('__btrc_string_alloc',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_doubleToString',
+        c_source=(
+            'static inline char* __btrc_doubleToString(double d) {\n    char* buf = __'
+            'btrc_string_alloc(63);\n    snprintf(buf, 64, "%g", d);\n    return buf;\n}'
+        ),
+        depends_on=('__btrc_string_alloc',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_longDoubleToString',
+        c_source=(
+            'static inline char* __btrc_longDoubleToString(long double d) {\n    char*'
+            ' buf = __btrc_string_alloc(63);\n    snprintf(buf, 64, "%Lg", d);\n    ret'
+            'urn buf;\n}'
+        ),
+        depends_on=('__btrc_string_alloc',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_charToString',
+        c_source=(
+            'static inline char* __btrc_charToString(char value) {\n    char* result ='
+            ' __btrc_string_alloc(1);\n    char* __btrc_storage_receiver_1;\n    int __'
+            'btrc_storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = result), '
+            '(__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_'
+            'index_2] = value)));\n    return result;\n}'
+        ),
+        depends_on=('__btrc_string_alloc',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_count',
+        c_source=(
+            'static inline int __btrc_count(const char* text, const char* part) {\n   '
+            ' int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = __btrc_str'
+            'ing_search(text, part, 0, false, true)));\n    return __btrc_call_result_'
+            '1;\n}'
+        ),
+        depends_on=('__btrc_string_search',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_find',
+        c_source=(
+            'static inline int __btrc_find(const char* text, const char* part, int st'
+            'art) {\n    int __btrc_call_result_1;\n    (void)((__btrc_call_result_1 = '
+            '__btrc_string_search(text, part, start, false, false)));\n    return __bt'
+            'rc_call_result_1;\n}'
+        ),
+        depends_on=('__btrc_string_search',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_copy_literal',
+        c_source=(
+            'static inline int __btrc_string_copy_literal(char* dest, const char* tex'
+            't) {\n    int count = __btrc_string_length(text);\n    (void)(__btrc_strin'
+            'g_copy(dest, text, count));\n    return count;\n}'
+        ),
+        depends_on=('__btrc_string_copy', '__btrc_string_length'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_string_index_error',
+        c_source=(
+            'static inline void __btrc_string_index_error(int index, int length) {\n  '
+            '  char message[64];\n    char reversed[20];\n    int used = __btrc_string_'
+            'copy_literal(message, "String index out of bounds: ");\n    int count = _'
+            '_btrc_decimal_digits(reversed, ((unsigned long long)index), (index < 0))'
+            ';\n    (void)(__btrc_decimal_write((message + used), reversed, count));\n '
+            '   int __btrc_update_old_1;\n    int __btrc_update_rhs_2;\n    int __btrc_'
+            'update_new_3;\n    (void)(((__btrc_update_old_1 = used), (__btrc_update_r'
+            'hs_2 = count), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_upda'
+            'te_rhs_2)), (used = __btrc_update_new_3), __btrc_update_new_3));\n    int'
+            ' __btrc_update_old_4;\n    int __btrc_update_rhs_5;\n    int __btrc_update'
+            '_new_6;\n    (void)((__btrc_update_old_4 = used));\n    (void)((__btrc_upd'
+            'ate_rhs_5 = __btrc_string_copy_literal((message + used), " (length ")));'
+            '\n    (void)((__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_'
+            'rhs_5)));\n    (void)((used = __btrc_update_new_6));\n    (void)(__btrc_up'
+            'date_new_6);\n    int __btrc_call_result_7;\n    (void)((__btrc_call_resul'
+            't_7 = __btrc_decimal_digits(reversed, ((unsigned long long)length), fals'
+            'e)));\n    (void)((count = __btrc_call_result_7));\n    (void)(__btrc_deci'
+            'mal_write((message + used), reversed, count));\n    int __btrc_update_old'
+            '_8;\n    int __btrc_update_rhs_9;\n    int __btrc_update_new_10;\n    (void'
+            ')(((__btrc_update_old_8 = used), (__btrc_update_rhs_9 = count), (__btrc_'
+            'update_new_10 = (__btrc_update_old_8 + __btrc_update_rhs_9)), (used = __'
+            'btrc_update_new_10), __btrc_update_new_10));\n    int __btrc_storage_inde'
+            'x_11;\n    (void)(((__btrc_storage_index_11 = used), (message[__btrc_stor'
+            "age_index_11] = ')')));\n    int __btrc_storage_index_12;\n    (void)(((__"
+            'btrc_storage_index_12 = (used + 1)), (message[__btrc_storage_index_12] ='
+            ' 0)));\n    (void)(__btrc_runtime_fatal(message));\n    return;\n}'
+        ),
+        depends_on=('__btrc_decimal_digits', '__btrc_decimal_write', '__btrc_runtime_fatal', '__btrc_string_copy_literal'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='string',
+        name='__btrc_charAt',
+        c_source=(
+            'static inline char __btrc_charAt(const char* text, int index) {\n    if ('
+            'text == NULL) {\n        (void)(__btrc_runtime_fatal("String index on NUL'
+            'L"));\n        return ((char)0);\n    }\n    int length = __btrc_string_len'
+            'gth(text);\n    if ((index < 0) || (index >= length)) {\n        (void)(__'
+            'btrc_string_index_error(index, length));\n        return ((char)0);\n    }'
+            '\n    return text[index];\n}'
+        ),
+        depends_on=('__btrc_runtime_fatal', '__btrc_string_index_error', '__btrc_string_length'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
 )
 
 INTRINSIC_EFFECT_ROWS: tuple[GeneratedIntrinsicEffectRow, ...] = (
@@ -19421,344 +19936,590 @@ RUNTIME_HEADER = (
     'd by the kernel as-is.                       */\nint printf(const char *,'
     ' ...);\nint snprintf(char *, size_t, const char *, ...);\nint fprintf(void'
     ' *, const char *, ...);   /* stream arg is opaque here */\nextern void *s'
-    'tderr;                       /* unused if you remap fprintf */\n\n/* -- Me'
-    'mory & string ops (kernel provides all of these by the same name) - */\nv'
-    'oid  *memcpy(void *, const void *, size_t);\nvoid  *memmove(void *, const'
-    ' void *, size_t);\nvoid  *memset(void *, int, size_t);\nint    memcmp(cons'
-    't void *, const void *, size_t);\nsize_t strlen(const char *);\nint    str'
-    'cmp(const char *, const char *);\nint    strncmp(const char *, const char'
-    ' *, size_t);\nchar  *strcpy(char *, const char *);\nchar  *strncpy(char *,'
-    ' const char *, size_t);\nchar  *strstr(const char *, const char *);\nchar '
-    ' *strchr(const char *, int);\nfloat  strtof(const char *, char **);\ndoubl'
-    'e strtod(const char *, char **);\n\n/* -- Character classification (kernel'
-    ': linux/ctype.h) -------------------- */\nint isspace(int);\nint isdigit(i'
-    'nt);\nint isalpha(int);\nint tolower(int);\nint toupper(int);\n\n/* -- Abnorm'
-    'al termination ------------------------------------------------ *\n *  Un'
-    'caught btrc errors call exit()/abort().\n *  kernel:  route to BUG()/pani'
-    'c() or a controlled module-unload path.      */\n_Noreturn void abort(voi'
-    'd);\n_Noreturn void exit(int);\n\n/* -- Floating-point math (only if the pr'
-    'ogram uses the Math module) ------ *\n *  kernel: no libm — supply your o'
-    'wn or avoid floating point in-kernel.     */\ndouble sqrt(double);\ndouble'
-    ' pow(double, double);\ndouble sin(double);\ndouble cos(double);\ndouble flo'
-    'or(double);\ndouble ceil(double);\ndouble round(double);\ndouble fmod(doubl'
-    'e, double);\ndouble fabs(double);\n\n/* -- Threads (Thread<T>/Mutex<T>) ---'
-    '------------------------------------- *\n *  Backed by pthreads. A freest'
-    'anding program using threads must name a\n *  compatible shim header, for'
-    ' example:\n *    -DBTRC_RT_PTHREAD_HEADER=\'"my_pthread_shim.h"\'\n *  The s'
-    'him owns pthread_t/pthread_mutex_t and every pthread_* declaration.  */\n'
-    '#ifdef BTRC_RT_NEEDS_PTHREAD\n#ifndef BTRC_RT_PTHREAD_HEADER\n#error "thre'
-    'aded freestanding builds require BTRC_RT_PTHREAD_HEADER"\n#endif\n#include'
-    ' BTRC_RT_PTHREAD_HEADER\n#endif\n\n#ifdef BTRC_FREESTANDING_IMPL\n/* ======='
-    '================================================= *\n * REFERENCE RUNTIME'
-    ' — a self-contained core implementation with no libc.   *\n * Define BTRC'
-    '_FREESTANDING_IMPL in exactly one translation unit.            *\n * Repl'
-    'ace BTRC_RT_PUTS/BTRC_RT_TRAP and the bump allocator for real targets. *'
-    '\n * Floating formatted-output precision is intentionally bounded to 18 d'
-    'igits. *\n * Try/catch and threads intentionally require target-provided '
-    'shims.         *\n * ===================================================='
-    '===================== */\n#include <stdarg.h>   /* freestanding-conformin'
-    'g per C11 7.16 */\n\nvoid *memset(void *dest, int value, size_t count) {\n '
-    '   unsigned char *out = dest;\n    while (count-- > 0U) *out++ = (unsigne'
-    'd char)value;\n    return dest;\n}\n\nvoid *memcpy(void *dest, const void *s'
-    'ource, size_t count) {\n    unsigned char *out = dest;\n    const unsigned'
-    ' char *in = source;\n    while (count-- > 0U) *out++ = *in++;\n    return '
-    'dest;\n}\n\nvoid *memmove(void *dest, const void *source, size_t count) {\n '
-    '   unsigned char *out = dest;\n    const unsigned char *in = source;\n    '
-    'uintptr_t out_address = (uintptr_t)dest;\n    uintptr_t in_address = (uin'
-    'tptr_t)source;\n    if (out_address <= in_address || out_address - in_add'
-    'ress >= count) {\n        while (count-- > 0U) *out++ = *in++;\n    } else'
-    ' {\n        out += count;\n        in += count;\n        while (count-- > 0'
-    'U) *--out = *--in;\n    }\n    return dest;\n}\n\nint memcmp(const void *left'
-    ', const void *right, size_t count) {\n    const unsigned char *a = left;\n'
-    '    const unsigned char *b = right;\n    while (count-- > 0U) {\n        i'
-    'f (*a != *b) return (int)*a - (int)*b;\n        a++;\n        b++;\n    }\n '
-    '   return 0;\n}\n\n#ifndef BTRC_RT_ARENA_BYTES\n#define BTRC_RT_ARENA_BYTES '
-    '(1u << 22)\n#endif\n#define BTRC_RT_ALIGNMENT ((size_t)_Alignof(max_align_'
-    't))\n#define BTRC_RT_HEADER_BYTES \\\n    ((sizeof(size_t) + BTRC_RT_ALIGNM'
-    'ENT - 1U) / BTRC_RT_ALIGNMENT * BTRC_RT_ALIGNMENT)\nstatic union {\n    ma'
-    'x_align_t alignment;\n    unsigned char bytes[BTRC_RT_ARENA_BYTES];\n} __b'
-    'trc_arena;\nstatic size_t __btrc_arena_offset = 0U;\n\nvoid *malloc(size_t '
-    'size) {\n    if (size > SIZE_MAX - (BTRC_RT_ALIGNMENT - 1U)) return (void'
-    ' *)0;\n    size_t aligned = (size + BTRC_RT_ALIGNMENT - 1U)\n        / BTR'
-    'C_RT_ALIGNMENT * BTRC_RT_ALIGNMENT;\n    if (aligned > SIZE_MAX - BTRC_RT'
-    '_HEADER_BYTES) return (void *)0;\n    size_t total = BTRC_RT_HEADER_BYTES'
-    ' + aligned;\n    if (total > sizeof __btrc_arena.bytes - __btrc_arena_off'
-    'set) return (void *)0;\n    unsigned char *block = __btrc_arena.bytes + _'
-    '_btrc_arena_offset;\n    __btrc_arena_offset += total;\n    memcpy(block, '
-    '&size, sizeof size);\n    return block + BTRC_RT_HEADER_BYTES;\n}\n\nvoid fr'
-    'ee(void *pointer) { (void)pointer; }\n\nvoid *calloc(size_t count, size_t '
-    'size) {\n    if (size != 0U && count > SIZE_MAX / size) return (void *)0;'
-    '\n    size_t total = count * size;\n    void *result = malloc(total);\n    '
-    'if (result) memset(result, 0, total);\n    return result;\n}\n\nvoid *reallo'
-    'c(void *pointer, size_t size) {\n    if (!pointer) return malloc(size);\n '
-    '   size_t old_size = 0U;\n    memcpy(&old_size, (unsigned char *)pointer '
-    '- BTRC_RT_HEADER_BYTES, sizeof old_size);\n    void *result = malloc(size'
-    ');\n    if (result) memcpy(result, pointer, old_size < size ? old_size : '
-    'size);\n    return result;\n}\n\nsize_t strlen(const char *value) {\n    cons'
-    't char *end = value;\n    while (*end) end++;\n    return (size_t)(end - v'
-    'alue);\n}\n\nint strcmp(const char *left, const char *right) {\n    while (*'
-    'left && *left == *right) { left++; right++; }\n    return (int)(unsigned '
-    'char)*left - (int)(unsigned char)*right;\n}\n\nint strncmp(const char *left'
-    ', const char *right, size_t count) {\n    while (count > 0U && *left && *'
-    'left == *right) { left++; right++; count--; }\n    return count ? (int)(u'
-    'nsigned char)*left - (int)(unsigned char)*right : 0;\n}\n\nchar *strcpy(cha'
-    'r *dest, const char *source) {\n    char *result = dest;\n    while ((*des'
-    "t++ = *source++) != '\\0') {}\n    return result;\n}\n\nchar *strncpy(char *d"
-    'est, const char *source, size_t count) {\n    size_t index = 0U;\n    whil'
-    "e (index < count && source[index] != '\\0') {\n        dest[index] = sourc"
-    'e[index];\n        index++;\n    }\n    while (index < count) dest[index++]'
-    " = '\\0';\n    return dest;\n}\n\nchar *strchr(const char *value, int needle)"
-    ' {\n    do {\n        if (*value == (char)needle) return (char *)value;\n  '
-    "  } while (*value++ != '\\0');\n    return (char *)0;\n}\n\nchar *strstr(cons"
-    't char *haystack, const char *needle) {\n    if (!*needle) return (char *'
-    ')haystack;\n    for (; *haystack; haystack++) {\n        const char *left '
-    '= haystack;\n        const char *right = needle;\n        while (*left && '
-    '*right && *left == *right) { left++; right++; }\n        if (!*right) ret'
-    'urn (char *)haystack;\n    }\n    return (char *)0;\n}\n\nint isspace(int val'
-    "ue) {\n    return value == ' ' || value == '\\t' || value == '\\n'\n        "
-    "|| value == '\\r' || value == '\\v' || value == '\\f';\n}\nint isdigit(int va"
-    "lue) { return value >= '0' && value <= '9'; }\nint isalpha(int value) {\n "
-    "   return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z"
-    "');\n}\nint tolower(int value) { return value >= 'A' && value <= 'Z' ? val"
-    "ue + 32 : value; }\nint toupper(int value) { return value >= 'a' && value"
-    " <= 'z' ? value - 32 : value; }\n\nstatic long double __btrc_rt_parse_real"
-    '(const char *text, char **end_pointer) {\n    const char *start = text;\n '
-    '   while (isspace((unsigned char)*text)) text++;\n    bool negative = fal'
-    "se;\n    if (*text == '-' || *text == '+') { negative = *text == '-'; tex"
-    't++; }\n    long double value = 0.0L;\n    bool any = false;\n    while (is'
-    'digit((unsigned char)*text)) {\n        unsigned int digit = (unsigned in'
-    "t)(*text++ - '0');\n        any = true;\n        value = value > (LDBL_MAX"
-    ' - (long double)digit) / 10.0L\n            ? LDBL_MAX : value * 10.0L + '
-    "(long double)digit;\n    }\n    if (*text == '.') {\n        const char *fr"
-    'action_start = text++;\n        long double scale = 0.1L;\n        while ('
-    'isdigit((unsigned char)*text)) {\n            unsigned int digit = (unsig'
-    "ned int)(*text++ - '0');\n            any = true;\n            if (value <"
-    ' LDBL_MAX) value += (long double)digit * scale;\n            scale /= 10.'
-    '0L;\n        }\n        if (!any) text = fraction_start;\n    }\n    if (any'
-    " && (*text == 'e' || *text == 'E')) {\n        const char *exponent_start"
-    ' = text++;\n        bool exponent_negative = false;\n        if (*text == '
-    "'-' || *text == '+') {\n            exponent_negative = *text == '-';\n   "
-    '         text++;\n        }\n        int exponent = 0;\n        bool expone'
-    'nt_any = false;\n        while (isdigit((unsigned char)*text)) {\n        '
-    '    exponent_any = true;\n            if (exponent <= 999) exponent = exp'
-    "onent * 10 + (*text - '0');\n            else exponent = 10000;\n         "
-    '   text++;\n        }\n        if (!exponent_any) text = exponent_start;\n '
-    '       else if (exponent_negative) while (exponent-- > 0 && value != 0.0'
-    'L) value /= 10.0L;\n        else while (exponent-- > 0 && value < LDBL_MA'
-    'X) {\n            value = value > LDBL_MAX / 10.0L ? LDBL_MAX : value * 1'
-    '0.0L;\n        }\n    }\n    if (end_pointer) *end_pointer = (char *)(any ?'
-    ' text : start);\n    if (!any) return 0.0L;\n    return negative ? -value '
-    ': value;\n}\n\nfloat strtof(const char *text, char **end_pointer) {\n    ret'
-    'urn (float)__btrc_rt_parse_real(text, end_pointer);\n}\ndouble strtod(cons'
-    't char *text, char **end_pointer) {\n    return (double)__btrc_rt_parse_r'
-    'eal(text, end_pointer);\n}\n\n#ifndef BTRC_RT_PUTS\nvoid __btrc_rt_puts(cons'
-    't char *text, size_t length) { (void)text; (void)length; }\n#define BTRC_'
-    'RT_PUTS __btrc_rt_puts\n#endif\n#ifndef BTRC_RT_TRAP\n_Noreturn void __btrc'
-    '_rt_trap(void) { for (;;) {} }\n#define BTRC_RT_TRAP __btrc_rt_trap\n#endi'
-    'f\n_Noreturn void abort(void) { BTRC_RT_TRAP(); for (;;) {} }\n_Noreturn v'
-    'oid exit(int code) { (void)code; BTRC_RT_TRAP(); for (;;) {} }\nvoid *std'
-    'err = (void *)0;\n\ntypedef struct {\n    char *out;\n    size_t cap;\n    si'
-    'ze_t pos;\n} __btrc_rt_sink;\n\nstatic void __btrc_rt_put(__btrc_rt_sink *s'
-    'ink, char value) {\n    if (sink->out && sink->pos + 1U < sink->cap) sink'
-    '->out[sink->pos] = value;\n    sink->pos++;\n}\n\nstatic void __btrc_rt_pad('
-    '__btrc_rt_sink *sink, char value, int count) {\n    while (count-- > 0) _'
-    '_btrc_rt_put(sink, value);\n}\n\nstatic int __btrc_rt_digits(\n        char '
-    '*reversed, uintmax_t value, unsigned int base, bool upper) {\n    const c'
-    'har *alphabet = upper\n        ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"\n '
-    '       : "0123456789abcdefghijklmnopqrstuvwxyz";\n    int length = 0;\n   '
-    ' do {\n        reversed[length++] = alphabet[value % base];\n        value'
-    ' /= base;\n    } while (value != 0U);\n    return length;\n}\n\nstatic void _'
-    '_btrc_rt_emit_integer(\n        __btrc_rt_sink *sink, uintmax_t value, bo'
-    'ol negative,\n        unsigned int base, bool upper, bool alternate, int '
-    'width,\n        int precision, bool zero, bool left, bool plus, bool spac'
-    'e) {\n    char reversed[sizeof(uintmax_t) * CHAR_BIT + 1U];\n    int digit'
-    's = value == 0U && precision == 0\n        ? 0 : __btrc_rt_digits(reverse'
-    "d, value, base, upper);\n    char sign = negative ? '-' : plus ? '+' : sp"
-    'ace ? \' \' : \'\\0\';\n    const char *prefix = "";\n    int prefix_length = s'
-    'ign ? 1 : 0;\n    if (alternate && value != 0U && base == 16U) {\n        '
-    'prefix = upper ? "0X" : "0x";\n        prefix_length += 2;\n    } else if '
-    "(alternate && base == 8U && (digits == 0 || reversed[digits - 1] != '0')"
-    ') {\n        prefix = "0";\n        prefix_length += 1;\n    }\n    int lead'
-    'ing_zeroes = precision > digits ? precision - digits : 0;\n    int paddin'
-    'g = width - prefix_length - leading_zeroes - digits;\n    if (!left && (!'
-    "zero || precision >= 0)) __btrc_rt_pad(sink, ' ', padding);\n    if (sign"
-    ') __btrc_rt_put(sink, sign);\n    while (*prefix) __btrc_rt_put(sink, *pr'
-    "efix++);\n    if (!left && zero && precision < 0) __btrc_rt_pad(sink, '0'"
-    ", padding);\n    __btrc_rt_pad(sink, '0', leading_zeroes);\n    while (dig"
-    'its-- > 0) __btrc_rt_put(sink, reversed[digits]);\n    if (left) __btrc_r'
-    "t_pad(sink, ' ', padding);\n}\n\n\nstatic int __btrc_rt_normalize(long doubl"
-    'e *value) {\n    int exponent = 0;\n    if (*value == 0.0L) return 0;\n    '
-    'while (*value >= 10.0L) { *value /= 10.0L; exponent++; }\n    while (*val'
-    'ue < 1.0L) { *value *= 10.0L; exponent--; }\n    return exponent;\n}\n\nstat'
-    'ic int __btrc_rt_next_digit(long double *value) {\n    int digit = (int)*'
-    'value;\n    if (digit < 0) digit = 0;\n    if (digit > 9) digit = 9;\n    *'
-    'value = (*value - (long double)digit) * 10.0L;\n    if (*value < 0.0L) *v'
-    'alue = 0.0L;\n    return digit;\n}\n\nstatic void __btrc_rt_emit_exponent(\n '
-    '       __btrc_rt_sink *sink, int exponent, bool upper) {\n    char revers'
-    "ed[16];\n    int length;\n    __btrc_rt_put(sink, upper ? 'E' : 'e');\n    "
-    "if (exponent < 0) { __btrc_rt_put(sink, '-'); exponent = -exponent; }\n  "
-    "  else __btrc_rt_put(sink, '+');\n    length = __btrc_rt_digits(reversed,"
-    ' (uintmax_t)exponent, 10U, false);\n    if (length < 2) __btrc_rt_put(sin'
-    "k, '0');\n    while (length-- > 0) __btrc_rt_put(sink, reversed[length]);"
-    '\n}\n\nstatic void __btrc_rt_emit_fixed_body(\n        __btrc_rt_sink *sink,'
-    ' long double value, int precision) {\n    long double rounding = 0.5L;\n  '
-    '  for (int i = 0; i < precision; ++i) rounding /= 10.0L;\n    long double'
-    ' rounded = value + rounding;\n    if (rounded != 0.0L && rounded + rounde'
-    'd == rounded) rounded = value;\n    value = rounded;\n    int exponent = _'
-    '_btrc_rt_normalize(&value);\n    if (rounded == 0.0L || exponent < 0) {\n '
-    "       __btrc_rt_put(sink, '0');\n    } else {\n        for (int place = e"
-    "xponent; place >= 0; --place)\n            __btrc_rt_put(sink, (char)('0'"
-    ' + __btrc_rt_next_digit(&value)));\n    }\n    if (precision <= 0) return;'
-    "\n    __btrc_rt_put(sink, '.');\n    for (int place = -1; place >= -precis"
-    'ion; --place) {\n        int digit = place > exponent || rounded == 0.0L\n'
-    '            ? 0 : __btrc_rt_next_digit(&value);\n        __btrc_rt_put(si'
-    "nk, (char)('0' + digit));\n    }\n}\n\nstatic int __btrc_rt_significant_digi"
-    'ts(\n        long double *value, int count, unsigned char *digits) {\n    '
-    'if (*value == 0.0L) {\n        for (int i = 0; i < count; ++i) digits[i] '
-    '= 0U;\n        return 0;\n    }\n    int exponent = __btrc_rt_normalize(val'
-    'ue);\n    long double rounding = 0.5L;\n    for (int i = 1; i < count; ++i'
-    ') rounding /= 10.0L;\n    *value += rounding;\n    if (*value >= 10.0L) { '
-    '*value /= 10.0L; exponent++; }\n    for (int i = 0; i < count; ++i)\n     '
-    '   digits[i] = (unsigned char)__btrc_rt_next_digit(value);\n    return ex'
-    'ponent;\n}\n\nstatic void __btrc_rt_emit_scientific_body(\n        __btrc_rt'
-    '_sink *sink, long double value, int precision, bool upper) {\n    unsigne'
-    'd char digits[20];\n    int count = precision + 1;\n    int exponent = __b'
-    'trc_rt_significant_digits(&value, count, digits);\n    __btrc_rt_put(sink'
-    ", (char)('0' + digits[0]));\n    if (precision > 0) {\n        __btrc_rt_p"
-    "ut(sink, '.');\n        for (int i = 1; i < count; ++i)\n            __btr"
-    "c_rt_put(sink, (char)('0' + digits[i]));\n    }\n    __btrc_rt_emit_expone"
-    'nt(sink, exponent, upper);\n}\n\nstatic void __btrc_rt_emit_general_body(\n '
-    '       __btrc_rt_sink *sink, long double value, int precision,\n        b'
-    'ool upper, bool alternate) {\n    unsigned char digits[18];\n    int expon'
-    'ent = __btrc_rt_significant_digits(&value, precision, digits);\n    int l'
-    'ast = precision - 1;\n    if (!alternate) while (last >= 0 && digits[last'
-    "] == 0) last--;\n    if (last < 0) { __btrc_rt_put(sink, '0'); return; }\n"
-    '    if (exponent < -4 || exponent >= precision) {\n        __btrc_rt_put('
-    "sink, (char)('0' + digits[0]));\n        if (last > 0 || alternate) {\n   "
-    "         __btrc_rt_put(sink, '.');\n            for (int i = 1; i <= last"
-    "; ++i)\n                __btrc_rt_put(sink, (char)('0' + digits[i]));\n   "
-    '     }\n        __btrc_rt_emit_exponent(sink, exponent, upper);\n        r'
-    "eturn;\n    }\n    if (exponent < 0) {\n        __btrc_rt_put(sink, '0');\n "
-    "       __btrc_rt_put(sink, '.');\n        for (int place = -1; place > ex"
-    "ponent; --place) __btrc_rt_put(sink, '0');\n        for (int i = 0; i <= "
-    "last; ++i)\n            __btrc_rt_put(sink, (char)('0' + digits[i]));\n   "
-    '     return;\n    }\n    for (int place = 0; place <= exponent; ++place) {'
-    '\n        int digit = place < precision ? digits[place] : 0;\n        __bt'
-    "rc_rt_put(sink, (char)('0' + digit));\n    }\n    if (last > exponent || a"
-    "lternate) {\n        __btrc_rt_put(sink, '.');\n        for (int i = expon"
-    "ent + 1; i <= last; ++i)\n            __btrc_rt_put(sink, (char)('0' + di"
-    'gits[i]));\n    }\n}\n\nstatic void __btrc_rt_emit_real_body(\n        __btrc'
-    '_rt_sink *sink, long double value, char spec,\n        int precision, boo'
-    "l alternate) {\n    bool upper = spec == 'F' || spec == 'E' || spec == 'G"
-    "';\n    char lower = upper ? (char)(spec + ('a' - 'A')) : spec;\n    if (v"
-    'alue != value) {\n        const char *word = upper ? "NAN" : "nan";\n     '
-    '   while (*word) __btrc_rt_put(sink, *word++);\n    } else if (value != 0'
-    '.0L && value + value == value) {\n        const char *word = upper ? "INF'
-    '" : "inf";\n        while (*word) __btrc_rt_put(sink, *word++);\n    } els'
-    "e if (lower == 'f') {\n        __btrc_rt_emit_fixed_body(sink, value, pre"
-    "cision);\n    } else if (lower == 'e') {\n        __btrc_rt_emit_scientifi"
-    'c_body(sink, value, precision, upper);\n    } else {\n        __btrc_rt_em'
-    'it_general_body(sink, value, precision, upper, alternate);\n    }\n}\n\nstat'
-    'ic void __btrc_rt_emit_real(\n        __btrc_rt_sink *sink, long double v'
-    'alue, char spec, int width,\n        int precision, bool zero, bool left,'
-    ' bool plus, bool space,\n        bool alternate) {\n    bool negative = va'
-    'lue < 0.0L;\n    if (negative) value = -value;\n    char sign = negative ?'
-    " '-' : plus ? '+' : space ? ' ' : '\\0';\n    __btrc_rt_sink count = {0};\n"
-    '    __btrc_rt_emit_real_body(&count, value, spec, precision, alternate);'
-    '\n    int padding = width - (int)count.pos - (sign ? 1 : 0);\n    if (!lef'
-    "t && !zero) __btrc_rt_pad(sink, ' ', padding);\n    if (sign) __btrc_rt_p"
-    "ut(sink, sign);\n    if (!left && zero) __btrc_rt_pad(sink, '0', padding)"
-    ';\n    __btrc_rt_emit_real_body(sink, value, spec, precision, alternate);'
-    "\n    if (left) __btrc_rt_pad(sink, ' ', padding);\n}\n\nstatic size_t __btr"
-    'c_fmt(char *out, size_t cap, const char *fmt, va_list ap) {\n    __btrc_r'
-    "t_sink sink = {out, cap, 0U};\n    while (*fmt) {\n        if (*fmt != '%'"
-    ') { __btrc_rt_put(&sink, *fmt++); continue; }\n        fmt++;\n        boo'
-    'l left = false, plus = false, space = false, alternate = false, zero = f'
-    'alse;\n        bool flags = true;\n        while (flags) {\n            swi'
-    "tch (*fmt) {\n            case '-': left = true; fmt++; break;\n          "
-    "  case '+': plus = true; fmt++; break;\n            case ' ': space = tru"
-    "e; fmt++; break;\n            case '#': alternate = true; fmt++; break;\n "
-    "           case '0': zero = true; fmt++; break;\n            default: fla"
-    'gs = false; break;\n            }\n        }\n        int width = 0;\n      '
-    "  if (*fmt == '*') {\n            width = va_arg(ap, int);\n            fm"
-    't++;\n            if (width < 0) {\n                left = true;\n         '
-    '       width = width == INT_MIN ? INT_MAX : -width;\n            }\n      '
-    "  }\n        else while (*fmt >= '0' && *fmt <= '9') {\n            if (wi"
-    "dth <= (INT_MAX - 9) / 10) width = width * 10 + (*fmt - '0');\n          "
-    "  fmt++;\n        }\n        int precision = -1;\n        if (*fmt == '.') "
-    "{\n            fmt++; precision = 0;\n            if (*fmt == '*') { preci"
-    "sion = va_arg(ap, int); fmt++; }\n            else while (*fmt >= '0' && "
-    "*fmt <= '9') {\n                if (precision <= (INT_MAX - 9) / 10) prec"
-    "ision = precision * 10 + (*fmt - '0');\n                fmt++;\n          "
-    '  }\n            if (precision < 0) precision = -1;\n        }\n        int'
-    " length = 0;\n        if (*fmt == 'h') { fmt++; length = *fmt == 'h' ? (f"
-    "mt++, -2) : -1; }\n        else if (*fmt == 'l') { fmt++; length = *fmt ="
-    "= 'l' ? (fmt++, 2) : 1; }\n        else if (*fmt == 'j') { fmt++; length "
-    "= 3; }\n        else if (*fmt == 'z') { fmt++; length = 4; }\n        else"
-    " if (*fmt == 't') { fmt++; length = 5; }\n        else if (*fmt == 'L') {"
-    ' fmt++; length = 6; }\n        char spec = *fmt;\n        if (!spec) break'
-    ";\n        fmt++;\n        if (spec == 'd' || spec == 'i') {\n            i"
-    'ntmax_t signed_value = length == 1 ? (intmax_t)va_arg(ap, long)\n        '
-    '        : length == 2 ? (intmax_t)va_arg(ap, long long)\n                '
-    ': length == 3 ? va_arg(ap, intmax_t)\n                : length == 4 || le'
-    'ngth == 5 ? (intmax_t)va_arg(ap, ptrdiff_t)\n                : (intmax_t)'
-    'va_arg(ap, int);\n            bool negative = signed_value < 0;\n         '
-    '   uintmax_t magnitude = negative\n                ? (uintmax_t)(-(signed'
-    '_value + 1)) + 1U : (uintmax_t)signed_value;\n            __btrc_rt_emit_'
-    'integer(&sink, magnitude, negative, 10U, false,\n                false, w'
-    "idth, precision, zero, left, plus, space);\n        } else if (spec == 'u"
-    "' || spec == 'o' || spec == 'x' || spec == 'X') {\n            uintmax_t "
-    'value = length == 1 ? (uintmax_t)va_arg(ap, unsigned long)\n             '
-    '   : length == 2 ? (uintmax_t)va_arg(ap, unsigned long long)\n           '
-    '     : length == 3 ? va_arg(ap, uintmax_t)\n                : length == 4'
-    ' ? (uintmax_t)va_arg(ap, size_t)\n                : length == 5 ? (uintma'
-    'x_t)va_arg(ap, uintptr_t)\n                : (uintmax_t)va_arg(ap, unsign'
-    "ed int);\n            unsigned int base = spec == 'o' ? 8U : (spec == 'x'"
-    " || spec == 'X' ? 16U : 10U);\n            __btrc_rt_emit_integer(&sink, "
-    "value, false, base, spec == 'X',\n                alternate, width, preci"
-    "sion, zero, left, false, false);\n        } else if (spec == 'f' || spec "
-    "== 'F' || spec == 'e' || spec == 'E'\n                || spec == 'g' || s"
-    "pec == 'G') {\n            long double value = length == 6 ? va_arg(ap, l"
-    'ong double)\n                                            : (long double)v'
-    'a_arg(ap, double);\n            int real_precision = precision < 0 ? 6 : '
-    "precision;\n            if ((spec == 'g' || spec == 'G') && real_precisio"
-    'n == 0) real_precision = 1;\n            if (real_precision > 18) real_pr'
-    'ecision = 18;\n            __btrc_rt_emit_real(&sink, value, spec, width,'
-    ' real_precision,\n                zero, left, plus, space, alternate);\n  '
-    "      } else if (spec == 'c') {\n            int padding = width - 1;\n   "
-    "         if (!left) __btrc_rt_pad(&sink, ' ', padding);\n            __bt"
-    'rc_rt_put(&sink, (char)va_arg(ap, int));\n            if (left) __btrc_rt'
-    "_pad(&sink, ' ', padding);\n        } else if (spec == 's') {\n           "
-    ' const char *value = va_arg(ap, const char *);\n            if (!value) v'
-    'alue = "(null)";\n            size_t length_value = strlen(value);\n      '
-    '      if (precision >= 0 && length_value > (size_t)precision) length_val'
-    'ue = (size_t)precision;\n            int padding = length_value < (size_t'
-    ')width ? width - (int)length_value : 0;\n            if (!left) __btrc_rt'
-    "_pad(&sink, ' ', padding);\n            for (size_t i = 0; i < length_val"
-    'ue; ++i) __btrc_rt_put(&sink, value[i]);\n            if (left) __btrc_rt'
-    "_pad(&sink, ' ', padding);\n        } else if (spec == 'p') {\n           "
-    ' uintptr_t value = (uintptr_t)va_arg(ap, void *);\n            __btrc_rt_'
-    'emit_integer(&sink, (uintmax_t)value, false, 16U, false,\n               '
-    ' true, width, precision, zero, left, false, false);\n        } else if (s'
-    "pec == '%') {\n            __btrc_rt_put(&sink, '%');\n        } else {\n  "
-    "          __btrc_rt_put(&sink, '%');\n            __btrc_rt_put(&sink, sp"
-    'ec);\n        }\n    }\n    if (out && cap) out[sink.pos < cap ? sink.pos :'
-    " cap - 1U] = '\\0';\n    return sink.pos;\n}\n\nint snprintf(char *out, size_"
-    't cap, const char *format, ...) {\n    va_list args;\n    va_start(args, f'
-    'ormat);\n    size_t length = __btrc_fmt(out, cap, format, args);\n    va_e'
-    'nd(args);\n    return length > (size_t)INT_MAX ? -1 : (int)length;\n}\nstat'
-    'ic int __btrc_rt_vprint(const char *format, va_list args) {\n    va_list '
-    'count_args;\n    va_copy(count_args, args);\n    size_t length = __btrc_fm'
-    't((char *)0, 0U, format, count_args);\n    va_end(count_args);\n    if (le'
-    'ngth > (size_t)INT_MAX || length == SIZE_MAX) return -1;\n    char *buffe'
-    'r = malloc(length + 1U);\n    if (!buffer) return -1;\n    (void)__btrc_fm'
-    't(buffer, length + 1U, format, args);\n    BTRC_RT_PUTS(buffer, length);\n'
-    '    free(buffer);\n    return (int)length;\n}\nint printf(const char *forma'
-    't, ...) {\n    va_list args;\n    va_start(args, format);\n    int result ='
-    ' __btrc_rt_vprint(format, args);\n    va_end(args);\n    return result;\n}\n'
-    'int fprintf(void *stream, const char *format, ...) {\n    (void)stream;\n '
-    '   va_list args;\n    va_start(args, format);\n    int result = __btrc_rt_'
-    'vprint(format, args);\n    va_end(args);\n    return result;\n}\n\n#endif /* '
-    'BTRC_FREESTANDING_IMPL */\n\n#endif /* BTRC_FREESTANDING */\n\n#endif /* BTR'
-    'C_RT_H */\n'
+    'tderr;                       /* unused if you remap fprintf */\n\n/* Boots'
+    'trap.btrc declares the ABI. With BTRC_FREESTANDING_IMPL the\n * generated'
+    ' provider supplies each group unless the target links its own\n * BTRC_RT'
+    '_EXTERNAL_MEMORY, _STRINGS, _CTYPE, _ALLOCATOR or _NUMBERS implementatio'
+    'n. */\n/* Generated by btrc */\n#include <stddef.h>\n#include <stdint.h>\n#i'
+    'nclude <stdbool.h>\n#include <limits.h>\n\ntypedef struct BtrcFormatSink Bt'
+    'rcFormatSink;\ntypedef struct BtrcFormatField BtrcFormatField;\n\nstruct Bt'
+    'rcFormatSink {\n    char* out;\n    size_t cap;\n    size_t pos;\n};\n\nstruct'
+    ' BtrcFormatField {\n    char spec;\n    int length;\n    int width;\n    int'
+    ' precision;\n    bool readWidth;\n    bool readPrecision;\n    bool left;\n '
+    '   bool plus;\n    bool space;\n    bool alternate;\n    bool zero;\n};\n\nvoi'
+    'd* memset(void* dest, int value, size_t count);\nvoid* memcpy(void* dest,'
+    ' const void* source, size_t count);\nvoid* memmove(void* dest, const void'
+    '* source, size_t count);\nint memcmp(const void* left, const void* right,'
+    ' size_t count);\nsize_t strlen(const char* value);\nint strcmp(const char*'
+    ' left, const char* right);\nint strncmp(const char* left, const char* rig'
+    'ht, size_t count);\nchar* strcpy(char* dest, const char* source);\nchar* s'
+    'trncpy(char* dest, const char* source, size_t count);\nchar* strchr(const'
+    ' char* value, int needle);\nchar* strstr(const char* haystack, const char'
+    '* needle);\nint isspace(int value);\nint isdigit(int value);\nint isalpha(i'
+    'nt value);\nint tolower(int value);\nint toupper(int value);\nvoid* btrcAre'
+    'naReserve(unsigned char* arena, size_t capacity, size_t* cursor, size_t '
+    'alignment, size_t header, size_t count, size_t size, int clear);\nvoid* b'
+    'trcArenaResize(unsigned char* arena, size_t capacity, size_t* cursor, si'
+    'ze_t alignment, size_t header, void* previous, size_t size);\nlong double'
+    ' btrcParseReal(const char* text, char** endPointer, long double maximum)'
+    ';\nvoid btrcPut(BtrcFormatSink* sink, char ch);\nvoid btrcPad(BtrcFormatSi'
+    'nk* sink, char ch, int count);\nint btrcReadDecimal(const char** cursor, '
+    'int maximum);\nconst char* btrcNextField(BtrcFormatSink* sink, const char'
+    '* text, BtrcFormatField* field, int maximum);\nvoid btrcResolveWidth(Btrc'
+    'FormatField* field, int width, int maximum);\nvoid btrcEmitText(BtrcForma'
+    'tSink* sink, BtrcFormatField* field, const char* text);\nsize_t btrcFinis'
+    'hFormat(BtrcFormatSink* sink);\nint btrcDigits(char* reversed, unsigned l'
+    'ong long value, unsigned int base, bool upper);\nvoid btrcEmitInteger(Btr'
+    'cFormatSink* sink, BtrcFormatField* field, unsigned long long value, boo'
+    'l negative);\nint btrcNormalize(long double* value);\nint btrcNextDigit(lo'
+    'ng double* value);\nint btrcSignificantDigits(long double value, int coun'
+    't, unsigned char* digits);\nvoid btrcEmitExponent(BtrcFormatSink* sink, i'
+    'nt exponent, bool upper);\nvoid btrcEmitFixed(BtrcFormatSink* sink, long '
+    'double value, int precision, bool alternate);\nvoid btrcEmitMagnitude(Btr'
+    'cFormatSink* sink, long double value, char spec, int precision, bool alt'
+    'ernate);\nvoid btrcEmitReal(BtrcFormatSink* sink, BtrcFormatField* field,'
+    ' long double value);\n\n#ifdef BTRC_FREESTANDING_IMPL\n#ifndef BTRC_RT_EXTE'
+    'RNAL_MEMORY\nvoid* memset(void* dest, int value, size_t count) {\n    unsi'
+    'gned char* bytes = ((unsigned char*)dest);\n    {\n        size_t i = 0;\n '
+    '       for (; (i < count); ((void)(i++))) {\n            unsigned char* _'
+    '_btrc_storage_receiver_1;\n            size_t __btrc_storage_index_2;\n   '
+    '         (void)(((__btrc_storage_receiver_1 = bytes), (__btrc_storage_in'
+    'dex_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsig'
+    'ned char)value))));\n        }\n    }\n    return dest;\n}\n\nvoid* memcpy(voi'
+    'd* dest, const void* source, size_t count) {\n    unsigned char* out = (('
+    'unsigned char*)dest);\n    const unsigned char* input = ((const unsigned '
+    'char*)source);\n    {\n        size_t i = 0;\n        for (; (i < count); ('
+    '(void)(i++))) {\n            unsigned char* __btrc_storage_receiver_1;\n  '
+    '          size_t __btrc_storage_index_2;\n            (void)(((__btrc_sto'
+    'rage_receiver_1 = out), (__btrc_storage_index_2 = i), (__btrc_storage_re'
+    'ceiver_1[__btrc_storage_index_2] = input[i])));\n        }\n    }\n    retu'
+    'rn dest;\n}\n\nvoid* memmove(void* dest, const void* source, size_t count) '
+    '{\n    unsigned char* out = ((unsigned char*)dest);\n    const unsigned ch'
+    'ar* input = ((const unsigned char*)source);\n    uintptr_t target = ((uin'
+    'tptr_t)dest);\n    uintptr_t start = ((uintptr_t)source);\n    if ((target'
+    ' > start) && ((target - start) < ((uintptr_t)count))) {\n        while (c'
+    'ount != ((size_t)0)) {\n            (void)((count--));\n            unsign'
+    'ed char* __btrc_storage_receiver_1;\n            size_t __btrc_storage_in'
+    'dex_2;\n            (void)(((__btrc_storage_receiver_1 = out), (__btrc_st'
+    'orage_index_2 = count), (__btrc_storage_receiver_1[__btrc_storage_index_'
+    '2] = input[count])));\n        }\n    } else {\n        {\n            size_'
+    't i = 0;\n            for (; (i < count); ((void)(i++))) {\n              '
+    '  unsigned char* __btrc_storage_receiver_3;\n                size_t __btr'
+    'c_storage_index_4;\n                (void)(((__btrc_storage_receiver_3 = '
+    'out), (__btrc_storage_index_4 = i), (__btrc_storage_receiver_3[__btrc_st'
+    'orage_index_4] = input[i])));\n            }\n        }\n    }\n    return d'
+    'est;\n}\n\nint memcmp(const void* left, const void* right, size_t count) {\n'
+    '    const unsigned char* a = ((const unsigned char*)left);\n    const uns'
+    'igned char* b = ((const unsigned char*)right);\n    {\n        size_t i = '
+    '0;\n        for (; (i < count); ((void)(i++))) {\n            if (a[i] != '
+    'b[i]) {\n                return (((int)a[i]) - ((int)b[i]));\n            '
+    '}\n        }\n    }\n    return 0;\n}\n#endif\n#ifndef BTRC_RT_EXTERNAL_STRING'
+    'S\nsize_t strlen(const char* value) {\n    size_t length = 0;\n    while (v'
+    "alue[length] != '\\0') {\n        (void)((length++));\n    }\n    return len"
+    'gth;\n}\n\nint strcmp(const char* left, const char* right) {\n    size_t i ='
+    " 0;\n    while ((left[i] != '\\0') && (left[i] == right[i])) {\n        (vo"
+    'id)((i++));\n    }\n    return (((int)((unsigned char)left[i])) - ((int)(('
+    'unsigned char)right[i])));\n}\n\nint strncmp(const char* left, const char* '
+    'right, size_t count) {\n    {\n        size_t i = 0;\n        for (; (i < c'
+    'ount); ((void)(i++))) {\n            if (left[i] != right[i]) {\n         '
+    '       return (((int)((unsigned char)left[i])) - ((int)((unsigned char)r'
+    "ight[i])));\n            }\n            if (left[i] == '\\0') {\n           "
+    '     break;\n            }\n        }\n    }\n    return 0;\n}\n\nchar* strcpy('
+    'char* dest, const char* source) {\n    size_t i = 0;\n    while (source[i]'
+    " != '\\0') {\n        char* __btrc_storage_receiver_1;\n        size_t __bt"
+    'rc_storage_index_2;\n        (void)(((__btrc_storage_receiver_1 = dest), '
+    '(__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_'
+    'index_2] = source[i])));\n        (void)((i++));\n    }\n    char* __btrc_s'
+    'torage_receiver_3;\n    size_t __btrc_storage_index_4;\n    (void)(((__btr'
+    'c_storage_receiver_3 = dest), (__btrc_storage_index_4 = i), (__btrc_stor'
+    "age_receiver_3[__btrc_storage_index_4] = '\\0')));\n    return dest;\n}\n\nch"
+    'ar* strncpy(char* dest, const char* source, size_t count) {\n    size_t i'
+    " = 0;\n    while ((i < count) && (source[i] != '\\0')) {\n        char* __b"
+    'trc_storage_receiver_1;\n        size_t __btrc_storage_index_2;\n        ('
+    'void)(((__btrc_storage_receiver_1 = dest), (__btrc_storage_index_2 = i),'
+    ' (__btrc_storage_receiver_1[__btrc_storage_index_2] = source[i])));\n    '
+    '    (void)((i++));\n    }\n    while (i < count) {\n        char* __btrc_st'
+    'orage_receiver_3;\n        size_t __btrc_storage_index_4;\n        (void)('
+    '((__btrc_storage_receiver_3 = dest), (__btrc_storage_index_4 = i), (__bt'
+    "rc_storage_receiver_3[__btrc_storage_index_4] = '\\0')));\n        (void)("
+    '(i++));\n    }\n    return dest;\n}\n\nchar* strchr(const char* value, int ne'
+    'edle) {\n    size_t i = 0;\n    while (value[i] != ((char)needle)) {\n     '
+    "   if (value[i] == '\\0') {\n            return ((char*)0);\n        }\n    "
+    '    (void)((i++));\n    }\n    return ((char*)(value + i));\n}\n\nchar* strst'
+    'r(const char* haystack, const char* needle) {\n    if (needle[((size_t)0)'
+    "] == '\\0') {\n        return ((char*)haystack);\n    }\n    {\n        size_"
+    "t i = 0;\n        for (; (haystack[i] != '\\0'); ((void)(i++))) {\n        "
+    "    size_t j = 0;\n            while ((needle[j] != '\\0') && (haystack[(i"
+    ' + j)] == needle[j])) {\n                (void)((j++));\n            }\n   '
+    "         if (needle[j] == '\\0') {\n                return ((char*)(haysta"
+    'ck + i));\n            }\n        }\n    }\n    return ((char*)0);\n}\n#endif\n'
+    '#ifndef BTRC_RT_EXTERNAL_CTYPE\nint isspace(int value) {\n    return ((((('
+    "int)value) == ((int)' ')) || ((value >= 9) && (value <= 13))) ? 1 : 0);\n"
+    "}\n\nint isdigit(int value) {\n    return (((((int)value) >= ((int)'0')) &&"
+    " (((int)value) <= ((int)'9'))) ? 1 : 0);\n}\n\nint isalpha(int value) {\n   "
+    " return ((((((int)value) >= ((int)'a')) && (((int)value) <= ((int)'z')))"
+    " || ((((int)value) >= ((int)'A')) && (((int)value) <= ((int)'Z')))) ? 1 "
+    ": 0);\n}\n\nint tolower(int value) {\n    return (((((int)value) >= ((int)'A"
+    "')) && (((int)value) <= ((int)'Z'))) ? (value + 32) : value);\n}\n\nint tou"
+    "pper(int value) {\n    return (((((int)value) >= ((int)'a')) && (((int)va"
+    "lue) <= ((int)'z'))) ? (value - 32) : value);\n}\n#endif\n#ifndef BTRC_RT_E"
+    'XTERNAL_ALLOCATOR\nvoid* btrcArenaReserve(unsigned char* arena, size_t ca'
+    'pacity, size_t* cursor, size_t alignment, size_t header, size_t count, s'
+    'ize_t size, int clear) {\n    size_t zero = ((size_t)0);\n    if ((((align'
+    'ment == zero) || (header < sizeof(size_t))) || ((*cursor) > capacity)) |'
+    '| (header > (capacity - (*cursor)))) {\n        return ((void*)0);\n    }\n'
+    '    size_t available = ((capacity - (*cursor)) - header);\n    size_t one'
+    ' = ((size_t)1);\n    size_t bytes = zero;\n    while (count != zero) {\n   '
+    '     if ((count & one) != zero) {\n            if (size > (available - by'
+    'tes)) {\n                return ((void*)0);\n            }\n            siz'
+    'e_t __btrc_update_old_1;\n            size_t __btrc_update_rhs_2;\n       '
+    '     size_t __btrc_update_new_3;\n            (void)(((__btrc_update_old_'
+    '1 = bytes), (__btrc_update_rhs_2 = size), (__btrc_update_new_3 = (__btrc'
+    '_update_old_1 + __btrc_update_rhs_2)), (bytes = __btrc_update_new_3), __'
+    'btrc_update_new_3));\n        }\n        (void)((count = (count >> one)));'
+    '\n        if (count == zero) {\n            break;\n        }\n        if (('
+    'size > available) || (size > (available - size))) {\n            return ('
+    '(void*)0);\n        }\n        size_t __btrc_update_old_4;\n        size_t '
+    '__btrc_update_rhs_5;\n        size_t __btrc_update_new_6;\n        (void)('
+    '((__btrc_update_old_4 = size), (__btrc_update_rhs_5 = size), (__btrc_upd'
+    'ate_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (size = __btrc'
+    '_update_new_6), __btrc_update_new_6));\n    }\n    size_t mask = (alignmen'
+    't - one);\n    if ((alignment & mask) != zero) {\n        return ((void*)0'
+    ');\n    }\n    size_t padding = ((zero - bytes) & mask);\n    if (padding >'
+    ' (available - bytes)) {\n        return ((void*)0);\n    }\n    unsigned ch'
+    'ar* block = (arena + (*cursor));\n    size_t __btrc_update_old_7;\n    siz'
+    'e_t __btrc_update_rhs_8;\n    size_t __btrc_update_new_9;\n    (void)(((__'
+    'btrc_update_old_7 = (*cursor)), (__btrc_update_rhs_8 = ((header + bytes)'
+    ' + padding)), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_updat'
+    'e_rhs_8)), ((*cursor) = __btrc_update_new_9), __btrc_update_new_9));\n   '
+    ' (void)(memcpy(block, (&bytes), sizeof(size_t)));\n    unsigned char* res'
+    'ult = (block + header);\n    if (clear != 0) {\n        (void)(memset(resu'
+    'lt, 0, bytes));\n    }\n    return result;\n}\n\nvoid* btrcArenaResize(unsign'
+    'ed char* arena, size_t capacity, size_t* cursor, size_t alignment, size_'
+    't header, void* previous, size_t size) {\n    void* result = btrcArenaRes'
+    'erve(arena, capacity, cursor, alignment, header, ((size_t)1), size, 0);\n'
+    '    if ((((const void*)previous) != ((const void*)((void*)0))) && (((con'
+    'st void*)result) != ((const void*)((void*)0)))) {\n        size_t oldSize'
+    ' = ((size_t)0);\n        (void)(memcpy((&oldSize), (((unsigned char*)prev'
+    'ious) - header), sizeof(size_t)));\n        (void)(memcpy(result, previou'
+    's, ((oldSize < size) ? oldSize : size)));\n    }\n    return result;\n}\n#en'
+    'dif\n#ifndef BTRC_RT_EXTERNAL_NUMBERS\nlong double btrcParseReal(const cha'
+    'r* text, char** endPointer, long double maximum) {\n    const char* start'
+    ' = text;\n    while (isspace(((unsigned char)(*text))) != 0) {\n        (v'
+    "oid)((text++));\n    }\n    bool negative = ((*text) == '-');\n    if (nega"
+    "tive || ((*text) == '+')) {\n        (void)((text++));\n    }\n    long dou"
+    'ble value = 0;\n    bool any = false;\n    while (isdigit(((unsigned char)'
+    "(*text))) != 0) {\n        long double digit = ((long double)((*text) - '"
+    "0'));\n        (void)((value = ((value > ((maximum - digit) / 10)) ? maxi"
+    'mum : ((value * 10) + digit))));\n        (void)((any = true));\n        ('
+    "void)((text++));\n    }\n    if ((*text) == '.') {\n        (void)((text++)"
+    ');\n        const char* firstDigit = text;\n        while (isdigit(((unsig'
+    'ned char)(*text))) != 0) {\n            (void)((text++));\n        }\n     '
+    '   const char* cursor = text;\n        long double fraction = 0;\n        '
+    'while (((const void*)cursor) != ((const void*)firstDigit)) {\n           '
+    ' (void)((cursor--));\n            (void)((fraction = ((((long double)((*c'
+    "ursor) - '0')) + fraction) / 10)));\n        }\n        if (value < maximu"
+    'm) {\n            long double __btrc_update_old_1;\n            long doubl'
+    'e __btrc_update_rhs_2;\n            long double __btrc_update_new_3;\n    '
+    '        (void)(((__btrc_update_old_1 = value), (__btrc_update_rhs_2 = fr'
+    'action), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs'
+    '_2)), (value = __btrc_update_new_3), __btrc_update_new_3));\n        }\n  '
+    '      (void)((any = (any || (((const void*)text) != ((const void*)firstD'
+    "igit)))));\n    }\n    if (any && (((*text) == 'e') || ((*text) == 'E'))) "
+    '{\n        const char* marker = text;\n        (void)((text++));\n        b'
+    "ool divide = ((*text) == '-');\n        if (divide || ((*text) == '+')) {"
+    '\n            (void)((text++));\n        }\n        const char* first = tex'
+    't;\n        int exponent = 0;\n        while (isdigit(((unsigned char)(*te'
+    'xt))) != 0) {\n            (void)((exponent = ((exponent <= 999) ? ((expo'
+    "nent * 10) + ((*text) - '0')) : 10000)));\n            (void)((text++));\n"
+    '        }\n        if (((const void*)text) == ((const void*)first)) {\n   '
+    '         (void)((text = marker));\n        }\n        {\n            int i '
+    '= 0;\n            for (; ((i < exponent) && (((long double)value) != ((lo'
+    'ng double)0))); ((void)(i++))) {\n                if (divide) {\n         '
+    '           long double __btrc_update_old_4;\n                    int __bt'
+    'rc_update_rhs_5;\n                    long double __btrc_update_new_6;\n  '
+    '                  (void)(((__btrc_update_old_4 = value), (__btrc_update_'
+    'rhs_5 = 10), (__btrc_update_new_6 = (__btrc_update_old_4 / __btrc_update'
+    '_rhs_5)), (value = __btrc_update_new_6), __btrc_update_new_6));\n        '
+    '        } else {\n                    if (value > (maximum / 10)) {\n     '
+    '                   (void)((value = maximum));\n                        br'
+    'eak;\n                    } else {\n                        long double __'
+    'btrc_update_old_7;\n                        int __btrc_update_rhs_8;\n    '
+    '                    long double __btrc_update_new_9;\n                   '
+    '     (void)(((__btrc_update_old_7 = value), (__btrc_update_rhs_8 = 10), '
+    '(__btrc_update_new_9 = (__btrc_update_old_7 * __btrc_update_rhs_8)), (va'
+    'lue = __btrc_update_new_9), __btrc_update_new_9));\n                    }'
+    '\n                }\n            }\n        }\n    }\n    if (((const void*)e'
+    'ndPointer) != ((const void*)((char**)0))) {\n        (void)(((*endPointer'
+    ') = ((char*)(any ? text : start))));\n    }\n    return ((any && negative)'
+    ' ? (-value) : value);\n}\n\nvoid btrcPut(BtrcFormatSink* sink, char ch) {\n '
+    '   if ((((const void*)sink->out) != ((const void*)((char*)0))) && ((sink'
+    '->pos + ((size_t)1)) < sink->cap)) {\n        char* __btrc_storage_receiv'
+    'er_1;\n        size_t __btrc_storage_index_2;\n        (void)(((__btrc_sto'
+    'rage_receiver_1 = sink->out), (__btrc_storage_index_2 = sink->pos), (__b'
+    'trc_storage_receiver_1[__btrc_storage_index_2] = ch)));\n    }\n    (void)'
+    '((sink->pos++));\n}\n\nvoid btrcPad(BtrcFormatSink* sink, char ch, int coun'
+    't) {\n    if (count <= 0) {\n        return;\n    }\n    if ((((const void*)'
+    'sink->out) != ((const void*)((char*)0))) && (sink->pos < sink->cap)) {\n '
+    '       size_t room = ((sink->cap - sink->pos) - ((size_t)1));\n        si'
+    'ze_t used = ((room < ((size_t)count)) ? room : ((size_t)count));\n       '
+    ' (void)(memset((sink->out + sink->pos), ch, used));\n    }\n    size_t __b'
+    'trc_update_old_1;\n    size_t __btrc_update_rhs_2;\n    size_t __btrc_upda'
+    'te_new_3;\n    (void)(((__btrc_update_old_1 = sink->pos), (__btrc_update_'
+    'rhs_2 = ((size_t)count)), (__btrc_update_new_3 = (__btrc_update_old_1 + '
+    '__btrc_update_rhs_2)), (sink->pos = __btrc_update_new_3), __btrc_update_'
+    'new_3));\n}\n\nint btrcDigits(char* reversed, unsigned long long value, uns'
+    'igned int base, bool upper) {\n    int length = 0;\n    while ((length == '
+    '0) || (value != ((unsigned long long)0))) {\n        unsigned long long q'
+    'uotient = ((base == 10u) ? (value / 10ULL) : (value >> ((base == 8u) ? 3'
+    'ULL : 4ULL)));\n        int digit = ((int)(value - (quotient * ((unsigned'
+    ' long long)base))));\n        char* __btrc_storage_receiver_1;\n        in'
+    't __btrc_storage_index_2;\n        (void)(((__btrc_storage_receiver_1 = r'
+    'eversed), (__btrc_storage_index_2 = length), (__btrc_storage_receiver_1['
+    "__btrc_storage_index_2] = ((char)((digit < 10) ? ('0' + digit) : (((uppe"
+    "r ? 'A' : 'a') + digit) - 10))))));\n        (void)((length++));\n        "
+    '(void)((value = quotient));\n    }\n    return length;\n}\n\nvoid btrcEmitInt'
+    'eger(BtrcFormatSink* sink, BtrcFormatField* field, unsigned long long va'
+    'lue, bool negative) {\n    char spec = field->spec;\n    bool signedField '
+    "= ((spec == 'd') || (spec == 'i'));\n    bool upper = (spec == 'X');\n    "
+    "bool alternate = (field->alternate || (spec == 'p'));\n    unsigned int b"
+    "ase = ((spec == 'o') ? 8u : ((((spec == 'x') || upper) || (spec == 'p'))"
+    ' ? 16u : 10u));\n    int width = field->width;\n    int precision = field-'
+    '>precision;\n    bool zero = field->zero;\n    bool left = field->left;\n  '
+    '  bool plus = (signedField && field->plus);\n    bool space = (signedFiel'
+    'd && field->space);\n    char reversed[64];\n    int __btrc_cond_value_1;\n'
+    '    if ((value == ((unsigned long long)0)) && (precision == 0)) {\n      '
+    '  __btrc_cond_value_1 = 0;\n    } else {\n        int __btrc_call_result_2'
+    ';\n        (void)((__btrc_call_result_2 = btrcDigits(reversed, value, bas'
+    'e, upper)));\n        __btrc_cond_value_1 = __btrc_call_result_2;\n    }\n '
+    "   int digits = __btrc_cond_value_1;\n    char sign = (negative ? '-' : ("
+    "plus ? '+' : (space ? ' ' : '\\0')));\n    bool hex = ((alternate && (valu"
+    'e != ((unsigned long long)0))) && (base == 16u));\n    bool octal = (((al'
+    'ternate && (base == 8u)) && (precision <= digits)) && ((digits == 0) || '
+    "(reversed[(digits - 1)] != '0')));\n    int prefix = (((sign != '\\0') ? 1"
+    ' : 0) + (hex ? 2 : (octal ? 1 : 0)));\n    int leading = ((precision > di'
+    'gits) ? (precision - digits) : 0);\n    int padding = (width - (leading +'
+    ' digits));\n    (void)((padding = ((padding > prefix) ? (padding - prefix'
+    ') : 0)));\n    if ((!left) && ((!zero) || (precision >= 0))) {\n        (v'
+    "oid)(btrcPad(sink, ' ', padding));\n    }\n    if (sign != '\\0') {\n       "
+    ' (void)(btrcPut(sink, sign));\n    }\n    if (hex || octal) {\n        (voi'
+    "d)(btrcPut(sink, '0'));\n    }\n    if (hex) {\n        (void)(btrcPut(sink"
+    ", (upper ? 'X' : 'x')));\n    }\n    if (((!left) && zero) && (precision <"
+    " 0)) {\n        (void)(btrcPad(sink, '0', padding));\n    }\n    (void)(btr"
+    "cPad(sink, '0', leading));\n    while (digits > 0) {\n        (void)((digi"
+    'ts--));\n        (void)(btrcPut(sink, reversed[digits]));\n    }\n    if (l'
+    "eft) {\n        (void)(btrcPad(sink, ' ', padding));\n    }\n    return;\n}\n"
+    '\nint btrcReadDecimal(const char** cursor, int maximum) {\n    int result '
+    "= 0;\n    const char* text = (*cursor);\n    while (((*text) >= '0') && (("
+    "*text) <= '9')) {\n        int digit = ((*text) - '0');\n        (void)((r"
+    'esult = ((result > ((maximum - digit) / 10)) ? maximum : ((result * 10) '
+    '+ digit))));\n        (void)((text++));\n    }\n    (void)(((*cursor) = tex'
+    't));\n    return result;\n}\n\nconst char* btrcNextField(BtrcFormatSink* sin'
+    'k, const char* text, BtrcFormatField* field, int maximum) {\n    while (('
+    "(*text) != '\\0') && ((*text) != '%')) {\n        (void)(btrcPut(sink, (*t"
+    "ext)));\n        (void)((text++));\n    }\n    if ((*text) == '\\0') {\n     "
+    '   return ((const char*)0);\n    }\n    (void)((text++));\n    BtrcFormatFi'
+    'eld blank = (BtrcFormatField){0};\n    (void)(((*field) = blank));\n    wh'
+    "ile ((*text) != '\\0') {\n        if ((*text) == '-') {\n            (void)"
+    "((field->left = true));\n        } else {\n            if ((*text) == '+')"
+    ' {\n                (void)((field->plus = true));\n            } else {\n  '
+    "              if ((*text) == ' ') {\n                    (void)((field->s"
+    'pace = true));\n                } else {\n                    if ((*text) '
+    "== '#') {\n                        (void)((field->alternate = true));\n   "
+    "                 } else {\n                        if ((*text) == '0') {\n"
+    '                            (void)((field->zero = true));\n              '
+    '          } else {\n                            break;\n                  '
+    '      }\n                    }\n                }\n            }\n        }\n'
+    '        (void)((text++));\n    }\n    (void)((field->readWidth = ((*text) '
+    "== '*')));\n    if (field->readWidth) {\n        (void)((text++));\n    } e"
+    'lse {\n        BtrcFormatField* __btrc_call_operand_1;\n        int __btrc'
+    '_call_result_2;\n        (void)((__btrc_call_operand_1 = field));\n       '
+    ' int __btrc_call_result_3;\n        (void)((__btrc_call_result_3 = btrcRe'
+    'adDecimal((&text), maximum)));\n        (void)((__btrc_call_result_2 = (_'
+    '_btrc_call_operand_1->width = __btrc_call_result_3)));\n        (void)(__'
+    'btrc_call_result_2);\n    }\n    (void)((field->precision = (-1)));\n    if'
+    " ((*text) == '.') {\n        (void)((text++));\n        (void)((field->rea"
+    "dPrecision = ((*text) == '*')));\n        if (field->readPrecision) {\n   "
+    '         (void)((text++));\n        } else {\n            BtrcFormatField*'
+    ' __btrc_call_operand_4;\n            int __btrc_call_result_5;\n          '
+    '  (void)((__btrc_call_operand_4 = field));\n            int __btrc_call_r'
+    'esult_6;\n            (void)((__btrc_call_result_6 = btrcReadDecimal((&te'
+    'xt), maximum)));\n            (void)((__btrc_call_result_5 = (__btrc_call'
+    '_operand_4->precision = __btrc_call_result_6)));\n            (void)(__bt'
+    "rc_call_result_5);\n        }\n    }\n    if (((*text) == 'h') || ((*text) "
+    "== 'l')) {\n        char size = (*text);\n        (void)((text++));\n      "
+    "  (void)((field->length = ((size == 'h') ? (-1) : 1)));\n        if ((*te"
+    'xt) == size) {\n            int __btrc_update_old_7;\n            int __bt'
+    'rc_update_rhs_8;\n            int __btrc_update_new_9;\n            (void)'
+    '(((__btrc_update_old_7 = field->length), (__btrc_update_rhs_8 = 2), (__b'
+    'trc_update_new_9 = (__btrc_update_old_7 * __btrc_update_rhs_8)), (field-'
+    '>length = __btrc_update_new_9), __btrc_update_new_9));\n            (void'
+    ")((text++));\n        }\n    } else {\n        if ((*text) == 'j') {\n      "
+    '      (void)((field->length = 3));\n            (void)((text++));\n       '
+    " } else {\n            if ((*text) == 'z') {\n                (void)((fiel"
+    'd->length = 4));\n                (void)((text++));\n            } else {\n'
+    "                if ((*text) == 't') {\n                    (void)((field-"
+    '>length = 5));\n                    (void)((text++));\n                } e'
+    "lse {\n                    if ((*text) == 'L') {\n                        "
+    '(void)((field->length = 6));\n                        (void)((text++));\n '
+    '                   }\n                }\n            }\n        }\n    }\n   '
+    " (void)((field->spec = (*text)));\n    return (((*text) == '\\0') ? ((cons"
+    't char*)0) : (text + 1));\n}\n\nvoid btrcResolveWidth(BtrcFormatField* fiel'
+    'd, int width, int maximum) {\n    if (width < 0) {\n        (void)((field-'
+    '>left = true));\n        (void)((width = ((width < (-maximum)) ? maximum '
+    ': (-width))));\n    }\n    (void)((field->width = width));\n}\n\nvoid btrcEmi'
+    'tText(BtrcFormatSink* sink, BtrcFormatField* field, const char* text) {\n'
+    "    size_t length = ((size_t)1);\n    if (field->spec != 'c') {\n        ("
+    'void)((length = ((size_t)0)));\n        while (((field->precision < 0) ||'
+    " (length < ((size_t)field->precision))) && (text[length] != '\\0')) {\n   "
+    '         (void)((length++));\n        }\n    }\n    int padding = ((length '
+    '< ((size_t)field->width)) ? (field->width - ((int)length)) : 0);\n    if '
+    "(!field->left) {\n        (void)(btrcPad(sink, ' ', padding));\n    }\n    "
+    '{\n        size_t i = 0;\n        for (; (i < length); ((void)(i++))) {\n  '
+    '          (void)(btrcPut(sink, text[i]));\n        }\n    }\n    if (field-'
+    ">left) {\n        (void)(btrcPad(sink, ' ', padding));\n    }\n    return;\n"
+    '}\n\nsize_t btrcFinishFormat(BtrcFormatSink* sink) {\n    if ((((const void'
+    '*)sink->out) != ((const void*)((char*)0))) && (sink->cap != ((size_t)0))'
+    ') {\n        size_t end = ((sink->pos < sink->cap) ? sink->pos : (sink->c'
+    'ap - ((size_t)1)));\n        char* __btrc_storage_receiver_1;\n        siz'
+    'e_t __btrc_storage_index_2;\n        (void)(((__btrc_storage_receiver_1 ='
+    ' sink->out), (__btrc_storage_index_2 = end), (__btrc_storage_receiver_1['
+    "__btrc_storage_index_2] = '\\0')));\n    }\n    return sink->pos;\n}\n\nint bt"
+    'rcNormalize(long double* value) {\n    if (((long double)(*value)) == ((l'
+    'ong double)0)) {\n        return 0;\n    }\n    int exponent = 0;\n    while'
+    ' (((long double)(*value)) >= ((long double)10)) {\n        long double __'
+    'btrc_update_old_1;\n        int __btrc_update_rhs_2;\n        long double '
+    '__btrc_update_new_3;\n        (void)(((__btrc_update_old_1 = (*value)), ('
+    '__btrc_update_rhs_2 = 10), (__btrc_update_new_3 = (__btrc_update_old_1 /'
+    ' __btrc_update_rhs_2)), ((*value) = __btrc_update_new_3), __btrc_update_'
+    'new_3));\n        (void)((exponent++));\n    }\n    while (((long double)(*'
+    'value)) < ((long double)1)) {\n        long double __btrc_update_old_4;\n '
+    '       int __btrc_update_rhs_5;\n        long double __btrc_update_new_6;'
+    '\n        (void)(((__btrc_update_old_4 = (*value)), (__btrc_update_rhs_5 '
+    '= 10), (__btrc_update_new_6 = (__btrc_update_old_4 * __btrc_update_rhs_5'
+    ')), ((*value) = __btrc_update_new_6), __btrc_update_new_6));\n        (vo'
+    'id)((exponent--));\n    }\n    return exponent;\n}\n\nint btrcNextDigit(long '
+    'double* value) {\n    int digit = ((int)(*value));\n    if (digit < 0) {\n '
+    '       (void)((digit = 0));\n    }\n    if (digit > 9) {\n        (void)((d'
+    'igit = 9));\n    }\n    (void)(((*value) = (((*value) - ((long double)digi'
+    't)) * 10)));\n    if (((long double)(*value)) < ((long double)0)) {\n     '
+    '   (void)(((*value) = 0));\n    }\n    return digit;\n}\n\nint btrcSignifican'
+    'tDigits(long double value, int count, unsigned char* digits) {\n    int e'
+    'xponent = btrcNormalize((&value));\n    if (((long double)value) != ((lon'
+    'g double)0)) {\n        long double rounding = (((long double)1) / 2);\n  '
+    '      {\n            int i = 1;\n            for (; (i < count); ((void)(i'
+    '++))) {\n                long double __btrc_update_old_1;\n               '
+    ' int __btrc_update_rhs_2;\n                long double __btrc_update_new_'
+    '3;\n                (void)(((__btrc_update_old_1 = rounding), (__btrc_upd'
+    'ate_rhs_2 = 10), (__btrc_update_new_3 = (__btrc_update_old_1 / __btrc_up'
+    'date_rhs_2)), (rounding = __btrc_update_new_3), __btrc_update_new_3));\n '
+    '           }\n        }\n        long double __btrc_update_old_4;\n        '
+    'long double __btrc_update_rhs_5;\n        long double __btrc_update_new_6'
+    ';\n        (void)(((__btrc_update_old_4 = value), (__btrc_update_rhs_5 = '
+    'rounding), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_r'
+    'hs_5)), (value = __btrc_update_new_6), __btrc_update_new_6));\n        if'
+    ' (((long double)value) >= ((long double)10)) {\n            long double _'
+    '_btrc_update_old_7;\n            int __btrc_update_rhs_8;\n            lon'
+    'g double __btrc_update_new_9;\n            (void)(((__btrc_update_old_7 ='
+    ' value), (__btrc_update_rhs_8 = 10), (__btrc_update_new_9 = (__btrc_upda'
+    'te_old_7 / __btrc_update_rhs_8)), (value = __btrc_update_new_9), __btrc_'
+    'update_new_9));\n            (void)((exponent++));\n        }\n    }\n    {\n'
+    '        int i = 0;\n        for (; (i < count); ((void)(i++))) {\n        '
+    '    unsigned char* __btrc_call_operand_10;\n            int __btrc_call_o'
+    'perand_11;\n            unsigned char __btrc_call_result_14;\n            '
+    'unsigned char* __btrc_storage_receiver_12;\n            int __btrc_storag'
+    'e_index_13;\n            (void)((__btrc_call_operand_10 = digits));\n     '
+    '       (void)((__btrc_call_operand_11 = i));\n            (void)((__btrc_'
+    'storage_receiver_12 = __btrc_call_operand_10));\n            (void)((__bt'
+    'rc_storage_index_13 = __btrc_call_operand_11));\n            int __btrc_c'
+    'all_result_15;\n            (void)((__btrc_call_result_15 = btrcNextDigit'
+    '((&value))));\n            (void)((__btrc_call_result_14 = (__btrc_storag'
+    'e_receiver_12[__btrc_storage_index_13] = ((unsigned char)__btrc_call_res'
+    'ult_15))));\n            (void)(__btrc_call_result_14);\n        }\n    }\n '
+    '   return exponent;\n}\n\nvoid btrcEmitExponent(BtrcFormatSink* sink, int e'
+    "xponent, bool upper) {\n    (void)(btrcPut(sink, (upper ? 'E' : 'e')));\n "
+    "   (void)(btrcPut(sink, ((exponent < 0) ? '-' : '+')));\n    if (exponent"
+    ' < 0) {\n        (void)((exponent = (-exponent)));\n    }\n    char reverse'
+    'd[16];\n    int length = btrcDigits(reversed, ((unsigned long long)expone'
+    "nt), 10u, false);\n    if (length < 2) {\n        (void)(btrcPut(sink, '0'"
+    '));\n    }\n    while (length > 0) {\n        (void)((length--));\n        ('
+    'void)(btrcPut(sink, reversed[length]));\n    }\n    return;\n}\n\nvoid btrcEm'
+    'itFixed(BtrcFormatSink* sink, long double value, int precision, bool alt'
+    'ernate) {\n    long double rounding = (((long double)1) / 2);\n    {\n     '
+    '   int i = 0;\n        for (; (i < precision); ((void)(i++))) {\n         '
+    '   long double __btrc_update_old_1;\n            int __btrc_update_rhs_2;'
+    '\n            long double __btrc_update_new_3;\n            (void)(((__btr'
+    'c_update_old_1 = rounding), (__btrc_update_rhs_2 = 10), (__btrc_update_n'
+    'ew_3 = (__btrc_update_old_1 / __btrc_update_rhs_2)), (rounding = __btrc_'
+    'update_new_3), __btrc_update_new_3));\n        }\n    }\n    long double ro'
+    'unded = (value + rounding);\n    if ((rounded + rounded) != rounded) {\n  '
+    '      (void)((value = rounded));\n    }\n    int exponent = btrcNormalize('
+    "(&value));\n    if (exponent < 0) {\n        (void)(btrcPut(sink, '0'));\n "
+    '   }\n    {\n        int place = exponent;\n        for (; (place >= 0); (('
+    'void)(place--))) {\n            BtrcFormatSink* __btrc_call_operand_4;\n  '
+    '          char __btrc_call_operand_5;\n            (void)((__btrc_call_op'
+    'erand_4 = sink));\n            int __btrc_call_result_6;\n            (voi'
+    'd)((__btrc_call_result_6 = btrcNextDigit((&value))));\n            (void)'
+    "((__btrc_call_operand_5 = ((char)('0' + __btrc_call_result_6))));\n      "
+    '      (void)(btrcPut(__btrc_call_operand_4, __btrc_call_operand_5));\n   '
+    '     }\n    }\n    if ((precision > 0) || alternate) {\n        (void)(btrc'
+    "Put(sink, '.'));\n    }\n    {\n        int place = (-1);\n        for (; (p"
+    'lace >= (-precision)); ((void)(place--))) {\n            int __btrc_cond_'
+    'value_7;\n            if (place > exponent) {\n                __btrc_cond'
+    '_value_7 = 0;\n            } else {\n                int __btrc_call_resul'
+    't_8;\n                (void)((__btrc_call_result_8 = btrcNextDigit((&valu'
+    'e))));\n                __btrc_cond_value_7 = __btrc_call_result_8;\n     '
+    '       }\n            int digit = __btrc_cond_value_7;\n            (void)'
+    "(btrcPut(sink, ((char)('0' + digit))));\n        }\n    }\n    return;\n}\n\nv"
+    'oid btrcEmitMagnitude(BtrcFormatSink* sink, long double value, char spec'
+    ", int precision, bool alternate) {\n    bool upper = (((spec == 'F') || ("
+    "spec == 'E')) || (spec == 'G'));\n    if ((value != value) || ((((long do"
+    'uble)value) != ((long double)0)) && ((value + value) == value))) {\n     '
+    '   bool nan = (value != value);\n        (void)(btrcPut(sink, (nan ? (upp'
+    "er ? 'N' : 'n') : (upper ? 'I' : 'i'))));\n        (void)(btrcPut(sink, ("
+    "nan ? (upper ? 'A' : 'a') : (upper ? 'N' : 'n'))));\n        (void)(btrcP"
+    "ut(sink, (nan ? (upper ? 'N' : 'n') : (upper ? 'F' : 'f'))));\n        re"
+    "turn;\n    }\n    if ((spec == 'f') || (spec == 'F')) {\n        (void)(btr"
+    'cEmitFixed(sink, value, precision, alternate));\n        return;\n    }\n  '
+    "  bool scientific = ((spec == 'e') || (spec == 'E'));\n    int count = (s"
+    'cientific ? (precision + 1) : precision);\n    unsigned char digits[19];\n'
+    '    int exponent = btrcSignificantDigits(value, count, digits);\n    int '
+    'last = (count - 1);\n    if ((!scientific) && (!alternate)) {\n        whi'
+    'le ((last > 0) && (((int)digits[last]) == ((int)0))) {\n            (void'
+    ')((last--));\n        }\n    }\n    bool useExponent = ((scientific || (exp'
+    'onent < (-4))) || (exponent >= count));\n    int point = (useExponent ? 0'
+    ' : exponent);\n    int first = ((point < 0) ? point : 0);\n    int end = ('
+    '(point > last) ? point : last);\n    {\n        int i = first;\n        for'
+    ' (; (i <= end); ((void)(i++))) {\n            int digit = (((i >= 0) && ('
+    'i <= last)) ? ((int)digits[i]) : 0);\n            (void)(btrcPut(sink, (('
+    "char)('0' + digit))));\n            if ((i == point) && ((last > point) |"
+    "| alternate)) {\n                (void)(btrcPut(sink, '.'));\n            "
+    '}\n        }\n    }\n    if (useExponent) {\n        (void)(btrcEmitExponent'
+    '(sink, exponent, upper));\n    }\n    return;\n}\n\nvoid btrcEmitReal(BtrcFor'
+    'matSink* sink, BtrcFormatField* field, long double value) {\n    char spe'
+    'c = field->spec;\n    int width = field->width;\n    int precision = field'
+    '->precision;\n    bool zero = field->zero;\n    bool left = field->left;\n '
+    '   bool plus = field->plus;\n    bool space = field->space;\n    bool alte'
+    'rnate = field->alternate;\n    if (precision < 0) {\n        (void)((preci'
+    'sion = 6));\n    }\n    if (precision > 18) {\n        (void)((precision = '
+    "18));\n    }\n    if (((spec == 'g') || (spec == 'G')) && (precision == 0)"
+    ') {\n        (void)((precision = 1));\n    }\n    bool negative = (((long d'
+    'ouble)value) < ((long double)0));\n    if (negative) {\n        (void)((va'
+    "lue = (-value)));\n    }\n    char sign = (negative ? '-' : (plus ? '+' : "
+    "(space ? ' ' : '\\0')));\n    int padding = 0;\n    if (width > 0) {\n      "
+    '  BtrcFormatSink count = (BtrcFormatSink){0};\n        (void)(btrcEmitMag'
+    'nitude((&count), value, spec, precision, alternate));\n        (void)((pa'
+    "dding = ((width - ((int)count.pos)) - ((sign != '\\0') ? 1 : 0))));\n    }"
+    "\n    if ((!left) && (!zero)) {\n        (void)(btrcPad(sink, ' ', padding"
+    "));\n    }\n    if (sign != '\\0') {\n        (void)(btrcPut(sink, sign));\n "
+    "   }\n    if ((!left) && zero) {\n        (void)(btrcPad(sink, '0', paddin"
+    'g));\n    }\n    (void)(btrcEmitMagnitude(sink, value, spec, precision, al'
+    "ternate));\n    if (left) {\n        (void)(btrcPad(sink, ' ', padding));\n"
+    '    }\n    return;\n}\n#endif\n#endif\n\nfloat  strtof(const char *, char **);'
+    '\ndouble strtod(const char *, char **);\n\n/* -- Abnormal termination -----'
+    '------------------------------------------- *\n *  Uncaught btrc errors c'
+    'all exit()/abort().\n *  kernel:  route to BUG()/panic() or a controlled '
+    'module-unload path.      */\n_Noreturn void abort(void);\n_Noreturn void e'
+    'xit(int);\n\n/* -- Floating-point math (only if the program uses the Math '
+    'module) ------ *\n *  kernel: no libm — supply your own or avoid floating'
+    ' point in-kernel.     */\ndouble sqrt(double);\ndouble pow(double, double)'
+    ';\ndouble sin(double);\ndouble cos(double);\ndouble floor(double);\ndouble c'
+    'eil(double);\ndouble round(double);\ndouble fmod(double, double);\ndouble f'
+    'abs(double);\n\n/* -- Threads (Thread<T>/Mutex<T>) -----------------------'
+    '----------------- *\n *  Backed by pthreads. A freestanding program using'
+    ' threads must name a\n *  compatible shim header, for example:\n *    -DBT'
+    'RC_RT_PTHREAD_HEADER=\'"my_pthread_shim.h"\'\n *  The shim owns pthread_t/p'
+    'thread_mutex_t and every pthread_* declaration.  */\n#ifdef BTRC_RT_NEEDS'
+    '_PTHREAD\n#ifndef BTRC_RT_PTHREAD_HEADER\n#error "threaded freestanding bu'
+    'ilds require BTRC_RT_PTHREAD_HEADER"\n#endif\n#include BTRC_RT_PTHREAD_HEA'
+    'DER\n#endif\n\n#ifdef BTRC_FREESTANDING_IMPL\n/* ==========================='
+    '============================= *\n * REFERENCE RUNTIME — a self-contained '
+    'core implementation with no libc.   *\n * Define BTRC_FREESTANDING_IMPL i'
+    'n exactly one translation unit.            *\n * Replace BTRC_RT_PUTS/BTR'
+    'C_RT_TRAP and the bump allocator for real targets. *\n * Floating formatt'
+    'ed-output precision is intentionally bounded to 18 digits. *\n * Try/catc'
+    'h and threads intentionally require target-provided shims.         *\n * '
+    '========================================================================'
+    '= */\n#include <stdarg.h>   /* freestanding-conforming per C11 7.16 */\n\n#'
+    'ifndef BTRC_RT_EXTERNAL_ALLOCATOR\n#ifndef BTRC_RT_ARENA_BYTES\n#define BT'
+    'RC_RT_ARENA_BYTES (1u << 22)\n#endif\n#define BTRC_RT_ALIGNMENT ((size_t)_'
+    'Alignof(max_align_t))\n#define BTRC_RT_HEADER_BYTES \\\n    ((sizeof(size_t'
+    ') + BTRC_RT_ALIGNMENT - 1U) / BTRC_RT_ALIGNMENT * BTRC_RT_ALIGNMENT)\nsta'
+    'tic union {\n    max_align_t alignment;\n    unsigned char bytes[BTRC_RT_A'
+    'RENA_BYTES];\n} __btrc_arena;\nstatic size_t __btrc_arena_offset = 0U;\n\n/*'
+    " Bind the platform's aligned storage to the bootstrap allocator. */\n#def"
+    'ine BTRC_RT_ARENA_ARGS __btrc_arena.bytes, sizeof __btrc_arena.bytes, \\\n'
+    '    &__btrc_arena_offset, BTRC_RT_ALIGNMENT, BTRC_RT_HEADER_BYTES\n\nvoid '
+    '*malloc(size_t size) {\n    return btrcArenaReserve(BTRC_RT_ARENA_ARGS, 1'
+    'U, size, 0);\n}\n\nvoid free(void *pointer) { (void)pointer; }\n\nvoid *callo'
+    'c(size_t count, size_t size) {\n    return btrcArenaReserve(BTRC_RT_ARENA'
+    '_ARGS, count, size, 1);\n}\n\nvoid *realloc(void *pointer, size_t size) {\n '
+    '   return btrcArenaResize(BTRC_RT_ARENA_ARGS, pointer, size);\n}\n#undef B'
+    'TRC_RT_ARENA_ARGS\n#endif /* BTRC_RT_EXTERNAL_ALLOCATOR */\n\n/* LDBL_MAX b'
+    'elongs to the target ABI. The provider owns parsing. */\nfloat strtof(con'
+    'st char *text, char **end_pointer) {\n    return (float)btrcParseReal(tex'
+    't, end_pointer, LDBL_MAX);\n}\ndouble strtod(const char *text, char **end_'
+    'pointer) {\n    return (double)btrcParseReal(text, end_pointer, LDBL_MAX)'
+    ';\n}\n\n#ifndef BTRC_RT_PUTS\nvoid __btrc_rt_puts(const char *text, size_t l'
+    'ength) { (void)text; (void)length; }\n#define BTRC_RT_PUTS __btrc_rt_puts'
+    '\n#endif\n#ifndef BTRC_RT_TRAP\n_Noreturn void __btrc_rt_trap(void) { for ('
+    ';;) {} }\n#define BTRC_RT_TRAP __btrc_rt_trap\n#endif\n_Noreturn void abort'
+    '(void) { BTRC_RT_TRAP(); for (;;) {} }\n_Noreturn void exit(int code) { ('
+    'void)code; BTRC_RT_TRAP(); for (;;) {} }\nvoid *stderr = (void *)0;\n\n/* T'
+    'he C variadic ABI supplies each typed argument to the provider. */\nstati'
+    'c size_t __btrc_fmt(char *out, size_t cap, const char *fmt, va_list ap) '
+    '{\n    BtrcFormatSink sink = {out, cap, 0U};\n    BtrcFormatField field;\n '
+    '   while ((fmt = btrcNextField(&sink, fmt, &field, INT_MAX)) != NULL) {\n'
+    '        if (field.readWidth) btrcResolveWidth(&field, va_arg(ap, int), I'
+    'NT_MAX);\n        if (field.readPrecision) field.precision = va_arg(ap, i'
+    'nt);\n        int length = field.length;\n        char spec = field.spec;\n'
+    "        if (spec == 'd' || spec == 'i') {\n            intmax_t signed_va"
+    'lue = length == 1 ? (intmax_t)va_arg(ap, long)\n                : length '
+    '== 2 ? (intmax_t)va_arg(ap, long long)\n                : length == 3 ? v'
+    'a_arg(ap, intmax_t)\n                : length == 4 || length == 5 ? (intm'
+    'ax_t)va_arg(ap, ptrdiff_t)\n                : (intmax_t)va_arg(ap, int);\n'
+    '            if (length == -1) signed_value = (short)signed_value;\n      '
+    '      if (length == -2) signed_value = (signed char)signed_value;\n      '
+    '      bool negative = signed_value < 0;\n            uintmax_t magnitude '
+    '= negative\n                ? (uintmax_t)(-(signed_value + 1)) + 1U : (ui'
+    'ntmax_t)signed_value;\n            btrcEmitInteger(&sink, &field, magnitu'
+    "de, negative);\n        } else if (spec == 'u' || spec == 'o' || spec == "
+    "'x' || spec == 'X') {\n            uintmax_t value = length == 1 ? (uintm"
+    'ax_t)va_arg(ap, unsigned long)\n                : length == 2 ? (uintmax_'
+    't)va_arg(ap, unsigned long long)\n                : length == 3 ? va_arg('
+    'ap, uintmax_t)\n                : length == 4 ? (uintmax_t)va_arg(ap, siz'
+    'e_t)\n                : length == 5 ? (uintmax_t)va_arg(ap, uintptr_t)\n  '
+    '              : (uintmax_t)va_arg(ap, unsigned int);\n            if (len'
+    'gth == -1) value = (unsigned short)value;\n            if (length == -2) '
+    'value = (unsigned char)value;\n            btrcEmitInteger(&sink, &field,'
+    " value, false);\n        } else if (spec == 'f' || spec == 'F' || spec =="
+    " 'e' || spec == 'E'\n                || spec == 'g' || spec == 'G') {\n   "
+    '         long double value = length == 6 ? va_arg(ap, long double)\n     '
+    '                                       : (long double)va_arg(ap, double)'
+    ';\n            btrcEmitReal(&sink, &field, value);\n        } else if (spe'
+    "c == 'c') {\n            char ch = (char)va_arg(ap, int);\n            btr"
+    "cEmitText(&sink, &field, &ch);\n        } else if (spec == 's') {\n       "
+    '     const char *value = va_arg(ap, const char *);\n            btrcEmitT'
+    'ext(&sink, &field, value ? value : "(null)");\n        } else if (spec =='
+    " 'p') {\n            btrcEmitInteger(&sink, &field, (uintptr_t)va_arg(ap,"
+    " void *), false);\n        } else if (spec == '%') {\n            btrcPut("
+    "&sink, '%');\n        } else {\n            btrcPut(&sink, '%');\n         "
+    '   btrcPut(&sink, spec);\n        }\n    }\n    return btrcFinishFormat(&si'
+    'nk);\n}\n\nint snprintf(char *out, size_t cap, const char *format, ...) {\n '
+    '   va_list args;\n    va_start(args, format);\n    size_t length = __btrc_'
+    'fmt(out, cap, format, args);\n    va_end(args);\n    return length > (size'
+    '_t)INT_MAX ? -1 : (int)length;\n}\nstatic int __btrc_rt_vprint(const char '
+    '*format, va_list args) {\n    va_list count_args;\n    va_copy(count_args,'
+    ' args);\n    size_t length = __btrc_fmt((char *)0, 0U, format, count_args'
+    ');\n    va_end(count_args);\n    if (length > (size_t)INT_MAX || length =='
+    ' SIZE_MAX) return -1;\n    char *buffer = malloc(length + 1U);\n    if (!b'
+    'uffer) return -1;\n    (void)__btrc_fmt(buffer, length + 1U, format, args'
+    ');\n    BTRC_RT_PUTS(buffer, length);\n    free(buffer);\n    return (int)l'
+    'ength;\n}\nint printf(const char *format, ...) {\n    va_list args;\n    va_'
+    'start(args, format);\n    int result = __btrc_rt_vprint(format, args);\n  '
+    '  va_end(args);\n    return result;\n}\nint fprintf(void *stream, const cha'
+    'r *format, ...) {\n    (void)stream;\n    va_list args;\n    va_start(args,'
+    ' format);\n    int result = __btrc_rt_vprint(format, args);\n    va_end(ar'
+    'gs);\n    return result;\n}\n\n#endif /* BTRC_FREESTANDING_IMPL */\n\n#endif /'
+    '* BTRC_FREESTANDING */\n\n#endif /* BTRC_RT_H */\n'
 )

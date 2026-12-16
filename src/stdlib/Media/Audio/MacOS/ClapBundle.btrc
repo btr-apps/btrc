@@ -1,0 +1,25 @@
+//! Resolve the bundle's declared executable without loading any code.
+//! A bundle may use a binary name unrelated to its directory name.
+
+import Library.Core.Text.Strings;
+import Library.Media.Realtime.OwnedBuffer;
+
+class ClapBundle {
+	class string executable(string path) {
+		var name = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
+		if (name == null) { return ""; }
+		var url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, name, kCFURLPOSIXPathStyle, 1);
+		if (url == null) { return ""; }
+		var bundle = CFBundleCreate(kCFAllocatorDefault, url);
+		if (bundle == null) { return ""; }
+		var executable = CFBundleCopyExecutableURL(bundle);
+		if (executable == null) { return ""; }
+		var file = CFURLCopyFileSystemPath(executable, kCFURLPOSIXPathStyle);
+		if (file == null) { return ""; }
+		CFIndex maximum = CFStringGetMaximumSizeForEncoding(CFStringGetLength(file), kCFStringEncodingUTF8);
+		if (maximum < 1 || maximum >= 2147483647) { return ""; }
+		OwnedBuffer<char> bytes = OwnedBuffer((size_t)maximum + (size_t)1);
+		if (!bytes.opened() || CFStringGetCString(file, bytes.borrow(), maximum + 1, kCFStringEncodingUTF8) == 0) { return ""; }
+		return Strings.copy(bytes.borrow());
+	}
+}

@@ -22,7 +22,11 @@ from tests.unit.btrc.selfhost_snippet_harness import (
     compile_source,
 )
 
-TOP_LEVEL = "@export applies only to top-level functions"
+TOP_LEVEL = "@export applies only to top-level functions or immutable data"
+DATA = (
+    "@export data 'entry' requires a const struct with a complete positional initializer "
+    "of C scalars, records and matching named @noThrow callbacks"
+)
 ONE_LITERAL = "@export takes one string literal naming the C symbol"
 BODY = "@export function '{}' must be an ordinary function with a body"
 NO_C_TYPE = "@export function 'f': parameter '{}' has no C type"
@@ -35,6 +39,34 @@ REFUSALS = [
         id="method",
     ),
     pytest.param('@export("s") struct S { int x; };\n', (TOP_LEVEL, 1, 1), id="struct"),
+    pytest.param(
+        'struct Header { int version; };\n@export("entry")\nstruct Header entry = {1};\n',
+        (DATA, 3, 1),
+        id="mutable-data",
+    ),
+    pytest.param(
+        'struct Header { int version; };\n@export("abi")\nconst struct Header entry = {1};\n',
+        ("@export data must use its declared name", 3, 1),
+        id="renamed-data",
+    ),
+    pytest.param(
+        'struct Header { int major; int minor; };\n@export("entry")\nconst struct Header entry = {1};\n',
+        (DATA, 3, 1),
+        id="incomplete-data",
+    ),
+    pytest.param(
+        'struct Header { CFunction<void> stop; };\nvoid stop() {}\n'
+        '@export("entry")\nconst struct Header entry = {stop};\n',
+        (DATA, 4, 1),
+        id="callback-without-nothrow",
+    ),
+    pytest.param(
+        'struct Header { CFunction<void> stop; };\n@noThrow void stop() {}\n'
+        '@export("entry")\nconst struct Header entry = {stop};\n'
+        '@export("entry") @noThrow int other() { return 1; }\n',
+        ("@export symbol 'entry' is already exported by data 'entry'", 5, 27),
+        id="data-function-collision",
+    ),
     pytest.param(
         '@export("a") @export("b") ' + SIGNATURE,
         ("function 'f' is exported twice", 1, 14),
@@ -189,6 +221,21 @@ def test_refusal_is_identical_in_both_compilers(
     assert selfhost.returncode != 0 and reference.returncode != 0
     assert diagnostic_identity(selfhost.stderr) == expected
     assert diagnostic_identity(reference.stderr) == expected
+
+
+def test_exported_callback_cannot_change_const_qualifiers(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
+    source = (
+        "typedef const char* ReadOnlyText;\n"
+        "struct Header { CFunction<bool, ReadOnlyText> init; };\n"
+        "@noThrow bool writeText(char* text) { text[0] = 0; return true; }\n"
+        '@export("entry") const struct Header entry = {writeText};\n'
+    )
+    selfhost, reference = compile_diagnostic_pair(semantic_btrcc, tmp_path, source)
+    assert selfhost.returncode != 0 and reference.returncode != 0
+    assert diagnostic_identity(selfhost.stderr) == diagnostic_identity(reference.stderr)
+    assert diagnostic_identity(reference.stderr)[1] == 4
 
 
 ACCEPTED = [

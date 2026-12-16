@@ -1,0 +1,269 @@
+//! Instrument pitch from a rolling mono sum. A half-rate YIN scan finds
+//! candidates, then full-rate samples resolve their fractional periods.
+//! The level and high-frequency gates suppress unvoiced attacks before
+//! running the correlation search.
+
+import Library.Core.Math;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.Realtime.RealtimeVoice;
+
+struct InstrumentPitch {
+	int midi;
+	float cents;
+};
+
+struct InstrumentTunerState {
+	int write;
+	int filled;
+	int since;
+	float history[2048];
+	float decimated[768];
+	float difference[385];
+	float fine[5];
+};
+
+/// One renderer borrows this view at a time. Different instances may
+/// run on any worker, including the device thread.
+struct InstrumentTunerView {
+	struct InstrumentTunerState* _state;
+};
+
+/// Allocate once before publication. The voice owns and prefaults the
+/// history, cursor and both search workspaces together.
+class InstrumentTuner {
+	private RealtimeVoice<struct InstrumentTunerState> _owner;
+
+	public InstrumentTuner() {
+		self._owner = new RealtimeVoice<struct InstrumentTunerState>(1);
+	}
+
+	public struct InstrumentTunerView view() {
+		struct InstrumentTunerView view = {};
+		view._state = self._owner.state();
+		return view;
+	}
+
+	/// Call only after the last worker using the view has drained.
+	public void close() { self._owner.close(); }
+}
+
+class InstrumentTuners {
+	/// Invalidate history without clearing the ring. No stale sample
+	/// participates in the next analysis, even on the shorter first hop.
+	@realtime
+	class void reset(struct InstrumentTunerView view) {
+		var state = view._state;
+		if (state == null) { return; }
+		state->write = 0;
+		state->filled = 0;
+		state->since = 0;
+	}
+
+	/// Read a finite interleaved stereo block, leaving the signal unchanged.
+	/// Analyze at the end of the first block with 768 frames of history,
+	/// then at the end of each block completing at least 512 more frames.
+	/// Returns Hz, zero for an unvoiced window, or -1 without a new reading.
+	@realtime
+	class float processBlock(struct InstrumentTunerView view, int sampleRate, Span<float> stereo, int frames) {
+		var state = view._state;
+		if (state == null || sampleRate <= 0 || !stereo.isValid() || frames <= 0 || frames > 1073741823 || (size_t)frames > (stereo.length >> 1)) { return -1.0f; }
+		int write = state->write;
+		for (int i = 0; i < frames; i++) {
+			float left = RealtimeSamples.at(stereo, i * 2);
+			float right = RealtimeSamples.at(stereo, i * 2 + 1);
+			state->history[write] = 0.5f * (left + right);
+			write = (write + 1) & 2047;
+		}
+		state->write = write;
+		state->filled = frames >= 1536 - state->filled ? 1536 : state->filled + frames;
+		state->since = frames >= 512 - state->since ? 512 : state->since + frames;
+		if (state->filled < 768 || state->since < 512) { return -1.0f; }
+		state->since = 0;
+		return InstrumentTuners.detect(state, sampleRate);
+	}
+
+	@realtime
+	private class float reciprocal(float x) { return x <= 1e-12f ? 0.0f : 1.0f / x; }
+
+	// Analyze the newest 512 samples. Reset the correlation window to
+	// 768 frames across a quiet onset even with a full ring.
+	@realtime
+	private class int window(struct InstrumentTunerState* state) {
+		int start = (state->write + 2048 - 512) & 2047;
+		float previous = state->history[start];
+		float energy = 0.0f;
+		float high = 0.0f;
+		int crossings = 0;
+		for (int i = 0; i < 512; i++) {
+			float sample = state->history[(start + i) & 2047];
+			float delta = sample - previous;
+			energy += sample * sample;
+			high += delta * delta;
+			if ((sample >= 0.0f && previous < 0.0f) || (sample < 0.0f && previous >= 0.0f)) { crossings++; }
+			previous = sample;
+		}
+		if (energy < 0.018f || (float)crossings * 0.001953125f > 0.26f || high * InstrumentTuners.reciprocal(2.0f * energy) > 0.34f) { return 0; }
+		if (state->filled < 1536) { return 768; }
+		start = (state->write + 2048 - 1536) & 2047;
+		float old = 0.0f;
+		for (int i = 0; i < 128; i++) {
+			float sample = state->history[(start + i * 4) & 2047];
+			old += sample * sample;
+		}
+		return old > 0.0005f ? 1536 : 768;
+	}
+
+	// Apply a two-sample box filter before decimation. Keep the
+	// integration length fixed across lags for cumulative normalization.
+	@realtime
+	private class void coarse(struct InstrumentTunerState* state, int length, int maximum) {
+		int start = (state->write + 2048 - length) & 2047;
+		int halfLength = length >> 1;
+		for (int i = 0; i < halfLength; i++) {
+			int at = (start + 2 * i) & 2047;
+			state->decimated[i] = 0.5f * (state->history[at] + state->history[(at + 1) & 2047]);
+		}
+		int count = halfLength - maximum;
+		if (count > 512) { count = 512; }
+		state->difference[0] = 1.0f;
+		float cumulative = 0.0f;
+		for (int lag = 1; lag <= maximum; lag++) {
+			float difference = 0.0f;
+			for (int i = 0; i < count; i++) {
+				float delta = state->decimated[i] - state->decimated[i + lag];
+				difference += delta * delta;
+			}
+			cumulative += difference;
+			state->difference[lag] = cumulative > 1e-8f ? difference * (float)lag * InstrumentTuners.reciprocal(cumulative) : 1.0f;
+		}
+	}
+
+	// Recover full-rate phase around a local minimum, then interpolate
+	// its three nearest unnormalized difference values.
+	@realtime
+	private class float refine(struct InstrumentTunerState* state, int count, int first, int last, float* dip) {
+		int best = first;
+		float least = 1e30f;
+		float energy = 1e-9f;
+		for (int lag = first; lag <= last; lag++) {
+			float d = 0.0f;
+			float e = 0.0f;
+			int start = (state->write + 2048 - count - lag) & 2047;
+			for (int i = 0; i < count; i++) {
+				int at = (start + i) & 2047;
+				float a = state->history[at];
+				float b = state->history[(at + lag) & 2047];
+				float delta = a - b;
+				d += delta * delta;
+				e += a * a + b * b;
+			}
+			state->fine[lag - first] = d;
+			if (d < least) {
+				best = lag;
+				least = d;
+				energy = e;
+			}
+		}
+		float period = (float)best;
+		if (best > first && best < last) {
+			int i = best - first;
+			float a = state->fine[i - 1];
+			float b = state->fine[i];
+			float c = state->fine[i + 1];
+			float curvature = 2.0f * (a - 2.0f * b + c);
+			float magnitude = curvature < 0.0f ? -curvature : curvature;
+			if (magnitude > 1e-8f) {
+				float shift = (a - c) * InstrumentTuners.reciprocal(magnitude);
+				if (curvature < 0.0f) { shift = -shift; }
+				shift = shift < -0.5f ? -0.5f : (shift > 0.5f ? 0.5f : shift);
+				period += shift;
+				float minimum = b - 0.25f * (a - c) * shift;
+				if (minimum >= 0.0f && minimum < least) { least = minimum; }
+			}
+		}
+		if (energy > 1e-9f) {
+			float normalized = least * InstrumentTuners.reciprocal(energy);
+			if (normalized < *dip) { *dip = normalized; }
+		}
+		return period;
+	}
+
+	@realtime
+	private class float detect(struct InstrumentTunerState* state, int sampleRate) {
+		int length = InstrumentTuners.window(state);
+		if (length == 0) { return 0.0f; }
+		// Nominal 65 to 1150 Hz, limited by available history.
+		int minimum = (int)((float)sampleRate * 0.000869565f);
+		int maximum = (int)((float)sampleRate * 0.015384615f);
+		if (minimum < 22) { minimum = 22; }
+		if (maximum > (length >> 1) - 4) { maximum = (length >> 1) - 4; }
+		if (maximum <= minimum + 4) { return 0.0f; }
+		int last = maximum >> 1;
+		InstrumentTuners.coarse(state, length, last);
+		int count = length - maximum;
+		if (count > 384) { count = 384; }
+		float inverseMinimum = InstrumentTuners.reciprocal((float)minimum);
+		float bestScore = 99.0f;
+		float bestPeriod = 0.0f;
+		float bestDip = 1.0f;
+		for (int i = minimum >> 1; i < last; i++) {
+			float dip = state->difference[i];
+			if (!(dip < state->difference[i - 1] && dip <= state->difference[i + 1] && dip < 0.42f)) { continue; }
+			int begin = 2 * i - 2;
+			int end = 2 * i + 2;
+			if (begin < minimum) { begin = minimum; }
+			if (end > maximum) { end = maximum; }
+			float period = InstrumentTuners.refine(state, count, begin, end, &dip);
+			float ratio = period * inverseMinimum;
+			float score = dip * 4.5f + 0.08f * RealtimeEffectMath.fastLog2(ratio > 1.0f ? ratio : 1.0f);
+			if (score < bestScore) {
+				bestScore = score;
+				bestPeriod = period;
+				bestDip = dip;
+			}
+		}
+		if (bestPeriod <= 1.0f || bestDip > 0.30f) { return 0.0f; }
+		return (float)sampleRate * InstrumentTuners.reciprocal(bestPeriod);
+	}
+
+	// Keep the mantissa in [sqrt(1/2), sqrt(2)) for the atanh series.
+	// The reference is already a float reciprocal from the control bank.
+	@realtime
+	private class double logRatio(double ratio) {
+		double m = ratio;
+		double e = 0.0;
+		if (m >= 1.4142135623730951 * 8.0) { m *= 0.0625; e += 4.0; }
+		if (m >= 1.4142135623730951 * 2.0) { m *= 0.25; e += 2.0; }
+		if (m >= 1.4142135623730951) { m *= 0.5; e += 1.0; }
+		if (m < 0.7071067811865476 * 0.0078125) { m *= 256.0; e -= 8.0; }
+		if (m < 0.7071067811865476 * 0.125) { m *= 16.0; e -= 4.0; }
+		if (m < 0.7071067811865476 * 0.5) { m *= 4.0; e -= 2.0; }
+		if (m < 0.7071067811865476) { m *= 2.0; e -= 1.0; }
+		double denominator = m + 1.0;
+		double inverse = (double)InstrumentTuners.reciprocal((float)denominator);
+		inverse = inverse * (2.0 - denominator * inverse);
+		inverse = inverse * (2.0 - denominator * inverse);
+		double u = (m - 1.0) * inverse;
+		double u2 = u * u;
+		double lnM = 2.0 * u * (1.0 + u2 * (0.3333333333333333 + u2 * (0.2 + u2 * (0.14285714285714285 + u2 * 0.1111111111111111))));
+		return e + lnM * 1.4426950408889634;
+	}
+
+	/// Nearest MIDI note and signed deviation from its equal-tempered
+	/// frequency. A nonpositive or invalid input returns midi = -1.
+	@realtime
+	class struct InstrumentPitch pitch(float hz, float reciprocalA4) {
+		struct InstrumentPitch result = {-1, 0.0f};
+		if (hz <= 0.0f || reciprocalA4 <= 0.0f || !Math.isFiniteFloat(hz) || !Math.isFiniteFloat(reciprocalA4)) { return result; }
+		double ratio = (double)hz * (double)reciprocalA4;
+		// Ratios outside this range saturate even after rounding.
+		if (ratio < 0.001) { result.midi = 0; result.cents = -50.0f; return result; }
+		if (ratio > 128.0) { result.midi = 127; result.cents = 50.0f; return result; }
+		float exact = (float)(69.0 + 12.0 * InstrumentTuners.logRatio(ratio));
+		int nearest = (int)(exact + (exact >= 0.0f ? 0.5f : -0.5f));
+		result.midi = nearest < 0 ? 0 : (nearest > 127 ? 127 : nearest);
+		float cents = (exact - (float)result.midi) * 100.0f;
+		result.cents = cents < -50.0f ? -50.0f : (cents > 50.0f ? 50.0f : cents);
+		return result;
+	}
+}

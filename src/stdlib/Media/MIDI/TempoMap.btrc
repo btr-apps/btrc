@@ -1,0 +1,215 @@
+//! Musical time in quarter notes, MIDI ticks and sample frames. A control
+//! owner integrates the tempo changes once. Playback and bounce can borrow
+//! the same immutable map and split a block on exactly the same sample.
+
+import Library.Core.Math;
+import Library.Media.Realtime.RealtimeVoice;
+
+/// The beat and seconds at a change are exact anchors for subsequent
+/// conversions. Frame is the first sample assigned to that tempo.
+struct TempoSegment {
+	double beat;
+	double seconds;
+	double exactFrame;
+	long long frame;
+	double bpm;
+	float beatMs;
+	double beatsPerFrame;
+	double framesPerBeat;
+	/// The last signature change, in quarter notes.
+	double meterStartBeat;
+	int numerator;
+	int denominator;
+};
+
+/// Count includes the initial tempo. A zero view has no tempo data.
+/// Retain the owner while using the view, or publish it with MidiTimeline.
+struct TempoMapView {
+	struct TempoSegment* _points;
+	int count;
+	int sampleRate;
+	int ticksPerBeat;
+};
+
+class TempoMaps {
+	// Rightmost change at or before the requested position. More than
+	// one authored change can round to the same sample. The last wins.
+	@realtime
+	private class int indexAt(struct TempoMapView map, double beat, long long frame, bool byFrame) {
+		if (map._points == null || map.count <= 0) { return -1; }
+		int low = 0;
+		int high = map.count;
+		for (int bits = 31; bits > 0 && low + 1 < high; bits--) {
+			int mid = low + ((high - low) >> 1);
+			bool before = byFrame ? map._points[mid].frame <= frame : map._points[mid].beat <= beat;
+			if (before) { low = mid; }
+			else { high = mid; }
+		}
+		return low;
+	}
+
+	@realtime
+	class struct TempoSegment tempoAtBeat(struct TempoMapView map, double beat) {
+		int index = TempoMaps.indexAt(map, beat, 0LL, false);
+		struct TempoSegment result = {};
+		if (index >= 0) { result = map._points[index]; }
+		return result;
+	}
+
+	@realtime
+	class struct TempoSegment tempoAtFrame(struct TempoMapView map, long long frame) {
+		int index = TempoMaps.indexAt(map, 0.0, frame, true);
+		struct TempoSegment result = {};
+		if (index >= 0) { result = map._points[index]; }
+		return result;
+	}
+
+	/// The prefix under one tempo. A change exactly at frame is already
+	/// active, so a positive limit always makes progress.
+	@realtime
+	class int framesUntilChange(struct TempoMapView map, long long frame, int limit) {
+		if (limit <= 0) { return 0; }
+		int index = TempoMaps.indexAt(map, 0.0, frame, true);
+		if (index < 0 || index + 1 == map.count) { return limit; }
+		long long next = map._points[index + 1].frame;
+		return frame <= next - (long long)limit ? limit : (int)(next - frame);
+	}
+
+	@realtime
+	class double secondsAtBeat(struct TempoMapView map, double beat) {
+		if (beat <= 0.0) { return 0.0; }
+		var segment = TempoMaps.tempoAtBeat(map, beat);
+		if (!(segment.bpm > 0.0)) { return 0.0; }
+		return segment.seconds + (beat - segment.beat) * 60.0 / segment.bpm;
+	}
+
+	/// Round once at the absolute position. Reject an unrepresentable
+	/// frame instead of wrapping a large event to the start of the song.
+	@realtime
+	class long long frameAtBeat(struct TempoMapView map, double beat) {
+		if (map.count <= 0) { return -1LL; }
+		double frame = TempoMaps.secondsAtBeat(map, beat) * (double)map.sampleRate + 0.5;
+		return frame >= 0.0 && frame < 9223372036854775808.0 ? (long long)frame : -1LL;
+	}
+
+	/// First excluded frame for a half-open render range.
+	@realtime
+	class long long endFrame(struct TempoMapView map, double beat) {
+		if (map.count <= 0) { return -1LL; }
+		double frame = Math.ceilDouble(TempoMaps.secondsAtBeat(map, beat) * (double)map.sampleRate);
+		return frame >= 0.0 && frame < 9223372036854775808.0 ? (long long)frame : -1LL;
+	}
+
+	@realtime
+	class double beatAtTick(struct TempoMapView map, int tick) {
+		return map.ticksPerBeat <= 0 || tick <= 0 ? 0.0 : (double)tick / (double)map.ticksPerBeat;
+	}
+
+	@realtime
+	class long long frameAtTick(struct TempoMapView map, int tick) {
+		if (tick < 0 || map.ticksPerBeat <= 0) { return -1LL; }
+		return TempoMaps.frameAtBeat(map, TempoMaps.beatAtTick(map, tick));
+	}
+
+	/// After splitting at framesUntilChange, use this constant-time
+	/// conversion for each sample of the segment. Snap the change sample
+	/// to its authored beat and retain the remainder on all other samples.
+	@realtime
+	class double beatInSegment(struct TempoSegment segment, long long frame) {
+		if (frame < 0LL) { return 0.0; }
+		if (frame == segment.frame) { return segment.beat; }
+		double elapsed = (double)(frame - segment.frame) + ((double)segment.frame - segment.exactFrame);
+		return segment.beat + elapsed * segment.beatsPerFrame;
+	}
+
+	@realtime
+	class double beatAtFrame(struct TempoMapView map, long long frame) {
+		return TempoMaps.beatInSegment(TempoMaps.tempoAtFrame(map, frame), frame);
+	}
+
+	/// Zero-based fractional beat within the bar, in denominator units.
+	/// A signature change starts a new bar. A tempo change keeps its phase.
+	@realtime
+	class double barBeat(struct TempoSegment segment, long long frame) {
+		if (segment.numerator <= 0 || segment.denominator <= 0 || frame < segment.frame) { return 0.0; }
+		double units = (double)segment.denominator * 0.25;
+		double pulses = (TempoMaps.beatInSegment(segment, frame) - segment.meterStartBeat) * units;
+		// A metronome attack follows the same nearest-frame rule as MIDI.
+		double attack = Math.floorDouble(pulses + 0.5 * segment.beatsPerFrame * units);
+		if (attack > pulses) { pulses = attack; }
+		double bar = (double)segment.numerator;
+		return pulses - Math.floorDouble(pulses / bar) * bar;
+	}
+
+	@realtime
+	class double tickAtFrame(struct TempoMapView map, long long frame) {
+		return TempoMaps.beatAtFrame(map, frame) * (double)map.ticksPerBeat;
+	}
+
+	/// Whole ticks for interpolated automation. For MIDI event dispatch
+	/// compare rounded event frames directly instead.
+	@realtime
+	class int tickFloor(struct TempoMapView map, long long frame) {
+		double tick = TempoMaps.tickAtFrame(map, frame);
+		return tick >= 2147483647.0 ? 2147483647 : (int)tick;
+	}
+}
+
+/// Supply the authored point count, including a beat-zero change if one
+/// exists. An implicit initial segment covers the interval before the first
+/// point. A map is immutable once all authored points have been supplied.
+class TempoMap {
+	private RealtimeVoice<struct TempoSegment> _points;
+	private int _sampleRate;
+	private int _ticksPerBeat;
+	private int _remaining;
+	private int _count = 0;
+
+	public TempoMap(int sampleRate, int ticksPerBeat, double baseBpm, int pointCount, int numerator = 4, int denominator = 4) {
+		if (sampleRate <= 0 || ticksPerBeat <= 0 || pointCount < 0 || pointCount == 2147483647) { throw "Invalid tempo map dimensions"; }
+		self._sampleRate = sampleRate;
+		self._ticksPerBeat = ticksPerBeat;
+		self._remaining = pointCount + 1;
+		self._points = new RealtimeVoice<struct TempoSegment>(pointCount + 1);
+		self.add(0.0, baseBpm, numerator, denominator);
+	}
+
+	/// Add in ascending order. Consecutive changes at the same beat
+	/// replace that instant without creating a zero-length interval.
+	public void add(double beat, double bpm, int numerator = 4, int denominator = 4) {
+		if (self._remaining == 0) { throw "Tempo map is already complete"; }
+		if (!Math.isFinite(beat) || beat < 0.0 || !Math.isFinite(bpm) || bpm <= 0.0 || numerator <= 0 || denominator <= 0) { throw "Invalid tempo change"; }
+		var points = self._points.state();
+		int index = self._count;
+		struct TempoSegment point = {};
+		if (index > 0) {
+			var previous = points[index - 1];
+			if (beat < previous.beat) { throw "Tempo changes must be ordered by beat"; }
+			if (beat == previous.beat) { index--; }
+			point.seconds = previous.seconds + (beat - previous.beat) * 60.0 / previous.bpm;
+		}
+		point.beat = beat;
+		point.bpm = bpm;
+		point.beatMs = 60000.0f / (float)bpm;
+		point.numerator = numerator;
+		point.denominator = denominator;
+		if (index > 0) {
+			var prior = points[index - 1];
+			point.meterStartBeat = prior.numerator == numerator && prior.denominator == denominator ? prior.meterStartBeat : beat;
+		}
+		point.exactFrame = point.seconds * (double)self._sampleRate;
+		point.framesPerBeat = 60.0 * (double)self._sampleRate / bpm;
+		point.beatsPerFrame = 1.0 / point.framesPerBeat;
+		if (!(point.exactFrame >= 0.0 && point.exactFrame < 9223372036854775808.0) || !Math.isFinite(point.framesPerBeat) || !Math.isFinite(point.beatsPerFrame) || !Math.isFiniteFloat(point.beatMs) || !(point.beatMs > 0.0f)) { throw "Tempo change exceeds the audio clock range"; }
+		point.frame = (long long)(point.exactFrame + 0.5);
+		points[index] = point;
+		self._count = index + 1;
+		self._remaining--;
+	}
+
+	public struct TempoMapView view() {
+		if (self._remaining != 0) { throw "Incomplete tempo map"; }
+		struct TempoMapView result = {self._points.state(), self._count, self._sampleRate, self._ticksPerBeat};
+		return result;
+	}
+}

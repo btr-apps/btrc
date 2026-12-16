@@ -1,0 +1,119 @@
+//! Streaming little-endian RIFF/WAVE and RF64 encoding. The caller supplies the
+//! exact duration so the header can also be written to a sequential sink.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Math.Float;
+import Library.Media.Audio.AudioEncoder;
+
+/// Write signed 16-bit or 24-bit PCM, or unclipped 32-bit IEEE float.
+/// Integer dither state follows the samples across packet boundaries.
+class WavEncoder implements IAudioEncoder {
+	private int _rate;
+	private int _channels;
+	private int _bits;
+	private int _stride;
+	private long long _frames;
+	private long long _written = 0LL;
+	private PcmQuantizer? _pcm;
+	private Bytes _packet;
+	private bool _finished = false;
+
+	/// Reject an unrepresentable file size, byte rate or frame width
+	/// before opening the destination. A single packet can be much smaller.
+	class void validateLayout(long long frames, int channels, int sampleRate, int bitsPerSample) {
+		long long stride = (long long)channels * (long long)(bitsPerSample / 8);
+		if ((bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32) ||
+			frames < 0LL || stride <= 0LL || stride > 65535LL || sampleRate <= 0 ||
+			stride * (long long)sampleRate > 4294967295LL) { throw "Invalid WAV output format"; }
+		if (frames > (9223372036854775807LL - 81LL) / stride) { throw "WAV output exceeds the file offset limit"; }
+	}
+
+	public WavEncoder(int sampleRate, int channels, int bitsPerSample, bool dither, long long totalFrames) {
+		WavEncoder.validateLayout(totalFrames, channels, sampleRate, bitsPerSample);
+		self._rate = sampleRate;
+		self._channels = channels;
+		self._bits = bitsPerSample;
+		self._stride = channels * (bitsPerSample / 8);
+		self._frames = totalFrames;
+		if (bitsPerSample != 32) { self._pcm = PcmQuantizer(bitsPerSample, dither, 0x13579BDFu); }
+		self._packet = Bytes();
+	}
+
+	/// Keep ordinary RIFF output compact. When the duration is unknown at
+	/// the first write, reserve a JUNK chunk that can become ds64 in place.
+	public Bytes header() { return self.makeHeader(false); }
+
+	private Bytes makeHeader(bool reserveSize) {
+		long long size = self._frames * (long long)self._stride;
+		long long padded = size + (size & 1LL);
+		bool wide = padded > 4294967295LL - (reserveSize ? 72LL : 36LL);
+		bool extended = wide || reserveSize;
+		long long extent = padded + (extended ? 72LL : 36LL);
+		var out = Bytes();
+		out.reserve(extended ? 80 : 44);
+		out.appendU32BE(wide ? 0x52463634u : 0x52494646u); // RF64 / RIFF
+		out.appendU32LE(wide ? 0xffffffffu : (uint)extent);
+		out.appendU32BE(0x57415645u);
+		if (extended) {
+			out.appendU32BE(wide ? 0x64733634u : 0x4a554e4bu); // ds64 / JUNK
+			out.appendU32LE(28u);
+			out.appendU64LE(wide ? (unsigned long long)extent : 0ULL);
+			out.appendU64LE(wide ? (unsigned long long)size : 0ULL);
+			out.appendU64LE(wide ? (unsigned long long)self._frames : 0ULL);
+			out.appendU32LE(0u);
+		}
+		out.appendU32BE(0x666d7420u); // fmt
+		out.appendU32LE(16u);
+		out.appendU16LE(self._bits == 32 ? 3 : 1);
+		out.appendU16LE(self._channels);
+		out.appendU32LE((uint)self._rate);
+		out.appendU32LE((uint)self._rate * (uint)self._stride);
+		out.appendU16LE(self._stride);
+		out.appendU16LE(self._bits);
+		out.appendU32BE(0x64617461u); // data
+		out.appendU32LE(wide ? 0xffffffffu : (uint)size);
+		return out;
+	}
+
+	/// A fixed audio offset for a growing floating-point take. Rewrite
+	/// only this header with the final frame count before publishing.
+	class Bytes recordingHeader(int sampleRate, int channels, long long frames) {
+		return WavEncoder(sampleRate, channels, 32, false, frames).makeHeader(true);
+	}
+
+	public Bytes feed(Array<float> samples, int firstFrame, int count, float scale = 1.0f) {
+		AudioSamples.requireWindow(samples, self._channels, firstFrame, count, scale);
+		if (self._finished || (long long)count > self._frames - self._written || count > 2147483646 / self._stride) {
+			throw "WAV output slice exceeds the remaining frames or packet size";
+		}
+		var out = self._packet;
+		out.clear();
+		out.reserve(count * self._stride);
+		int first = firstFrame * self._channels;
+		int end = first + count * self._channels;
+		var pcm = self._pcm;
+		if (pcm == null && scale == 1.0f) {
+			out.appendF32Array(samples, LITTLE_ENDIAN_ORDER, first, end - first);
+		} else if (pcm == null) {
+			for (int i = first; i < end; i++) { out.appendU32LE(Float.toBits(samples[i] * scale)); }
+		} else {
+			for (int i = first; i < end; i++) {
+				int value = pcm.quantize(samples[i] * scale);
+				out.appendU16LE(value & 65535);
+				if (self._bits == 24) { out.append((value >> 16) & 255); }
+			}
+		}
+		self._written += (long long)count;
+		return out;
+	}
+
+	public Bytes finish() {
+		if (self._finished) { throw "WAV stream already finished"; }
+		if (self._written != self._frames) { throw f"Incomplete WAV render: wrote {self._written} of {self._frames} frames"; }
+		self._finished = true;
+		self._packet.clear();
+		if ((self._stride & 1) != 0 && (self._frames & 1LL) != 0LL) { self._packet.append(0); }
+		return self._packet;
+	}
+}

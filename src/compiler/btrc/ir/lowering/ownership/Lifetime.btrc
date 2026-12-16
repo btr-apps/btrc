@@ -127,8 +127,7 @@ class TypedSlotAdapters {
 	}
 
 	private void fail(string message) {
-		fprintf(stderr, "internal compiler error: %s\n", message);
-		exit(1);
+		throw "internal compiler error: " + message;
 	}
 
 	public IRNode requireDeclaration(Vector<IRNode> statements, string name) {
@@ -290,8 +289,7 @@ class ManagedLifetimeLowerer {
 	public IRNode runtimeDescriptor(string emittedName) {
 		if (self.analyzed.isInterface(emittedName)) { return IRNode.literal("NULL"); }
 		if (self.managedValues.isNativeName(emittedName)) {
-			print("internal compiler error: native object cannot use a BTRC ARC descriptor");
-			exit(1);
+			throw "internal compiler error: native object cannot use a BTRC ARC descriptor";
 		}
 		if (emittedName == self.managedValues.mutexRuntimeType()) {
 			self.context.referenceHelper("__btrc_mutex_arc_type");
@@ -424,8 +422,7 @@ class ManagedLifetimeLowerer {
 
 	private IRNode replaceEdgeWithSlotType(IRNode slot, IRNode replacement, Node resolvedType, string slotCType, IRNode owner, bool adopt) {
 		if (!self.managedValues.isArc(resolvedType)) {
-			print("internal compiler error: transactional edge is not ARC-managed");
-			exit(1);
+			throw "internal compiler error: transactional edge is not ARC-managed";
 		}
 		string access = self.slotAdapters.ensureArcSlotAdapter(slotCType);
 		/* Clearing the edge is a release, never a try retain (D10). */
@@ -721,8 +718,7 @@ class ManagedLifetimeLowerer {
 
 	public UnwindScope unwindScope() {
 		if (self.unwindScopes.length == 0) {
-			fprintf(stderr, "internal compiler error: an error-return slot or jump outside any scope\n");
-			exit(1);
+			throw "internal compiler error: an error-return slot or jump outside any scope";
 		}
 		return self.unwindScopes.get(self.unwindScopes.length - 1);
 	}
@@ -733,8 +729,7 @@ class ManagedLifetimeLowerer {
 	public void declareSlot(IRNode declaration, string emittedName, string releaseFunction) {
 		IRDeclarationPayload payload = (IRDeclarationPayload)declaration.payload;
 		if (declaration.kind != IRK_VAR_DECL || payload.isStatic || payload.isExtern || payload.isArrayDecl) {
-			fprintf(stderr, "internal compiler error: cleanup slot %s must be an automatic pointer object\n", declaration.name);
-			exit(1);
+			throw f"internal compiler error: cleanup slot {declaration.name} must be an automatic pointer object";
 		}
 		if (payload.init == null) { payload.init = IRNode.literal("NULL"); }
 		self.unwindScope().slots.push(UnwindSlot(declaration.name, payload.cType, emittedName, releaseFunction));

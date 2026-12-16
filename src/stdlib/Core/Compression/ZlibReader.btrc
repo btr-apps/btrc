@@ -5,7 +5,7 @@
 //! ranges of one buffer as a single stream without copying them together.
 //! It produces exactly as many bytes as each call asks for, keeps only the
 //! DEFLATE window its header declares (at most 32 KiB), and checks the
-//! Adler-32 trailer in `finish`. There is no compressor.
+//! Adler-32 trailer in `finish`.
 //!
 //! @example
 //!     import Library.Core.Bytes;
@@ -24,6 +24,7 @@ import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Memory.BufferPool;
 
+import ./Adler32.btrc;
 import ./DeflateStream.btrc;
 
 /// Decompresses one zlib stream read from ranges of a buffer, on demand.
@@ -32,8 +33,7 @@ import ./DeflateStream.btrc;
 /// after the last read to check the trailer.
 class ZlibReader {
 	private DeflateStream stream;
-	private unsigned int low = 1u;
-	private unsigned int high = 0u;
+	private Adler32 checksum = Adler32();
 
 	/// Opens a zlib stream over ranges of `input` and reads its header.
 	///
@@ -50,13 +50,11 @@ class ZlibReader {
 	/// end before the header
 	public ZlibReader(Bytes input, Vector<int> ranges, BufferPool? pool = null) {
 		self.stream = DeflateStream(input, ranges, pool);
-		var method = self.stream.byte();
-		var flags = self.stream.byte();
-		if ((method & 15) != 8 || (method >> 4) > 7 || ((method << 8) | flags) % 31 != 0 || (flags & 32) != 0) {
+		try { ZlibFraming.open(self.stream); }
+		catch (string message) {
 			self.stream.releaseBuffers();
-			throw "Invalid zlib header";
+			throw message;
 		}
-		self.stream.reset(1 << ((method >> 4) + 8));
 	}
 
 	/// Inflates one zlib stream from input[start, end) and verifies its Adler-32.
@@ -80,11 +78,6 @@ class ZlibReader {
 	/// Returns any pooled DEFLATE window buffer to its `BufferPool`.
 	public void releaseBuffers() { self.stream.releaseBuffers(); }
 
-	private void updateAdlerByte(int value) {
-		self.low = (self.low + (unsigned int)value) % 65521u;
-		self.high = (self.high + self.low) % 65521u;
-	}
-
 	/// Decompresses exactly `count` bytes into `target`, starting at `offset`.
 	///
 	/// `target` does not grow, so it must already hold `offset + count`
@@ -98,18 +91,7 @@ class ZlibReader {
 	/// `target`
 	/// @throws a DEFLATE message when the compressed data is invalid
 	public void readInto(Bytes target, int offset, int count) {
-		if (self.stream.readInto(target, offset, count) != count) { throw "zlib stream is too short"; }
-		int i = 0;
-		while (i < count) {
-			// 5552 additions cannot overflow 32 bits before the next reduction.
-			var stop = count - i > 5552 ? i + 5552 : count;
-			for (; i < stop; i++) {
-				self.low += (unsigned int)target.get(offset + i);
-				self.high += self.low;
-			}
-			self.low %= 65521u;
-			self.high %= 65521u;
-		}
+		ZlibFraming.readInto(self.stream, self.checksum, target, offset, count);
 	}
 
 	/// Decompresses exactly `count` bytes into a new buffer.
@@ -135,16 +117,9 @@ class ZlibReader {
 	/// @throws a DEFLATE message when the compressed data is invalid
 	public void read(unsigned char* target, int count) {
 		if (self.stream.readSome(target, count) != count) { throw "zlib stream is too short"; }
-		int i = 0;
-		while (i < count) {
-			// 5552 additions cannot overflow 32 bits before the next reduction.
-			var stop = count - i > 5552 ? i + 5552 : count;
-			for (; i < stop; i++) {
-				self.low += (unsigned int)target[i];
-				self.high += self.low;
-			}
-			self.low %= 65521u;
-			self.high %= 65521u;
+		if (count > 0) {
+			Span<const unsigned char> bytes = Span((const unsigned char*)target, (size_t)count);
+			self.checksum.append(bytes);
 		}
 	}
 
@@ -162,10 +137,64 @@ class ZlibReader {
 	public void finish(bool exact = true) { self.finishStream(exact, exact); }
 
 	private void finishStream(bool requireCompleteOutput, bool rejectTrailingInput) {
-		if (!self.stream.finish(requireCompleteOutput)) { return; }
+		ZlibFraming.finish(self.stream, self.checksum, requireCompleteOutput, rejectTrailingInput);
+	}
+}
+
+/// Decode independent zlib members of one buffer into preallocated output.
+/// A reader keeps a single history window and reuses the Huffman tables.
+/// It can start another range after a corrupt stream. Use one per worker.
+class ZlibBlocks {
+	private DeflateStream stream;
+	private Adler32 checksum = Adler32();
+
+	/// Borrow the encoded data. Do not mutate it while reading.
+	public ZlibBlocks(Bytes input, BufferPool? pool = null) {
+		Vector<int> ranges = [];
+		self.stream = DeflateStream(input, ranges, pool);
+	}
+
+	/// Decode exactly input[start, end) into output[offset, offset + count).
+	/// The buffers must be distinct. On failure discard the destination
+	/// range. Bytes outside that range are never changed.
+	@blocking(compute)
+	public void readInto(int start, int end, Bytes output, int offset, int count) {
+		if (offset < 0 || count < 0 || offset > output.length || count > output.length - offset) {
+			throw "Invalid zlib output range";
+		}
+		self.stream.beginRange(start, end);
+		self.checksum.reset();
+		ZlibFraming.open(self.stream);
+		ZlibFraming.readInto(self.stream, self.checksum, output, offset, count);
+		ZlibFraming.finish(self.stream, self.checksum, true, true);
+	}
+
+	/// Return the history window to the optional owner-thread pool.
+	public void releaseBuffers() { self.stream.releaseBuffers(); }
+}
+
+class ZlibFraming {
+	class void open(DeflateStream stream) {
+		var method = stream.byte();
+		var flags = stream.byte();
+		if ((method & 15) != 8 || (method >> 4) > 7 || ((method << 8) | flags) % 31 != 0 || (flags & 32) != 0) {
+			throw "Invalid zlib header";
+		}
+		stream.reset(1 << ((method >> 4) + 8));
+	}
+
+	class void readInto(DeflateStream stream, Adler32 checksum, Bytes target, int offset, int count) {
+		if (stream.readInto(target, offset, count) != count) { throw "zlib stream is too short"; }
+		if (count > 0) {
+			checksum.append(target.asConstSpan().slice((size_t)offset, (size_t)count));
+		}
+	}
+
+	class void finish(DeflateStream stream, Adler32 checksum, bool requireCompleteOutput, bool rejectTrailingInput) {
+		if (!stream.finish(requireCompleteOutput)) { return; }
 		unsigned int check = 0u;
-		for (int i = 0; i < 4; i++) { check = (check << 8) | (unsigned int)self.stream.byte(); }
-		if (check != ((self.high << 16) | self.low)) { throw "zlib stream fails its Adler-32 check"; }
-		if (rejectTrailingInput && self.stream.more()) { throw "Trailing zlib input"; }
+		for (int i = 0; i < 4; i++) { check = (check << 8) | (unsigned int)stream.byte(); }
+		if (check != checksum.value()) { throw "zlib stream fails its Adler-32 check"; }
+		if (rejectTrailingInput && stream.more()) { throw "Trailing zlib input"; }
 	}
 }

@@ -8,6 +8,7 @@ import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Transport.RealtimeClipStream;
 import Library.Media.Transport.RealtimeClipTransport;
 import Library.Media.Transport.StreamingCache;
+import Library.Media.Transport.StreamingBanks;
 
 /// One source on a shared timeline. The start is in timeline frames and
 /// the offset is in source frames. The stem ends at the end of the source.
@@ -44,9 +45,15 @@ struct StreamingStemView {
 	float right[128];
 };
 
+// A callback in progress, a queued move and the latest proposal.
+// Further moves can retry without taking a slot away from the device.
+const int STREAMING_MOVE_SLOTS = 3;
+
 /// Transport-owned callback loan into a streaming clip.
 struct StreamingMixView {
 	struct StreamingGroupView group;
+	struct RealtimeClipStreamAdmission admission;
+	struct RealtimeClipStreamWindow moves[STREAMING_MOVE_SLOTS];
 	struct StreamingStemView* stems;
 	Atomic<uint>* gains;
 	int count;
@@ -55,10 +62,33 @@ struct StreamingMixView {
 	int channels;
 };
 
+// Stem onsets round up to the next device frame. Include that partial
+// interval before the cursor, and the upper tap of the last interpolated
+// sample. Starting and ending at the same rate needs neither adjustment.
+@realtime static long long btrcStreamingFirst(long long frame, int rate, int timeline) {
+	if (rate == timeline || frame <= 0LL) { return frame; }
+	return StreamingReaders.scale(frame - 1LL, rate, timeline, false);
+}
+
+@realtime static long long btrcStreamingEnd(long long end, int rate, int timeline) {
+	if (rate == timeline || end <= 0LL) { return end; }
+	long long last = StreamingReaders.scale(end - 1LL, rate, timeline, true);
+	return last == 9223372036854775807LL ? last : last + 1LL;
+}
+
 /// Realtime period callback updating playhead position and latching per-stem gains.
-@realtime static void btrcStreamingBegin(void* opaque, long long frame, double speed) {
+@realtime static void btrcStreamingBegin(void* opaque, long long frame, double speed, struct RealtimeClipStreamPeriod* period) {
 	struct StreamingMixView* mix = (struct StreamingMixView*)opaque;
-	StreamingGroups.setPlayhead(mix->group, StreamingReaders.scale(frame, mix->deviceRate, mix->timelineRate, false), speed);
+	int rate = mix->deviceRate;
+	int timeline = mix->timelineRate;
+	if (rate != timeline) {
+		frame = StreamingReaders.scale(frame, rate, timeline, false);
+		period->first = btrcStreamingFirst(period->first, rate, timeline);
+		period->end = btrcStreamingEnd(period->end, rate, timeline);
+		period->wrap = btrcStreamingFirst(period->wrap, rate, timeline);
+		period->wrapEnd = btrcStreamingEnd(period->wrapEnd, rate, timeline);
+	}
+	StreamBanks.setPlayhead(mix->group.storage, frame, speed, period->first, period->end, period->wrap, period->wrapEnd);
 	int count = mix->count;
 	for (int i = 0; i < count; i++) {
 		mix->stems[i].gain = (float)mix->gains[i].load(MemoryOrder.ACQUIRE) / 65536.0f;
@@ -71,6 +101,11 @@ struct StreamingMixView {
 	if (stem->count == 0 || frame < stem->first || frame - stem->first >= (long long)stem->count) {
 		long long remaining = stem->frames - frame;
 		int count = remaining > 128LL ? 128 : (int)remaining;
+		// A speculative read into the next page would charge a miss to
+		// this period even when all requested audio is resident.
+		int page = stem->reader.blockFrames;
+		int available = page - (int)(frame % (long long)page);
+		if (count > available) { count = available; }
 		stem->first = frame;
 		/* Keep the silent suffix for this period too. Retrying the same
 		 * missing block for each sample would multiply the callback cost. */
@@ -137,7 +172,7 @@ class StreamingClipOpenResult {
 }
 
 /// A streaming song with one clock and independently adjustable stem gains.
-/// Keep the cache open until the transport has retired the clip.
+/// An attached transport borrows the cache through its final detach.
 class StreamingClip implements IRealtimeClipStream {
 	private StreamingCache _cache;
 	private StreamingGroup _group;
@@ -148,6 +183,7 @@ class StreamingClip implements IRealtimeClipStream {
 	private AtomicBuffer<uint> _gains;
 	private unsigned long long _token = 0ULL;
 	private long long _frames = 0LL;
+	private int _openingFrames = 0;
 
 	private StreamingClip(StreamingCache cache, Vector<StreamingStem> stems, int rate) {
 		self._cache = cache;
@@ -158,6 +194,11 @@ class StreamingClip implements IRealtimeClipStream {
 		if (!self._mix.opened() || !self._stems.opened() || !self._gains.opened()) { throw "Cannot allocate streaming stem storage"; }
 		struct StreamingMixView* mix = self._mix.borrow();
 		mix->group = self._group.handle();
+		self._group.prepareMoves(STREAMING_MOVE_SLOTS);
+		for (int i = 0; i < STREAMING_MOVE_SLOTS; i++) {
+			mix->moves[i].index = i;
+			mix->moves[i].held = self._group.moveFlag(i);
+		}
 		mix->count = stems.length;
 		mix->timelineRate = rate;
 		mix->stems = self._stems.borrow();
@@ -199,8 +240,10 @@ class StreamingClip implements IRealtimeClipStream {
 	/// Opens stems with independent start times, offsets and sample rates.
 	class StreamingClipOpenResult openAligned(StreamingCache cache, Vector<StreamingStem> stems, int timelineRate) {
 		if (stems.length == 0 || timelineRate < 1) { return StreamingClipOpenResult(null, "Invalid streaming timeline"); }
+		if (cache == null || !cache.tryBorrowPlayback()) { return StreamingClipOpenResult(null, "Streaming cache is unavailable"); }
 		try {
-			return StreamingClipOpenResult(StreamingClip(cache, stems, timelineRate), "");
+			try { return StreamingClipOpenResult(StreamingClip(cache, stems, timelineRate), ""); }
+			finally { cache.returnPlayback(); }
 		} catch (string error) {
 			return StreamingClipOpenResult(null, error);
 		}
@@ -225,7 +268,12 @@ class StreamingClip implements IRealtimeClipStream {
 
 	/// Lends the mix to a mono or stereo transport until the token retires.
 	public bool attach(RealtimeAudioFormat format, unsigned long long token, struct RealtimeClipStreamView* output) {
-		if (output == null || token == 0ULL || self._token != 0ULL || self._group.native() == null || format.channels() > 2) { return false; }
+		if (output == null || token == 0ULL || self._token != 0ULL || format.channels() > 2) { return false; }
+		if (!self._cache.tryBorrowPlayback()) { return false; }
+		if (self._group.borrowStorage() == null) {
+			self._cache.returnPlayback();
+			return false;
+		}
 		struct StreamingMixView* mix = self._mix.borrow();
 		mix->channels = format.channels();
 		mix->deviceRate = format.sampleRate();
@@ -233,10 +281,14 @@ class StreamingClip implements IRealtimeClipStream {
 		for (int i = 0; i < count; i++) {
 			mix->stems[i].deviceStart = StreamingReaders.scale(mix->stems[i].start, mix->timelineRate, mix->deviceRate, true);
 		}
+		self._openingFrames = output->openingFrames;
 		output->context = (void*)mix;
 		output->frames = StreamingReaders.scale(self._frames, mix->timelineRate, mix->deviceRate, true);
 		output->beginBlock = btrcStreamingBegin;
 		output->sample = btrcStreamingSample;
+		mix->admission.candidate = null;
+		mix->admission.ready = false;
+		output->admission = &mix->admission;
 		self._token = token;
 		return true;
 	}
@@ -244,17 +296,92 @@ class StreamingClip implements IRealtimeClipStream {
 	/// The current transport token, or zero when unstaged.
 	public unsigned long long stagedToken() { return self._token; }
 
-	/// Pins the loop after converting its device frames to timeline frames.
+	/// Progress for pending moves, independent of ordinary playback.
+	public long long windowProgress() { return self._group.moveProgress(); }
+
+	/// Poll an opening period on the device clock. Keep one extra period
+	/// ahead so a moving cursor does not restart every validation request.
+	public bool reserveWindow(long long frame, long long loopStart, long long loopEnd, int frames) {
+		if (self._token == 0ULL || frames <= 0 || frame < 0LL) { return false; }
+		struct StreamingMixView* mix = self._mix.borrow();
+		int rate = mix->deviceRate;
+		int timeline = mix->timelineRate;
+		long long limit = StreamingReaders.scale(self._frames, timeline, rate, true);
+		if (frame > limit || loopStart < 0LL || loopEnd > limit) { return false; }
+		long long requested = frame;
+		long long wrapEnd = 0LL;
+		long long second = 0LL;
+		long long secondEnd = 0LL;
+		long long width = (long long)frames;
+		if (loopEnd != 0LL || loopStart != 0LL) {
+			if (loopEnd <= loopStart) { return false; }
+			limit = loopEnd;
+			long long length = limit - loopStart;
+			for (int i = 0; i < 4 && frame >= limit; i++) { frame -= length; }
+			if (frame >= limit) { frame = loopStart; }
+			second = btrcStreamingFirst(loopStart, rate, timeline);
+			wrapEnd = length > width ? loopStart + width : limit;
+			secondEnd = btrcStreamingEnd(wrapEnd, rate, timeline);
+		}
+		struct RealtimeClipStreamAdmission* admission = &mix->admission;
+		if (frame == limit) {
+			RealtimeClipStreamWindows.cancel(admission);
+			return true;
+		}
+		struct RealtimeClipStreamWindow* move = admission->candidate;
+		if (move == null) {
+			for (int i = 0; i < STREAMING_MOVE_SLOTS; i++) {
+				if (mix->moves[i].held[0].load(MemoryOrder.ACQUIRE) == 0u) {
+					move = &mix->moves[i];
+					break;
+				}
+			}
+			if (move == null) { return false; }
+			admission->candidate = move;
+		}
+		long long end = limit - frame > width ? frame + width : limit;
+		long long ahead = limit - end > width ? end + width : limit;
+		move->requested = requested;
+		move->first = frame;
+		move->end = end;
+		move->loopStart = loopStart;
+		move->loopEnd = loopEnd;
+		move->wrapEnd = wrapEnd;
+		admission->ready = self._group.tryReserveWindow(btrcStreamingFirst(frame, rate, timeline),
+			btrcStreamingEnd(end, rate, timeline), btrcStreamingEnd(ahead, rate, timeline), second, secondEnd, move->index);
+		return admission->ready;
+	}
+
+	/// Keep the loop entrance ready. The cursor services the remaining range.
 	public void reserveLoop(RealtimePlaybackLoop loop) {
 		if (self._token == 0ULL) { return; }
 		if (!loop.enabled()) { self._group.unpin(); return; }
 		struct StreamingMixView* mix = self._mix.borrow();
-		self._group.pin(StreamingReaders.scale(loop.startFrame(), mix->deviceRate, mix->timelineRate, false), StreamingReaders.scale(loop.endFrame(), mix->deviceRate, mix->timelineRate, true));
+		long long start = loop.startFrame();
+		long long end = loop.endFrame();
+		if (self._openingFrames > 0 && end - start > (long long)self._openingFrames) { end = start + (long long)self._openingFrames; }
+		self._group.pin(btrcStreamingFirst(start, mix->deviceRate, mix->timelineRate), btrcStreamingEnd(end, mix->deviceRate, mix->timelineRate));
 	}
 
 	/// Returns the loan after the final callback using the clip.
 	public void detach() {
-		if (self._token != 0ULL) { self._group.unpin(); }
+		if (self._token == 0ULL) { return; }
+		struct StreamingMixView* mix = self._mix.borrow();
+		mix->admission.candidate = null;
+		mix->admission.ready = false;
+		StreamingGroups.setPlayhead(mix->group, 0LL, 0.0);
+		self._group.releaseWindow();
+		self._group.unpin();
 		self._token = 0ULL;
+		self._cache.returnPlayback();
+	}
+
+	// The transport retains this clip until the last callback has drained.
+	// No new playhead will arrive after that point. Return the entire group
+	// so the coordinator can reclaim it without waiting for another period.
+	public void __del__() {
+		var group = self._group;
+		if (group == null || self._token != 0ULL) { return; }
+		if (!group.retireGroup(self._readers)) { group.closeReturned(); }
 	}
 }

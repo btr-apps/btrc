@@ -320,7 +320,8 @@ def test_runtime_variant_is_chosen_at_transpile_time(tmp_path, monkeypatch):
         assert "BTRC_SINGLE_THREADED" not in text and "BTRC_BATCH_FAST_RUNTIME" not in text
     assert "_Atomic uintptr_t __btrc_string_addr_bounds" in threaded
     assert "static uintptr_t __btrc_string_addr_bounds[2];" in single
-    assert "__btrc_fast_str_hdr" in batch and "__btrc_string_addr_bounds" not in batch
+    assert "__btrc_string_slab_allocate" in batch and "__btrc_string_addr_bounds" not in batch
+    assert "__btrc_string_slab_allocate" not in threaded and "__btrc_string_slab_allocate" not in single
 
 
 @pytest.mark.parametrize("archive", (("--stdlib", "lib"), ("--package-archive", "pkg"), ("--build-stdlib", "out")))

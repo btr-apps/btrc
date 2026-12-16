@@ -2865,38 +2865,50 @@ class ArcElisionPass:
         self,
         defined_fns: dict[str, IRFunctionDef],
         summary: FieldModSummary,
+        candidate_classes: set[str],
     ) -> set[tuple[str, int]]:
         """Greatest fixed point of (fn_name, param_index) pairs whose pointer parameter never escapes."""
-        candidates: set[tuple[str, int]] = set()
-        param_deps: dict[tuple[str, int], set[tuple[str, int]]] = {}
+        param_deps: dict[tuple[str, int], tuple[tuple[str, int], ...]] = {}
         functions = [
             fn
             for fn in self._module.function_defs
-            if fn.body is not None and fn.name not in summary.destructor_reachable and fn.role == ""
+            if fn.body is not None
+            and fn.name not in summary.destructor_reachable
+            and fn.role == ""
+            and any(self._strip_class_ptr_type(param.c_type.text) in candidate_classes for param in fn.params)
         ]
         # Each function's answer reads only the program; the map may compute
         # them elsewhere, and they are recorded here in function order.
         for fn, found in zip(
             functions,
-            self._function_map(functions, lambda fn: self._non_escaping_function_params(fn, defined_fns)),
+            self._function_map(
+                functions, lambda fn: self._non_escaping_function_params(fn, defined_fns, candidate_classes)
+            ),
             strict=True,
         ):
             for p_idx, deps in found:
-                key = (fn.name, p_idx)
-                candidates.add(key)
-                param_deps[key] = set(deps)
+                param_deps[fn.name, p_idx] = deps
 
-        changed = True
-        while changed:
-            changed = False
-            for key in list(candidates):
-                if any(dep not in candidates for dep in param_deps[key]):
-                    candidates.remove(key)
-                    changed = True
+        # A missing fact invalidates just its reverse closure. An isolated
+        # recursive component still has the greatest non-escaping solution.
+        candidates = set(param_deps)
+        callers: dict[tuple[str, int], list[tuple[str, int]]] = {}
+        rejected: list[tuple[str, int]] = []
+        for key, deps in param_deps.items():
+            for dep in deps:
+                if dep not in candidates:
+                    rejected.append(key)
+                    break
+                callers.setdefault(dep, []).append(key)
+        while rejected:
+            key = rejected.pop()
+            if key in candidates:
+                candidates.remove(key)
+                rejected.extend(callers.get(key, ()))
         return candidates
 
     def _non_escaping_function_params(
-        self, fn: IRFunctionDef, defined_fns: dict[str, IRFunctionDef]
+        self, fn: IRFunctionDef, defined_fns: dict[str, IRFunctionDef], candidate_classes: set[str]
     ) -> tuple[tuple[int, tuple[tuple[str, int], ...]], ...]:
         """``fn``'s class parameters that do not escape its body, each with the
         callee parameters it is passed to (sorted), in parameter order."""
@@ -2905,7 +2917,7 @@ class ArcElisionPass:
         class_params: list[tuple[int, str, str]] = []
         for p_idx, param in enumerate(fn.params):
             cls_name = self._strip_class_ptr_type(param.c_type.text)
-            if cls_name:
+            if cls_name in candidate_classes:
                 class_params.append((p_idx, param.name, cls_name))
         if not class_params:
             return ()
@@ -2949,7 +2961,6 @@ class ArcElisionPass:
         defined_fns: dict[str, IRFunctionDef],
         struct_by_name: dict[str, IRStructDef],
         global_by_name: dict[str, IRGlobalDecl],
-        non_escaping_params: set[tuple[str, int]],
     ) -> dict[str, tuple[IRFunctionDef, IRFunctionDef, IRGlobalDecl]]:
         """Return ``cls_name -> (fn_new, fn_destroy, arc_type_global)`` for classes eligible for stack promotion."""
         result: dict[str, tuple[IRFunctionDef, IRFunctionDef, IRGlobalDecl]] = {}
@@ -3006,7 +3017,8 @@ class ArcElisionPass:
             ):
                 continue
 
-            # Verify Class_init is non-throwing and does not escape self
+            # The initializer must be non-throwing. Check self escape only
+            # after the remaining structural requirements are satisfied.
             fn_init = defined_fns.get(f"{cls_name}_init")
             if (
                 fn_init is None
@@ -3017,7 +3029,6 @@ class ArcElisionPass:
                 or fn_init.return_type.text != "void"
                 or len(fn_init.params) != 1 + len(fn.params)
                 or self._strip_class_ptr_type(fn_init.params[0].c_type.text) != cls_name
-                or (fn_init.name, 0) not in non_escaping_params
             ):
                 continue
             init_has_error = False
@@ -3275,10 +3286,11 @@ class ArcElisionPass:
         defined_fns = {fn.name: fn for fn in self._module.function_defs if fn.body is not None}
         struct_by_name = {s.name: s for s in self._module.struct_defs}
         global_by_name = {g.name: g for g in self._module.global_decls}
-        non_escaping_params = self._compute_non_escaping_params(defined_fns, summary)
-        promotable = self._collect_stack_promotable_classes(
-            defined_fns, struct_by_name, global_by_name, non_escaping_params
-        )
+        candidates = self._collect_stack_promotable_classes(defined_fns, struct_by_name, global_by_name)
+        if not candidates:
+            return
+        non_escaping_params = self._compute_non_escaping_params(defined_fns, summary, set(candidates))
+        promotable = {name: item for name, item in candidates.items() if (f"{name}_init", 0) in non_escaping_params}
         if not promotable:
             return
 
@@ -3564,7 +3576,8 @@ class ArcElisionPass:
             if fn.role in ("foreign_entry", "native_adapter") or fn.c_export:
                 return False
         for g in self._module.global_decls:
-            if g.is_extern:
+            # A foreign thread can enter through an exported callback table.
+            if g.is_extern or g.c_export:
                 return False
         for fn in self._module.function_defs:
             if fn.body is None:

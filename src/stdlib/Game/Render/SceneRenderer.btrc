@@ -1,0 +1,228 @@
+//! Rendering for a scene on a GPU surface, independent of any UI toolkit.
+//! The frame owner controls presentation, timing and visibility. The renderer
+//! prepares all visible components before recording any part of the scene.
+
+import Library.Core.Collections.Vector;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Game.Scene.Scene;
+import Library.Game.Scene.Camera;
+import Library.Game.Render.SceneGeometry;
+import Library.Game.Render.SceneLayer;
+import Library.Game.Render.ScenePainter;
+
+// Slots are stable in object creation order. A second object must never
+// overwrite the first object's instances before the frame is presented.
+class SceneRenderSlot {
+	public GameObject object;
+	public int index;
+	public SceneGeometry? geometry = null;
+	public SceneLayer? layer = null;
+	public SceneGeometryRenderer? world = null;
+	public SceneLayerRenderer? overlay = null;
+
+	public SceneRenderSlot(GameObject object, int index) {
+		self.object = object;
+		self.index = index;
+	}
+
+	public void bind(SceneGeometry? geometry, SceneLayer? layer) {
+		var world = self.world;
+		if (world != null && self.geometry != geometry) {
+			world.close();
+			self.world = null;
+		}
+		var overlay = self.overlay;
+		if (overlay != null && self.layer != layer) {
+			overlay.close();
+			self.overlay = null;
+		}
+		self.geometry = geometry;
+		self.layer = layer;
+	}
+
+	public void close() { self.bind(null, null); }
+}
+
+/// Owns one surface's scene resources. A second view or capture of the
+/// same scene has independent streams and independent visibility state.
+class SceneRenderer {
+	private weak GPUSurfaceRenderer? _surface = null;
+	private weak Scene? _scene = null;
+	private GPUTextureFormat _format = GPU_FORMAT_RGBA8_UNORM;
+	private GPUDepthFormat _depth = GPU_DEPTH_NONE;
+	private int _samples = 0;
+	private unsigned long long _components = 0ULL;
+	private unsigned long long _visibility = 0ULL;
+	private Vector<SceneRenderSlot> _slots = [];
+	private Vector<SceneRenderSlot> _scratch = [];
+	private Vector<SceneRenderSlot> _visible = [];
+	private SceneGeometryProgram? _program = null;
+	private ScenePainter? _painter = null;
+	private bool _closed = false;
+	private bool _prepared = false;
+
+	public SceneRenderer() {}
+
+	// Only a component edit needs a typed lookup. Merge by stable object
+	// index so inserting a component on an earlier object preserves all
+	// later objects' buffers and texture versions.
+	private void bind(Scene scene) {
+		int prior = 0;
+		for (int i = 0; i < scene.count; i++) {
+			var object = scene.objectAt(i);
+			var geometry = object.getComponent<SceneGeometry>();
+			var layer = object.getComponent<SceneLayer>();
+			SceneRenderSlot? slot = null;
+			if (prior < self._slots.length && self._slots.get(prior).index == i) {
+				slot = self._slots.get(prior);
+				prior++;
+			}
+			if (geometry == null && layer == null) {
+				if (slot != null) { slot.close(); }
+				continue;
+			}
+			if (slot == null) { slot = SceneRenderSlot(object, i); }
+			slot.bind(geometry, layer);
+			self._scratch.push(slot);
+		}
+		var old = self._slots;
+		self._slots = self._scratch;
+		self._scratch = old;
+		self._scratch.clear();
+		self._visible.reserve(self._slots.length);
+		self._components = scene.componentRevision;
+	}
+
+	// Toggling an ancestor changes the draw list without invalidating a
+	// hidden child's resources. No traversal is needed for pose changes.
+	private void selectVisible(Scene scene, GPUSurfaceRenderer frame) {
+		self._visible.clear();
+		bool geometryNeeded = false;
+		bool painterNeeded = false;
+		for slot in self._slots {
+			geometryNeeded = geometryNeeded || slot.geometry != null;
+			painterNeeded = painterNeeded || slot.layer != null;
+			if (slot.object.isVisible()) { self._visible.push(slot); }
+		}
+		var program = self._program;
+		if (program != null && !geometryNeeded) {
+			program.close();
+			self._program = null;
+		} else if (program == null && geometryNeeded) {
+			self._program = SceneGeometryProgram(frame);
+		}
+		var painter = self._painter;
+		if (painter != null && !painterNeeded) {
+			painter.close();
+			self._painter = null;
+		} else if (painter == null && painterNeeded) {
+			self._painter = ScenePainter(frame);
+		}
+		for slot in self._visible {
+			var geometry = slot.geometry;
+			var layer = slot.layer;
+			if (geometry != null && slot.world == null) {
+				slot.world = SceneGeometryRenderer(frame, geometry.capacity(), self._program);
+			}
+			if (layer != null && slot.overlay == null) {
+				slot.overlay = SceneLayerRenderer(frame.device(), layer);
+			}
+		}
+		self._visibility = scene.visibilityRevision;
+		self._prepared = false;
+	}
+
+	/// Poll shader preparation before acquiring a drawable. Pipelines match
+	/// the surface attachments, so an ordinary resize keeps both programs.
+	public bool warm(Scene scene, GPUSurfaceRenderer frame) {
+		if (self._closed) { throw "Scene renderer is closed"; }
+		try {
+			bool changed = self._surface != frame || self._scene != scene || self._format != frame.format() ||
+				self._depth != frame.depthFormat() || self._samples != frame.sampleCount();
+			if (changed) {
+				self.releaseResources();
+				self._surface = frame;
+				self._scene = scene;
+				self._format = frame.format();
+				self._depth = frame.depthFormat();
+				self._samples = frame.sampleCount();
+			}
+			bool membership = changed || self._components != scene.componentRevision;
+			if (membership) { self.bind(scene); }
+			if (membership || self._visibility != scene.visibilityRevision) { self.selectVisible(scene, frame); }
+			if (!self._prepared) {
+				var program = self._program;
+				var painter = self._painter;
+				bool geometryReady = program == null || program.ready();
+				bool painterReady = painter == null || painter.pipeline.isPrepared();
+				self._prepared = geometryReady && painterReady;
+			}
+			return self._prepared;
+		} catch (string error) {
+			self.releaseResources();
+			throw error;
+		}
+	}
+
+	private bool upload(ScenePainter painter, GPUSurfaceRenderer frame) {
+		painter.staging.reclaim();
+		bool ready = true;
+		for slot in self._visible {
+			var overlay = slot.overlay;
+			if (overlay != null && !overlay.prepare(painter, frame.width(), frame.height())) {
+				ready = false;
+				break;
+			}
+		}
+		painter.submit();
+		return ready;
+	}
+
+	/// Record geometry and screen-space layers in creation order. A false
+	/// result asks the caller to retry after pending preparation or uploads.
+	public bool draw(Scene scene, Camera camera, GPUSurfaceRenderer frame, double backingScale) {
+		if (backingScale <= 0.0 || !Math.isFinite(backingScale)) { throw "Invalid scene backing scale"; }
+		// Acquiring a drawable can replace the surface or settle its format.
+		if (!self.warm(scene, frame)) { return false; }
+		try {
+			var painter = self._painter;
+			if (painter != null && !self.upload(painter, frame)) { return false; }
+			for slot in self._visible {
+				var geometry = slot.geometry;
+				var world = slot.world;
+				if (geometry != null && world != null && !world.draw(frame, geometry, camera, backingScale, slot.object.transform)) { return false; }
+				var overlay = slot.overlay;
+				if (overlay != null && painter != null) { overlay.draw(painter, frame); }
+			}
+			return true;
+		} catch (string error) {
+			self.releaseResources();
+			throw error;
+		}
+	}
+
+	private void releaseResources() {
+		self._visible.clear();
+		for slot in self._slots { slot.close(); }
+		for slot in self._scratch { slot.close(); }
+		self._slots.clear();
+		self._scratch.clear();
+		var program = self._program;
+		self._program = null;
+		if (program != null) { program.close(); }
+		var painter = self._painter;
+		self._painter = null;
+		if (painter != null) { painter.close(); }
+		self._surface = null;
+		self._scene = null;
+		self._prepared = false;
+	}
+
+	/// Releases this renderer's buffers, textures and pending compilation.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.releaseResources();
+	}
+}

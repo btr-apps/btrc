@@ -452,13 +452,26 @@ class StdlibReachability {
 	}
 
 	/* Every identifier, member, type, parent, interface and signature name a subtree mentions. */
-	class void mentionedNames(Node? root, Map<string, bool> out) {
+	class void mentionedNames(Node? root, Map<string, bool> out, Map<string, bool>? staticMethods = null, Map<string, bool>? deferredReceivers = null) {
 		if (root == null) { return; }
 		Vector<Node> stack = [root];
 		while (stack.length > 0) {
 			Node node = stack.pop();
 			if (node.kind == NK_IDENTIFIER) { out.put(node.name, true); }
-			else if (node.kind == NK_FIELD_ACCESS_EXPR) { out.put(node.field, true); }
+			else if (node.kind == NK_FIELD_ACCESS_EXPR) {
+				out.put(node.field, true);
+				Node? obj = node.obj;
+				if (((staticMethods != null && staticMethods.length > 0) || deferredReceivers != null) && obj != null && obj.kind == NK_IDENTIFIER && !node.arrow && !node.optional) {
+					string label = obj.name + "." + node.field;
+					/* The worker sees the syntax before method owners have retired. */
+					if (deferredReceivers != null && !obj.name.isEmpty() && !node.field.isEmpty() && node.field.indexOf(".") < 0) {
+						deferredReceivers.put(label, true);
+						continue;
+					}
+					/* Only a direct receiver can replace the whole-class read. */
+					if (staticMethods != null && staticMethods.has(label)) { out.put(label, true); continue; }
+				}
+			}
 			else if (node.kind == NK_TYPE_EXPR) {
 				out.put(node.base, true);
 				/* `struct S*` / `enum E` spell a tagged declaration by its bare name. */

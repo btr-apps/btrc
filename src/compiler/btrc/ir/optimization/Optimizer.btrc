@@ -98,6 +98,8 @@ class IROptimizer {
 
 	public ErrorEffectSolution? unitErrorSolution = null;
 	public bool forArchive = false;
+	public IGuardVerification? guardVerification = null;
+	public IArcEscapeAnalysis? escapeAnalysis = null;
 
 	/* Solve error effects and remove the guards no error can reach. */
 	private void applyErrorEffects(IRModule module) {
@@ -108,7 +110,7 @@ class IROptimizer {
 		ErrorEffectSolution solution = supplied != null ? supplied : (self.forArchive ? analysis.solveArchive(module, flows) : analysis.solve(flows));
 		var guards = ErrorGuardPruner(module, analysis, solution);
 		if (self.preserveErrorGuards) { guards.recordEffects(); }
-		else { guards.prune(flows); }
+		else { guards.prune(flows, self.guardVerification); }
 		module.errorEffects = solution.lines();
 	}
 
@@ -129,7 +131,7 @@ class IROptimizer {
 			if (fn.role == "foreign_entry" || fn.role == "native_adapter" || fn.cExport) { return false; }
 		}
 		for g in module.globalDecls {
-			if (g.isExtern) { return false; }
+			if (g.isExtern || g.cExport) { return false; }
 		}
 		for decl in module.preprocessorDecls {
 			if (decl.kind == IR_PREPROCESSOR_INCLUDE) {
@@ -256,6 +258,7 @@ class IROptimizer {
 		self.applyErrorEffects(module);
 		Map<string, ElementAccessor> accessors = ElementAccessors.collect(module);
 		ArcElisionPass arc = ArcElisionPass(module, ElementAccessors.names(accessors));
+		arc.escapeAnalysis = self.escapeAnalysis;
 		arc.run();
 		accessors = ElementAccessors.collect(module);
 		arc.registerReadAccessors(ElementAccessors.readNames(accessors));
@@ -290,10 +293,12 @@ class IROptimizer {
 	 * some unit of the program needs them; others behave as in whole-program
 	 * DCE. */
 	private Map<string, bool> unneededInstances = {};
+	private Map<string, bool> keptInstances = {};
 
-	public void optimizeModuleUnit(IRModule module, bool eliminateDeadCode, bool programCyclableRelease, Map<string, bool> unneededInstances) {
+	public void optimizeModuleUnit(IRModule module, bool eliminateDeadCode, bool programCyclableRelease, Map<string, bool> unneededInstances, Map<string, bool>? keptInstances = null) {
 		self.moduleUnit = true;
 		self.unneededInstances = unneededInstances;
+		if (keptInstances != null) { self.keptInstances = keptInstances; }
 		self.droppedInvalid = {};
 		/* A generic instance emits every method; one whose body carries a
 		 * deferred invalid-operator diagnostic is not an export root, exactly
@@ -346,6 +351,7 @@ class IROptimizer {
 		self.runtimeHelpers.materializeInto(module, requiredHelpers, references.requiredHeaders());
 		self.moduleUnit = false;
 		self.unneededInstances = {};
+		self.keptInstances = {};
 	}
 
 	/* The references surviving code makes to names in `unavailable`, the
@@ -1189,7 +1195,9 @@ class IROptimizer {
 		int globalIndex = 0;
 		while (globalIndex < m.globalDecls.length) {
 			IRGlobalDecl global = m.globalDecls.get(globalIndex);
-			if (!descriptorByName.has(global.name)) {
+			if (descriptorByName.has(global.name)) {
+				if (self.keptInstances.has(global.name)) { descriptorRootRefs.put(global.name, true); }
+			} else {
 				self.collectFuncAndGlobalRefs(global.init, knownNames, knownDescriptorNames, rootRefs, descriptorRootRefs);
 				self.collectFuncAndGlobalRefs(global.arraySize, knownNames, knownDescriptorNames, rootRefs, descriptorRootRefs);
 			}
@@ -1350,10 +1358,7 @@ class IROptimizer {
 	private void refuseDeferredDiagnostics(IRModule m) {
 		for definition in m.functions {
 			string diagnostic = self.invalidDiagnostic(definition.body);
-			if (!diagnostic.isEmpty()) {
-				fprintf(stderr, "error: %s\n", diagnostic);
-				exit(1);
-			}
+			if (!diagnostic.isEmpty()) { throw "error: " + diagnostic; }
 		}
 	}
 
@@ -1574,71 +1579,20 @@ class IROptimizer {
 		for text in types { self.extractAtomicPayloads(text, payloads); }
 	}
 
-	private string atomicMacroName(IRNode? root) {
-		if (root == null) { return ""; }
-		Vector<IRNode> pending = [root];
-		while (pending.length > 0) {
-			IRNode node = IRNode.nextInPreorder(pending, true);
-			if (node.kind == IRK_VAR && node.name.startsWith("ATOMIC_")) { return node.name; }
-		}
-		return "";
-	}
-
-	private bool atomicProofNeeded(IREnumDef definition, Map<string, bool> payloads) {
-		if (payloads.length == 0 || definition.values.length == 0) { return false; }
-		IREnumValue value = definition.values.get(0);
-		string prefix = "__btrc_atomic_lock_free_";
-		string symbol = value.name.startsWith(prefix) ? value.name.substring(prefix.length, value.name.length - prefix.length) : value.name;
-		string macro = self.atomicMacroName(value.value);
-		if (macro == "ATOMIC_BOOL_LOCK_FREE") { return payloads.has("bool"); }
-		if (macro == "ATOMIC_INT_LOCK_FREE") {
-			if (symbol == "btrc_Atomic_uint" || symbol == "btrc_Atomic_unsigned" || (symbol.startsWith("btrc_ZQg") && symbol.contains("756e7369676e6564"))) {
-				return payloads.has("unsigned int") || payloads.has("unsigned") || payloads.has("uint");
-			}
-			if (symbol == "btrc_Atomic_int" || symbol == "btrc_Atomic_signed" || (symbol.startsWith("btrc_ZQg") && (symbol.contains("696e74") || symbol.contains("7369676e6564")))) {
-				return payloads.has("int") || payloads.has("signed") || payloads.has("signed int");
-			}
-			string alias = symbol.startsWith("btrc_Atomic_") ? symbol.substring(12, symbol.length - 12) : symbol;
-			return payloads.has(alias) || payloads.has("int") || payloads.has("unsigned int") || payloads.has("signed") || payloads.has("unsigned") || payloads.has("signed int");
-		}
-		if (macro == "ATOMIC_POINTER_LOCK_FREE") {
-			Vector<string> pointers = [];
-			for item in payloads.keys() {
-				if (item.endsWith("*")) { pointers.push(item); }
-			}
-			if (pointers.length == 0) { return false; }
-			if (symbol.startsWith("btrc_Atomic_")) {
-				string rest = symbol.substring(12, symbol.length - 12);
-				int sep = rest.indexOf("_");
-				string base = sep >= 0 ? rest.substring(0, sep) : rest;
-				for item in pointers {
-					if (item.contains(base) || (base == "uint" && item.contains("unsigned int"))) { return true; }
-				}
-				return false;
-			}
-			return true;
-		}
-		return payloads.length > 0;
-	}
-
 	private void eliminateDeadTypeDeclarations(IRModule m) {
 		Map<string, Vector<string>> typeProviders = {};
 		Map<string, Vector<string>> valueProviders = {};
 		Map<string, bool> keepSet = {};
 		Vector<string> worklist = [];
-		Vector<string> proofKeys = [];
-		Map<string, bool> proofKeySet = {};
+		Vector<IREnumDef> proofs = [];
 		int declarationCount = 0;
 		for (int index = 0; index < m.enumDefs.length; index++) {
 			IREnumDef definition = m.enumDefs.get(index);
 			string key = "e:" + Strings.fromInt(index);
 			self.provideDeclarationName(typeProviders, definition.name, key);
+			if (!definition.atomicPayload.isEmpty()) { proofs.push(definition); }
 			for value in definition.values {
 				self.provideDeclarationName(valueProviders, value.name, key);
-				if (value.name.startsWith("__btrc_atomic_lock_free_") && !proofKeySet.has(key)) {
-					proofKeys.push(key);
-					proofKeySet.put(key, true);
-				}
 			}
 			declarationCount = declarationCount + 1;
 		}
@@ -1724,19 +1678,17 @@ class IROptimizer {
 			self.keepProviders(dependencyValues, valueProviders, keepSet, worklist);
 		}
 		Map<string, bool> atomicPayloads = {};
-		if (proofKeys.length > 0 && atomicUsed) { self.collectAtomicPayloads(m, keepSet, atomicPayloads); }
+		if (proofs.length > 0 && atomicUsed) { self.collectAtomicPayloads(m, keepSet, atomicPayloads); }
 		Vector<IREnumDef> survivingProofs = [];
-		for key in proofKeys {
-			int index = Strings.toInt(key.substring(2, key.length - 2));
-			IREnumDef proof = m.enumDefs.get(index);
-			if (self.atomicProofNeeded(proof, atomicPayloads)) {
+		for proof in proofs {
+			if (atomicPayloads.has(proof.atomicPayload)) {
 				int at = survivingProofs.length;
 				string name = proof.values.get(0).name;
 				while (at > 0 && survivingProofs.get(at - 1).values.get(0).name > name) { at = at - 1; }
 				survivingProofs.insert(at, proof);
 			}
 		}
-		if (keepSet.length == declarationCount && survivingProofs.length == proofKeys.length && proofKeys.length <= 1) {
+		if (keepSet.length == declarationCount && survivingProofs.length == proofs.length && proofs.length <= 1) {
 			self.pruneUnusedGpuIncludes(m);
 			return;
 		}
@@ -1748,7 +1700,7 @@ class IROptimizer {
 		for proof in survivingProofs { enums.push(proof); }
 		for (int index = 0; index < m.enumDefs.length; index++) {
 			string key = "e:" + Strings.fromInt(index);
-			if (keepSet.has(key) && !proofKeySet.has(key)) { enums.push(m.enumDefs.get(index)); }
+			if (keepSet.has(key) && m.enumDefs.get(index).atomicPayload.isEmpty()) { enums.push(m.enumDefs.get(index)); }
 		}
 		Vector<IRStructForward> forwards = [];
 		for (int index = 0; index < m.structForwards.length; index++) { if (keepSet.has("f:" + Strings.fromInt(index))) { forwards.push(m.structForwards.get(index)); } }

@@ -11,6 +11,38 @@ int main() {
 	Expect.strEq(parts[2], "blue");
 	print(f"{parts[0]} {parts[1]} {parts[2]}");
 
+	// Every match consumes its full delimiter. Keep the trailing field
+	// even when it is empty and terminate the raw table with a null.
+	string* repeated = "aaaaa".split("aa");
+	Expect.strEq(repeated[0], "");
+	Expect.strEq(repeated[1], "");
+	Expect.strEq(repeated[2], "a");
+	Expect.isTrue(repeated[3] == null);
+	string* unicode = "☀α☀☀".split("☀");
+	Expect.strEq(unicode[0], "");
+	Expect.strEq(unicode[1], "α");
+	Expect.strEq(unicode[2], "");
+	Expect.strEq(unicode[3], "");
+	Expect.isTrue(unicode[4] == null);
+	string* empty = "".split(":");
+	Expect.strEq(empty[0], "");
+	Expect.isTrue(empty[1] == null);
+
+	// Exercise all six integer ABIs, including both signed minima. The
+	// decimal magnitude of LLONG_MIN does not fit a signed long long.
+	int zero = 0;
+	int low = -2147483647 - 1;
+	long narrow = -2147483647L - 1L;
+	long long lowest = -9223372036854775807LL - 1LL;
+	unsigned int high = 4294967295U;
+	unsigned long long highest = 18446744073709551615ULL;
+	Expect.strEq(zero.toString(), "0");
+	Expect.strEq(low.toString(), "-2147483648");
+	Expect.strEq(narrow.toString(), "-2147483648");
+	Expect.strEq(lowest.toString(), "-9223372036854775808");
+	Expect.strEq(high.toString(), "4294967295");
+	Expect.strEq(highest.toString(), "18446744073709551615");
+
 	// The largest value every data model's unsigned long holds (it is 32 bits on Windows).
 	unsigned long largest = 4294967295UL;
 	string widest = largest.toString();

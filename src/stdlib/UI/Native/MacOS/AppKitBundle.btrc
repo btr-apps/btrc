@@ -1,0 +1,54 @@
+//! Read local macOS bundle metadata and an image at its native resolution.
+//! Loading resources does not load the bundle's executable.
+
+import Library.Core.Bytes;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.AppKitBitmap;
+
+class AppKitBundle {
+	private NSBundle _bundle;
+
+	public AppKitBundle(string path) {
+		if (!NSThread.isMainThread()) { throw "Bundle images require the main thread"; }
+		var bundle = NSBundle.bundleWithPath(AppKitText.nativeValue(path));
+		if (bundle == null) { throw f"Cannot open bundle {path}"; }
+		self._bundle = bundle;
+	}
+
+	/// Read one string-valued Info.plist key, preserving the bundle's spelling.
+	public string infoString(string key) {
+		var value = (NSString?)self._bundle.objectForInfoDictionaryKey(AppKitText.nativeValue(key));
+		if (value == null) { throw f"Missing bundle string {key}"; }
+		return AppKitText.ownedValue(value);
+	}
+
+	/// Select a real representation before encoding. A larger logical size
+	/// or a Retina scale factor cannot substitute for missing source pixels.
+	public Bytes imageTiff(string name, int width, int height, int maximumBytes = 134217728) {
+		if (!NSThread.isMainThread() || width < 1 || height < 1 || maximumBytes < 1) { throw "Invalid bundle image request"; }
+		var image = self._bundle.imageForResource(AppKitText.nativeValue(name));
+		if (image == null) { throw f"Bundle image {name} is unavailable"; }
+		var reps = image.representations();
+		bool found = false;
+		for (unsigned long i = 0UL; i < reps.count(); i++) {
+			var rep = (NSImageRep?)reps.objectAtIndex(i);
+			if (rep == null || rep.pixelsWide() != (long)width || rep.pixelsHigh() != (long)height) { continue; }
+			var bitmap = (NSBitmapImageRep?)rep;
+			if (bitmap != null) { return AppKitBitmap.tiff(bitmap, maximumBytes); }
+			found = true;
+		}
+		if (!found) { throw f"Missing original {width} × {height} representation of {name}"; }
+		// Catalog-backed images can expose an opaque representation. Ask
+		// AppKit to materialize its TIFF pages and select the same extent.
+		var data = image.TIFFRepresentation();
+		if (data == null) { throw f"Cannot materialize bundle image {name}"; }
+		var pages = NSBitmapImageRep.imageRepsWithData(data);
+		for (unsigned long i = 0UL; i < pages.count(); i++) {
+			var bitmap = (NSBitmapImageRep?)pages.objectAtIndex(i);
+			if (bitmap != null && bitmap.pixelsWide() == (long)width && bitmap.pixelsHigh() == (long)height) {
+				return AppKitBitmap.tiff(bitmap, maximumBytes);
+			}
+		}
+		throw f"AppKit could not preserve the source dimensions of {name}";
+	}
+}

@@ -1,0 +1,71 @@
+//! A named shared-memory mapping for a protocol with its own layout.
+//! Open and close on a control thread. The owner must outlive every
+//! reader of its borrowed address, including outstanding worker calls.
+
+import Library.System.Platform;
+
+class SharedRegion {
+	private BtrcShmMapping _mapping;
+	private bool _open = false;
+
+	private class void requireName(string name) {
+		if (name.isEmpty() || btrcShmPlatformNameValid(name) == 0) {
+			throw "Invalid shared memory name";
+		}
+	}
+
+	/// The platform spelling for peers that open a named region through
+	/// their own OS API. SDK consumers always use the original logical key.
+	class string externalName(string name) {
+		SharedRegion.requireName(name);
+		if (Platform.isWindows()) { return f"Local\\btrc-shm-{name}"; }
+		if (Platform.isWeb() || name.contains("/")) { return name; }
+		return "/" + name;
+	}
+
+	private SharedRegion(string name, long long capacity) {
+		SharedRegion.requireName(name);
+		int error = 0;
+		int result = 0;
+		if (capacity == 0LL) {
+			result = btrcShmPlatformOpen(name, &self._mapping, &error);
+		} else {
+			result = btrcShmPlatformCreate(name, (size_t)capacity, &self._mapping, &error);
+		}
+		if (result != 0) { throw f"Cannot map shared memory (status {result}, system error {error})"; }
+		self._open = true;
+	}
+
+	/// Exclusively create a zero-filled object. Unlink the name separately
+	/// after all intended peers have opened it.
+	class SharedRegion create(string name, long long bytes) {
+		if (bytes <= 0LL || (long long)(size_t)bytes != bytes) { throw "Invalid shared memory size"; }
+		return SharedRegion(name, bytes);
+	}
+
+	/// Borrow an existing object without creating or resizing it.
+	class SharedRegion open(string name) { return SharedRegion(name, 0LL); }
+
+	/// Remove the public name. Existing mappings remain valid. Windows
+	/// removes the name itself when the last handle closes.
+	class void remove(string name) {
+		SharedRegion.requireName(name);
+		if (Platform.isWindows()) { return; }
+		int error = 0;
+		if (btrcShmPlatformRemove(name, &error) != 0) { throw f"Cannot remove shared memory (system error {error})"; }
+	}
+
+	/// May include trailing page padding. Protocols validate version,
+	/// logical size and record layout before dereferencing the mapping.
+	public long long size() { return self._open ? (long long)self._mapping.bytes : 0LL; }
+
+	public void* borrow() { return self._open ? self._mapping.base : null; }
+
+	public void close() {
+		if (!self._open) { return; }
+		self._open = false;
+		btrcShmPlatformUnmap(&self._mapping);
+	}
+
+	public void __del__() { self.close(); }
+}

@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_media"
+exports = []
+children = ["Audio", "DSP", "Image", "MIDI", "Realtime", "Transport"]

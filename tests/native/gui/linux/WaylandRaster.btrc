@@ -10,6 +10,9 @@ Image raster(string text, int size, int lineHeight, int weight) {
 }
 
 int main() {
+	Expect.isTrue(GUI.workerTextRasterizer() == (TextRunRasterizer)null);
+	Expect.isTrue(GUI.workerTextRasterizer(TextFont.system()) == (TextRunRasterizer)null);
+	Expect.isTrue(GUI.workerTextRasterizer(TextFont.installed("DejaVu Sans")) != (TextRunRasterizer)null);
 	GUI.initialize();
 	try {
 		Expect.isTrue(raster("", 16, 20, 400).isEmpty());

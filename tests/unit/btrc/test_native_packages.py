@@ -514,6 +514,51 @@ def _module_projection_project(tmp_path: Path) -> Path:
     return app / "src/Main.btrc"
 
 
+def test_worker_header_is_projected_from_the_resolved_module(semantic_btrcc: Path, tmp_path: Path) -> None:
+    _manifest(
+        tmp_path, "peer", native="""
+[[native.abi-headers]]
+name = "Wire"
+source = "Protocol"
+atomics = ["Counter"]
+aliases = ["Message=WorkerMessage"]
+modules = ["Main"]
+
+[[native.sources]]
+path = "Peer.c"
+language = "c"
+standard = "c11"
+modules = ["Main"]
+""",
+    )
+    source = tmp_path / "src/Main.btrc"
+    source.write_text("import ./Protocol.btrc;\nint main() { return 0; }\n")
+    (tmp_path / "Peer.c").write_text("#include <Wire.h>\n")
+    protocol = tmp_path / "src/Protocol.btrc"
+    host = _host_target()
+    env = cross_target_environment(tmp_path, host, _environment())
+    reference = tmp_path / "reference.json"
+    actual = tmp_path / "actual.json"
+    generated = tmp_path / "selfhost.c"
+    for width in (3, 4, 3):
+        protocol.write_text(
+            "typedef uint32_t Counter;\n"
+            f"struct Message {{ uint32_t data[{width}]; Counter sequence; }};\n"
+        )
+        first = _reference(source, tmp_path / "reference.c", reference, target=host, environment=env)
+        second = _selfhost(semantic_btrcc, source, actual, target=host, environment=env)
+        assert first.returncode == 0, first.stderr
+        assert second.returncode == 0, second.stderr
+        assert actual.read_bytes() == reference.read_bytes()
+        [header] = json.loads(actual.read_text())["generated-headers"]
+        assert (header["package"], header["name"]) == ("peer", "Wire")
+        assert f"offsetof(WorkerMessage, sequence) == {4 * width}" in header["source"]
+        assert "typedef _Atomic(uint32_t) Counter;" in header["source"]
+        generated.write_text(second.stdout)
+        NativePlanBuilder().build(plan_path=actual, generated_c=generated, output=tmp_path / "peer")
+        assert not (tmp_path / "Wire.h").exists()
+
+
 def test_selfhost_native_plan_is_exact_for_loaded_module_projection(
     semantic_btrcc: Path,
     tmp_path: Path,

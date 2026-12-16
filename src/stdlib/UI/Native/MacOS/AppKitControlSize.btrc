@@ -1,0 +1,43 @@
+//! Bezel size and placement for single-line AppKit controls.
+
+import Library.Core.Math;
+import Library.UI.Native.MacOS.MacOSView;
+
+class AppKitControlSize {
+	/// Choose a system bezel before measuring its cell. A half-point
+	/// inspector font should use the same scale in a field and its popup.
+	class unsigned long forFont(double size) {
+		double regular = NSFont.systemFontSizeForControlSize(NSControlSizeRegular);
+		if (size > regular) { return NSControlSizeLarge; }
+		double small = NSFont.systemFontSizeForControlSize(NSControlSizeSmall);
+		if (size >= (regular + small) * 0.5) { return NSControlSizeRegular; }
+		double mini = NSFont.systemFontSizeForControlSize(NSControlSizeMini);
+		return size <= (mini + small) * 0.5 ? NSControlSizeMini : NSControlSizeSmall;
+	}
+
+	/// A taller slot adds equal space on both sides. Keep AppKit's real
+	/// hit rectangle, input method and focus ring on the original cell.
+	class void arrange(MacOSView view, double x, double y, double width, double height, double natural) {
+		double fitted = natural > 0.0 ? Math.minDouble(height, natural) : height;
+		view.arrange(x, y + (height - fitted) * 0.5, width, fitted);
+		var control = view.nativeView();
+		unsigned long mask = control.autoresizingMask();
+		if ((mask & NSViewHeightSizable) != 0UL) {
+			control.setAutoresizingMask((mask & ~NSViewHeightSizable) | NSViewMinYMargin | NSViewMaxYMargin);
+		}
+	}
+
+	/// A font or style change after placement keeps the native center,
+	/// including a parent resize since the last explicit arrangement.
+	class void refit(MacOSView view, double height, double natural) {
+		if (height <= 0.0) { return; }
+		var control = view.nativeView();
+		if (control.superview() == null) { return; }
+		var frame = control.frame();
+		double fitted = natural > 0.0 ? Math.minDouble(height, natural) : height;
+		if (frame.size.height == fitted) { return; }
+		frame.origin.y += (frame.size.height - fitted) * 0.5;
+		frame.size.height = fitted;
+		control.setFrame(frame);
+	}
+}

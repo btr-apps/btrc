@@ -1,0 +1,220 @@
+//! Exact monotone alignment with linear storage. A singer can span
+//! several guide notes, or several sung notes can share one syllable.
+//! Compile these paths on an analysis worker, outside audio rendering.
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+
+/// Write destination[column] for each column in [first, end). The
+/// solver may revisit a subrange, so costs must be repeatable. Negative
+/// costs mark pairs outside a guide window in optional-match mode.
+interface ITimeWarpCosts {
+	void distances(int row, int first, int end, Array<double> destination);
+}
+
+/// One assignment per source row. A horizontal run reports the first
+/// column reached in that row. Unmatched rows have column -1.
+class TimeWarpPath {
+	private Array<int> _columns;
+	private Array<int> _repeat;
+
+	public TimeWarpPath(int rows) {
+		self._columns = Array(rows);
+		self._repeat = Array(rows);
+	}
+
+	public int column(int row) { return self._columns[row]; }
+	public bool repeated(int row) { return self._repeat[row] != 0; }
+
+	public void assign(int row, int column, bool repeated) {
+		self._columns[row] = column;
+		self._repeat[row] = repeated ? 1 : 0;
+	}
+}
+
+enum TimeWarpMode {
+	WARP_CONTOUR,
+	WARP_GUIDE,
+	WARP_GROUPS
+};
+
+enum TimeWarpStep {
+	WARP_DIAGONAL,
+	WARP_REPEAT,
+	WARP_OMIT,
+	WARP_UNMATCHED
+};
+
+/// A sweep carries the first column visited on its middle row along
+/// each winning path. Recurse on the two rectangles either side of that
+/// crossing. Carrying the actual prefix cost preserves rounding and ties
+/// that a forward/backward sum of independently scored halves can lose.
+class DynamicTimeWarp {
+	private ITimeWarpCosts _source;
+	private TimeWarpPath _path;
+	private TimeWarpMode _mode;
+	private Array<double> _distance;
+	private Array<double> _cost;
+	private Array<double> _crossingCost;
+	private Array<int> _entry;
+	private Array<int> _step;
+	private double _repeat;
+	private double _omit;
+	private double _skip;
+	private Array<double> _credit = Array(0);
+	private Array<double> _surcharge = Array(0);
+
+	private DynamicTimeWarp(ITimeWarpCosts source, int rows, int columns, TimeWarpMode mode, double repeat, double omit, double skip) {
+		if (rows <= 0 || columns <= 0 || rows == 2147483647 || columns == 2147483647 ||
+			!Math.isFinite(repeat) || !Math.isFinite(omit) || !Math.isFinite(skip) || repeat < 0.0 || omit < 0.0 || skip < 0.0) {
+			throw "Invalid time-warp dimensions or penalties";
+		}
+		self._source = source;
+		self._path = TimeWarpPath(rows);
+		self._mode = mode;
+		self._repeat = repeat;
+		self._omit = omit;
+		self._skip = skip;
+		self._distance = Array(columns);
+		self._cost = Array(columns + 1);
+		self._crossingCost = Array(columns + 1);
+		self._entry = Array(columns + 1);
+		self._step = Array(columns + 1);
+	}
+
+	/// Cover both contours from start through end. Accumulate in float32
+	/// with a penalty for stretching either contour. At equal cost prefer
+	/// the diagonal, then the vertical, then the horizontal predecessor.
+	class TimeWarpPath align(ITimeWarpCosts source, int rows, int columns, float stretch) {
+		var warp = DynamicTimeWarp(source, rows, columns, WARP_CONTOUR, (double)stretch, 0.0, 0.0);
+		warp.trace(0, 0, rows, columns, 0.0);
+		return warp._path;
+	}
+
+	/// Allow omitted guide notes and unmatched source notes. For ties
+	/// prefer omission, unmatched, direct match, then repeated guide note.
+	class TimeWarpPath guide(ITimeWarpCosts source, int rows, int columns, double omission, double unmatched, double repeat) {
+		var warp = DynamicTimeWarp(source, rows, columns, WARP_GUIDE, repeat, omission, unmatched);
+		warp.trace(0, 0, rows, columns, 0.0);
+		return warp._path;
+	}
+
+	/// Assign all rows to nonempty consecutive groups. Starting a group
+	/// subtracts that row's onset credit after its match cost. Remaining
+	/// in a group adds a repeat penalty followed by the row surcharge.
+	/// Prefer a new group on ties.
+	class TimeWarpPath groups(ITimeWarpCosts source, int rows, int columns, double repeat, Array<double> onsetCredit, Array<double> repeatSurcharge) {
+		if (rows < columns || onsetCredit.length != rows || repeatSurcharge.length != rows) { throw "Invalid time-warp grouping"; }
+		var warp = DynamicTimeWarp(source, rows, columns, WARP_GROUPS, repeat, 0.0, 0.0);
+		warp._credit = onsetCredit;
+		warp._surcharge = repeatSurcharge;
+		warp.trace(0, 0, rows, columns, 0.0);
+		return warp._path;
+	}
+
+	// Once the column is fixed there is no horizontal or diagonal move.
+	// A guide may still choose to leave a row unmatched instead of holding.
+	private void vertical(int start, int end, int column, double cost) {
+		for (int row = start; row < end; row++) {
+			bool matched = column > 0;
+			if (matched && self._mode == WARP_GUIDE) {
+				self._source.distances(row, column - 1, column, self._distance);
+				double distance = self._distance[column - 1];
+				double repeated = cost + distance + self._repeat;
+				double skipped = cost + self._skip;
+				matched = distance >= 0.0 && repeated < skipped;
+				cost = matched ? repeated : skipped;
+			}
+			self._path.assign(row, matched ? column - 1 : -1, matched);
+		}
+	}
+
+	// Coordinates count consumed rows and columns. The prefix is the
+	// exact accumulated cost on entering (top, left), before any further
+	// horizontal steps on that row. Sibling calls reuse all scratch.
+	private void trace(int top, int left, int bottom, int right, double prefix) {
+		if (left == right) { self.vertical(top, bottom, left, prefix); return; }
+		int middle = top + ((bottom - top + 1) >> 1);
+		int first = Math.max(1, left);
+		bool guide = self._mode == WARP_GUIDE;
+		bool contour = self._mode == WARP_CONTOUR;
+		double blocked = 1.0e30;
+		var cost = self._cost;
+		var distance = self._distance;
+		var entry = self._entry;
+		cost[left] = prefix;
+		if (contour && top > 0) { self._source.distances(top - 1, left, right, distance); }
+		for (int col = left + 1; col <= right; col++) {
+			if (guide) { cost[col] = top == 0 ? (double)col * self._omit : cost[col - 1] + self._omit; }
+			else if (contour && top > 0) { cost[col] = (double)((float)distance[col - 1] + ((float)cost[col - 1] + (float)self._repeat)); }
+			else { cost[col] = blocked; }
+		}
+		for (int row = top + 1; row <= bottom; row++) {
+			self._source.distances(row - 1, first - 1, right, distance);
+			double diagonal = left == 0 ? cost[0] : blocked;
+			double across = blocked;
+			int diagonalEntry = 0;
+			int acrossEntry = 0;
+			if (left == 0) {
+				across = guide ? (double)row * self._skip : blocked;
+				cost[0] = across;
+				if (row == middle) {
+					self._crossingCost[0] = across;
+					self._step[0] = (int)WARP_UNMATCHED;
+				}
+			}
+			double credit = self._mode == WARP_GROUPS ? self._credit[row - 1] : 0.0;
+			double extra = self._mode == WARP_GROUPS ? self._surcharge[row - 1] : 0.0;
+			for (int col = first; col <= right; col++) {
+				double above = cost[col];
+				double d = distance[col - 1];
+				TimeWarpStep move = WARP_DIAGONAL;
+				double best;
+				if (contour) {
+					float v = (float)diagonal;
+					float up = (float)above + (float)self._repeat;
+					float prior = (float)across + (float)self._repeat;
+					if (up < v) { v = up; move = WARP_REPEAT; }
+					if (prior < v) { v = prior; move = WARP_OMIT; }
+					best = (double)((float)d + v);
+				} else if (guide) {
+					best = across + self._omit;
+					move = WARP_OMIT;
+					double skipped = above + self._skip;
+					if (skipped < best) { best = skipped; move = WARP_UNMATCHED; }
+					if (d >= 0.0) {
+						double direct = diagonal + d;
+						double repeated = above + d + self._repeat;
+						if (direct < best) { best = direct; move = WARP_DIAGONAL; }
+						if (repeated < best) { best = repeated; move = WARP_REPEAT; }
+					}
+				} else {
+					best = diagonal + d - credit;
+					double held = above + self._repeat + extra;
+					if (row > col && held < best) { best = held; move = WARP_REPEAT; }
+				}
+				diagonal = above;
+				cost[col] = best;
+				across = best;
+				if (row == middle) {
+					self._crossingCost[col] = best;
+					self._step[col] = (int)move;
+					if (move != WARP_OMIT) { acrossEntry = col; }
+					entry[col] = acrossEntry;
+				} else if (row > middle) {
+					int upEntry = entry[col];
+					if (move == WARP_DIAGONAL) { acrossEntry = diagonalEntry; }
+					else if (move != WARP_OMIT) { acrossEntry = upEntry; }
+					diagonalEntry = upEntry;
+					entry[col] = acrossEntry;
+				}
+			}
+		}
+		int pivot = entry[right];
+		double original = self._crossingCost[pivot];
+		int step = self._step[pivot];
+		self._path.assign(middle - 1, step == (int)WARP_UNMATCHED ? -1 : pivot - 1, step == (int)WARP_REPEAT);
+		if (middle > top + 1) { self.trace(top, left, middle, pivot, prefix); }
+		if (middle < bottom) { self.trace(middle, pivot, bottom, right, original); }
+	}
+}

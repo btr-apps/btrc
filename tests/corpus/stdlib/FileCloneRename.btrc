@@ -1,8 +1,73 @@
 /* FileSystem.cloneFile makes a whole copy and says how it was made;
  * FileSystem.renameNoReplace moves an entry only onto a free name. */
 
+import Library.Core.Bytes;
 import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
 import Library.Testing.Expect;
+
+void exerciseBatch(string directory) {
+	string mix = PathTools.join(directory, "mix.wav");
+	string part = PathTools.join(directory, "stem.wav");
+	string draft = PathTools.join(directory, "render.wav");
+	string stem = PathTools.join(directory, "render-stem.wav");
+	Expect.isTrue(FileSystem.writeText(mix, "previous"));
+	Expect.isTrue(FileSystem.writeText(draft, "mix"));
+	Expect.isTrue(FileSystem.writeText(stem, "stem"));
+	var expected = FileHandle.inspectExact(mix).value();
+	var stale = FilePublicationBatch();
+	stale.add(draft, mix, expected);
+	stale.add(stem, part, null);
+	Expect.isTrue(FileSystem.writeText(part, "saved elsewhere"));
+	bool declined = false;
+	try { stale.publish(); } catch (string failure) { declined = true; }
+	bool withheld = false;
+	try { stale.installedSnapshot(0); } catch (string failure) { withheld = true; }
+	Expect.isTrue(withheld, "A failed batch has no published revision");
+	Expect.isTrue(declined && FileSystem.readText(part) == "saved elsewhere");
+	Expect.strEq(FileSystem.readText(mix), "previous", "preflight rejects a stale destination before moving anything");
+
+	// Exercise compensation after the first file is visible. A new edit to
+	// that file must survive with the old revision in the recovery folder.
+	var first = FilePublication(draft, mix, expected);
+	first.install();
+	first.restore();
+	Expect.strEq(first.finish(false), "");
+	Expect.strEq(FileSystem.readText(mix), "previous");
+	Expect.isTrue(FileSystem.writeText(draft, "mix"));
+	var race = FilePublication(draft, mix, FileHandle.inspectExact(mix).value());
+	race.install();
+	Expect.isTrue(FileSystem.writeText(mix, "later edit"));
+	bool changed = false;
+	try { race.restore(); } catch (string conflict) { changed = true; }
+	string recovery = race.finish(false);
+	Expect.isTrue(changed && !recovery.isEmpty());
+	Expect.strEq(FileSystem.readText(mix), "later edit");
+	Expect.strEq(FileSystem.readText(PathTools.join(recovery, "previous")), "previous");
+	Expect.isTrue(FileSystem.writeText(draft, "mix"));
+	var ready = FilePublicationBatch();
+	ready.add(draft, mix, FileHandle.inspectExact(mix).value());
+	ready.add(stem, part, FileHandle.inspectExact(part).value());
+	ready.publish();
+	Expect.isTrue(ready.retainedBackups().isEmpty());
+	Expect.strEq(FileSystem.readText(mix), "mix");
+	Expect.strEq(FileSystem.readText(part), "stem");
+	Expect.isTrue(ready.installedSnapshot(1).sameStatusVersion(FileHandle.inspectExact(part).value()));
+	Expect.isTrue(ready.installedSnapshot(0).sameStatusVersion(FileHandle.inspectExact(mix).value()));
+	Expect.isTrue(FileSystem.writeText(mix, "a later, longer recording"));
+	Expect.isTrue(!ready.installedSnapshot(0).sameStatusVersion(FileHandle.inspectExact(mix).value()), "A snapshot never follows an edit");
+	bool retained = false;
+	try { FilePublication.withdraw(mix, ready.installedSnapshot(0)); } catch (string conflict) { retained = true; }
+	Expect.isTrue(retained && FileSystem.readText(mix) == "a later, longer recording");
+	var original = ready.installedSnapshot(1);
+	FilePublication.withdraw(part, original);
+	FilePublication.withdraw(part, original);
+	Expect.isTrue(!FileSystem.exists(part), "Repeating cleanup after a crash is safe");
+	Expect.isTrue(FileSystem.writeAtomic(part, "stem"));
+	retained = false;
+	try { FilePublication.withdraw(part, original); } catch (string conflict) { retained = true; }
+	Expect.isTrue(retained && FileSystem.readText(part) == "stem", "A replacement with identical bytes still belongs to its writer");
+}
 
 int main() {
 	string directory = FileSystem.tempDir("clone-rename-");
@@ -31,6 +96,53 @@ int main() {
 	Expect.isTrue(FileSystem.readText(clone) == payload, "a failed clone leaves the destination as it was");
 	Expect.intEq((long long)FileSystem.listDir(directory).length, 2LL, "no temporary file is left behind");
 
+	var stream = FileSystem.stageBytes(clone);
+	if (stream == null) { return 1; }
+	Expect.isTrue(stream.writeAt(0LL, Bytes.fromString("0000body")) == null);
+	Expect.isTrue(stream.writeAt(0LL, Bytes.fromString("head")) == null);
+	Expect.intEq(stream.size(), 8LL, "header patches preserve the extent");
+	Expect.strEq(FileSystem.readText(clone), payload, "the candidate is private");
+	Expect.isTrue(stream.publish().ok());
+	Expect.strEq(FileSystem.readText(clone), "headbody");
+	Expect.isTrue(stream.writeAt(4LL, Bytes.fromString("oops")) != null, "publication seals the writer");
+	Expect.isTrue(stream.discard());
+	string fresh = PathTools.join(directory, "new-recording");
+	var first = FileSystem.stageBytes(fresh);
+	var late = FileSystem.stageBytes(fresh);
+	if (first == null || late == null) { return 1; }
+	Expect.isTrue(first.writeAt(0LL, Bytes.fromString("take")) == null);
+	Expect.isTrue(late.writeAt(0LL, Bytes.fromString("other")) == null);
+	var winner = first.publishNewVersion();
+	bool conflict = false;
+	try { late.publishNewVersion(); } catch (string reason) { conflict = true; }
+	Expect.isTrue(first.discard() && late.discard());
+	Expect.isTrue(conflict && winner.sameStatusVersion(FileHandle.inspectExact(fresh).value()));
+	Expect.strEq(FileSystem.readText(fresh), "take");
+	FileSystem.removeFile(fresh);
+	var interrupted = FileSystem.stageBytes(clone);
+	if (interrupted == null) { return 2; }
+	Expect.isTrue(interrupted.writeAt(0LL, Bytes.fromString("partial")) == null);
+	Expect.isTrue(interrupted.writeAt(-1LL, Bytes.fromString("x")) != null);
+	Expect.isTrue(interrupted.publish().isFailed(), "a failed write blocks publication");
+	Expect.isTrue(interrupted.discard());
+	Expect.strEq(FileSystem.readText(clone), "headbody");
+	var original = FileHandle.inspectExact(source).value();
+	var installed = FileSystem.cloneFileVersion(source, clone, original);
+	Expect.isTrue(installed.sameStatusVersion(FileHandle.inspectExact(clone).value()), "the installed revision includes the rename");
+	Expect.isTrue(!installed.sameObject(original), "a clone has its own identity");
+	Expect.isTrue(FileSystem.readText(clone) == payload, "copy the exact source revision");
+	Expect.isTrue(FileSystem.writeText(source, ""), "empty the source");
+	bool stale = false;
+	try { FileSystem.cloneFileVersion(source, clone, original); }
+	catch (string error) { stale = true; }
+	Expect.isTrue(stale && FileSystem.readText(clone) == payload, "a stale revision cannot replace the destination");
+	FileSystem.cloneFileVersion(source, clone, FileHandle.inspectExact(source).value());
+	Expect.isTrue(!installed.sameObject(FileHandle.inspectExact(clone).value()), "an earlier receipt cannot describe the replacement");
+	Expect.isTrue(FileSystem.readText(clone).isEmpty(), "an empty source replaces a longer file");
+	Expect.isTrue(FileSystem.writeText(source, payload), "restore the source");
+	FileSystem.cloneFileVersion(source, clone, FileHandle.inspectExact(source).value());
+	Expect.intEq((long long)FileSystem.listDir(directory).length, 2LL, "exact copies release the private stage");
+
 	string taken = PathTools.join(directory, "taken");
 	string free = PathTools.join(directory, "free");
 	Expect.isTrue(FileSystem.writeText(taken, "taken"), "the taken name is written");
@@ -51,6 +163,7 @@ int main() {
 
 	Expect.isFalse(FileSystem.revealInFileManager(PathTools.join(directory, "missing")), "a missing path is not revealed");
 
+	exerciseBatch(directory);
 	FileSystem.removeRecursive(directory);
 	print("PASS");
 	return 0;

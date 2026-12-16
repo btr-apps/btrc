@@ -234,6 +234,30 @@ def test_managed_payload_is_rejected_but_atomic_buffer_is_accepted() -> None:
     )
 
 
+def test_atomic_buffer_keeps_signed_positions_full_width_across_a_realtime_borrow() -> None:
+    generated = _emit_with_stdlib(
+        """
+        import Library.Media.Realtime.OwnedBuffer;
+        @realtime long long publish(Atomic<long long>* cells, long long frame) {
+            cells[0].store(frame, MemoryOrder.RELEASE);
+            return cells[0].load(MemoryOrder.ACQUIRE);
+        }
+        int main() {
+            var positions = new AtomicBuffer<long long>((size_t)1);
+            if (!positions.opened()) { return 1; }
+            Atomic<long long>* cells = positions.borrow();
+            cells[0].init(0LL);
+            return publish(cells, -4294967297LL) == -4294967297LL ? 0 : 2;
+        }
+        """
+    )
+    assert "ATOMIC_LLONG_LOCK_FREE == 2" in generated
+    assert "sizeof(_Atomic(long long))" in generated
+    body = _body(generated, "publish")
+    assert "atomic_store_explicit" in body and "memory_order_release" in body
+    assert "atomic_load_explicit" in body and "memory_order_acquire" in body
+
+
 def test_owned_atomic_exception_does_not_relax_inline_atomic_storage() -> None:
     errors = _errors("import Library.Core.Collections.Array;\nint main() { Array<Atomic<uint>> values; return 0; }")
     assert any("cannot embed an Atomic<T> owner" in error for error in errors)
@@ -245,6 +269,15 @@ def test_owned_atomic_exception_does_not_relax_inline_atomic_storage() -> None:
         "OwnedBuffer<T> payload must be realtime POD without managed or atomic ownership" in error
         for error in owned_atomic
     )
+
+
+@pytest.mark.parametrize("payload", ["string", "Atomic<uint>"])
+def test_realtime_voice_preserves_plain_state_requirement(payload: str) -> None:
+    errors = _errors(
+        "import Library.Media.Realtime.RealtimeVoice;\n"
+        f"int main() {{ var voice = new RealtimeVoice<{payload}>(1); return voice.stateCount(); }}"
+    )
+    assert any("must be realtime POD" in error for error in errors), errors
 
 
 def test_atomic_buffer_cannot_express_owner_copying() -> None:
@@ -259,5 +292,6 @@ def test_atomic_buffer_cannot_express_owner_copying() -> None:
         "import Library.Media.Realtime.OwnedBuffer;\nint main() { AtomicBuffer<string> values; return 0; }"
     )
     assert any(
-        "AtomicBuffer<T> payload must be bool, int, uint, or a raw pointer" in error for error in invalid_payload
+        "AtomicBuffer<T> payload must be bool, int, uint, long long, or a raw pointer" in error
+        for error in invalid_payload
     )

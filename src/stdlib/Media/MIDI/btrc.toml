@@ -2,10 +2,12 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_midi"
-exports = ["MIDI", "MidiDevice", "MidiMessage"]
+exports = ["MIDI", "MidiDevice", "MidiMessage", "MidiInputRoute", "MidiTimeline", "MidiNotes", "TempoMap"]
 
 [dependencies]
 core = { path = "../../Core" }
+interop_callback = { path = "../../Interop/Callback" }
+media_realtime = { path = "../Realtime" }
 system_concurrency = { path = "../../System/Concurrency" }
 
 # One provider for every platform: Native/Midi.h is the boundary, and each

@@ -7,6 +7,7 @@ import Library.UI.Native.IContainer;
 import Library.UI.Native.IPanel;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSContainer;
+import Library.UI.Native.MacOS.AppKitColor;
 import Library.UI.Native.MacOS.MacOSView;
 
 /* A native filled container. AppKit owns drawing; its backing layer clips
@@ -64,7 +65,7 @@ class MacOSPanelLayout implements IMacOSContainerLayout {
 		if (fill == null) { throw "Native panel fill is missing"; }
 		unsigned int packed = ((unsigned int)(fill.red & 255) << 24U) | ((unsigned int)(fill.green & 255) << 16U) | ((unsigned int)(fill.blue & 255) << 8U) | (unsigned int)(fill.alpha & 255);
 		if (self._hasFill && packed == self._fillPacked) { return; }
-		self.control().setFillColor(NSColor.colorWithSRGBRed((double)fill.red / 255.0, (double)fill.green / 255.0, (double)fill.blue / 255.0, (double)fill.alpha / 255.0));
+		self.control().setFillColor(AppKitColor.nativeValue(fill));
 		self._fillPacked = packed;
 		self._hasFill = true;
 	}
@@ -104,7 +105,7 @@ class MacOSPanelLayout implements IMacOSContainerLayout {
 		unsigned int packed = ((unsigned int)(color.red & 255) << 24U) | ((unsigned int)(color.green & 255) << 16U) | ((unsigned int)(color.blue & 255) << 8U) | (unsigned int)(color.alpha & 255);
 		if (self._hasBorder && packed == self._borderPacked && width == self._borderWidth) { return; }
 		var box = self.control();
-		box.setBorderColor(NSColor.colorWithSRGBRed((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0));
+		box.setBorderColor(AppKitColor.nativeValue(color));
 		box.setBorderWidth(width);
 		self._borderPacked = packed;
 		self._borderWidth = width;

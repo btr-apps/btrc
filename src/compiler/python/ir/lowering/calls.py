@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 from src.compiler.python.abi.declarations import DEALLOC_FREE, RETURN_ALIAS, RETURN_FRESH, RETURN_INDEPENDENT
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.analyzer.exports import ExportAnalyzer
-from src.compiler.python.analyzer.gpu import GpuTypedCallPlan
+from src.compiler.python.analyzer.gpu import GpuTypedCallPlan, GpuValueSemantics
 from src.compiler.python.analyzer.ownership import OwnershipAnalyzer
 from src.compiler.python.analyzer.program import AnalyzedProgram
 from src.compiler.python.analyzer.types import (
@@ -843,9 +843,10 @@ class LoopConditionReachability:
 class CallableSignatureLowerer:
     """Own immutable source-callable naming and C parameter representation."""
 
-    def __init__(self, analyzed: AnalyzedProgram, types: CTypeLowerer) -> None:
+    def __init__(self, analyzed: AnalyzedProgram, types: CTypeLowerer, *, bootstrap_runtime: bool = False) -> None:
         self._analyzed = analyzed
         self._types = types
+        self._bootstrap_runtime = bootstrap_runtime
         self._generic_parameter_names: frozenset[str] | None = None
 
     def source_binding_c_name(self, name: str) -> str:
@@ -914,7 +915,8 @@ class CallableSignatureLowerer:
         exported = ExportAnalyzer.symbol(declaration)
         if exported:
             return exported
-        return HOSTED_ABI.source_function_symbol(name)
+        # This unit supplies the ABI itself, including calls between its providers.
+        return name if self._bootstrap_runtime else HOSTED_ABI.source_function_symbol(name)
 
     def lower_source_param(self, parameter, *, resolved_type=None) -> IRParam:
         return self.lower_named_source_type_param(
@@ -2912,6 +2914,8 @@ class CallLowerer:
         if plan.dispatch is CallDispatch.SPAN_CONSTRUCTOR:
             return self._materialize_span_constructor(plan, arguments)
         if plan.dispatch is CallDispatch.GPU_VALUE:
+            if GpuValueSemantics.cpu_intrinsic(plan.source.callee.name):
+                return self._cpu_intrinsic(plan.source, arguments)
             return self._types.gpu_values.call(
                 plan.source.callee.name, arguments, [parameter.type for parameter in plan.parameters]
             )
@@ -2931,6 +2935,40 @@ class CallLowerer:
         ):
             call.realtime_provenance = "typed-realtime-function"
         return call
+
+    def _cpu_intrinsic(self, source: CallExpr, arguments: list[IRExpr]) -> IRExpr:
+        """Evaluate in order before writing or shuffling, including lanes omitted by the mask."""
+        name = source.callee.name
+        if name.startswith("simd"):
+            helper = "__btrc_simd_width" if name == "simdFloatWidth" else "__btrc_simd_fused_width"
+            if name == "simdArchitecture":
+                helper = "__btrc_simd_arch"
+            self._types.require_runtime_helper(helper)
+            return IRCall(callee=helper, args=[], helper_ref=helper)
+        wide = name.endswith("8")
+        if name.startswith("load"):
+            helper = "__btrc_simd8_load" if wide else "__btrc_simd_load4"
+            self._types.require_runtime_helper(helper)
+            return IRCall(callee=helper, args=arguments, helper_ref=helper)
+        store = name.startswith("store")
+        helper = "__btrc_simd_store4" if store else "__btrc_simd_shuffle4"
+        if wide:
+            helper = "__btrc_simd8_store" if store else "__btrc_simd8_shuffle"
+        self._types.require_runtime_helper(helper)
+        declarations = []
+        sequence: list[IRExpr] = []
+        operands = []
+        for index, argument in enumerate(arguments[:2]):
+            c_type = "float*" if store and index == 0 else self._types.render(TypeExpr(base="Float8" if wide else "Float4"))
+            saved = self._temporary("__btrc_simd", c_type)
+            declarations.append(saved)
+            value = IRVar(name=saved.name)
+            operands.append(value)
+            sequence.append(IRBinOp(left=value, op="=", right=argument))
+        # The native shuffle intrinsic requires literal selectors, even in an unoptimized build.
+        operands.extend(IRLiteral(text=str(selector.value)) for selector in source.args[2:])
+        sequence.append(IRCall(callee=helper, args=operands, helper_ref=helper))
+        return IRStmtExpr(stmts=declarations, result=IRCommaExpr(expressions=sequence))
 
     def _gpu_packed_operands(self, gpu_call: GpuTypedCallPlan, operands: list[IRExpr]) -> list[IRExpr]:
         """Replace a typed GPU call's trailing binding values by its argument pack.

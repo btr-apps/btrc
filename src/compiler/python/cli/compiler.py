@@ -67,7 +67,7 @@ class CompilerCommand:
             metavar="DIR",
             help="Reference a prebuilt package archive in DIR and emit consumer-only C (repeatable)",
         )
-        parser.add_argument("-o", "--output", help="Output .c file (default: <input>.c)")
+        parser.add_argument("-o", "--output", help="Output path (default: <input>.c or <input>.h)")
         parser.add_argument(
             "--emit-link-plan",
             metavar="PATH",
@@ -123,6 +123,19 @@ class CompilerCommand:
             action="store_true",
             help="Print the canonical GPU IR of the program's entry points and stop",
         )
+        emit_group.add_argument(
+            "--emit-abi-header",
+            action="store_true",
+            help="Emit one standalone C11 header from fixed-layout record declarations",
+        )
+        parser.add_argument(
+            "--abi-atomic", action="append", metavar="TYPEDEF", default=[],
+            help="Expose this fixed-width integer typedef as lock-free C11 atomic storage (repeatable)",
+        )
+        parser.add_argument(
+            "--abi-alias", action="append", metavar="NAME=C_NAME", default=[],
+            help="Rename one header declaration or map a prefix with FROM*=TO* (repeatable)",
+        )
         parser.add_argument(
             "--gpu-unchecked",
             action="store_true",
@@ -152,6 +165,18 @@ class CompilerCommand:
             "--freestanding",
             action="store_true",
             help="Route runtime symbols through btrc_rt.h for kernel/embedded targets",
+        )
+        parser.add_argument(
+            "--bootstrap-runtime",
+            action="store_true",
+            help="Compile a self-contained runtime provider with no implicit runtime or stdlib dependencies",
+        )
+        parser.add_argument(
+            "--runtime-import",
+            action="append",
+            default=[],
+            metavar="NAME",
+            help="Permit one declared direct call to a lower runtime provider (repeatable)",
         )
         parser.add_argument(
             "--batch-runtime",
@@ -330,6 +355,14 @@ class CompilerCommand:
         parser = self.argument_parser()
         args = parser.parse_args(argv)
 
+        if args.runtime_import and not args.bootstrap_runtime:
+            parser.error("--runtime-import requires --bootstrap-runtime")
+        if (args.abi_atomic or args.abi_alias) and not args.emit_abi_header:
+            parser.error("--abi-atomic and --abi-alias require --emit-abi-header")
+        if args.emit_abi_header and (args.build_stdlib is not None or args.build_package is not None or args.stdlib_dir):
+            parser.error("--emit-abi-header requires strict single-unit C output without archives or --batch-runtime")
+        if args.bootstrap_runtime and (args.build_stdlib is not None or args.build_package is not None):
+            parser.error("--bootstrap-runtime requires strict single-unit C output without archives or --batch-runtime")
         if args.batch_runtime and (
             args.stdlib or args.package_archive or args.build_stdlib is not None or args.build_package is not None
         ):
@@ -365,9 +398,13 @@ class CompilerCommand:
                 parser.error("--jobs requires a worker count from 1 to 64")
             args.jobs = int(args.jobs)
         target = self._selected_target(args.target)
-        gpu_target = self._selected_gpu_target(args.gpu_target, target, args.freestanding, args.gpu_metallib)
+        gpu_target = self._selected_gpu_target(
+            args.gpu_target, target, args.freestanding or args.bootstrap_runtime or args.emit_abi_header, args.gpu_metallib
+        )
 
         output = self._requested_output(args)
+        if args.emit_abi_header and args.output is None:
+            args.output = os.path.splitext(args.input)[0] + ".h"
         out_path = None if output is not CompilerOutput.C else self._file_io.output_path(args.input, args.output)
         input_source = self._file_io.read_input(args.input)
         options = CompilerOptions(
@@ -385,6 +422,11 @@ class CompilerCommand:
             map_stdlib_positions=True,
             debug=args.debug,
             freestanding=args.freestanding,
+            bootstrap_runtime=args.bootstrap_runtime,
+            runtime_imports=tuple(args.runtime_import),
+            abi_header=args.emit_abi_header,
+            abi_atomics=tuple(args.abi_atomic),
+            abi_aliases=tuple(args.abi_alias),
             batch_runtime=args.batch_runtime,
             dce=not args.no_dce,
             profile=args.profile,
@@ -420,7 +462,7 @@ class CompilerCommand:
             output_paths.extend(f"{args.emit_units}.{name}.c" for name in result.unit_names)
             if result.c_header_names:
                 output_paths.extend(os.path.join(header_dir or ".", name) for name in result.c_header_names)
-            if args.freestanding:
+            if args.freestanding and not options.isolated_profile:
                 output_paths.append(os.path.join(os.path.dirname(out_path) or ".", "btrc_rt.h"))
         if args.emit_link_plan:
             output_paths.append(args.emit_link_plan)
@@ -483,7 +525,7 @@ class CompilerCommand:
             for name, data in result.summary_files.items():
                 Path(args.emit_summaries, name).write_bytes(data)
 
-        if args.freestanding:
+        if args.freestanding and not options.isolated_profile:
             rt_path = os.path.join(os.path.dirname(out_path) or ".", "btrc_rt.h")
             if self._file_io.write_output_if_missing(
                 rt_path,

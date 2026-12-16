@@ -84,7 +84,12 @@ class CommandChannel {
 			long long expected = -1LL;
 			string revError = CommandChannel.parseExpectRevision(params, &expected);
 			if (!revError.isEmpty()) { return CommandChannel.error(revError); }
-			return CommandChannel.outcome(self.commands.invoke(method == "undo" ? "history.undo" : "history.redo", null, COMMAND_SOURCE_DRIVER, expected));
+			JSONValue? target = null;
+			if (params.isObject() && params.has("job")) {
+				target = JSONValue.makeObject();
+				target.set("job", params.get("job"));
+			}
+			return CommandChannel.outcome(self.commands.invoke(method == "undo" ? "history.undo" : "history.redo", target, COMMAND_SOURCE_DRIVER, expected));
 		}
 		if (method == "history") { return self.history(); }
 		if (method == "digest") {
@@ -135,7 +140,7 @@ class CommandChannel {
 	/// An outcome as the channel's reply fields: `outcome` and the case's own.
 	///
 	/// @param outcome the outcome
-	/// @returns done: result, position, revision; rejected: reason; stale:
+	/// @returns done: result, position, revision and any settled job; rejected: reason; stale:
 	/// revision; needs-confirmation: token, summary; pending: job; failed: message
 	class JSONValue outcome(CommandOutcome outcome) {
 		var reply = JSONValue.makeObject();
@@ -146,7 +151,7 @@ class CommandChannel {
 			reply.set("revision", JSONValue.makeIntegral((double)outcome.revision));
 			var selection = outcome.selection;
 			if (selection != null) { reply.set("selection", selection); }
-			if (outcome.kind == OUTCOME_PENDING) { reply.set("job", JSONValue.makeString(outcome.job)); }
+			if (!outcome.job.isEmpty()) { reply.set("job", JSONValue.makeString(outcome.job)); }
 		} else if (outcome.kind == OUTCOME_STALE) {
 			reply.set("revision", JSONValue.makeIntegral((double)outcome.revision));
 		} else if (outcome.kind == OUTCOME_NEEDS_CONFIRMATION) {
@@ -190,12 +195,11 @@ class CommandChannel {
 		reply.set("position", history.get("position"));
 		reply.set("savedPosition", history.get("savedPosition"));
 		reply.set("dirty", history.get("dirty"));
-		if (self.commands.delegatesHistory) {
-			reply.set("delegated", history.get("delegated"));
-			reply.set("canUndo", history.get("canUndo"));
-			reply.set("canRedo", history.get("canRedo"));
-			if (history.has("pendingJob")) { reply.set("pendingJob", history.get("pendingJob")); }
-		}
+		reply.set("canUndo", history.get("canUndo"));
+		reply.set("canRedo", history.get("canRedo"));
+		if (history.has("delegated")) { reply.set("delegated", history.get("delegated")); }
+		if (history.has("pendingJob")) { reply.set("pendingJob", history.get("pendingJob")); }
+		if (history.has("pendingUndoJob")) { reply.set("pendingUndoJob", history.get("pendingUndoJob")); }
 		return reply;
 	}
 }

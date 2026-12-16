@@ -1,0 +1,829 @@
+//! A bounded waveform viewport over immutable audio revisions. Register
+//! sources without a playback cache. A notification names a published
+//! tile, never a borrowed page. Copy the resident buckets into the
+//! renderer before the next owner call that can recycle storage.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.SlotPool;
+import Library.Core.Time.Timer;
+import Library.Media.DSP.PeakPyramid;
+import Library.Media.Transport.PeakCache;
+import Library.Media.Transport.StreamingCache;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem;
+
+/// Tile numbers and source positions stay full width, including notifications.
+struct WaveformReady {
+	int asset;
+	int generation;
+	int level;
+	long long tile;
+	int firstBucket;
+	int buckets;
+};
+
+class WaveformRevision {
+	public IWaveformSource source;
+	public string key;
+	public string path;
+	public long long frames;
+	public int sampleRate;
+	public int id;
+	public int generation;
+	public bool built = false;
+	public bool failed = false;
+	public bool queued = false;
+	public int previous = -1;
+	public int next = -1;
+	public Atomic<bool> retired;
+
+	public WaveformRevision(IWaveformSource source, string path, int id, int generation) {
+		self.source = source;
+		self.frames = source.frames();
+		self.sampleRate = source.format().sampleRate();
+		self.key = source.key();
+		self.path = path;
+		self.id = id;
+		self.generation = generation;
+		self.retired.init(false);
+	}
+
+	@blocking(io)
+	public bool current() {
+		return !self.retired.load(MemoryOrder.ACQUIRE) && self.source.isCurrent() &&
+			self.source.frames() == self.frames && self.source.key() == self.key;
+	}
+}
+
+/// One reusable mapping and decoder scratch per I/O worker.
+class WaveformReader {
+	public Bytes scratch = PcmFileRegion.makeScratch();
+	private WaveformRevision? _revision = null;
+	private PeakCache? _cache = null;
+
+	@blocking(io)
+	public PeakCache? open(WaveformRevision revision) {
+		if (self._revision == revision) { return self._cache; }
+		self.close();
+		var cache = PeakCache.open(revision.path, revision.source);
+		if (cache != null) {
+			self._cache = cache;
+			self._revision = revision;
+		}
+		return cache;
+	}
+
+	public void close() {
+		var cache = self._cache;
+		if (cache != null) { cache.close(); }
+		self._revision = null;
+		self._cache = null;
+	}
+}
+
+/// One step ends no later than the next level-zero tile boundary. Thus
+/// even short decoder reads and a partial EOF publish at most one tile
+/// per level per step.
+class WaveformPreview implements IPeakTileSink {
+	public Array<int> counts = Array(7);
+	public Array<long long> tiles = Array(7);
+	public Array<short> data = Array(7 * 4096);
+
+	public void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets) {
+		self.counts[level] = buckets;
+		self.tiles[level] = tile;
+		self.data.copyFrom(level * 4096, data, offset, buckets * 4);
+	}
+}
+
+enum WaveformProgress {
+	WAVEFORM_STALE = -2,
+	WAVEFORM_FAILED = -1,
+	WAVEFORM_MORE = 0,
+	WAVEFORM_BUILT = 1,
+	WAVEFORM_WRITTEN = 2,
+	WAVEFORM_MAPPED = 3
+};
+
+/// A visible page request can interrupt a full ingest after any decode.
+/// Staging files are created on the I/O lane.
+class WaveformIngest {
+	public WaveformRevision? input = null;
+	public WaveformPreview preview = WaveformPreview();
+	public int task = -1;
+	private PeakCacheBuild? _build = null;
+	private PeakPyramid? _memory = null;
+	private long long _first = 0LL;
+
+	@blocking(io)
+	private int advance(WaveformRevision source, WaveformReader reader) {
+		self.preview.counts.fill(0);
+		if (self._build == null && self._memory == null) {
+			if (!source.path.isEmpty()) {
+				var cache = reader.open(source);
+				if (cache != null) {
+					int count = cache.copyTile(0, 0LL, self.preview.data);
+					if (count > 0) {
+						self.preview.counts[0] = count;
+						self.preview.tiles[0] = 0LL;
+						return (int)WAVEFORM_MAPPED;
+					}
+					reader.close();
+				}
+				try {
+					// Only create the cache folder. An obsolete ingest must
+					// never reconstruct a removed project hierarchy.
+					if (FileSystem.mkdirOne(PathTools.dirname(source.path), 0o700) == 0) {
+						string path = f"{source.path}.{MonotonicClock.nanoseconds()}.part";
+						self._build = PeakCacheBuild(source.source, path, self.preview);
+					}
+				} catch (string error) {
+					// A read-only volume can still supply in-memory peaks.
+					self._build = null;
+				}
+			}
+			if (self._build == null) { self._memory = PeakPyramid(self.preview); }
+		}
+		float left[16384];
+		float right[16384];
+		int limit = 16384 - (int)(self._first & 16383LL);
+		long long remaining = source.frames - self._first;
+		if (remaining < (long long)limit) { limit = (int)remaining; }
+		var build = self._build;
+		if (build != null) {
+			bool done = build.step(Span(left, (size_t)limit), Span(right, (size_t)limit));
+			self._first = build.framesDone();
+			if (!done) { return (int)WAVEFORM_MORE; }
+			if (!source.current()) { return (int)WAVEFORM_FAILED; }
+			if (build.publish(source.path, source.source)) { return (int)WAVEFORM_WRITTEN; }
+			build.cancel();
+			return (int)WAVEFORM_BUILT;
+		}
+		var memory = self._memory;
+		if (memory == null) { return (int)WAVEFORM_FAILED; }
+		int count = source.source.decodeInto(self._first, Span(left, (size_t)limit), Span(right, (size_t)limit), reader.scratch);
+		if (count <= 0 || count > limit) { return (int)WAVEFORM_FAILED; }
+		memory.pushStereo(Span(left, (size_t)count), Span(right, (size_t)count));
+		self._first += (long long)count;
+		if (self._first < source.frames) { return (int)WAVEFORM_MORE; }
+		memory.finish();
+		return (int)WAVEFORM_BUILT;
+	}
+
+	@blocking(io)
+	public int step(WaveformReader reader) {
+		var source = self.input;
+		if (source == null) { return (int)WAVEFORM_FAILED; }
+		int result = (int)WAVEFORM_FAILED;
+		try {
+			if (source.current()) {
+				result = self.advance(source, reader);
+				if (!source.current()) { result = (int)WAVEFORM_STALE; }
+			} else { result = (int)WAVEFORM_STALE; }
+		} catch (string error) { result = (int)WAVEFORM_FAILED; }
+		if (result < 0) {
+			var build = self._build;
+			if (build != null) { build.cancel(); }
+		}
+		return result;
+	}
+
+	public void reset() {
+		self.input = null;
+		self._build = null;
+		self._memory = null;
+		self._first = 0LL;
+		self.task = -1;
+	}
+}
+
+/// One fixed payload per slot. Only the worker accesses these decode
+/// fields while its task is outstanding. The owner may already have
+/// replaced the slot's requested address by then.
+class WaveformPage {
+	public Array<short> data = Array(4096);
+	public int offset = 0;
+	public int buckets = 0;
+	public WaveformRevision? input = null;
+	public SlotLease lease;
+	public int task = -1;
+	private bool _sidecar = false;
+	private int _width = 0;
+	private long long _first = 0LL;
+	private long long _end = 0LL;
+	private PeakBucket _partial = PeakBucket();
+
+	public void begin(WaveformRevision source, SlotLease lease, int first, int limit) {
+		self.input = source;
+		self.lease = lease;
+		self._sidecar = !source.path.isEmpty();
+		self.offset = first;
+		self.buckets = 0;
+		self._partial.count = 0;
+		self._width = PeakPyramid.framesPerBucket((int)(lease.item % 7LL));
+		long long span = (long long)self._width * (long long)(limit - first);
+		self._first = ((lease.item / 7LL) * 1024LL + (long long)first) * (long long)self._width;
+		self._end = source.frames - self._first < span ? source.frames : self._first + span;
+	}
+
+	@blocking(io)
+	private int read(WaveformRevision source, WaveformReader reader) {
+		if (self._sidecar) {
+			self._sidecar = false;
+			var cache = reader.open(source);
+			if (cache != null) {
+				int count = cache.copyTile((int)(self.lease.item % 7LL), self.lease.item / 7LL, self.data);
+				if (count > 0) { self.offset = 0; return count; }
+			}
+		}
+		float left[16384];
+		float right[16384];
+		long long remaining = self._end - self._first;
+		size_t want = remaining < 16384LL ? (size_t)remaining : (size_t)16384;
+		int count = source.source.decodeInto(self._first, Span(left, want), Span(right, want), reader.scratch);
+		if (count <= 0 || (size_t)count > want) { return -1; }
+		for (int i = 0; i < count; i++) {
+			self._partial.add(left[i], right[i]);
+			if (self._partial.count == self._width) {
+				self._partial.flush(self.data, self.buckets * 4);
+				self.buckets++;
+			}
+		}
+		self._first += (long long)count;
+		if (self._first < self._end) { return 0; }
+		if (self._partial.count > 0) {
+			self._partial.flush(self.data, self.buckets * 4);
+			self.buckets++;
+		}
+		return self.buckets;
+	}
+
+	@blocking(io)
+	public int step(WaveformReader reader) {
+		var source = self.input;
+		if (source == null || !source.current()) { return (int)WAVEFORM_STALE; }
+		int result = self.read(source, reader);
+		return source.current() ? result : (int)WAVEFORM_STALE;
+	}
+}
+
+class WaveformTasks implements ITaskHandler {
+	public Vector<WaveformPage> pages = [];
+	public Vector<WaveformReader> readers = [];
+	public Vector<WaveformIngest> builds = [];
+
+	public WaveformTasks(int capacity, TaskScheduler scheduler) {
+		int count = Math.max(1, scheduler.workerCount - scheduler.cpuWorkerCount);
+		for (int i = 0; i < scheduler.workerCount; i++) { self.readers.push(WaveformReader()); }
+		for (int i = 0; i < capacity; i++) { self.pages.push(WaveformPage()); }
+		for (int i = 0; i < count; i++) { self.builds.push(WaveformIngest()); }
+	}
+
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		var reader = self.readers.get(worker);
+		if (argument < 0) { return self.builds.get(-argument - 1).step(reader); }
+		try { return self.pages.get(argument).step(reader); }
+		catch (string error) { return -1; }
+	}
+}
+
+class WaveformRequest {
+	public SlotLease lease;
+	public int first = 0;
+	public int limit = 1024;
+	public TaskPriority priority = TASK_IDLE;
+	public double distance = 0.0;
+}
+
+/// One owner thread publishes completed work. Replacing a source keeps
+/// its asset ID and advances the generation. The payload budget depends
+/// only on capacity. One page is 1024 stereo buckets (8192 bytes).
+class WaveformStore {
+	private Map<string, int> _ids = {};
+	private Vector<WaveformRevision> _assets = [];
+	private SlotPool _slots;
+	private WaveformTasks _tasks;
+	private TaskScheduler _scheduler;
+	private int _client = -1;
+	private Vector<WaveformRequest> _requests = [];
+	private Array<unsigned char> _protected;
+	private Array<long long> _ready;
+	private Array<long long> _stats;
+	private int _head = 0;
+	private int _size = 0;
+	private int _firstBuild = -1;
+	private int _lastBuild = -1;
+	private int _running = 0;
+	private bool _retry = false;
+	private double _framesPerPixel = 1.0;
+	private int _direction = 0;
+
+	public WaveformStore(int capacity = 1024, TaskScheduler? scheduler = null) {
+		if (capacity <= 0 || capacity > 2147483647 / 8) { throw "Invalid waveform page capacity"; }
+		self._scheduler = scheduler ?? TaskScheduler.shared();
+		self._slots = SlotPool(capacity);
+		self._tasks = WaveformTasks(capacity, self._scheduler);
+		self._ready = Array(capacity * 4);
+		self._protected = Array(capacity);
+		self._stats = Array(4);
+		for (int i = 0; i < capacity; i++) { self._requests.push(WaveformRequest()); }
+		self._client = self._scheduler.addClient(self._tasks);
+	}
+
+	public bool isOpen() { return self._client >= 0; }
+	public int assetCount() { return self._assets.length; }
+	public int lookupKey(string key) { return self._ids.getOrDefault(key, -1); }
+	private bool valid(int asset) {
+		if (asset < 0 || asset >= self._assets.length) { return false; }
+		var revision = self._assets.get(asset);
+		return !revision.retired.load(MemoryOrder.ACQUIRE);
+	}
+	public long long assetFrames(int asset) { return self.valid(asset) ? self._assets.get(asset).frames : 0LL; }
+	public int assetSampleRate(int asset) { return self.valid(asset) ? self._assets.get(asset).sampleRate : 0; }
+	public int assetGeneration(int asset) { return self.valid(asset) ? self._assets.get(asset).generation : 0; }
+	public int residentCount() { return self._slots.residentCount; }
+	public long long residentBytes() { return (long long)self._slots.residentCount * 8192LL; }
+	public long long pageBudgetBytes() { return (long long)self._slots.capacity * 8192LL; }
+
+	// The slot's stage stores the asset ID. A tile contains at least 16384
+	// frames, so all seven levels fit beside any signed 64-bit tile address
+	// derived from a frame number without narrowing it.
+	private class long long key(int level, long long tile) { return tile * 7LL + (long long)level; }
+
+	public long long tileCount(int asset, int level) {
+		long long frames = self.assetFrames(asset);
+		int width = PeakPyramid.framesPerBucket(level);
+		if (frames <= 0LL || width <= 0) { return 0LL; }
+		return (frames - 1LL) / ((long long)width * 1024LL) + 1LL;
+	}
+
+	private bool complete(int slot, int asset, int level, long long tile) {
+		var page = self._tasks.pages.get(slot);
+		if (page.offset != 0) { return false; }
+		long long width = (long long)PeakPyramid.framesPerBucket(level);
+		long long remaining = (self.assetFrames(asset) - 1LL) / width + 1LL - tile * 1024LL;
+		return page.buckets == 1024 || (long long)page.buckets == remaining;
+	}
+
+	/// 0 absent, 1 queued, 2 resident.
+	public int tileState(int asset, int level, long long tile) {
+		if (tile < 0LL || tile >= self.tileCount(asset, level)) { return 0; }
+		int slot = self._slots.locate(WaveformStore.key(level, tile), asset);
+		if (slot < 0) { return 0; }
+		if (self._slots.stateAt(slot) != SLOT_RESIDENT) { return 1; }
+		return self.complete(slot, asset, level, tile) ? 2 : 0;
+	}
+
+	/// Copy the complete tile, including a short EOF tile. The destination
+	/// offset is in shorts. No part of the destination changes on a miss.
+	public int copyTile(int asset, int level, long long tile, Array<short> dst, int dstOffset = 0) {
+		if (dstOffset < 0 || tile < 0LL || tile >= self.tileCount(asset, level)) { return 0; }
+		int slot = self._slots.find(WaveformStore.key(level, tile), asset);
+		if (slot < 0 || !self.complete(slot, asset, level, tile)) { return 0; }
+		var page = self._tasks.pages.get(slot);
+		int length = page.buckets * 4;
+		if (dstOffset > dst.length - length) { return 0; }
+		dst.copyFrom(dstOffset, page.data, 0, length);
+		self._slots.touch(slot, 0LL);
+		return page.buckets;
+	}
+
+	/// Copy the contiguous resident prefix of buckets intersecting
+	/// [first, end), clipped at EOF. Returns the number of stereo buckets.
+	/// Zoom changes reuse complete source-aligned buckets, including the
+	/// first and last intersecting bucket. Unavailable data stays untouched.
+	public int copyRange(int asset, int level, long long first, long long end, Array<short> dst, int dstOffset = 0) {
+		int width = PeakPyramid.framesPerBucket(level);
+		long long frames = self.assetFrames(asset);
+		if (end > frames) { end = frames; }
+		if (first < 0LL || end <= first || width <= 0 || dstOffset < 0 || dstOffset > dst.length) { return 0; }
+		long long current = first / (long long)width;
+		long long limit = (end - 1LL) / (long long)width + 1LL;
+		int capacity = (dst.length - dstOffset) / 4;
+		int copied = 0;
+		while (current < limit && copied < capacity) {
+			int slot = self._slots.find(WaveformStore.key(level, current / 1024LL), asset);
+			if (slot < 0) { break; }
+			var page = self._tasks.pages.get(slot);
+			int offset = (int)(current & 1023LL) - page.offset;
+			if (offset < 0) { break; }
+			int n = Math.min(page.buckets - offset, capacity - copied);
+			if (limit - current < (long long)n) { n = (int)(limit - current); }
+			if (n <= 0) { break; }
+			dst.copyFrom(dstOffset + 4 * copied, page.data, offset * 4, n * 4);
+			self._slots.touch(slot, 0LL);
+			current += (long long)n;
+			copied += n;
+		}
+		return copied;
+	}
+
+	private void ready(SlotLease lease, int buckets) {
+		if (buckets <= 0 || buckets > 1024 || !self._slots.commit(lease)) { return; }
+		var page = self._tasks.pages.get(lease.slot);
+		page.buckets = buckets;
+		int position = (self._head + self._size) % self._slots.capacity;
+		if (self._size == self._slots.capacity) { self._head = (self._head + 1) % self._slots.capacity; }
+		else { self._size++; }
+		int index = position * 4;
+		self._ready[index] = (long long)lease.stage;
+		self._ready[index + 1] = (long long)self.assetGeneration(lease.stage);
+		self._ready[index + 2] = lease.item;
+		self._ready[index + 3] = (long long)lease.generation;
+	}
+
+	/// Service once, then drain until asset is -1. Ignore notifications
+	/// superseded by source replacement or by reuse of the same address.
+	public struct WaveformReady pollReady() {
+		struct WaveformReady result = {-1, 0, 0, 0LL, 0, 0};
+		while (self._size > 0) {
+			int index = self._head * 4;
+			self._head = (self._head + 1) % self._slots.capacity;
+			self._size--;
+			int asset = (int)self._ready[index];
+			int generation = (int)self._ready[index + 1];
+			if (generation != self.assetGeneration(asset)) { continue; }
+			long long item = self._ready[index + 2];
+			int slot = self._slots.find(item, asset);
+			if (slot < 0 || (long long)self._slots.generationAt(slot) != self._ready[index + 3]) { continue; }
+			result.asset = asset;
+			result.generation = generation;
+			result.level = (int)(item % 7LL);
+			result.tile = item / 7LL;
+			result.firstBucket = self._tasks.pages.get(slot).offset;
+			result.buckets = self._tasks.pages.get(slot).buckets;
+			break;
+		}
+		return result;
+	}
+
+	private void enqueueBuild(WaveformRevision source) {
+		if (source.queued || source.built) { return; }
+		source.queued = true;
+		source.previous = self._lastBuild;
+		if (self._lastBuild >= 0) {
+			var tail = self._assets.get(self._lastBuild);
+			tail.next = source.id;
+		}
+		else { self._firstBuild = source.id; }
+		self._lastBuild = source.id;
+		self.schedule();
+	}
+
+	private void removeBuild(WaveformRevision source) {
+		if (!source.queued) { return; }
+		if (source.previous < 0) { self._firstBuild = source.next; }
+		else {
+			var previous = self._assets.get(source.previous);
+			previous.next = source.next;
+		}
+		if (source.next < 0) { self._lastBuild = source.previous; }
+		else {
+			var next = self._assets.get(source.next);
+			next.previous = source.previous;
+		}
+		source.queued = false;
+		source.previous = -1;
+		source.next = -1;
+	}
+
+	private int registerSource(string key, IWaveformSource source, string path) {
+		if (!self.isOpen() || key.isEmpty() || source == null || source.frames() <= 0LL) { return -1; }
+		int id = self._assets.length;
+		var revision = WaveformRevision(source, path, id, 1);
+		self._ids.put(key, id);
+		self._assets.push(revision);
+		return id;
+	}
+
+	/// Register without I/O. Ingest workers can create the immediate
+	/// sidecar directory and fall back to memory if it is unavailable.
+	/// Set ingest=false to decode only requested windows.
+	public int add(string key, IWaveformSource source, string path = "", bool ingest = true) {
+		int existing = self.lookupKey(key);
+		if (existing >= 0) { return existing; }
+		int id = self.registerSource(key, source, path);
+		if (id >= 0 && ingest) { self.enqueueBuild(self._assets.get(id)); }
+		return id;
+	}
+
+	/// During background project ingest, also prime the first tile of an
+	/// existing sidecar. A missing or corrupt sidecar queues a fresh build.
+	@blocking(io)
+	public int prepare(string key, IWaveformSource source, string path = "") {
+		int existing = self.lookupKey(key);
+		if (existing >= 0) { return existing; }
+		int id = self.registerSource(key, source, path);
+		if (id < 0) { return -1; }
+		var revision = self._assets.get(id);
+		if (!path.isEmpty()) {
+			var cache = PeakCache.open(path, source);
+			if (cache != null) {
+				try {
+					var lease = self._slots.acquireExcept(0LL, id, self._protected);
+					if (lease.slot >= 0) {
+						var page = self._tasks.pages.get(lease.slot);
+						page.offset = 0;
+						int count = cache.copyTile(0, 0LL, page.data);
+						if (count > 0 && revision.current()) {
+							self.ready(lease, count);
+							revision.built = true;
+							self._stats[1]++;
+						} else { self._slots.cancel(lease); }
+					}
+				} finally { cache.close(); }
+			}
+		}
+		if (!revision.built) { self.enqueueBuild(revision); }
+		return id;
+	}
+
+	// Invalidate the address immediately but keep the payload reserved
+	// until a worker acknowledges cancellation. A new request for this
+	// slot may queue before the obsolete decoder returns.
+	private void invalidate(int slot) {
+		var page = self._tasks.pages.get(slot);
+		if (page.task >= 0) { self._scheduler.cancelTask(page.task); }
+		else { page.input = null; self._protected[slot] = (unsigned char)0; }
+		self._slots.evict(slot);
+	}
+
+	private void retireRevision(WaveformRevision revision) {
+		if (revision.retired.load(MemoryOrder.ACQUIRE)) { return; }
+		revision.retired.store(true, MemoryOrder.RELEASE);
+		revision.failed = true;
+		revision.built = false;
+		self.removeBuild(revision);
+		for (int i = 0; i < self._slots.capacity; i++) {
+			if (self._slots.stateAt(i) != SLOT_FREE && self._slots.stageAt(i) == revision.id) { self.invalidate(i); }
+		}
+	}
+
+	/// Install a new revision for a stable asset ID. Sidecar paths should
+	/// include the revision key. The old view can never publish into this
+	/// edition, even if the same tile was already reading on a worker.
+	public int replace(int asset, IWaveformSource source, string path = "", bool ingest = true) {
+		if (asset < 0 || asset >= self._assets.length || source == null || source.frames() <= 0LL) { return 0; }
+		var previous = self._assets.get(asset);
+		if (previous.generation == 2147483647) { throw "Waveform generation exhausted"; }
+		var next = WaveformRevision(source, path, asset, previous.generation + 1);
+		self.retireRevision(previous);
+		self._assets.set(asset, next);
+		if (ingest) { self.enqueueBuild(next); }
+		return next.generation;
+	}
+
+	/// Abandon pending viewport work without interrupting a sequential
+	/// ingest. Resident tiles survive for scroll-back and coarser fallbacks.
+	public void cancelRequests() {
+		if (!self.isOpen()) { return; }
+		for (int i = 0; i < self._slots.capacity; i++) {
+			if (self._slots.stateAt(i) == SLOT_LOADING) { self.invalidate(i); }
+			else if (self._tasks.pages.get(i).task < 0) { self._protected[i] = (unsigned char)0; }
+		}
+	}
+
+	public void setViewportHint(double framesPerPixel, double velocityFramesPerSecond) {
+		int direction = velocityFramesPerSecond < 0.0 ? -1 : (velocityFramesPerSecond > 0.0 ? 1 : 0);
+		if (direction != 0 && self._direction != 0 && direction != self._direction) { self.cancelRequests(); }
+		if (direction != 0) { self._direction = direction; }
+		self._framesPerPixel = framesPerPixel > 0.0 ? framesPerPixel : 1.0;
+	}
+
+	private void submitPage(int slot) {
+		var page = self._tasks.pages.get(slot);
+		if (page.task >= 0) { return; }
+		var request = self._requests.get(slot);
+		if (!self._slots.isCurrent(request.lease)) { return; }
+		if (page.input == null) { page.begin(self._assets.get(request.lease.stage), request.lease, request.first, request.limit); }
+		page.task = self._scheduler.submit(self._client, request.priority, request.distance, request.lease.item, slot, TASK_IO);
+		if (page.task < 0) { self._retry = true; return; }
+		self._running++;
+	}
+
+	/// Schedule at most the page budget. Favor the leading edge on motion,
+	/// including when a large window is clipped to fit the pool.
+	public void request(int asset, int level, long long firstTile, int count, TaskPriority priority) {
+		self.requestTiles(asset, level, firstTile, count, priority, 0LL, 0LL);
+	}
+
+	private void requestTiles(int asset, int level, long long firstTile, int count, TaskPriority priority, long long firstBucket, long long endBucket) {
+		long long available = self.tileCount(asset, level);
+		if (firstTile < 0LL || firstTile >= available || count <= 0) { return; }
+		if (available - firstTile < (long long)count) { count = (int)(available - firstTile); }
+		int length = Math.min(count, self._slots.capacity);
+		int before = self._running;
+		for (int i = 0; i < length; i++) {
+			long long tile = firstTile + (long long)(self._direction > 0 ? count - i - 1 : i);
+			long long start = tile * 1024LL;
+			int first = firstBucket > start ? (int)(firstBucket - start) : 0;
+			int limit = endBucket > 0LL && endBucket < start + 1024LL ? (int)(endBucket - start) : 1024;
+			long long key = WaveformStore.key(level, tile);
+			double distance = (double)i * (double)PeakPyramid.framesPerBucket(level) * 1024.0 / self._framesPerPixel;
+			int slot = self._slots.locate(key, asset);
+			if (slot >= 0) {
+				bool covers;
+				if (self._slots.stateAt(slot) == SLOT_RESIDENT) {
+					var page = self._tasks.pages.get(slot);
+					covers = (page.offset <= first && page.offset + page.buckets >= limit) || self.complete(slot, asset, level, tile);
+				} else {
+					var desired = self._requests.get(slot);
+					covers = desired.first <= first && desired.limit >= limit;
+				}
+				if (!covers) { self.invalidate(slot); slot = -1; }
+			}
+			if (slot >= 0) {
+				if (self._slots.stateAt(slot) == SLOT_RESIDENT) {
+					self._slots.touch(slot, 0LL);
+					self._protected[slot] = (unsigned char)1;
+					continue;
+				}
+				var pending = self._requests.get(slot);
+				if ((int)priority < (int)pending.priority || (priority == pending.priority && distance < pending.distance)) {
+					pending.priority = priority;
+					pending.distance = distance;
+					var page = self._tasks.pages.get(slot);
+					if (page.task >= 0 && self._slots.isCurrent(page.lease)) { self._scheduler.reprioritize(page.task, priority, distance); }
+				}
+				continue;
+			}
+			var lease = self._slots.acquire(key, asset);
+			if (lease.slot < 0) { break; }
+			var demand = self._requests.get(lease.slot);
+			demand.lease = lease;
+			demand.first = first;
+			demand.limit = limit;
+			demand.priority = priority;
+			demand.distance = distance;
+			self._protected[lease.slot] = (unsigned char)1;
+			self.submitPage(lease.slot);
+		}
+		if (self._running > before) { self._scheduler.pump(); }
+	}
+
+	/// Choose one level for this zoom, covering [first, end) with no
+	/// additional tile for an aligned end. Returns the complete interval
+	/// even if the caller must page across it in several windows.
+	public struct PeakWindow requestRange(int asset, long long first, long long end, double framesPerPixel, TaskPriority priority = TASK_VISIBLE) {
+		long long frames = self.assetFrames(asset);
+		var window = PeakPyramid.window(first, end > frames ? frames : end, framesPerPixel);
+		long long size = window.endTile - window.firstTile;
+		if (size <= 0LL) { return window; }
+		int count = size > (long long)self._slots.capacity ? self._slots.capacity : (int)size;
+		long long start = self._direction > 0 ? window.endTile - (long long)count : window.firstTile;
+		self.requestTiles(asset, window.level, start, count, priority, window.firstBucket, window.endBucket);
+		return window;
+	}
+
+	private void schedule() {
+		int before = self._running;
+		if (self._retry) {
+			self._retry = false;
+			for (int i = 0; i < self._slots.capacity; i++) {
+				if (self._slots.stateAt(i) == SLOT_LOADING && self._tasks.pages.get(i).task < 0) { self.submitPage(i); }
+				if (self._retry) { break; }
+			}
+		}
+		for (int i = 0; i < self._tasks.builds.length; i++) {
+			var job = self._tasks.builds.get(i);
+			if (job.task >= 0) { continue; }
+			if (job.input == null) {
+				if (self._firstBuild < 0) { continue; }
+				var source = self._assets.get(self._firstBuild);
+				self.removeBuild(source);
+				job.input = source;
+			}
+			job.task = self._scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, -i - 1, TASK_IO);
+			if (job.task < 0) { self._retry = true; break; }
+			self._running++;
+		}
+		if (self._running > before) { self._scheduler.pump(); }
+	}
+
+	private void collectBuild(WaveformIngest job, int result) {
+		job.task = -1;
+		var source = job.input;
+		if (source == null) { job.reset(); return; }
+		if (source.retired.load(MemoryOrder.ACQUIRE)) {
+			// A superseded partial writer still owns its staging file.
+			// Reissue once so cancellation and unlink run on the I/O lane.
+			if (result != (int)WAVEFORM_MORE) { job.reset(); }
+			return;
+		}
+		if (result == (int)WAVEFORM_STALE) {
+			self.retireRevision(source);
+			self._stats[3]++;
+			job.reset();
+			return;
+		}
+		if (result >= 0) {
+			for (int level = 0; level < 7; level++) {
+				int count = job.preview.counts[level];
+				if (count <= 0) { continue; }
+				long long key = WaveformStore.key(level, job.preview.tiles[level]);
+				if (self._slots.locate(key, source.id) >= 0) { continue; }
+				// Idle ingest never displaces a requested visible page or
+				// writes a slot still lent to an obsolete worker.
+				var lease = self._slots.acquireExcept(key, source.id, self._protected);
+				if (lease.slot < 0) { break; }
+				var page = self._tasks.pages.get(lease.slot);
+				page.offset = 0;
+				page.data.copyFrom(0, job.preview.data, level * 4096, count * 4);
+				self.ready(lease, count);
+			}
+		}
+		if (result == (int)WAVEFORM_MORE) { return; }
+		source.failed = result < 0;
+		source.built = result > 0;
+		if (source.failed) { self._stats[3]++; }
+		else if (result == (int)WAVEFORM_MAPPED) { self._stats[1]++; }
+		else { self._stats[0]++; }
+		if (result == (int)WAVEFORM_WRITTEN) { self._stats[2]++; }
+		job.reset();
+	}
+
+	private void collectPage(int slot, int result) {
+		var page = self._tasks.pages.get(slot);
+		page.task = -1;
+		if (!self._slots.isCurrent(page.lease)) {
+			page.input = null;
+			if (self._slots.stateAt(slot) == SLOT_LOADING) { self.submitPage(slot); }
+			else { self._protected[slot] = (unsigned char)0; }
+			return;
+		}
+		if (result == (int)WAVEFORM_STALE) {
+			self.retireRevision(self._assets.get(page.lease.stage));
+			return;
+		}
+		if (result == 0) { self.submitPage(slot); return; }
+		page.input = null;
+		if (result > 0) { self.ready(page.lease, result); }
+		else {
+			self._slots.cancel(page.lease);
+			self._protected[slot] = (unsigned char)0;
+		}
+	}
+
+	/// A service turn collects only work already outstanding on entry.
+	/// Work reissued for another decode slice yields to the next turn.
+	public bool service() {
+		if (!self.isOpen()) { return false; }
+		if (self._running == 0 && !self._retry && self._firstBuild < 0) { return false; }
+		int limit = self._running;
+		if (limit > 0) { self._scheduler.pump(); }
+		for (int i = 0; i < limit; i++) {
+			var done = self._scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+			self._running--;
+			int result = done.ran ? done.result : -1;
+			if (done.argument < 0) { self.collectBuild(self._tasks.builds.get(-done.argument - 1), result); }
+			else { self.collectPage(done.argument, result); }
+		}
+		self.schedule();
+		if (self._running > 0) { self._scheduler.pump(); }
+		return self._running > 0 || self._retry || self._firstBuild >= 0;
+	}
+
+	/// For offline ingest. The interactive renderer uses service and
+	/// pollReady instead of waiting for a whole recording.
+	@blocking(threadWait)
+	public bool waitBuilt(int asset, int timeoutMs) {
+		if (!self.valid(asset)) { return false; }
+		var revision = self._assets.get(asset);
+		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMs);
+		while (!revision.built && !revision.failed) {
+			bool active = self.service();
+			if (!active || revision.built || revision.failed || !MonotonicClock.before(deadline)) { break; }
+			self._scheduler.waitForCompletion(2);
+		}
+		return revision.built;
+	}
+
+	/// Counts of completed reductions, reopened sidecars, published
+	/// sidecars and failed reductions, respectively.
+	public long long stat(int which) { return self.isOpen() && which >= 0 && which < 4 ? self._stats[which] : 0LL; }
+
+	/// Close after the final owner use. Outstanding jobs are canceled
+	/// before freeing pages, staging files or worker mappings.
+	public void close() {
+		if (!self.isOpen()) { return; }
+		self._scheduler.removeClient(self._client);
+		self._client = -1;
+		self._tasks.builds.clear();
+		self._tasks.pages.clear();
+		for reader in self._tasks.readers { reader.close(); }
+		self._tasks.readers.clear();
+		self._requests.clear();
+		self._slots.clear();
+		self._assets.clear();
+		self._ids.clear();
+		self._size = 0;
+	}
+
+	public void __del__() { self.close(); }
+}

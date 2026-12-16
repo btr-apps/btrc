@@ -1,0 +1,209 @@
+//! Bind sparse effect curves to a processor's input order once. Each
+//! rendering bank has its own cursors and values. Playback and bounce
+//! can retain the same immutable curves while seeking independently.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.EffectCurve;
+import Library.Media.DSP.PedalChain;
+import Library.Media.DSP.PedalChainPreset;
+import Library.Media.DSP.PedalVoice;
+import Library.Media.Realtime.RealtimeVoice;
+
+struct EffectLane {
+	struct EffectCurveView curve;
+	struct EffectCurveCursor cursor;
+	float minimum;
+	float maximum;
+	int index;
+	int stage;
+	int local;
+};
+
+/// Contiguous parameter changes for an external processor. Borrow only
+/// for the call into the provider. Both arrays have exactly count entries.
+struct EffectLanePacket {
+	int* indices;
+	float* values;
+	int count;
+	unsigned long long signature;
+};
+
+struct EffectLaneState {
+	struct EffectLane* lanes;
+	struct EffectLanePacket targets;
+	long long lastTick;
+	bool sampled;
+};
+
+/// A pinned bank's borrow. The count is the number of automated inputs,
+/// independent of the processor's total parameter count. A zeroed view
+/// is inert. Only one renderer advances a given bank.
+struct EffectLaneView {
+	struct EffectLaneState* _state;
+	int count;
+	int sampleRate;
+	float beatMs;
+	struct SamplePlane values;
+	struct PedalSnapshotView pedals;
+};
+
+/// Prepare off the audio thread. Keep the owner alive through the last
+/// callback using its view, including any outstanding render tasks.
+class EffectLaneBank {
+	private RealtimeVoice<struct EffectLaneState> _state;
+	private RealtimeVoice<struct EffectLane> _lanes;
+	private RealtimeVoice<int>? _indices = null;
+	private Vector<EffectCurve> _curves = [];
+	private PedalChainPreset? _program = null;
+	private PedalSnapshot? _snapshot = null;
+	private struct EffectLaneView _view;
+	private int _controls;
+	private int _capacity;
+	private int _previous = -1;
+	private bool _sealed = false;
+
+	/// Reserve at most one curve per input. Native effects receive a full
+	/// input plane. Hosted processors use only the automated entries and
+	/// their original parameter indices, in binding order.
+	public EffectLaneBank(int controls, int capacity, int sampleRate, float beatMs, PedalChainPreset? pedals = null, bool hosted = false, unsigned long long signature = 0ULL) {
+		if (controls < 0 || capacity < 0 || sampleRate <= 0 || !Math.isFiniteFloat(beatMs) || beatMs <= 0.0f) { throw "Invalid effect lane layout"; }
+		if (pedals != null && (hosted || pedals.controlCount() != controls)) { throw "Mismatched pedal controls"; }
+		self._controls = controls;
+		self._capacity = Math.min(controls, capacity);
+		int rows = Math.max(1, self._capacity);
+		self._state = new RealtimeVoice<struct EffectLaneState>(1, hosted ? rows : Math.max(1, controls), 1);
+		self._lanes = new RealtimeVoice<struct EffectLane>(rows);
+		var state = self._state.state();
+		state->lanes = self._lanes.state();
+		state->targets.values = self._state.plane();
+		struct EffectLaneView view = {};
+		view._state = state;
+		view.values = self._state.planeView();
+		view.sampleRate = sampleRate;
+		view.beatMs = beatMs;
+		if (hosted) {
+			var indices = new RealtimeVoice<int>(rows);
+			state->targets.indices = indices.state();
+			state->targets.signature = signature;
+			self._indices = indices;
+		}
+		if (pedals != null) {
+			var snapshot = PedalSnapshot(pedals, sampleRate);
+			view.pedals = snapshot.view();
+			self._program = pedals;
+			self._snapshot = snapshot;
+		}
+		self._view = view;
+	}
+
+	/// Resolve stable pedal IDs against this bank's order on the control
+	/// thread. Reject stale lanes before allocating a replacement snapshot.
+	class EffectLaneBank forPedals(PedalChainPreset program, Map<string, EffectCurve> curves, int sampleRate, float beatMs) {
+		if (program == null || curves == null) { throw "Missing pedal automation"; }
+		for id, curve in curves {
+			if (curve == null || program.indexOf(id) < 0) { throw f"Invalid pedal lane {id}"; }
+		}
+		int count = program.controlCount();
+		var lanes = EffectLaneBank(count, curves.length, sampleRate, beatMs, program);
+		for (int i = 0; i < count; i++) {
+			var control = program.controlAt(i);
+			lanes.bind(i, program.getParameter(control.id), control.minimum, control.maximum, curves.has(control.id) ? curves.get(control.id) : null);
+		}
+		return lanes;
+	}
+
+	/// Bind controls in increasing index order. An absent curve keeps its
+	/// baseline. Skipped inputs stay zero in the full input plane.
+	public void bind(int index, float current, float minimum, float maximum, EffectCurve? curve = null) {
+		if (self._sealed || index <= self._previous || index >= self._controls) { throw "Invalid effect lane index"; }
+		if (!Math.isFiniteFloat(current) || !Math.isFiniteFloat(minimum) || !Math.isFiniteFloat(maximum) || minimum > maximum) { throw "Invalid effect lane range"; }
+		var state = self._state.state();
+		if (curve != null) {
+			int position = state->targets.count;
+			if (position >= self._capacity) { throw "Too many effect lanes"; }
+			struct EffectLane lane = {};
+			lane.curve = curve.view();
+			lane.minimum = minimum;
+			lane.maximum = maximum;
+			lane.index = index;
+			lane.stage = -1;
+			var pedals = self._program;
+			if (pedals != null) {
+				lane.stage = pedals.stageIndex(index);
+				lane.local = pedals.localIndex(index);
+				if (lane.local < 0 || lane.local >= PEDAL_STAGE_CONTROLS) { throw "Invalid pedal lane control"; }
+			}
+			self._curves.push(curve);
+			if (state->targets.indices != null) {
+				state->targets.indices[position] = index;
+				state->targets.values[position] = current;
+				lane.index = position;
+			}
+			state->lanes[position] = lane;
+			state->targets.count = position + 1;
+		}
+		if (state->targets.indices == null) { state->targets.values[index] = current; }
+		self._previous = index;
+	}
+
+	/// Seal the binding. Copies of this view share one set of cursors.
+	public struct EffectLaneView view() {
+		self._sealed = true;
+		var result = self._view;
+		var state = self._state.state();
+		result.count = state->targets.count;
+		return result;
+	}
+}
+
+/// Evaluate all lanes at one absolute transport tick, before processing
+/// its samples. The host chooses the clock and splits at control boundaries.
+class EffectLanes {
+	/// True on the first evaluation and when a target changes. Repeated
+	/// ticks do no work. A seek or loop resolves directly at the new tick.
+	@realtime
+	class bool sample(struct EffectLaneView view, long long tick) {
+		var state = view._state;
+		if (state == null || state->targets.count == 0 || (state->sampled && state->lastTick == tick)) { return false; }
+		bool first = !state->sampled;
+		bool changed = false;
+		int count = state->targets.count;
+		float* values = state->targets.values;
+		int stage = -1;
+		struct PedalChanges changes = {};
+		for (int i = 0; i < count; i++) {
+			struct EffectLane* lane = &state->lanes[i];
+			float value = Math.fclamp(EffectCurve.value(lane->curve, tick, &lane->cursor), lane->minimum, lane->maximum);
+			if (!first && value == values[lane->index]) { continue; }
+			values[lane->index] = value;
+			// Increasing binding indices keep each pedal's lanes contiguous.
+			// Never compile an intermediate combination of simultaneous knobs.
+			if (lane->stage >= 0) {
+				if (lane->stage != stage) {
+					if (stage >= 0) { PedalVoices.automateStage(view.pedals, stage, changes); }
+					stage = lane->stage;
+					changes.fields = 0;
+				}
+				changes.fields |= 1 << lane->local;
+				changes.values[lane->local] = value;
+			}
+			changed = true;
+		}
+		if (stage >= 0) { PedalVoices.automateStage(view.pedals, stage, changes); }
+		state->lastTick = tick;
+		state->sampled = true;
+		return changed;
+	}
+
+	/// Keep sending the current targets on unchanged ticks. Native DSP
+	/// and empty bindings have no external parameter packet.
+	@realtime
+	class struct EffectLanePacket packet(struct EffectLaneView view) {
+		var state = view._state;
+		if (state != null && state->targets.indices != null && state->targets.count > 0) { return state->targets; }
+		struct EffectLanePacket empty = {};
+		return empty;
+	}
+}

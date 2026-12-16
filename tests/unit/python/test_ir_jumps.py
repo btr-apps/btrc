@@ -25,6 +25,7 @@ from src.compiler.python.ir.nodes import (
     IRLiteral,
     IRModule,
     IRObjectiveCAutoreleasePool,
+    IRObjectiveCBlock,
     IRObjectiveCExceptionBoundary,
     IRReturn,
     IRStatementSequence,
@@ -128,6 +129,7 @@ def test_jump_sequence_fallthrough(statements, expected):
     [
         ([IRGoto("missing")], "has no label"),
         ([IRLabel("unused")], "has no goto"),
+        ([IRLabel("z_first"), IRLabel("a_second")], "IR label 'z_first' has no goto in this function"),
         ([IRGoto("x"), IRLabel("x"), IRLabel("x")], "Duplicate IR label"),
         ([IRGoto("inner"), IRBlock(stmts=[IRLabel("inner")])], "nested statement list"),
         ([IRBlock(stmts=[IRGoto("other")]), IRBlock(stmts=[IRLabel("other")])], "nested statement list"),
@@ -153,6 +155,44 @@ def test_malformed_jump_ir_is_rejected(statements, diagnostic):
 def test_jump_cannot_leave_native_protected_region(boundary, language):
     module = _module([boundary(IRBlock(stmts=[IRGoto("out")])), IRLabel("out")], language=language)
     with pytest.raises(ValueError, match="exception or autorelease"):
+        IRVerifier(module).validate()
+
+
+def test_control_names_are_local_to_each_native_scope():
+    pool = IRObjectiveCAutoreleasePool(IRBlock())
+    arm = IRBlock(stmts=[pool, IRBlock(stmts=[IRGoto("done")]), IRLabel("done")])
+    boundary = IRObjectiveCExceptionBoundary(arm, IRBlock())
+    closure = IRObjectiveCBlock(CType("void"), [], IRBlock(stmts=[IRGoto("done"), IRLabel("done")]))
+    module = _module([boundary, IRExprStmt(closure)], language="objective-c")
+    IRVerifier(module).validate()
+
+    pool.body.stmts.append(IRGoto("done"))
+    with pytest.raises(ValueError, match="IR goto 'done' crosses an exception or autorelease boundary"):
+        IRVerifier(module).validate()
+    pool.body.stmts.clear()
+
+    closure.body.stmts = [IRExprStmt(IRCall("callee", [], unwind="done"))]
+    with pytest.raises(ValueError, match="IR call unwind 'done' has no label in this function"):
+        IRVerifier(module).validate()
+    closure.body.stmts = [IRGoto("inner"), IRLabel("inner")]
+    module.function_defs[0].error_exit = "inner"
+    with pytest.raises(ValueError, match="IR error exit 'inner' has no label in function 'main'"):
+        IRVerifier(module).validate()
+
+
+def test_control_flow_errors_follow_body_order_then_error_return_order():
+    invoke = IRExprStmt(IRCall("callee", [], unwind="missing"))
+    module = _module([invoke], language="c++")
+    boundary = IRCxxExceptionBoundary(
+        IRBlock(stmts=[IRGoto("body_first")]),
+        IRBlock(stmts=[IRGoto("failure")]),
+        IRBlock(stmts=[IRGoto("allocation")]),
+    )
+    module.function_defs.append(IRFunctionDef("other", CType("void"), body=IRBlock(stmts=[boundary])))
+    with pytest.raises(ValueError, match="IR goto 'body_first' has no label in this function"):
+        IRVerifier(module).validate()
+    module.function_defs.pop()
+    with pytest.raises(ValueError, match="IR call unwind 'missing' has no label in function 'main'"):
         IRVerifier(module).validate()
 
 

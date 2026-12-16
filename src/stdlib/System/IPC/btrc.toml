@@ -2,10 +2,21 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_ipc"
-exports = ["IPC", "ShmRecordRing", "ShmRingBuffer", "ShmSnapshot"]
+exports = ["IPC", "SharedRegion", "ShmRecordRing", "ShmRingBuffer", "ShmSnapshot"]
 
 [dependencies]
 Core = { path = "../../Core" }
+platform = { path = "../Platform" }
+
+# A typed view of the existing platform mapping. No new OS wrapper.
+[[native.bindings]]
+module = "SharedRegion"
+header = "ShmRingPlatform.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcShmMapping", "btrcShmPlatformNameValid", "btrcShmPlatformOpen", "btrcShmPlatformCreate", "btrcShmPlatformRemove", "btrcShmPlatformUnmap"]
+read-only-borrows = ["btrcShmPlatformNameValid.name", "btrcShmPlatformOpen.name", "btrcShmPlatformCreate.name", "btrcShmPlatformRemove.name"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 # One module and one ring implementation for every system; only the region,
 # the wait and the process check differ, one source file per family.
@@ -91,31 +102,31 @@ os = ["android", "ios", "linux", "macos", "web", "windows"]
 path = "Unix/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
+modules = ["SharedRegion", "ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["android", "ios", "linux", "macos"]
 
 [[native.sources]]
 path = "Windows/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
+modules = ["SharedRegion", "ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["windows"]
 
 [[native.sources]]
 path = "Web/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
+modules = ["SharedRegion", "ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["web"]
 
 # shm_open is in librt before glibc 2.34.
 [[native.libraries]]
 name = "rt"
-modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
+modules = ["SharedRegion", "ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["linux"]
 
 # ASharedMemory_create.
 [[native.libraries]]
 name = "android"
-modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
+modules = ["SharedRegion", "ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["android"]

@@ -1,0 +1,101 @@
+//! Frame positions, beats and loop ranges shared by control and audio threads.
+//! Assign each cell one representation. Use a complete transport
+//! snapshot when the reader needs several fields from the same callback.
+
+import Library.Media.Realtime.OwnedBuffer;
+
+/// A fixed address borrowed from AudioPositions. Keep the owner until
+/// every callback and worker using the view has drained.
+struct AudioPositionView {
+	struct OwnedBufferStorage _cells;
+};
+
+/// One half-open range in beats. The endpoints survive disabling the loop.
+struct AudioLoopRange {
+	bool enabled;
+	float first;
+	float end;
+};
+
+/// Full-width timeline registers. Multiple threads may update a cell.
+/// Targets must support lock-free signed 64-bit atomics.
+class AudioPositions {
+	private AtomicBuffer<long long> _cells;
+
+	public AudioPositions(int capacity) {
+		if (capacity <= 0) { throw "Invalid audio position capacity"; }
+		self._cells = new AtomicBuffer<long long>((size_t)capacity);
+		if (!self._cells.opened()) { throw "Cannot allocate audio positions"; }
+		var cells = self._cells.borrow();
+		for (int i = 0; i < capacity; i++) { cells[i].init(0LL); }
+	}
+
+	public struct AudioPositionView view() {
+		struct AudioPositionView result = {};
+		result._cells.values = (unsigned char*)self._cells.borrow();
+		result._cells.count = self._cells.length;
+		result._cells.valueSize = sizeof(Atomic<long long>);
+		return result;
+	}
+
+	@realtime
+	private class Atomic<long long>* at(struct AudioPositionView view, int cell) {
+		if (cell < 0 || (size_t)cell >= view._cells.count) { return null; }
+		Atomic<long long>* cells = (Atomic<long long>*)OwnedBuffers.borrow(&view._cells, sizeof(Atomic<long long>));
+		return cells == null ? null : &cells[cell];
+	}
+
+	/// Empty views and invalid cells return zero.
+	@realtime
+	class long long load(struct AudioPositionView view, int cell) {
+		var value = AudioPositions.at(view, cell);
+		return value == null ? 0LL : value[0].load(MemoryOrder.ACQUIRE);
+	}
+
+	/// Publish one signed position. Empty views and invalid cells are inert.
+	@realtime
+	class void store(struct AudioPositionView view, int cell, long long value) {
+		var target = AudioPositions.at(view, cell);
+		if (target != null) { target[0].store(value, MemoryOrder.RELEASE); }
+	}
+
+	/// Keep the exact project beat, including negative seek sentinels.
+	/// Use store for 64-bit frame positions.
+	@realtime
+	class void storeBeat(struct AudioPositionView view, int cell, float beat) {
+		AudioPositions.store(view, cell, (long long)floatBitsToUint(beat));
+	}
+
+	@realtime
+	class float loadBeat(struct AudioPositionView view, int cell) {
+		return uintBitsToFloat((uint)AudioPositions.load(view, cell));
+	}
+
+	/// Atomically publish both endpoints and activation. Nonnegative,
+	/// finite beats leave a sign bit for the switch. Canonicalize signed
+	/// zero, disable empty ranges and clear malformed ranges.
+	@realtime
+	class void storeRange(struct AudioPositionView view, int cell, bool enabled, float first, float end) {
+		uint low = floatBitsToUint(first) & 0x7fffffffu;
+		uint high = floatBitsToUint(end) & 0x7fffffffu;
+		if (!(first >= 0.0f && end >= first) || high >= 0x7f800000u) {
+			AudioPositions.store(view, cell, 0LL);
+			return;
+		}
+		if (enabled && first < end) { low |= 0x80000000u; }
+		AudioPositions.store(view, cell, ((long long)high << 32) | (long long)low);
+	}
+
+	/// Take a coherent range with one acquire. Empty views and invalid
+	/// cells return a disabled zero-length range.
+	@realtime
+	class struct AudioLoopRange loadRange(struct AudioPositionView view, int cell) {
+		long long word = AudioPositions.load(view, cell);
+		uint low = (uint)word;
+		struct AudioLoopRange result = {};
+		result.enabled = (low & 0x80000000u) != 0u;
+		result.first = uintBitsToFloat(low & 0x7fffffffu);
+		result.end = uintBitsToFloat((uint)(word >> 32));
+		return result;
+	}
+}

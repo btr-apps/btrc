@@ -1,0 +1,139 @@
+//! Read-only function batches on a single-unit optimizer snapshot.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.System.Concurrency.WorkerPools;
+
+import ../ir/Model.btrc;
+import ../ir/optimization/ArcElision.btrc;
+import ../ir/optimization/Optimizer.btrc;
+import ../ir/optimization/exceptions/Guards.btrc;
+import ./ModularAnalysis.btrc;
+import ./ModuleUnits.btrc;
+
+class OptimizerGuardWorker implements IWorkerRequestHandler {
+	private ErrorGuardPruner pruner;
+	private Vector<IRFunction> functions;
+	private int stride;
+
+	public OptimizerGuardWorker(ErrorGuardPruner pruner, Vector<IRFunction> functions, int stride) {
+		self.pruner = pruner;
+		self.functions = functions;
+		self.stride = stride;
+	}
+
+	public string handle(string request) {
+		self.pruner.verifyFunctions(self.functions, Strings.toInt(request), self.stride);
+		return request;
+	}
+}
+
+class OptimizerEscapeWorker implements IWorkerRequestHandler {
+	private ArcElisionPass arc;
+	private Vector<IRFunction> functions;
+	private Map<string, IRFunction> definedFns;
+	private Map<string, bool> candidateClasses;
+	private int stride;
+
+	public OptimizerEscapeWorker(ArcElisionPass arc, Vector<IRFunction> functions, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses, int stride) {
+		self.arc = arc;
+		self.functions = functions;
+		self.definedFns = definedFns;
+		self.candidateClasses = candidateClasses;
+		self.stride = stride;
+	}
+
+	public string handle(string request) {
+		ModularTextWriter writer = ModularTextWriter();
+		Map<int, Vector<string>> found = {};
+		for (int i = Strings.toInt(request); i < self.functions.length; i += self.stride) {
+			self.arc.inspectParameters(self.functions.get(i), self.definedFns, self.candidateClasses, found);
+			writer.writeInt(found.length);
+			for index in found.keys().sorted() {
+				writer.writeInt(index);
+				writer.writeStrings(found.get(index));
+			}
+		}
+		return writer.finish();
+	}
+}
+
+/* One strided request per worker, like ForkedFunctionMap. Each phase ends
+ * before the next IR mutation. A failed or incomplete batch is discarded
+ * and the original pass determines the first diagnostic in function order. */
+class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis {
+	private IWorkerPoolFactory factory;
+	private int jobs;
+
+	public OptimizerWorkers(IWorkerPoolFactory factory, int jobs) {
+		self.factory = factory;
+		self.jobs = jobs > 0 ? jobs : factory.suggestedWorkers();
+	}
+
+	class void configure(IROptimizer optimizer, IWorkerPoolFactory? factory, int jobs) {
+		if (factory == null || jobs == 1) { return; }
+		var runner = OptimizerWorkers(factory, jobs);
+		optimizer.guardVerification = runner;
+		optimizer.escapeAnalysis = runner;
+	}
+
+	private int workerCount(int functions) {
+		/* Keep the same minimum batch as ForkedFunctionMap. */
+		int batches = functions / 64;
+		return batches < self.jobs ? batches : self.jobs;
+	}
+
+	private Vector<string>? collect(int count, IWorkerRequestHandler handler) {
+		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.factory, count, count, handler, "opt-function");
+		if (workers == null) { return null; }
+		Vector<string> replies = [];
+		try {
+			var wave = ModuleUnitDispatch(workers);
+			for (int i = 0; i < count; i++) { wave.submit(Strings.fromInt(i), -1); }
+			for (int i = 0; i < count; i++) { replies.push(wave.nextReply().payload); }
+		} catch (string error) {
+			workers.terminate();
+			return null;
+		}
+		if (!workers.close()) { return null; }
+		return replies;
+	}
+
+	public bool verifyGuards(ErrorGuardPruner pruner, Vector<IRFunction> functions) {
+		int count = self.workerCount(functions.length);
+		if (count < 2) { return false; }
+		Vector<string>? replies = self.collect(count, OptimizerGuardWorker(pruner, functions, count));
+		if (replies == null) { return false; }
+		for (int i = 0; i < count; i++) {
+			if (replies.get(i) != Strings.fromInt(i)) { return false; }
+		}
+		return true;
+	}
+
+	public Map<string, Vector<string>>? parameterDependencies(ArcElisionPass arc, Vector<IRFunction> functions, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses) {
+		int count = self.workerCount(functions.length);
+		if (count < 2) { return null; }
+		Vector<string>? replies = self.collect(count, OptimizerEscapeWorker(arc, functions, definedFns, candidateClasses, count));
+		if (replies == null) { return null; }
+		Vector<ModularTextReader> readers = [];
+		for reply in replies { readers.push(ModularTextReader(reply)); }
+		Map<string, Vector<string>> dependencies = {};
+		for (int i = 0; i < functions.length; i++) {
+			IRFunction fn = functions.get(i);
+			ModularTextReader reader = readers.get(i % count);
+			int n = reader.readInt();
+			if (!reader.ok || n < 0 || n > fn.params.length) { return null; }
+			int previous = -1;
+			for (int j = 0; j < n; j++) {
+				int index = reader.readInt();
+				Vector<string> deps = [];
+				if (index <= previous || index >= fn.params.length || !reader.readStrings(deps)) { return null; }
+				dependencies.put(f"{fn.name}#{index}", deps);
+				previous = index;
+			}
+		}
+		for reader in readers { if (!reader.atEnd()) { return null; } }
+		return dependencies;
+	}
+}

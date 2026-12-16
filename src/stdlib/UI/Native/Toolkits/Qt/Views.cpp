@@ -331,6 +331,7 @@ void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* pl
 	if (toolbar == nullptr) { return; }
 	auto* field = new QLineEdit(toolbar->bar);
 	field->setPlaceholderText(textOf(placeholder));
+	field->setAccessibleName(textOf(placeholder));
 	field->setClearButtonEnabled(true);
 	field->setMaximumWidth(240);
 	QIcon find = iconOf("search");
@@ -371,9 +372,18 @@ void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool chec
 	toolbar->silent = false;
 }
 
+void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item) {
+	ToolItem* entry = findItem(toolbarOf(control), item);
+	if (entry != nullptr && entry->search != nullptr && entry->search->isEnabled()) {
+		entry->search->setFocus(Qt::ShortcutFocusReason);
+	}
+}
+
 void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
 	ToolItem* entry = findItem(toolbarOf(control), item);
-	if (entry != nullptr && entry->search != nullptr) { entry->search->setText(textOf(text)); }
+	if (entry == nullptr || entry->search == nullptr) { return; }
+	const auto value = textOf(text);
+	if (entry->search->text() != value) { entry->search->setText(value); }
 }
 
 void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
@@ -381,6 +391,7 @@ void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char*
 	if (entry == nullptr) { return; }
 	if (entry->search != nullptr) {
 		entry->search->setPlaceholderText(textOf(label));
+		entry->search->setAccessibleName(textOf(label));
 		return;
 	}
 	entry->action->setText(textOf(label));
@@ -1388,6 +1399,7 @@ const char* btrcShimBackdropLimitation(void) { return "Qt Widgets has no system 
 const BtrcShimHostFamily btrcQtHostFamily = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimToolbarFamily btrcQtToolbarFamily = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimToolbarSearchFamily btrcQtToolbarSearchFamily = {.size = sizeof(BtrcShimToolbarSearchFamily), BTRC_SHIM_TOOLBAR_SEARCH(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
+const BtrcShimToolbarFocusFamily btrcQtToolbarFocusFamily = {.size = sizeof(BtrcShimToolbarFocusFamily), BTRC_SHIM_TOOLBAR_FOCUS(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimSplitFamily btrcQtSplitFamily = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimTableFamily btrcQtTableFamily = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};
 const BtrcShimPopoverFamily btrcQtPopoverFamily = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_QT_ENTRY, BTRC_QT_VOID_ENTRY)};

@@ -189,7 +189,8 @@ module Btrc {
             attributes(int line, int col)
 
     stmt = VarDeclStmt(type_expr? type, identifier name,
-                       expr? initializer, bool is_state, bool is_weak, int name_line, int name_col)
+                       expr? initializer, bool is_state, bool is_weak, decorator* decorators,
+                       int name_line, int name_col)
          | ReturnStmt(expr? value)
          | IfStmt(expr condition, block then_block,
                   if_else? else_block)
@@ -248,7 +249,7 @@ module Btrc {
          | SuperExpr
          | BinaryExpr(expr left, string op, expr right)
          | UnaryExpr(string op, expr operand, bool prefix)
-         | CallExpr(expr callee, expr* args, identifier* arg_names)
+         | CallExpr(expr callee, expr* args, identifier* arg_names, type_expr* generic_args)
          | IndexExpr(expr obj, expr index)
          | FieldAccessExpr(expr obj, identifier field,
                            bool arrow, bool optional)

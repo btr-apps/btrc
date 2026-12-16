@@ -106,6 +106,12 @@ int main() {
     assert completed.returncode == 0, completed.stderr
 
 
+LOCAL_KEY_EVENT_BINDINGS = (
+    '"NSEventTypeKeyUp", "-[NSWindow windowNumber]", "-[NSApplication sendEvent:]", '
+    '"+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]"'
+)
+
+
 @pytest.mark.parametrize("sanitize", [False, True])
 @pytest.mark.macos_gui
 def test_native_window_keyboard_monitor(native_project, native_compile, gui_provider_root, sanitize):
@@ -118,8 +124,7 @@ def test_native_window_keyboard_monitor(native_project, native_compile, gui_prov
     manifest.write_text(
         manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "KeyboardInput.h"\n'
         'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
-        'symbols = ["NSEventTypeKeyUp", "-[NSWindow windowNumber]", "-[NSApplication sendEvent:]", '
-        '"+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]"]\n'
+        f'symbols = [{LOCAL_KEY_EVENT_BINDINGS}]\n'
     )
     plan = source.parent / "Keyboard.link.json"
     compiled = native_compile(source, data_root=gui_provider_root, plan_path=plan)
@@ -270,6 +275,8 @@ int main() {
 
 
 PROVIDER_GUI_FIXTURES = {
+    "controls/macos/ToolbarFind",
+    "controls/macos/WindowToolbar",
     "controls/macos/NativeSearch",
     "controls/macos/ButtonAlignment",
     "NativePanel",
@@ -287,6 +294,8 @@ PROVIDER_GUI_FIXTURES = {
     "fixture_name, expected",
     [
         ("controls/macos/NativeSearch", "native search appearance and editing"),
+        ("controls/macos/CanvasGestures", "nested native canvas scroll, momentum and pinch"),
+        ("controls/macos/ToolbarFind", "native Find from toolbar overflow"),
         ("controls/macos/WindowToolbar", "native window toolbar, search, overflow and scoped delivery"),
         ("controls/macos/ButtonAlignment", "native button alignment survives title and symbol changes"),
         ("NativePanel", "rounded child clipping"),
@@ -306,6 +315,8 @@ PROVIDER_GUI_FIXTURES = {
         ("NativeGrid", "native grid layout, resizing"),
         ("NativeLevelIndicator", "native level value"),
         ("GPUOverlayAndPresentationLive", "GPUOverlayAndPresentationLive OK"),
+        ("EmbeddedSceneView", "PASS: embedded scene views"),
+        ("SceneFonts", "PASS: scene fonts"),
         ("GoalsDrawerLiveMount", "PASS: GoalsDrawerLiveMount"),
         ("ImageGridIncrementalLayoutCheck", "PASS: ImageGridIncrementalLayoutCheck"),
         ("ImageViewSourceRectLive", "PASS: ImageViewSourceRectLive"),
@@ -323,6 +334,9 @@ def test_macos_panel_and_progress_controls(
     source, _sdk, _triple = native_project
     root = source.parent.parent
     source.write_text((REPO / f"tests/native/gui/{fixture_name}.btrc").read_text())
+    if fixture_name == "SceneFonts":
+        for name in ("shaping-fixture.ttf", "shaping-fixture.woff2", "installed-families.ttc"):
+            (root / name).write_bytes((REPO / "tests/native/gui/fixtures" / name).read_bytes())
     if fixture_name == "controls/macos/NativeSearch":
         for name in ("SearchProbe.h", "SearchProbe.m"):
             (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())
@@ -331,18 +345,42 @@ def test_macos_panel_and_progress_controls(
             manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "SearchProbe.h"\n'
             'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
             'symbols = ["+[SearchProbe systemStyle:]", "+[SearchProbe typeDraft:]", "+[SearchProbe sameEditor:]", '
-            '"+[SearchProbe clear:]", "+[SearchProbe command:submit:]", "+[SearchProbe customStyle:]"]\n'
+            '"+[SearchProbe clear:]", "+[SearchProbe command:submit:]", "+[SearchProbe customStyle:]", '
+            '"-[NSView frame]", "-[NSTextField cell]", "-[NSSecureTextField cell]", '
+            '"-[NSTextField controlSize]", "-[NSPopUpButton controlSize]", "-[NSButton controlSize]", '
+            '"-[NSTextField isBordered]", "-[NSTextField isBezeled]", "-[NSTextField drawsBackground]", '
+            '"-[NSTextField focusRingType]", "-[NSTextField setFocusRingType:]", '
+            '"NSFocusRingTypeNone", "NSFocusRingTypeExterior", "NSControlSizeSmall", '
+            '"NSControlSizeRegular", "NSControlSizeLarge", "+[NSFont systemFontSizeForControlSize:]"]\n'
             '[[native.sources]]\npath = "SearchProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
         )
-    if fixture_name == "controls/macos/WindowToolbar":
+    if fixture_name in {"controls/macos/WindowToolbar", "controls/macos/ToolbarFind"}:
         for name in ("ToolbarProbe.h", "ToolbarProbe.m"):
             (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())
         manifest = root / "btrc.toml"
         manifest.write_text(
             manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "ToolbarProbe.h"\n'
             'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
-            'symbols = ["+[ToolbarProbe verifySetup]", "+[ToolbarProbe verifyOverflow]", '
-            '"+[ToolbarProbe sendActions]", "+[ToolbarProbe press]", "+[ToolbarProbe verifyCancelled]"]\n'
+            'symbols = ["+[ToolbarProbe verifySetup]", "+[ToolbarProbe verifySort:]", '
+            '"+[ToolbarProbe searchOverflowed]", "+[ToolbarProbe searchFocused]", '
+            '"+[ToolbarProbe chooseFind]", "+[ToolbarProbe searchDisabled]", "+[ToolbarProbe queueDraft]", '
+            f'{LOCAL_KEY_EVENT_BINDINGS}, '
+            '"-[NSToolbar setVisible:]", "-[NSToolbar isVisible]", '
+            '"-[NSWindow toolbar]", "-[NSToolbar items]", "-[NSArray count]", "-[NSArray objectAtIndex:]", '
+            '"-[NSWindow contentView]", "-[NSView superview]", "-[NSView layoutSubtreeIfNeeded]", '
+            '"-[NSToolbar visibleItems]", "-[NSArray indexOfObjectIdenticalTo:]", '
+            '"-[NSToolbarItem isNavigational]", "-[NSToolbarItem isVisible]", "-[NSToolbarItem visibilityPriority]", '
+            '"NSToolbarItemVisibilityPriorityLow", "NSToolbarItemVisibilityPriorityHigh", "-[NSWindow makeFirstResponder:]", '
+            '"-[NSToolbarItem menuFormRepresentation]", "-[NSMenuItem title]", '
+            '"-[NSToolbarItemGroup isSelectedAtIndex:]", "-[NSMenuItem state]", "-[NSMenuItem isEnabled]", '
+            '"NSControlStateValueOn", "NSControlStateValueOff", "-[NSMenuItem submenu]", "-[NSMenuItem menu]", '
+            '"+[NSMenu new]", "-[NSMenu setAutoenablesItems:]", "-[NSMenu addItem:]", "-[NSMenu removeItem:]", '
+            '"-[NSMenu numberOfItems]", "-[NSMenu indexOfItem:]", "-[NSMenu performActionForItemAtIndex:]", '
+            '"-[NSSearchToolbarItem searchField]", "-[NSSearchField stringValue]", "-[NSSearchField currentEditor]", '
+            '"-[NSTextView selectedRange]", "-[NSTextView markedRange]", "-[NSTextView string]", "-[NSString length]", '
+            '"-[NSTextView setMarkedText:selectedRange:replacementRange:]", "-[NSTextView hasMarkedText]", '
+            '"-[NSTextView insertText:replacementRange:]", "-[NSWindow firstResponder]", '
+            '"+[ToolbarProbe press]", "+[ToolbarProbe verifyCancelled]"]\n'
             '[[native.sources]]\npath = "ToolbarProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
         )
     if fixture_name == "controls/macos/ButtonAlignment":

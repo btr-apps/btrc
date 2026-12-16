@@ -1,0 +1,293 @@
+//! A static index of overlapping half-open intervals in source order.
+//!
+//! Build it when the owning sequence changes. At presentation time a query
+//! visits only the paths to the two boundaries and the intervals it reports.
+//! Results borrow the index's storage until its next query or edit.
+//!
+//! @example Hit testing overlapping regions
+//! ```btrc
+//! import Library.Core.Collections.IntervalIndex;
+//!
+//! var regions = IntervalIndex(3);
+//! regions.set(0, 12.0, 20.0);
+//! regions.set(1, 0.0, 30.0);
+//! regions.set(2, 8.0, 12.0);
+//! regions.build();
+//! int hits = regions.queryPoint(12.0);
+//! if (hits != 2 || regions.resultAt(hits - 1) != 1) { return 1; }
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+
+/// Index by the ordinal in the original sequence. By default hits are in
+/// ordinal order, so painting forwards and picking backwards agree even
+/// when intervals nest. Each reader needs its own index.
+class IntervalIndex {
+	private IntervalStorage? _storage = null;
+	private int _length = 0;
+	private int _indexed = 0;
+	private int _hits = 0;
+
+	/// Reserve slots for the sequence. Empty indexes allocate no arrays.
+	public IntervalIndex(int count = 0) { self.reset(count); }
+
+	/// Clear all intervals and reuse capacity from the preceding revision.
+	public void reset(int count) {
+		if (count < 0) { throw "Interval count must be nonnegative"; }
+		self._length = count;
+		self._indexed = 0;
+		self._hits = 0;
+		if (count == 0) { return; }
+		var storage = self._storage;
+		if (storage == null || storage.capacity < count) { self._storage = IntervalStorage(count); }
+		else { storage.clear(count); }
+	}
+
+	/// Record [start, end) at a source ordinal. Empty, reversed or nonfinite
+	/// bounds remove the interval. Call build after the last change.
+	public void set(int ordinal, double start, double end) {
+		var storage = self._storage;
+		if (ordinal < 0 || ordinal >= self._length || storage == null) { throw "Interval ordinal out of bounds"; }
+		self._indexed = 0;
+		self._hits = 0;
+		storage.set(ordinal, start, end);
+	}
+
+	/// Build a balanced tree in O(n log n) time. Chronological queries
+	/// sort by start, then original ordinal. Only this option reserves
+	/// one extra rank per interval. Both orders return original ordinals.
+	public void build(bool chronological = false) {
+		self._hits = 0;
+		var storage = self._storage;
+		self._indexed = storage == null || self._length == 0 ? 0 : storage.build(self._length, chronological);
+	}
+
+	/// Find intervals intersecting [start, end). Touching edges do not overlap.
+	@alloc(none)
+	public int query(double start, double end) {
+		return self.lookup(start, end, start < end);
+	}
+
+	/// Find intervals containing the point, including starts and excluding ends.
+	@alloc(none)
+	public int queryPoint(double point) {
+		return self.lookup(point, point, true);
+	}
+
+	@alloc(none)
+	private int lookup(double start, double end, bool valid) {
+		self._hits = 0;
+		var storage = self._storage;
+		if (valid && self._indexed > 0 && storage != null && Math.isFinite(start) && Math.isFinite(end)) {
+			self._hits = storage.lookup(self._indexed, start, end);
+		}
+		return self._hits;
+	}
+
+	/// Return the original ordinal of one hit, or -1 outside the last result.
+	@alloc(none)
+	public int resultAt(int index) {
+		var storage = self._storage;
+		if (index < 0 || index >= self._hits || storage == null) { return -1; }
+		return storage.result(index);
+	}
+}
+
+/* The median start divides each sorted slice into three runs. The middle
+ * run contains the median position itself, so the children can find their
+ * roots by arithmetic without a pointer or a node allocation. */
+struct IntervalBranch {
+	double pivot;
+	int first;
+	int limit;
+}
+
+class IntervalStorage {
+	private Array<double> _start;
+	private Array<double> _end;
+	private Array<IntervalBranch> _tree;
+	private Array<int> _byStart;
+	private Array<int> _byEnd;
+	private Array<int> _scratch;
+	private Array<int> _result;
+	private Array<int>? _startRank = null;
+	private int _bins[16];
+
+	public IntervalStorage(int count) {
+		self._start = Array(count);
+		self._end = Array(count);
+		self._tree = Array(count);
+		self._byStart = Array(count);
+		self._byEnd = Array(count);
+		self._scratch = Array(count);
+		self._result = Array(count);
+	}
+
+	public int capacity { get { return self._start.length; } }
+
+	public void clear(int count) {
+		for (int i = 0; i < count; i++) {
+			self._start[i] = 0.0;
+			self._end[i] = 0.0;
+		}
+	}
+
+	public void set(int ordinal, double start, double end) {
+		bool valid = start < end && Math.isFinite(start) && Math.isFinite(end);
+		self._start[ordinal] = valid ? start : 0.0;
+		self._end[ordinal] = valid ? end : 0.0;
+	}
+
+	public int build(int length, bool chronological = false) {
+		int count = 0;
+		for (int i = 0; i < length; i++) {
+			if (self._start[i] < self._end[i]) { self._byStart[count++] = i; }
+		}
+		self.sort(self._byStart, 0, count, false);
+		// Capture the stable order before partition shuffles crossing runs.
+		if (chronological) {
+			Array<int> ranks;
+			var saved = self._startRank;
+			if (saved == null) { ranks = Array(self.capacity); }
+			else { ranks = saved; }
+			for (int i = 0; i < count; i++) { ranks[self._byStart[i]] = i; }
+			self._startRank = ranks;
+		} else { self._startRank = null; }
+		self.partition(0, count);
+		return count;
+	}
+
+	/* Sort starts ascending once. Sort ends descending within each crossing
+	 * run so either boundary scan stops on its first miss. */
+	private void sort(Array<int> order, int low, int high, bool byEnd) {
+		if (high - low < 2) { return; }
+		int mid = low + (high - low) / 2;
+		self.sort(order, low, mid, byEnd);
+		self.sort(order, mid, high, byEnd);
+		int left = low;
+		int right = mid;
+		for (int i = low; i < high; i++) {
+			bool takeLeft = right == high;
+			if (!takeLeft && left < mid) {
+				int a = order[left];
+				int b = order[right];
+				takeLeft = byEnd ? self._end[a] >= self._end[b] : self._start[a] <= self._start[b];
+			}
+			if (takeLeft) { self._scratch[i] = order[left++]; }
+			else { self._scratch[i] = order[right++]; }
+		}
+		order.copyFrom(low, self._scratch, low, high - low);
+	}
+
+	private void partition(int low, int high) {
+		if (low == high) { return; }
+		int mid = low + (high - low) / 2;
+		double pivot = self._start[self._byStart[mid]];
+		int first = low;
+		int limit = low;
+		int crossing = low;
+		while (limit < high && self._start[self._byStart[limit]] <= pivot) {
+			int item = self._byStart[limit++];
+			if (self._end[item] <= pivot) { self._byStart[first++] = item; }
+			else { self._scratch[crossing++] = item; }
+		}
+		self._byStart.copyFrom(first, self._scratch, low, limit - first);
+		self._byEnd.copyFrom(first, self._scratch, low, limit - first);
+		self.sort(self._byEnd, first, limit, true);
+		IntervalBranch branch;
+		branch.pivot = pivot;
+		branch.first = first;
+		branch.limit = limit;
+		self._tree[mid] = branch;
+		self.partition(low, first);
+		self.partition(limit, high);
+	}
+
+	@alloc(none)
+	public int result(int index) { return self._result[index]; }
+
+	@alloc(none)
+	public int lookup(int count, double start, double end) {
+		int hits = self.visit(0, count, start, end, 0);
+		if (hits < 2) { return hits; }
+		var ranks = self._startRank;
+		int previous = -1;
+		for (int i = 0; i < hits; i++) {
+			int item = self._result[i];
+			int key = ranks == null ? item : ranks[item];
+			if (previous > key) {
+				self.orderResults(hits);
+				break;
+			}
+			previous = key;
+		}
+		return hits;
+	}
+
+	/* A point query reaches the right-hand case on exact equality. A range
+	 * that ends at the split must instead exclude starts at that split. */
+	@alloc(none)
+	private int visit(int low, int high, double start, double end, int hits) {
+		if (low == high) { return hits; }
+		var branch = self._tree[low + (high - low) / 2];
+		if (start < branch.pivot) {
+			hits = self.visit(low, branch.first, start, end, hits);
+			for (int i = branch.first; i < branch.limit; i++) {
+				int item = self._byStart[i];
+				if (start == end ? self._start[item] > start : self._start[item] >= end) { break; }
+				self._result[hits++] = item;
+			}
+			if (end <= branch.pivot) { return hits; }
+		} else {
+			for (int i = branch.first; i < branch.limit; i++) {
+				int item = self._byEnd[i];
+				if (self._end[item] <= start) { break; }
+				self._result[hits++] = item;
+			}
+			if (start == branch.pivot && end == start) { return hits; }
+		}
+		return self.visit(branch.limit, high, start, end, hits);
+	}
+
+	/* At most eight stable nibble passes, independent of catalog length.
+	 * Each pair leaves the result in the caller-visible array. */
+	@alloc(none)
+	private void orderResults(int count) {
+		int maximum = 0;
+		var ranks = self._startRank;
+		for (int i = 0; i < count; i++) {
+			int item = self._result[i];
+			int key = ranks == null ? item : ranks[item];
+			if (key > maximum) { maximum = key; }
+		}
+		for (int shift = 0; shift < 32 && (maximum >> shift) != 0; shift += 8) {
+			self.scatter(self._result, self._scratch, count, shift);
+			self.scatter(self._scratch, self._result, count, shift + 4);
+		}
+	}
+
+	@alloc(none)
+	private void scatter(Array<int> source, Array<int> target, int count, int shift) {
+		var ranks = self._startRank;
+		for (int i = 0; i < 16; i++) { self._bins[i] = 0; }
+		for (int i = 0; i < count; i++) {
+			int item = source[i];
+			int key = ranks == null ? item : ranks[item];
+			self._bins[(key >> shift) & 15]++;
+		}
+		int offset = 0;
+		for (int i = 0; i < 16; i++) {
+			int size = self._bins[i];
+			self._bins[i] = offset;
+			offset += size;
+		}
+		for (int i = 0; i < count; i++) {
+			int item = source[i];
+			int key = ranks == null ? item : ranks[item];
+			int digit = (key >> shift) & 15;
+			target[self._bins[digit]] = item;
+			self._bins[digit]++;
+		}
+	}
+}

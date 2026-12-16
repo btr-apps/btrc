@@ -383,14 +383,11 @@ void btrcWebDomPickerCancel(int requestId);
 void btrcWebDomPickerRelease(int requestId);
 bool btrcWebDomDownloadFile(const char* path);
 
-/* Offscreen 2D <canvas> text rasterization and DOM + <canvas> composed capture. */
+/* Empty family selects the system stack. Optional widths[4] receives
+ * advances with and without the requested family for two CSS fallbacks. */
 unsigned char* btrcWebDomRasterizeText(
-	const char* text,
-	double pixelSize,
-	int weight,
-	int lineHeight,
-	int* outWidth,
-	int* outHeight
+	const char* text, const char* family, double pixelSize, int weight,
+	int lineHeight, int* outWidth, int* outHeight, double* widths
 );
 bool btrcWebDomCaptureSetLayerRGBA(int elementId, int width, int height, const unsigned char* pixels);
 void btrcWebDomCaptureClearLayers(void);

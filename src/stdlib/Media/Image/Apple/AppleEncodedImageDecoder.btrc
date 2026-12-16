@@ -4,6 +4,9 @@
  * PNG/JPEG set, ImageIO also decodes GIF and TIFF: a documented Apple
  * extension (macOS view captures arrive as TIFF). */
 
+import Library.Core.Bytes;
+import Library.Core.Text.Strings;
+import Library.Media.Image.FloatImage;
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.EncodedImageDispatch;
 import Library.Media.Image.JPEG;
@@ -89,7 +92,7 @@ class AppleEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImageFor
 class ImageIODecodeSession {
 	private Bytes _encoded;
 	private Image? _pixels;
-	private CFMutableDataRef? _data;
+	private CFDataRef? _data;
 	private CFMutableDictionaryRef? _options;
 	private CGImageSourceRef? _source;
 	private CFDictionaryRef? _properties;
@@ -122,17 +125,13 @@ class ImageIODecodeSession {
 	class EncodedImageDecodeResult run(Bytes encoded, string format, EncodedImageDecodeLimits limits, ImageDecodeTarget? target = null) { return ImageIODecodeSession(encoded).decode(format, limits, target); }
 
 	private EncodedImageDecodeResult decode(string format, EncodedImageDecodeLimits limits, ImageDecodeTarget? target) {
-		var data = CFDataCreateMutable(kCFAllocatorDefault, (CFIndex)self._encoded.length);
+		var data = ImageIOInput.borrow(self._encoded);
 		if (data == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._data = data;
-		if (self._encoded.length > 0) {
-			CFDataAppendBytes(data, (const UInt8*)self._encoded.rawPointer(), (CFIndex)self._encoded.length);
-		}
-		var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		var options = ImageIOInput.options();
 		if (options == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._options = options;
-		CFDictionarySetValue(options, kCGImageSourceShouldCache, kCFBooleanFalse);
-		var source = btrcImageSourceCreateWithMutableData(data, options);
+		var source = CGImageSourceCreateWithData(data, options);
 		if (source == null) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
 		self._source = source;
 		if (!ImageIODecodeSession.typeMatches(source, format) || CGImageSourceGetCount(source) == 0) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
@@ -160,7 +159,8 @@ class ImageIODecodeSession {
 			}
 		}
 		bool reduce = edge > 0 && (width > edge || height > edge);
-		var image = reduce ? btrcImageSourceCreateThumbnail(source, edge) : CGImageSourceCreateImageAtIndex(source, 0, options);
+		if (reduce && !ImageIOInput.thumbnailOptions(options, edge, false)) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
+		var image = reduce ? CGImageSourceCreateThumbnailAtIndex(source, 0, options) : CGImageSourceCreateImageAtIndex(source, 0, options);
 		if (image == null) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
 		self._image = image;
 		if (reduce) {
@@ -212,4 +212,307 @@ class ImageIODecodeSession {
 	}
 
 	private EncodedImageDecodeResult rejected(EncodedImageDecodeStatus status) { return EncodedImageSignature.rejected(status, self._encoded.length); }
+}
+
+/// Callers retain the encoded bytes through the last release of any source,
+/// image and context. A thumbnail for SystemImageDecoder stays in stored
+/// orientation. ImageCodec requests the upright display variant.
+class ImageIOInput {
+	class CFURLRef? fileURL(string path) {
+		var text = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
+		if (text == null) { return null; }
+		return CFURLCreateWithFileSystemPath(kCFAllocatorDefault, text, kCFURLPOSIXPathStyle, false);
+	}
+
+	/// Decode from the original once. EXIF orientation is applied by ImageIO.
+	class CGImageRef? preview(string path, int edge) {
+		var url = ImageIOInput.fileURL(path);
+		if (url == null) { return null; }
+		var source = CGImageSourceCreateWithURL(url, null);
+		var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		if (source == null || options == null || !ImageIOInput.thumbnailOptions(options, edge, true)) { return null; }
+		CFDictionarySetValue(options, kCGImageSourceShouldCacheImmediately, kCFBooleanTrue);
+		return CGImageSourceCreateThumbnailAtIndex(source, 0, options);
+	}
+
+	/// Reduce a decoded level directly into the next level's display space.
+	class CGImageRef? fitWithin(CGImageRef image, int edge) {
+		long long width = (long long)CGImageGetWidth(image);
+		long long height = (long long)CGImageGetHeight(image);
+		long long longest = width > height ? width : height;
+		if (longest <= edge) { return image; }
+		width = (width * edge + longest / 2LL) / longest;
+		height = (height * edge + longest / 2LL) / longest;
+		if (width < 1LL) { width = 1LL; }
+		if (height < 1LL) { height = 1LL; }
+		var space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+		if (space == null) { return null; }
+		var context = CGBitmapContextCreate(null, (size_t)width, (size_t)height, 8, 0, space, (uint)kCGImageAlphaPremultipliedLast);
+		if (context == null) { return null; }
+		CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+		CGContextDrawImage(context, CGRectMake(0.0, 0.0, (double)width, (double)height), image);
+		return CGBitmapContextCreateImage(context);
+	}
+
+	class CFDataRef? borrow(Bytes encoded) {
+		return CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, (const UInt8*)encoded.rawPointer(), (CFIndex)encoded.length, kCFAllocatorNull);
+	}
+
+	class CFMutableDictionaryRef? options() {
+		var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		if (options != null) { CFDictionarySetValue(options, kCGImageSourceShouldCache, kCFBooleanFalse); }
+		return options;
+	}
+
+	class bool thumbnailOptions(CFMutableDictionaryRef options, int edge, bool upright) {
+		if (edge <= 0) { return false; }
+		var size = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &edge);
+		if (size == null) { return false; }
+		CFDictionarySetValue(options, kCGImageSourceThumbnailMaxPixelSize, size);
+		CFDictionarySetValue(options, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue);
+		CFDictionarySetValue(options, kCGImageSourceCreateThumbnailWithTransform, upright ? kCFBooleanTrue : kCFBooleanFalse);
+		return true;
+	}
+
+	private class string cameraHint(Bytes bytes) {
+		if (bytes.length < 16) { return ""; }
+		uint tag = bytes.readU32BE(0);
+		if (tag != 0x49492a00u && tag != 0x4d4d002au) { return ""; }
+		if (bytes.readU32BE(8) == 0x43520200u) { return "com.canon.cr2-raw-image"; }
+		int end = bytes.length < 4096 ? bytes.length : 4096;
+		for (int i = 0; i <= end - 4; i++) {
+			uint word = bytes.readU32BE(i);
+			if (word == 0x534f4e59u || (word == 0x494c4345u && i + 4 < end && bytes.get(i + 4) == 45)) { return "com.sony.arw-raw-image"; }
+			if (word == 0x4e494b4fu && i + 4 < end && bytes.get(i + 4) == 78) { return "com.nikon.raw-image"; }
+		}
+		return "";
+	}
+
+	class CGImageSourceRef? open(CFDataRef data, Bytes encoded) {
+		string hint = ImageIOInput.cameraHint(encoded);
+		if (!hint.isEmpty()) {
+			var name = CFStringCreateWithCString(kCFAllocatorDefault, hint, kCFStringEncodingUTF8);
+			var options = ImageIOInput.options();
+			if (name != null && options != null) {
+				CFDictionarySetValue(options, kCGImageSourceTypeIdentifierHint, name);
+				var source = CGImageSourceCreateWithData(data, options);
+				if (source != null && CGImageSourceGetCount(source) > 0) { return source; }
+			}
+		}
+		return CGImageSourceCreateWithData(data, null);
+	}
+
+	class bool camera(CGImageSourceRef source) {
+		var type = CGImageSourceGetType(source);
+		char value[128];
+		if (type == null || CFStringGetCString(type, value, 128, kCFStringEncodingUTF8) == 0) { return false; }
+		string name = Strings.copy(value).toLower();
+		return name.contains("raw") || name.contains("dng") || name.contains("cr2") || name.contains("cr3") ||
+			name.contains("nef") || name.contains("arw") || name.contains("raf") || name.contains("orf") ||
+			name.contains("rw2") || name.contains("pef");
+	}
+}
+
+/// A single oriented photo decode. The source, the no-copy input, and the
+/// returned CGImage must be released in that order of dependency.
+class ImageIOPhoto {
+	private Bytes _bytes;
+	private CFDataRef? _data = null;
+	private CGImageSourceRef? _source = null;
+	private CGImageRef? _image = null;
+	private int _transform = 1;
+	public int width = 0;
+	public int height = 0;
+	public int originalWidth = 0;
+	public int originalHeight = 0;
+	public int orientation = 1;
+	public int gainWidth = 0;
+	public int gainHeight = 0;
+	public double headroom = 2.0;
+
+	public ImageIOPhoto(Bytes encoded, int maxEdge, bool linear) {
+		if (encoded == null || encoded.length == 0) { throw "ImageIO needs image data"; }
+		self._bytes = encoded;
+		var data = ImageIOInput.borrow(encoded);
+		if (data == null) { throw "Cannot open the encoded image"; }
+		self._data = data;
+		var source = ImageIOInput.open(data, encoded);
+		if (source == null || CGImageSourceGetCount(source) == 0) { throw "No image in the source"; }
+		self._source = source;
+		var meta = CGImageSourceCopyPropertiesAtIndex(source, 0, null);
+		long long w = 0LL;
+		long long h = 0LL;
+		if (meta != null) {
+			w = ImageIODecodeSession.dimension(meta, kCGImagePropertyPixelWidth);
+			h = ImageIODecodeSession.dimension(meta, kCGImagePropertyPixelHeight);
+			long long tag = ImageIODecodeSession.dimension(meta, kCGImagePropertyOrientation);
+			if (tag >= 1 && tag <= 8) { self.orientation = (int)tag; }
+		}
+		self._transform = self.orientation;
+		var raster = self.raster(source, maxEdge, linear);
+		if (raster == null) { throw "Cannot decode the first image"; }
+		self._image = raster;
+		long long sw = (long long)CGImageGetWidth(raster);
+		long long sh = (long long)CGImageGetHeight(raster);
+		if (sw <= 0 || sh <= 0 || sw > 2147483647LL || sh > 2147483647LL) { throw "Invalid decoded dimensions"; }
+		if (w <= 0) { w = sw; }
+		if (h <= 0) { h = sh; }
+		if (w > 2147483647LL || h > 2147483647LL) { throw "Invalid original dimensions"; }
+		self.originalWidth = self.orientation >= 5 ? (int)h : (int)w;
+		self.originalHeight = self.orientation >= 5 ? (int)w : (int)h;
+		// Some camera decoders rotate the full raster before returning it.
+		if (self._transform >= 5 && w != h && sw == h && sh == w) { self._transform = 1; }
+		int edge = sw > sh ? (int)sw : (int)sh;
+		self.width = self._transform >= 5 ? (int)sh : (int)sw;
+		self.height = self._transform >= 5 ? (int)sw : (int)sh;
+		if (maxEdge > 0 && maxEdge < edge) {
+			self.width = (int)((long long)self.width * maxEdge / edge);
+			self.height = (int)((long long)self.height * maxEdge / edge);
+			if (self.width == 0) { self.width = 1; }
+			if (self.height == 0) { self.height = 1; }
+		}
+		if (!Image.validDimensions(self.width, self.height)) { throw "Image exceeds the decode limit"; }
+	}
+
+	public void __del__() {
+		self._image = null;
+		self._source = null;
+		self._data = null;
+	}
+
+	private CGImageRef? thumbnail(CGImageSourceRef source, int edge, bool allowEmbedded) {
+		var options = ImageIOInput.options();
+		if (options == null || !ImageIOInput.thumbnailOptions(options, edge, true)) { return null; }
+		var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options);
+		if (image == null && allowEmbedded) {
+			CFDictionaryRemoveValue(options, kCGImageSourceCreateThumbnailFromImageAlways);
+			CFDictionarySetValue(options, kCGImageSourceCreateThumbnailFromImageIfAbsent, kCFBooleanTrue);
+			image = CGImageSourceCreateThumbnailAtIndex(source, 0, options);
+		}
+		if (image != null) { self._transform = 1; }
+		return image;
+	}
+
+	private CGImageRef? raster(CGImageSourceRef source, int edge, bool linear) {
+		// A camera thumbnail may be an 8-bit JPEG. For Develop, request
+		// sensor data first and scale in a linear drawing context.
+		if (edge > 0 && (!linear || !ImageIOInput.camera(source))) {
+			var preview = self.thumbnail(source, edge, false);
+			if (preview != null) { return preview; }
+		}
+		var options = ImageIOInput.options();
+		if (options == null) { return null; }
+		if (linear) { CFDictionarySetValue(options, kCGImageSourceShouldAllowFloat, kCFBooleanTrue); }
+		var image = CGImageSourceCreateImageAtIndex(source, 0, options);
+		if (image == null && linear) {
+			CFDictionaryRemoveValue(options, kCGImageSourceShouldAllowFloat);
+			image = CGImageSourceCreateImageAtIndex(source, 0, options);
+		}
+		if (image != null) { return image; }
+		return self.thumbnail(source, edge > 0 ? edge : 4096, true);
+	}
+
+	private void draw(CGContextRef context) {
+		var image = self._image;
+		if (image == null) { throw "Image source has closed"; }
+		CGContextSetBlendMode(context, kCGBlendModeCopy);
+		CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+		int t = self._transform;
+		double w = (double)self.width;
+		double h = (double)self.height;
+		double quarter = 1.5707963267948966;
+		if (t == 2 || t == 3 || t == 5 || t == 8) { CGContextTranslateCTM(context, w, 0.0); }
+		if (t == 3 || t == 4 || t == 5 || t == 6) { CGContextTranslateCTM(context, 0.0, h); }
+		if (t == 3) { CGContextRotateCTM(context, 2.0 * quarter); }
+		if (t == 5 || t == 6) { CGContextRotateCTM(context, -quarter); }
+		if (t == 7 || t == 8) { CGContextRotateCTM(context, quarter); }
+		if (t == 2 || t == 5 || t == 7) { CGContextScaleCTM(context, -1.0, 1.0); }
+		if (t == 4) { CGContextScaleCTM(context, 1.0, -1.0); }
+		CGContextDrawImage(context, CGRectMake(0.0, 0.0, t >= 5 ? h : w, t >= 5 ? w : h), image);
+	}
+
+	private void drawBytes(Image output) {
+		var space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+		if (space == null) { throw "Cannot open sRGB"; }
+		var context = CGBitmapContextCreate(output.data, (size_t)self.width, (size_t)self.height, 8, (size_t)self.width * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+		if (context == null) { throw "Cannot create an RGBA bitmap"; }
+		self.draw(context);
+	}
+
+	public Image rgba() {
+		var output = Image(self.width, self.height);
+		self.drawBytes(output);
+		if (!output.tryCopyPremultipliedRgba(output.data, (unsigned long long)self.width * (unsigned long long)self.height * 4ULL)) { throw "Invalid RGBA image"; }
+		return output;
+	}
+
+	public FloatImage linear(bool wide) {
+		var space = CGColorSpaceCreateWithName(wide ? kCGColorSpaceExtendedLinearITUR_2020 : kCGColorSpaceExtendedLinearSRGB);
+		if (space == null) { throw "Cannot open the linear color space"; }
+		var context = CGBitmapContextCreate(null, (size_t)self.width, (size_t)self.height, 32, (size_t)self.width * 16, space,
+			kCGBitmapFloatComponents | kCGImageAlphaPremultipliedLast | kCGImageByteOrder32Host);
+		if (context == null) { throw "Cannot create a floating-point bitmap"; }
+		self.draw(context);
+		float* p = (float*)CGBitmapContextGetData(context);
+		if (p == null) { throw "ImageIO returned no pixels"; }
+		int n = self.width * self.height * 4;
+		for (int i = 0; i < n; i += 4) {
+			float alpha = p[i + 3];
+			if (alpha <= 0.0f || alpha == 1.0f) { continue; }
+			float inv = 1.0f / alpha;
+			p[i] *= inv;
+			p[i + 1] *= inv;
+			p[i + 2] *= inv;
+		}
+		var output = FloatImage(self.width, self.height);
+		Span<const float> samples = Span((const float*)p, (size_t)n);
+		output.pixels.copyPackedScalars(0, samples);
+		return output;
+	}
+
+	private class CFNumberRef? number(CFDictionaryRef metadata, string key) {
+		var name = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+		if (name == null) { return null; }
+		var value = CFDictionaryGetValue(metadata, name);
+		if (value == null) { return null; }
+		return (CFNumberRef?)value;
+	}
+
+	private class int extent(CFDictionaryRef description, string name, int fallback) {
+		var number = ImageIOPhoto.number(description, name);
+		if (number == null) { return fallback; }
+		int value = 0;
+		return CFNumberGetValue(number, kCFNumberIntType, &value) != 0 ? value : 0;
+	}
+
+	public Bytes? gainMap() {
+		var source = self._source;
+		if (source == null) { return null; }
+		var aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeHDRGainMap);
+		if (aux == null) { return null; }
+		var payload = CFDictionaryGetValue(aux, kCGImageAuxiliaryDataInfoData);
+		var description = CFDictionaryGetValue(aux, kCGImageAuxiliaryDataInfoDataDescription);
+		if (payload == null || description == null) { return null; }
+		var data = (CFDataRef?)payload;
+		var meta = (CFDictionaryRef?)description;
+		if (data == null || meta == null) { return null; }
+		int w = ImageIOPhoto.extent(meta, "Width", 0);
+		int h = ImageIOPhoto.extent(meta, "Height", 0);
+		int stride = ImageIOPhoto.extent(meta, "BytesPerRow", w);
+		if (!Image.validDimensions(w, h) || stride < w || (long long)stride * h > CFDataGetLength(data)) { return null; }
+		var bytes = CFDataGetBytePtr(data);
+		if (bytes == null) { return null; }
+		var result = Bytes();
+		result.reserve(w * h);
+		if (stride == w) { result.appendRaw((char*)bytes, w * h); }
+		else {
+			for (int y = 0; y < h; y++) { result.appendRaw((char*)bytes + (size_t)y * (size_t)stride, w); }
+		}
+		var number = ImageIOPhoto.number(meta, "Headroom");
+		double stops = 0.0;
+		if (number != null && CFNumberGetValue(number, kCFNumberDoubleType, &stops) != 0 && isfinite(stops) && stops >= 1.0) { self.headroom = stops; }
+		self.gainWidth = w;
+		self.gainHeight = h;
+		return result;
+	}
 }

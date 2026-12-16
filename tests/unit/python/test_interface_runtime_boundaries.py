@@ -460,6 +460,8 @@ def test_runtime_interface_collections_and_cycles(tmp_path, sanitized, body, int
         ("void*? pointer = null; IView invalid = pointer", "Cannot assign 'void**'"),
         ("var pointer = null; pointer = (void*)null; IView invalid = pointer", "void*"),
         ("var invalid = (View)view", "runtime type proof"),
+        ("var invalid = (Other?)view", "runtime type proof"),
+        ("var invalid = (View**?)view", "runtime type proof"),
         ("var invalid = view == Other()", "incompatible reference operands"),
         ("var invalid = Other() != view", "incompatible reference operands"),
     ],
@@ -478,6 +480,35 @@ def test_interface_implementation_cannot_hide_parameter_consumption():
         "class Item {} interface Consumer { void accept(Item item); } class Sink implements Consumer { public void accept(Item item) { release item; } }"
     )
     assert "changes consuming-parameter ownership" in errors
+
+
+@pytest.mark.parametrize("sanitized", [False, True])
+def test_nullable_concrete_query_checks_closed_type_and_lifetime(tmp_path, sanitized, interface_compile):
+    emitted = interface_compile("""
+        interface IEntry {}
+        int created = 0;
+        int released = 0;
+        class Entry<T> implements IEntry {
+            public T value;
+            public Entry(T value) { self.value = value; created++; }
+            public void __del__() { released++; }
+        }
+        IEntry make() { return new Entry<int>(42); }
+        void run() {
+            IEntry? empty = null;
+            assert((Entry<int>?)empty == null);
+            IEntry source = make();
+            Entry<int>? same = (Entry<int>?)source;
+            assert(same != null && same.value == 42);
+            assert((Entry<float>?)source == null);
+            Entry<float>? mismatch = (Entry<float>?)make();
+            assert(mismatch == null && created == 2 && released == 1);
+            Entry<int>? temporary = (Entry<int>?)make();
+            assert(temporary != null && temporary.value == 42 && created == 3);
+        }
+        int main() { run(); assert(released == 3); return 0; }
+    """)
+    _run_interface_program(tmp_path, emitted, sanitized)
 
 
 @pytest.mark.parametrize("sanitized", [False, True])
@@ -581,6 +612,8 @@ def test_nullable_interface_query_unwinds_failed_temporary_cleanup(tmp_path, san
         ("void*? pointer = null; IView invalid = pointer", "void"),
         ("var pointer = null; pointer = (void*)null; IView invalid = pointer", "void"),
         ("var invalid = (View)view", "runtime type proof"),
+        ("var invalid = (Other?)view", "runtime type proof"),
+        ("var invalid = (View**?)view", "runtime type proof"),
         ("var invalid = view == Other()", "Operator '=='"),
         ("var invalid = Other() != view", "Operator '!='"),
     ],

@@ -1,0 +1,300 @@
+//! A bounded atlas of pre-shaped glyphs, icons or complete text runs.
+//! A layer reset releases the previous display list's pins. Handles stay
+//! valid until their run is evicted or the atlas is cleared.
+
+import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.Image.Pixels;
+import Library.Game.Render.SceneLayer;
+
+/// An exact run key, prepared alongside its mask. The atlas assigns its
+/// rectangle once. A retired handle can never refer to a different label.
+class SceneGlyph {
+	public string text;
+	public int style;
+	/// Font slot local to this atlas. It never holds a font file or native handle.
+	public int face;
+	/// Shaped dimensions in backing pixels, independent of atlas resolution.
+	public int width = 0;
+	public int height = 0;
+	/// Bounds of nontransparent text in the shaped run's backing pixels.
+	/// Empty runs and unmeasured icons have zero ink dimensions.
+	public double inkX = 0.0;
+	public double inkY = 0.0;
+	public double inkWidth = 0.0;
+	public double inkHeight = 0.0;
+	public double u = 0.0;
+	public double v = 0.0;
+	public double du = 0.0;
+	public double dv = 0.0;
+	public SceneImage? asset = null;
+	/// Packed position in an immutable sheet. Does not retain the sheet's pixels.
+	public int sheetIndex = -1;
+	public unsigned long long generation = 0ULL;
+	public int left = 0;
+	public int top = 0;
+	/// Exclusive edges of the padded allocation, including any reduced mask.
+	public int right = 0;
+	public int bottom = 0;
+	public SceneGlyph? next = null;
+
+	public SceneGlyph(string text, int style = 0, int face = 0) {
+		self.text = text;
+		self.style = style;
+		self.face = face;
+	}
+
+	// Rectangles include one transparent texel of padding on every side.
+	public bool overlaps(int x, int y, int w, int h) {
+		return self.left < x + w && self.right > x && self.top < y + h && self.bottom > y;
+	}
+}
+
+/// One reusable alpha atlas for a layer. Newly published and displayed
+/// glyphs remain pinned until the layer resets. Only a miss under pressure
+/// examines resident rectangles. Draws and lookups never repack them.
+class SceneText {
+	private SceneLayer? _layer;
+	private SceneImage? _asset = null;
+	private Image _atlas;
+	private Array<SceneGlyph?> _buckets;
+	private Vector<SceneGlyph> _entries = [];
+	private RGBA _clear = RGBA(0, 0, 0, 0);
+	private bool _full = false;
+	private bool _recycle;
+	private unsigned long long _blocked = 0ULL;
+	private int _x = 0;
+	private int _y = 0;
+	private int _row = 0;
+	private unsigned long long _revision = 0ULL;
+	private int _left = 0;
+	private int _top = 0;
+	private int _right = 0;
+	private int _bottom = 0;
+
+	public SceneText(SceneLayer? layer, int width, int height, int capacity, bool recycle = true) {
+		self._recycle = layer != null && recycle;
+		if (width < 3 || height < 3 || capacity < 1) { throw "Scene text needs a positive capacity and room for padding"; }
+		self._layer = layer;
+		if (layer != null) { self._asset = layer.asset(); }
+		self._atlas = Image(width, height);
+		self._buckets = Array(capacity);
+		self._entries.reserve(capacity);
+	}
+
+	private unsigned long long generation() {
+		var layer = self._layer;
+		return layer == null ? 0ULL : layer.generation;
+	}
+
+	/// Number of distinct packed runs, including icons.
+	public int count() { return self._entries.length; }
+
+	/// A detached atlas is built before publication on a worker. Give the
+	/// layer the same pixels without an extra copy or a temporary GPU slot.
+	public Image detachedImage() {
+		if (self._layer != null) { throw "Only detached scene text exposes its coverage"; }
+		return self._atlas;
+	}
+
+	/// Check the exact handle without hashing text on the frame path.
+	public bool containsDetached(SceneGlyph glyph) {
+		int index = glyph.sheetIndex;
+		return index >= 0 && index < self._entries.length && self._entries.get(index) == glyph;
+	}
+
+	private int bucket(string text, int style, int face) {
+		unsigned long long hash = Fnv1a64.mix(Fnv1a64.text(text), (unsigned long long)(unsigned int)style);
+		if (face != 0) { hash = Fnv1a64.mix(hash, (unsigned long long)(unsigned int)face); }
+		return (int)(hash % (unsigned long long)self._buckets.length);
+	}
+
+	public SceneGlyph? find(string key, int style = 0, int face = 0) {
+		var item = self._buckets.get(self.bucket(key, style, face));
+		while (item != null) {
+			if (item.style == style && item.face == face && item.text == key) { return item; }
+			item = item.next;
+		}
+		return null;
+	}
+
+	private void retire(int index) {
+		var item = self._entries.get(index);
+		int bucket = self.bucket(item.text, item.style, item.face);
+		var prior = self._buckets.get(bucket);
+		if (prior == item) { self._buckets.set(bucket, item.next); }
+		else {
+			while (prior != null && prior.next != item) { prior = prior.next; }
+			if (prior != null) { prior.next = item.next; }
+		}
+		item.next = null;
+		item.asset = null;
+		self._entries.swap(index, self._entries.length - 1);
+		self._entries.pop();
+	}
+
+	// Find a rectangle among pinned labels. Skip straight to the right
+	// edge or bottom of an obstruction, never walking individual pixels.
+	private bool reclaim(SceneGlyph entry, int w, int h) {
+		int x = 0;
+		int y = 0;
+		int nextRow = self._atlas.height;
+		while (y + h <= self._atlas.height) {
+			int right = x;
+			for item in self._entries {
+				if (item.generation != self.generation() || !item.overlaps(x, y, w, h)) { continue; }
+				if (item.right > right) { right = item.right; }
+				if (item.bottom < nextRow) { nextRow = item.bottom; }
+			}
+			if (x == right) {
+				for (int i = self._entries.length - 1; i >= 0; i--) {
+					if (self._entries.get(i).overlaps(x, y, w, h)) { self.retire(i); }
+				}
+				entry.left = x;
+				entry.top = y;
+				return true;
+			}
+			x = right;
+			if (x + w > self._atlas.width) { x = 0; y = nextRow; nextRow = self._atlas.height; }
+		}
+		return false;
+	}
+
+	private bool reserve(SceneGlyph entry, int w, int h) {
+		int x = self._x;
+		int y = self._y;
+		if (x + w > self._atlas.width) { x = 0; y += self._row; }
+		bool reuse = y + h > self._atlas.height;
+		bool atCapacity = self._entries.length == self._buckets.length;
+		if (reuse || atCapacity) {
+			if (!self._recycle) { return false; }
+			int oldest = -1;
+			int fits = -1;
+			for (int i = 0; i < self._entries.length; i++) {
+				var item = self._entries.get(i);
+				if (item.generation == self.generation()) { continue; }
+				if (oldest < 0 || item.generation < self._entries.get(oldest).generation) { oldest = i; }
+				if (item.right - item.left < w || item.bottom - item.top < h) { continue; }
+				if (fits < 0 || item.generation < self._entries.get(fits).generation) { fits = i; }
+			}
+			if (atCapacity && oldest < 0) { return false; }
+			// Most replacements fit one cold rectangle. Only larger runs
+			// need to search for space across several old rectangles.
+			if (fits >= 0) {
+				var prior = self._entries.get(fits);
+				entry.left = prior.left;
+				entry.top = prior.top;
+				self.retire(fits);
+				self._atlas.fillRect(entry.left, entry.top, w, h, self._clear);
+				return true;
+			}
+			if (reuse && !self.reclaim(entry, w, h)) { return false; }
+			if (self._entries.length == self._buckets.length) { self.retire(oldest); }
+		}
+		if (reuse) {
+			// The free space is no longer a contiguous shelf.
+			self._x = 0;
+			self._y = self._atlas.height;
+			self._atlas.fillRect(entry.left, entry.top, w, h, self._clear);
+		} else {
+			entry.left = x;
+			entry.top = y;
+			self._x = x + w;
+			self._y = y;
+			if (x == 0 || h > self._row) { self._row = h; }
+		}
+		return true;
+	}
+
+	/// Reports pressure in this display list. A new list may recycle space.
+	public bool full() { return self._full && self._blocked == self.generation(); }
+
+	public SceneGlyph? add(string key, Image glyph, int style = 0) {
+		var existing = self.find(key, style);
+		if (existing != null) { return existing; }
+		var result = self.insert(SceneGlyph(key, style), glyph);
+		self.commit();
+		return result;
+	}
+
+	/// Stage a worker-prepared handle and mask. Commit once per batch
+	/// before drawing to keep all completed runs in one texture revision.
+	public SceneGlyph? stage(SceneGlyph entry, Image glyph) {
+		if (entry.right != 0) { throw "A scene glyph can only be published once"; }
+		var existing = self.find(entry.text, entry.style, entry.face);
+		if (existing != null) { return existing; }
+		return self.insert(entry, glyph);
+	}
+
+	private SceneGlyph? insert(SceneGlyph entry, Image glyph) {
+		if (glyph.isEmpty()) { return null; }
+		int width = glyph.width + 2;
+		int height = glyph.height + 2;
+		if (width > self._atlas.width || height > self._atlas.height) { return null; }
+		if (!self.reserve(entry, width, height)) {
+			self._blocked = self.generation();
+			self._full = true;
+			return null;
+		}
+		self._atlas.compositeImage(glyph, entry.left + 1, entry.top + 1);
+		entry.right = entry.left + width;
+		entry.bottom = entry.top + height;
+		if (self._right == 0 || entry.left < self._left) { self._left = entry.left; }
+		if (self._bottom == 0 || entry.top < self._top) { self._top = entry.top; }
+		if (entry.right > self._right) { self._right = entry.right; }
+		if (entry.bottom > self._bottom) { self._bottom = entry.bottom; }
+		entry.asset = self._asset;
+		entry.generation = self.generation();
+		if (entry.width <= 0 || entry.height <= 0) {
+			entry.width = glyph.width;
+			entry.height = glyph.height;
+		}
+		entry.u = (double)(entry.left + 1) / (double)self._atlas.width;
+		entry.v = (double)(entry.top + 1) / (double)self._atlas.height;
+		entry.du = (double)glyph.width / (double)self._atlas.width;
+		entry.dv = (double)glyph.height / (double)self._atlas.height;
+		int bucket = self.bucket(entry.text, entry.style, entry.face);
+		entry.next = self._buckets.get(bucket);
+		self._buckets.set(bucket, entry);
+		if (self._layer == null) { entry.sheetIndex = self._entries.length; }
+		self._entries.push(entry);
+		return entry;
+	}
+
+	/// Publish the bounding rectangle of all staged masks.
+	public void commit() {
+		var asset = self._asset;
+		if (self._right == 0 || asset == null) { return; }
+		self._revision++;
+		asset.setImageRegion(self._atlas, self._revision, self._left, self._top, self._right - self._left, self._bottom - self._top);
+		self._right = 0;
+		self._bottom = 0;
+	}
+
+	public bool draw(SceneGlyph glyph, double x, double y, double width, double height, RGBA color, double opacity = 1.0, float outline = 0.0f, float shadow = 0.0f) {
+		var layer = self._layer;
+		var asset = self._asset;
+		if (layer == null || asset == null || glyph.asset != asset) { return false; }
+		if (!layer.mask(asset, x, y, width, height, glyph.u, glyph.v, glyph.du, glyph.dv, color, opacity, outline, shadow)) { return false; }
+		glyph.generation = self.generation();
+		return true;
+	}
+
+	/// Reset between display lists. Existing glyph handles become invalid.
+	public void clear() {
+		self._full = false;
+		for item in self._entries { item.asset = null; item.next = null; }
+		self._entries.clear();
+		self._buckets.fill(null);
+		self._x = 0;
+		self._y = 0;
+		self._row = 0;
+		self._right = 0;
+		self._bottom = 0;
+		self._atlas.fill(self._clear);
+		self._revision++;
+		var asset = self._asset;
+		if (asset != null) { asset.setImage(null, self._revision); }
+	}
+}

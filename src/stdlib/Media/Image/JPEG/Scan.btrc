@@ -1,6 +1,7 @@
 import Library.System.Concurrency.Parallel;
 import Library.System.Concurrency.ParallelWork;
 
+import Library.System.Concurrency.Cancellation;
 import ./Component.btrc;
 import ./ArithmeticScan.btrc;
 
@@ -25,9 +26,9 @@ class JPEGScan {
 
 	private void refine(JPEGComponent plane, int index) {
 		var bit = 1 << self.low;
-		var value = plane.coefficients.get(index);
+		var value = plane.scanValue(index);
 		if (self.input.bits(1) != 0 && (value & bit) == 0) {
-			plane.coefficients.set(index, value + (value < 0 ? -bit : bit));
+			plane.scanWrite(index, value + (value < 0 ? -bit : bit));
 		}
 	}
 
@@ -41,9 +42,9 @@ class JPEGScan {
 				int predictor = self.predictors[slot] + self.input.signedBits(size);
 				if (predictor < -2048 || predictor > 2047) { throw "Invalid JPEG DC predictor"; }
 				self.predictors[slot] = predictor;
-				plane.coefficients.set(base, predictor * bit);
+				plane.scanWrite(base, predictor * bit);
 			} else if (self.input.bits(1) != 0) {
-				plane.coefficients.set(base, plane.coefficients.get(base) | bit);
+				plane.scanWrite(base, plane.scanValue(base) | bit);
 			}
 			k++;
 		}
@@ -62,7 +63,7 @@ class JPEGScan {
 				if (size > 10) { throw "Invalid JPEG AC category"; }
 				if (k + zeros > self.end) { throw "JPEG AC run exceeds band"; }
 				k += zeros;
-				plane.coefficients.set(base + k, self.input.signedBits(size) * bit);
+				plane.scanWrite(base + k, self.input.signedBits(size) * bit);
 				k++;
 				continue;
 			} else {
@@ -70,19 +71,19 @@ class JPEGScan {
 				value = self.input.bits(1) != 0 ? bit : -bit;
 			}
 			while (k <= self.end) {
-				if (self.high != 0 && plane.coefficients.get(base + k) != 0) { self.refine(plane, base + k); }
+				if (self.high != 0 && plane.scanValue(base + k) != 0) { self.refine(plane, base + k); }
 				else if (zeros == 0) { break; }
 				else { zeros--; }
 				k++;
 				if (size == 0 && zeros == 0) { break; }
 			}
 			if (zeros != 0 || (size != 0 && k > self.end)) { throw "JPEG refinement run exceeds band"; }
-			if (size != 0) { plane.coefficients.set(base + k, value); k++; }
+			if (size != 0) { plane.scanWrite(base + k, value); k++; }
 		}
 		if (self.eob > 0) {
 			if (self.high != 0) {
 				while (k <= self.end) {
-					if (plane.coefficients.get(base + k) != 0) { self.refine(plane, base + k); }
+					if (plane.scanValue(base + k) != 0) { self.refine(plane, base + k); }
 					k++;
 				}
 			}
@@ -90,13 +91,14 @@ class JPEGScan {
 		}
 	}
 
-	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart, JPEGArithmeticScan? arithmetic = null, bool threaded = false) {
-		if (threaded && arithmetic == null && restart > 0 && self.decodeIntervalsInParallel(planes, columns, rows, restart)) { return; }
+	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart, JPEGArithmeticScan? arithmetic = null, bool threaded = false, ICancellationToken? cancel = null) {
+		if (cancel == null && threaded && arithmetic == null && restart > 0 && self.decodeIntervalsInParallel(planes, columns, rows, restart)) { return; }
 		int interval = 0;
 		int sequence = 0;
 		if (arithmetic != null) { arithmetic.begin(planes); }
 		for plane in planes { plane.predictor = 0; }
 		for (int y = 0; y < rows; y++) {
+			if (cancel != null && cancel.requested()) { throw "JPEG decode cancelled"; }
 			for (int x = 0; x < columns; x++) {
 				if (restart > 0 && interval == restart) {
 					if (arithmetic != null) { arithmetic.finish(); }
@@ -128,7 +130,7 @@ class JPEGScan {
 			var v = planes.length == 1 ? 1 : plane.v;
 			for (int dy = 0; dy < v; dy++) {
 				for (int dx = 0; dx < h; dx++) {
-					var base = ((y * v + dy) * plane.columns + x * h + dx) * 64;
+					var base = plane.coefficientBase(x * h + dx, y * v + dy);
 					if (arithmetic != null) { arithmetic.block(plane, base, self.start, self.end, self.high, self.low); }
 					else { self.block(plane, slot, base); }
 				}

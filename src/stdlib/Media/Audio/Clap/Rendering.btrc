@@ -1,0 +1,342 @@
+//! Prepared CLAP processing for AudioExchangePeer. Only the isolated
+//! processor owner calls the plug-in. Its callbacks have no realtime
+//! guarantee and must not run on the device callback.
+
+import Library.Media.Audio.AudioExchangePeer;
+import Library.Media.Audio.ClapAbi;
+import Library.Media.Realtime.AudioPipelineProtocol;
+
+const int CLAP_EVENT_CAPACITY = AUDIO_PIPELINE_MAX_EVENTS + AUDIO_PIPELINE_MAX_PARAMS;
+
+struct ClapControl {
+	uint id;
+	void* cookie;
+	double minimum;
+	double maximum;
+	double value;
+	bool transientAtStart;
+	struct ClapEventParamValue* atStart;
+};
+
+// Keep event payloads stationary. Only the small index moves when an
+// out-of-order note arrives. The ABI can borrow a pointer until return.
+struct ClapPending {
+	struct ClapEventNote note;
+	struct ClapEventMidi midi;
+	struct ClapEventParamValue param;
+	struct ClapControl* control;
+};
+
+struct ClapEventRef {
+	int slot;
+	struct ClapEventHeader* header;
+};
+
+// A command-thread snapshot is distinct from the scheduled event list.
+// Changing device rate must not consume or advance that list.
+struct ClapRateSnapshot {
+	uint count;
+	struct ClapEventParamValue values[AUDIO_PIPELINE_MAX_PARAMS];
+};
+
+@noThrow
+uint32_t clapRateCount(const struct ClapInputEvents* list) {
+	var snapshot = (struct ClapRateSnapshot*)list->ctx;
+	return snapshot->count;
+}
+
+@noThrow
+const struct ClapEventHeader* clapRateEvent(const struct ClapInputEvents* list, uint32_t index) {
+	var snapshot = (struct ClapRateSnapshot*)list->ctx;
+	if (index >= snapshot->count) { return null; }
+	return &snapshot->values[index].header;
+}
+
+struct ClapRenderState {
+	struct ClapHost host;
+	const struct ClapPlugin* plugin;
+	const struct ClapPluginParams* params;
+	const struct ClapPluginState* persistence;
+	struct AudioControlIndex controlIndex;
+	struct ClapControl controls[AUDIO_PIPELINE_MAX_PARAMS];
+	int feedbackFrames;
+	int feedbackCount;
+	int feedbackIndices[AUDIO_PIPELINE_MAX_PARAMS];
+	bool hasFeedback[AUDIO_PIPELINE_MAX_PARAMS];
+	double feedback[AUDIO_PIPELINE_MAX_PARAMS];
+	int controlCount;
+	int inputPorts;
+	int outputPorts;
+	int notePorts;
+	bool midiNotes;
+	int latency;
+	int rate;
+	int capacity;
+	int64_t steady;
+	struct ClapEventTransport clock;
+	float* planes;
+	struct ClapPending events[CLAP_EVENT_CAPACITY];
+	struct ClapEventRef order[CLAP_EVENT_CAPACITY];
+	int freeSlots[CLAP_EVENT_CAPACITY];
+	int ready;
+	int count;
+};
+
+@noThrow
+uint32_t clapQueueSize(const struct ClapInputEvents* list) {
+	if (list == null || list->ctx == null) { return 0u; }
+	struct ClapRenderState* state = (struct ClapRenderState*)list->ctx;
+	return (uint32_t)state->ready;
+}
+
+@noThrow
+const struct ClapEventHeader* clapQueueEvent(const struct ClapInputEvents* list, uint32_t index) {
+	if (index >= clapQueueSize(list)) { return null; }
+	struct ClapRenderState* state = (struct ClapRenderState*)list->ctx;
+	return state->order[index].header;
+}
+
+// Rate restoration is internal. It must not replace user automation.
+@noThrow
+bool clapRejectOutput(const struct ClapOutputEvents* list, const struct ClapEventHeader* event) { return false; }
+
+// Only global value changes can be represented by the worker state.
+// Coalesce repeats in fixed slots, commit after a successful block, and
+// leave unsupported note output for a host with an event bus.
+@noThrow
+bool clapControlFeedback(const struct ClapOutputEvents* list, const struct ClapEventHeader* header) {
+	if (list == null || list->ctx == null || header == null || header->space_id != CLAP_CORE_EVENT_SPACE_ID ||
+		header->type != CLAP_EVENT_PARAM_VALUE || header->size < sizeof(struct ClapEventParamValue)) { return false; }
+	var state = (struct ClapRenderState*)list->ctx;
+	if (header->time >= (uint)state->feedbackFrames) { return false; }
+	var event = (const struct ClapEventParamValue*)header;
+	if (event->note_id != -1 || event->port_index != -1 || event->channel != -1 || event->key != -1 || !isfinite(event->value)) { return false; }
+	int index = AudioControls.lookup(&state->controlIndex, event->param_id);
+	if (index < 0) { return false; }
+	var cell = &state->controls[index];
+	// The exchange will restore this point. An echo of a temporary
+	// render value must not become a persistent session edit.
+	if (cell->transientAtStart) { return false; }
+	if (event->value < cell->minimum || event->value > cell->maximum) { return false; }
+	if (!state->hasFeedback[index]) {
+		state->hasFeedback[index] = true;
+		state->feedbackIndices[state->feedbackCount++] = index;
+	}
+	state->feedback[index] = event->value;
+	return true;
+}
+
+class ClapRendering {
+	class void finishFeedback(struct ClapRenderState* state, bool accepted) {
+		for (int i = 0; i < state->feedbackCount; i++) {
+			int index = state->feedbackIndices[i];
+			if (accepted) { state->controls[index].value = state->feedback[index]; }
+			state->hasFeedback[index] = false;
+		}
+		state->feedbackCount = 0;
+		state->feedbackFrames = 0;
+	}
+
+	class void fillControl(struct ClapEventParamValue* event, uint id, void* cookie, double value) {
+		event->header.size = (uint32_t)sizeof(struct ClapEventParamValue);
+		event->header.space_id = (uint16_t)CLAP_CORE_EVENT_SPACE_ID;
+		event->header.type = (uint16_t)CLAP_EVENT_PARAM_VALUE;
+		event->param_id = id;
+		event->cookie = cookie;
+		event->note_id = -1;
+		event->port_index = -1;
+		event->channel = -1;
+		event->key = -1;
+		event->value = value;
+	}
+
+	// The tail of freeSlots holds the slots available for the next append.
+	// A short process call consumes a prefix in time order, which need
+	// not match the order in which slots were allocated.
+	class void prepare(struct ClapRenderState* state) {
+		for (int i = 0; i < CLAP_EVENT_CAPACITY; i++) { state->freeSlots[i] = i; }
+	}
+
+	class void clear(struct ClapRenderState* state) {
+		state->ready = state->count;
+		ClapRendering.advance(state, 0);
+	}
+
+	private class int before(struct ClapRenderState* state, uint boundary) {
+		int high = state->count;
+		if (high == 0 || state->order[high - 1].header->time < boundary) { return high; }
+		int low = 0;
+		while (low < high) {
+			int middle = low + (high - low) / 2;
+			if (state->order[middle].header->time < boundary) { low = middle + 1; }
+			else { high = middle; }
+		}
+		return low;
+	}
+
+	private class void advance(struct ClapRenderState* state, int frames) {
+		int consumed = state->ready;
+		int remaining = state->count - consumed;
+		for (int i = 0; i < consumed; i++) {
+			int slot = state->order[i].slot;
+			var cell = state->events[slot].control;
+			if (cell != null) {
+				cell->atStart = null;
+				cell->transientAtStart = false;
+				state->events[slot].control = null;
+			}
+			state->freeSlots[remaining + i] = slot;
+		}
+		for (int i = 0; i < remaining; i++) {
+			if (consumed != 0) { state->order[i] = state->order[consumed + i]; }
+			state->order[i].header->time -= (uint)frames;
+		}
+		state->count = remaining;
+		state->ready = 0;
+	}
+
+	private class void append(struct ClapRenderState* state, struct ClapEventHeader* header, uint size, uint type, int offset) {
+		header->size = size;
+		header->space_id = (uint16_t)CLAP_CORE_EVENT_SPACE_ID;
+		header->flags = 0u;
+		header->type = (uint16_t)type;
+		header->time = (uint32_t)offset;
+		int position = ClapRendering.before(state, header->time + 1u);
+		if (position < state->count) {
+			memmove(&state->order[position + 1], &state->order[position], (size_t)(state->count - position) * sizeof(struct ClapEventRef));
+		}
+		state->order[position].slot = state->freeSlots[state->count];
+		state->order[position].header = header;
+		state->count++;
+	}
+
+	// A frame-zero update replaces only a prior frame-zero update to
+	// this parameter. Equal-time MIDI and later automation stay ordered.
+	class bool parameter(struct ClapRenderState* state, int index, double value, int offset, bool persistent) {
+		if (state == null || index < 0 || index >= state->controlCount || offset < 0 || offset >= state->capacity || !isfinite(value)) { return false; }
+		var cell = &state->controls[index];
+		double clamped = value < cell->minimum ? cell->minimum : value > cell->maximum ? cell->maximum : value;
+		if (offset == 0 && cell->atStart != null) {
+			cell->atStart->value = clamped;
+		} else {
+			if (state->count >= CLAP_EVENT_CAPACITY) { return false; }
+			var slot = &state->events[state->freeSlots[state->count]];
+			var event = &slot->param;
+			ClapRendering.fillControl(event, cell->id, cell->cookie, clamped);
+			if (offset == 0) {
+				slot->control = cell;
+				cell->atStart = event;
+			}
+			ClapRendering.append(state, &event->header, (uint)sizeof(struct ClapEventParamValue), CLAP_EVENT_PARAM_VALUE, offset);
+		}
+		if (offset == 0) { cell->transientAtStart = !persistent; }
+		if (persistent) { cell->value = clamped; }
+		return true;
+	}
+
+	class bool midi(struct ClapRenderState* state, int offset, int status, int data1, int data2) {
+		if (state == null || state->count >= CLAP_EVENT_CAPACITY || offset < 0 || offset >= state->capacity ||
+			status < 128 || status >= 240 || data1 < 0 || data1 > 127 || data2 < 0 || data2 > 127) { return false; }
+		var event = &state->events[state->freeSlots[state->count]].midi;
+		event->port_index = 0u;
+		event->data[0] = (uint8_t)status;
+		event->data[1] = (uint8_t)data1;
+		event->data[2] = (uint8_t)data2;
+		ClapRendering.append(state, &event->header, (uint)sizeof(struct ClapEventMidi), CLAP_EVENT_MIDI, offset);
+		return true;
+	}
+
+	class bool note(struct ClapRenderState* state, int offset, bool on, int channel, int key, double velocity) {
+		if (state == null || state->count >= CLAP_EVENT_CAPACITY || offset < 0 || offset >= state->capacity ||
+			channel < 0 || channel > 15 || key < 0 || key > 127 || !isfinite(velocity)) { return false; }
+		double level = velocity < 0.0 ? 0.0 : velocity > 1.0 ? 1.0 : velocity;
+		if (state->midiNotes) { return ClapRendering.midi(state, offset, (on ? 144 : 128) | channel, key, (int)(level * 127.0 + 0.5)); }
+		var event = &state->events[state->freeSlots[state->count]].note;
+		event->note_id = -1;
+		event->port_index = 0;
+		event->channel = (int16_t)channel;
+		event->key = (int16_t)key;
+		event->velocity = level;
+		ClapRendering.append(state, &event->header, (uint)sizeof(struct ClapEventNote), on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, offset);
+		return true;
+	}
+
+	private class int64_t fixedTime(double position, int64_t factor) {
+		if (!isfinite(position) || position <= 0.0) { return 0LL; }
+		if (position >= 4294967296.0) { return 9223372036854775807LL; }
+		return (int64_t)(position * (double)factor + 0.5);
+	}
+
+	class void transport(struct ClapRenderState* state, double bpm, double beat, double seconds, bool playing, bool recording, bool cycleOn, int numerator, int denominator) {
+		if (state == null) { return; }
+		var clock = &state->clock;
+		clock->header.size = (uint)sizeof(struct ClapEventTransport);
+		clock->header.space_id = (uint16_t)CLAP_CORE_EVENT_SPACE_ID;
+		clock->header.type = (uint16_t)CLAP_EVENT_TRANSPORT;
+		clock->flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+		if (playing) { clock->flags |= CLAP_TRANSPORT_IS_PLAYING; }
+		if (recording) { clock->flags |= CLAP_TRANSPORT_IS_RECORDING; }
+		if (cycleOn) { clock->flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE; }
+		clock->tempo = isfinite(bpm) && bpm > 1.0 ? bpm : 120.0;
+		clock->song_pos_beats = ClapRendering.fixedTime(beat, CLAP_BEATTIME_FACTOR);
+		clock->song_pos_seconds = ClapRendering.fixedTime(seconds, CLAP_SECTIME_FACTOR);
+		clock->tsig_num = (uint16_t)(numerator > 0 && numerator <= 65535 ? numerator : 4);
+		clock->tsig_denom = (uint16_t)(denominator > 0 && denominator <= 65535 ? denominator : 4);
+		double beatsPerBar = (double)clock->tsig_num * 4.0 / (double)clock->tsig_denom;
+		double bar = floor((double)clock->song_pos_beats / (double)CLAP_BEATTIME_FACTOR / beatsPerBar);
+		clock->bar_number = bar >= 2147483647.0 ? 2147483647 : (int32_t)bar;
+		clock->bar_start = ClapRendering.fixedTime(bar * beatsPerBar, CLAP_BEATTIME_FACTOR);
+	}
+
+	// Both the synchronous and live paths use the same storage. Copy
+	// inputs before writing either output, including for in-place spans.
+	class bool render(struct ClapRenderState* state, int frames, int rate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR) {
+		if (state == null || frames < 1 || frames > state->capacity || rate != state->rate ||
+			inL.length < (size_t)frames || inR.length < (size_t)frames || outL.length < (size_t)frames || outR.length < (size_t)frames) { return false; }
+		state->ready = ClapRendering.before(state, (uint)frames);
+		float* inputs[2];
+		float* outputs[2];
+		inputs[0] = state->planes;
+		inputs[1] = inputs[0] + state->capacity;
+		outputs[0] = inputs[1] + state->capacity;
+		outputs[1] = outputs[0] + state->capacity;
+		for (int i = 0; i < frames; i++) {
+			inL.tryGet((size_t)i, &inputs[0][i]);
+			inR.tryGet((size_t)i, &inputs[1][i]);
+			outputs[0][i] = 0.0f;
+			outputs[1][i] = 0.0f;
+		}
+		struct ClapAudioBuffer source = {};
+		source.data32 = inputs;
+		source.channel_count = 2u;
+		struct ClapAudioBuffer destination = {};
+		destination.data32 = outputs;
+		destination.channel_count = 2u;
+		struct ClapInputEvents incoming = {state, clapQueueSize, clapQueueEvent};
+		state->feedbackFrames = frames;
+		struct ClapOutputEvents outgoing = {state, clapControlFeedback};
+		struct ClapProcess block = {};
+		block.steady_time = state->steady;
+		block.frames_count = (uint32_t)frames;
+		block.transport = &state->clock;
+		if (state->inputPorts != 0) {
+			block.audio_inputs = &source;
+			block.audio_inputs_count = 1u;
+		}
+		block.audio_outputs = &destination;
+		block.audio_outputs_count = 1u;
+		block.in_events = &incoming;
+		block.out_events = &outgoing;
+		int32_t status = state->plugin->process(state->plugin, &block);
+		state->steady += (int64_t)frames;
+		ClapRendering.advance(state, frames);
+		bool accepted = status >= CLAP_PROCESS_CONTINUE && status <= CLAP_PROCESS_SLEEP;
+		ClapRendering.finishFeedback(state, accepted);
+		if (!accepted) { return false; }
+		for (int i = 0; i < frames; i++) {
+			outL.trySet((size_t)i, outputs[0][i]);
+			outR.trySet((size_t)i, outputs[1][i]);
+		}
+		return true;
+	}
+}

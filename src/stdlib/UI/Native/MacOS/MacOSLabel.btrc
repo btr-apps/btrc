@@ -4,6 +4,7 @@ import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.UI.Native.ILabel;
 import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.AppKitColor;
 import Library.UI.Native.MacOS.MacOSView;
 
 class MacOSLabel implements ILabel, IMacOSView {
@@ -77,12 +78,11 @@ class MacOSLabel implements ILabel, IMacOSView {
 	/* A wrapping label measures itself at the width it was last given. */
 	public void arrange(double x, double y, double width, double height) {
 		self._view.arrangeOrMeasure(x, y, width, height);
-		if (self._wrapping && width != self._arrangedWidth) {
-			self._arrangedWidth = width;
+		if (width == self._arrangedWidth) { return; }
+		self._arrangedWidth = width;
+		if (self._wrapping) {
 			self._fittingValid = false;
 			self.control().setPreferredMaxLayoutWidth(width);
-		} else {
-			self._arrangedWidth = width;
 		}
 	}
 
@@ -133,25 +133,29 @@ class MacOSLabel implements ILabel, IMacOSView {
 
 	public string text() { return AppKitText.ownedValue(self.control().stringValue()); }
 
-	public void setFont(double size, bool bold = false) {
-		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native label font size"; }
+	private void applyFont(double size, bool bold, bool monospacedDigits) {
 		var label = self.control();
-		if (self._fontApplied && size == self._fontSize && bold == self._bold) { return; }
+		if (self._fontApplied && size == self._fontSize && bold == self._bold && monospacedDigits == self._monospacedDigits) { return; }
+		if (monospacedDigits) {
+			label.setFont(NSFont.monospacedDigitSystemFontOfSize(size, bold ? NSFontWeightBold : NSFontWeightRegular));
+		} else {
+			label.setFont(bold ? NSFont.boldSystemFontOfSize(size) : NSFont.systemFontOfSize(size));
+		}
 		self._fontSize = size;
 		self._bold = bold;
+		self._monospacedDigits = monospacedDigits;
 		self._fontApplied = true;
 		self._fittingValid = false;
-		label.btrcSetLabelFontSize(size, bold, self._monospacedDigits);
+	}
+
+	public void setFont(double size, bool bold = false) {
+		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native label font size"; }
+		self.applyFont(size, bold, self._monospacedDigits);
 	}
 
 	public void setMonospacedDigits(bool enabled) {
 		self.stateNode().requireMutation();
-		var label = self.control();
-		if (self._fontApplied && enabled == self._monospacedDigits) { return; }
-		self._monospacedDigits = enabled;
-		self._fontApplied = true;
-		self._fittingValid = false;
-		label.btrcSetLabelFontSize(self._fontSize, self._bold, enabled);
+		self.applyFont(self._fontSize, self._bold, enabled);
 	}
 
 	public void setSecondary(bool secondary) {
@@ -175,17 +179,10 @@ class MacOSLabel implements ILabel, IMacOSView {
 		if (self._hasCustomColor && packed == self._customColorPacked) { return; }
 		self._hasCustomColor = true;
 		self._customColorPacked = packed;
-		label.setTextColor(NSColor.colorWithSRGBRed((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0));
+		label.setTextColor(AppKitColor.nativeValue(color));
 	}
 
-	public void setCentered(bool centered) {
-		var label = self.control();
-		TextAlignment next = centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEADING;
-		if (self._alignmentApplied && self._alignment == next) { return; }
-		self._alignment = next;
-		self._alignmentApplied = true;
-		label.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
-	}
+	public void setCentered(bool centered) { self.setAlignment(centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEADING); }
 
 	public void setAlignment(TextAlignment alignment) {
 		self.stateNode().requireMutation();
@@ -202,10 +199,16 @@ class MacOSLabel implements ILabel, IMacOSView {
 	public void setWrapping(bool wrapping) {
 		var label = self.control();
 		if (self._wrappingApplied && wrapping == self._wrapping) { return; }
+		// A one-line limit uses the same glyph layout as the first line of
+		// wrapped text. AppKit's single-line mode can double-draw small type.
+		label.setUsesSingleLineMode(false);
+		label.setMaximumNumberOfLines(wrapping ? 0L : 1L);
+		label.setLineBreakMode(wrapping ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail);
+		label.setPreferredMaxLayoutWidth(wrapping ? self._arrangedWidth : 0.0);
+		label.setContentCompressionResistancePriority(wrapping ? NSLayoutPriorityDefaultLow : NSLayoutPriorityDefaultHigh, NSLayoutConstraintOrientationHorizontal);
 		self._wrapping = wrapping;
 		self._wrappingApplied = true;
 		self._fittingValid = false;
-		label.btrcSetWrapping(wrapping, self._arrangedWidth);
 	}
 
 	public CallbackCancellation close() { var state = self._view.close(); self._label = null; return state; }

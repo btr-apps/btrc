@@ -1397,7 +1397,7 @@ int main() {
 	var bar = UI.flowBar()
 		.item(UIFlowBarItem("menu", "button", "Menu", 1, 88.0, true, UI.button("Menu")))
 		.item(UIFlowBarItem("fast", "toggle", "Fast", 3, 100.0, true, UI.toggle("Fast", fast, false, () => { toggles = toggles + 1; }).id("fast")))
-		.item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0, true, UI.button("Settings", () => { clicks = clicks + 1; }).id("settings")));
+		.item(UIFlowBarItem("settings", "button", "Settings", 3, 100.0, true, UI.button("Audio and MIDI Settings", () => { clicks = clicks + 1; }).id("settings")));
 	var mounted = UI.mount(UI.window("Overflow", 640.0, 180.0).body(bar), false);
 	var narrow = ViewportMetrics(184.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
 	var wide = ViewportMetrics(640.0, 180.0, 2.0, INPUT_MODALITY_POINTER);
@@ -1407,23 +1407,35 @@ int main() {
 	IButton? toggle = (IButton?)mounted.viewById("fast");
 	IButton? settings = (IButton?)mounted.viewById("settings");
 	if (root == null || toggle == null || settings == null) { return 1; }
+	if (bar.solve(wide).requireRect("settings").width < settings.fittingWidth()) { return 13; }
+	double initialWidth = toggle.fittingWidth();
+	int initialPatches = mounted.patchCount();
 	IButton? more = (IButton?)root.childAt(root.childCount() - 1);
 	if (more == null || !more.isVisible() || more.accessibilityLabel() != "More actions" || toggle.isVisible() || settings.isVisible()) { return 2; }
-	if (bar.replayOverflow(MenuRecording().choose(2).choose(3)) != 1 || !fast || toggles != 1 || clicks != 0 || toggle.title() != "Fast: On") { return 3; }
+	if (bar.replayOverflow(MenuRecording().choose(2).choose(3)) != 1 || !fast || toggles != 1 || clicks != 0 || toggle.title() != "Fast" || !toggle.isSelected()) { return 3; }
+	if (mounted.patchCount() != initialPatches + 1 || toggle.fittingWidth() != initialWidth) { return 16; }
 	settings.setEnabled(false);
 	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 0) { return 4; }
 	settings.setEnabled(true);
 	if (bar.replayOverflow(MenuRecording().choose(3)) != 1 || clicks != 1) { return 5; }
 	mounted.applyViewport(wide);
-	if (more.isVisible() || !toggle.isVisible() || !settings.isVisible() || toggle.title() != "Fast: On") { return 6; }
+	if (more.isVisible() || !toggle.isVisible() || !settings.isVisible() || toggle.title() != "Fast" || !toggle.isSelected()) { return 6; }
 	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 7; }
 	mounted.applyViewport(narrow);
 	fast = false;
+	if (toggle.isSelected() || toggle.title() != "Fast") { return 12; }
 	if (bar.replayOverflow(MenuRecording().dismiss().choose(2)) != 0 || fast || toggles != 1) { return 8; }
-	if (bar.replayOverflow(MenuRecording().choose(2)) != 1 || !fast || toggles != 2 || toggle.title() != "Fast: On") { return 9; }
+	if (bar.replayOverflow(MenuRecording().choose(2)) != 1 || !fast || toggles != 2 || toggle.title() != "Fast" || !toggle.isSelected()) { return 9; }
+	// A strip as narrow as one native hit target can still show More.
+	double edge = narrow.minHitTargetPt();
+	var single = ViewportMetrics(edge, 180.0, 2.0, INPUT_MODALITY_POINTER);
+	var frame = bar.solve(single).requireRect("flow_bar_overflow");
+	if (frame.x != 0.0 || frame.width != edge) { return 14; }
+	mounted.applyViewport(single);
+	if (!more.isVisible() || bar.replayOverflow(MenuRecording().choose(3)) != 1 || clicks != 2) { return 15; }
 	if (mounted.mountCount() != 1 || mounted.nativeControlCount() != controls) { return 10; }
 	mounted.close();
-	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 1) { return 11; }
+	if (bar.replayOverflow(MenuRecording().choose(3)) != 0 || clicks != 2) { return 11; }
 	print("FLOW_BAR_OVERFLOW_OK");
 	return 0;
 }

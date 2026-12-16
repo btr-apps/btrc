@@ -46,6 +46,20 @@ import Library.System.Process.ShellWords;
 ///     if (listed.trimmed() != "/") { return 1; }
 /// @see ChildProcess
 class Process {
+	/// Resolved path of the running executable, or an empty string if the
+	/// platform cannot identify it. Suitable for restarting as a worker
+	/// even after changing directories or overriding the invocation name.
+	@blocking(io)
+	class string executablePath() {
+		BlockingGuard.check("Process.executablePath");
+		return ProcessHostProvider.executablePath();
+	}
+
+	/// Ask the OS to give foreground work priority over this worker.
+	/// Call once on entry to a dedicated child, before starting its threads.
+	/// A platform without scheduling controls leaves the process unchanged.
+	class void lowerPriority() { ProcessHostProvider.lowerPriority(); }
+
 	/// Runs a program to completion and returns its exit code and captured
 	/// output.
 	///

@@ -793,6 +793,7 @@ class IRGlobalDecl(IRNode):
     is_extern: bool = False
     is_volatile: bool = False
     effective_is_volatile: bool = False
+    c_export: bool = False
 
 
 @dataclass
@@ -864,6 +865,7 @@ class IREnumDef(IRNode):
     name: str | None
     values: list[IREnumValue] = field(default_factory=list)
     is_private: bool = False
+    atomic_payload: str = ""  # Exact C payload spelling guarded by a generated lock-free proof.
 
 
 @dataclass
@@ -1750,6 +1752,7 @@ class IRModule(IRNode):
     )
     preprocessor_decls: list[IRInclude | IRMacroDef | IRMacroUndef] = field(default_factory=list)
     freestanding: bool = False
+    bootstrap_runtime: bool = field(default=False, repr=False, metadata={"ir_render": False})
     # The program takes the single-threaded batch runtime (--batch-runtime):
     # its runtime helpers carry that variant's source.
     batch_runtime: bool = field(

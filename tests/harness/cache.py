@@ -214,6 +214,7 @@ class SelfhostCompilerCache:
         ("src/language", "*.ebnf"),
         ("src/language", "*.asdl"),
         ("src/language", "*.toml"),
+        ("src/runtime/core", "*.btrc"),
         ("src/runtime/core", "*.c"),
         ("src/runtime/core", "*.h"),
         ("src/runtime/core", "*.toml"),

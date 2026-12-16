@@ -1,0 +1,7 @@
+//! Resolve imports before activation. Keep the plug-in's exports local.
+
+class LibraryLoader {
+	class void* load(string path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+	class void* lookup(void* handle, string name) { return dlsym(handle, name); }
+	class void unload(void* handle) { dlclose(handle); }
+}

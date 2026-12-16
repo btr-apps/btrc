@@ -1,5 +1,6 @@
 /* Typed pixels, crop/region geometry, and exact/tolerant diff statistics. */
 import Library.Media.Image;
+import Library.Core.Collections.Array;
 import Library.Testing.Expect;
 
 void verifyPremultipliedImport() {
@@ -185,7 +186,36 @@ void assertRegionFades() {
 	Expect.isTrue(paint.diff(unchanged).exact());
 }
 
+void verifyLinearReduction() {
+	var pair = Image(2, 1);
+	pair.setRGBA(0, 0, 0, 0, 0, 255);
+	pair.setRGBA(1, 0, 255, 255, 255, 255);
+	var half = Image(1, 1);
+	Expect.isTrue(pair.resizeLinearInto(half));
+	Expect.isTrue(half.pixel(0, 0) == RGBA(188, 188, 188, 255));
+	pair.setRGBA(1, 0, 255, 0, 0, 0);
+	Expect.isTrue(pair.resizeLinearInto(half));
+	Expect.isTrue(half.pixel(0, 0) == RGBA(0, 0, 0, 128));
+	Array<float> swap = Array(9);
+	swap.set(2, 1.0f);
+	swap.set(4, 1.0f);
+	swap.set(6, 1.0f);
+	Expect.isTrue(pair.resizeLinearInto(pair, matrix=swap));
+	Expect.isTrue(pair.pixel(1, 0) == RGBA(0, 0, 255, 0));
+	Array<float> linear = Array(256);
+	for (int i = 0; i < 256; i++) { linear.set(i, (float)i / 255.0f); }
+	var stripe = Image(3, 1);
+	stripe.fill(RGBA(0, 0, 0, 255));
+	stripe.setRGBA(1, 0, 255, 0, 0, 255);
+	Expect.isTrue(stripe.resizeLinearInto(pair, linear, linear, linear, swap));
+	Expect.isTrue(pair.pixel(0, 0) == RGBA(0, 0, 156, 255) && pair.pixel(0, 0) == pair.pixel(1, 0));
+	Expect.isFalse(pair.resizeLinearInto(half, linear, linear, swap));
+	Expect.isFalse(half.resizeLinearInto(pair));
+	Expect.isTrue(half.pixel(0, 0) == RGBA(0, 0, 0, 128));
+}
+
 int main() {
+	verifyLinearReduction();
 	Expect.isTrue(Image.tryCreate(0, 0) == null);
 	Expect.isTrue(Image.tryCreate(-1, 2) == null);
 	Expect.isTrue(Image.tryCreate(2147483647, 2147483647) == null);

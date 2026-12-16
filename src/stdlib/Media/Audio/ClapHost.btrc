@@ -1,0 +1,650 @@
+//! Load and run one stereo CLAP plug-in inside an isolated worker.
+//! A scan returns owned metadata and closes the binary before returning.
+//! Instance creation, state transfers and teardown belong to the worker's
+//! command thread. Admit commands with AudioExchangePeer.beginControl()
+//! when live. Close the peer before closing the instance.
+//!
+//! No plug-in code belongs on the hardware callback. The exchange's
+//! processor borrows preallocated planes, parameters and event storage.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Media.Audio.AudioExchangePeer;
+import Library.Media.Audio.ClapAbi;
+import Library.Media.Audio.HostedAudioPlugin;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+import Library.System.FileSystem.FileSystem;
+import Library.System.Platform;
+import Library.System.Platform.DynamicLibrary;
+
+import ./Clap/Rendering.btrc;
+import ./Clap/State.btrc;
+
+/// A detached catalog record. The original package path, including a
+/// bundle directory, can be passed back to ClapInstance.open.
+class ClapDescriptor {
+	public string id;
+	public string name;
+	public string vendor;
+	public string category;
+	public string path;
+	public string version;
+	public string description;
+
+	private class string text(const char* value, string fallback = "") {
+		if (value == null || value[0] == 0) { return fallback; }
+		return Strings.copy((char*)value);
+	}
+
+	public ClapDescriptor(string path, const struct ClapPluginDescriptor* native) {
+		self.path = path;
+		self.id = ClapDescriptor.text(native->id);
+		self.name = ClapDescriptor.text(native->name, self.id);
+		self.vendor = ClapDescriptor.text(native->vendor, "3rd-Party");
+		self.version = ClapDescriptor.text(native->version);
+		self.description = ClapDescriptor.text(native->description);
+		self.category = "effect";
+		if (native->features != null) {
+			for (int i = 0; native->features[i] != null; i++) {
+				if (strcmp(native->features[i], "instrument") == 0) {
+					self.category = "instrument";
+					break;
+				}
+			}
+		}
+	}
+}
+
+/// Owns one matched entry.init/deinit pair. Instance teardown releases
+/// the factory's last borrower before closing the library.
+class ClapLibrary {
+	private DynamicLibrary _binary;
+	private const struct ClapEntry* _entry = null;
+	private const struct ClapPluginFactory* _factory = null;
+	private string _path;
+	private bool _initialized = false;
+	private bool _closed = false;
+
+	private class string executable(string path) {
+		if (FileSystem.isFile(path)) { return path; }
+		if (Platform.isWindows() || !FileSystem.isDir(path)) { throw "CLAP plugin binary path not found"; }
+		string declared = ClapBundle.executable(path);
+		if (!declared.isEmpty() && FileSystem.isFile(declared)) { return PathTools.absolute(declared); }
+		// Support unpackaged development bundles without guessing between
+		// multiple executables when metadata is missing.
+		string directory = PathTools.join(path, "Contents/MacOS");
+		string selected = "";
+		var files = DirectoryStream(directory);
+		try {
+			while (files.next()) {
+				string name = files.name();
+				if (name.startsWith(".")) { continue; }
+				string candidate = PathTools.join(directory, name);
+				if (!FileSystem.isFile(candidate)) { continue; }
+				if (!selected.isEmpty()) { throw "Ambiguous CLAP bundle executable"; }
+				selected = candidate;
+			}
+			if (selected.isEmpty() || files.failed()) { throw "CLAP plugin binary path not found"; }
+			return PathTools.absolute(selected);
+		} finally { files.close(); }
+	}
+
+	private ClapLibrary(string path, DynamicLibrary binary) {
+		self._path = path;
+		self._binary = binary;
+	}
+
+	class ClapLibrary open(string path) {
+		if (path.isEmpty()) { throw "Missing CLAP plug-in path"; }
+		string packagePath = PathTools.absolute(path);
+		var library = ClapLibrary(packagePath, DynamicLibrary.open(ClapLibrary.executable(packagePath)));
+		try {
+			library.initialize();
+			return library;
+		} catch (string reason) {
+			library.close();
+			throw reason;
+		}
+	}
+
+	private void initialize() {
+		var entry = (const struct ClapEntry*)self._binary.symbol("clap_entry");
+		if (entry == null || entry->init == null || entry->deinit == null || entry->get_factory == null) { throw "Missing clap_entry symbol"; }
+		if (entry->clap_version.major != CLAP_VERSION_MAJOR) { throw "Unsupported CLAP entry version"; }
+		self._entry = entry;
+		if (!entry->init(self._path)) { throw "clap_entry.init returned false"; }
+		self._initialized = true;
+		var factory = (const struct ClapPluginFactory*)entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
+		if (factory == null || factory->get_plugin_count == null || factory->get_plugin_descriptor == null || factory->create_plugin == null) {
+			throw "Missing clap.plugin-factory";
+		}
+		self._factory = factory;
+	}
+
+	private const struct ClapPluginDescriptor* descriptor(uint index) {
+		var factory = self._factory;
+		var result = factory->get_plugin_descriptor(factory, index);
+		if (result == null || result->clap_version.major != CLAP_VERSION_MAJOR || result->id == null || result->id[0] == 0) { return null; }
+		return result;
+	}
+
+	public Vector<ClapDescriptor> descriptors() {
+		Vector<ClapDescriptor> catalog = [];
+		var factory = self._factory;
+		if (factory == null) { return catalog; }
+		uint count = factory->get_plugin_count(factory);
+		for (uint index = 0u; index < count; index++) {
+			var result = self.descriptor(index);
+			if (result != null) { catalog.push(ClapDescriptor(self._path, result)); }
+		}
+		return catalog;
+	}
+
+	/// A bad candidate must not interrupt scanning other files. For a
+	/// diagnostic on one binary, open it directly instead.
+	class Vector<ClapDescriptor> scan(string path) {
+		try {
+			var library = ClapLibrary.open(path);
+			try { return library.descriptors(); }
+			finally { library.close(); }
+		} catch (string reason) {
+			Vector<ClapDescriptor> empty = [];
+			return empty;
+		}
+	}
+
+	public const struct ClapPlugin* create(const struct ClapHost* host, string id) {
+		var factory = self._factory;
+		if (factory == null || host == null) { return null; }
+		uint count = factory->get_plugin_count(factory);
+		for (uint i = 0u; i < count; i++) {
+			var descriptor = self.descriptor(i);
+			if (descriptor != null && (id.isEmpty() || strcmp(id, descriptor->id) == 0)) {
+				return factory->create_plugin(factory, host, descriptor->id);
+			}
+		}
+		return null;
+	}
+
+	public void close() {
+		if (self._closed) { return; }
+		self._factory = null;
+		if (self._initialized) {
+			self._initialized = false;
+			self._entry->deinit();
+		}
+		self._entry = null;
+		self._binary.close();
+		self._closed = true;
+	}
+
+	public void __del__() {
+		try { self.close(); }
+		catch (string reason) {}
+	}
+}
+
+// Host requests may originate on any plug-in thread.
+@noThrow
+const void* clapHostExtension(const struct ClapHost* host, const char* id) { return null; }
+
+@noThrow
+void clapHostRequest(const struct ClapHost* host, uint mask) {
+	if (host == null || host->host_data == null) { return; }
+	Atomic<uint>* requests = (Atomic<uint>*)host->host_data;
+	requests[0].fetchOr(mask, MemoryOrder.RELEASE);
+}
+
+@noThrow
+void clapRequestRestart(const struct ClapHost* host) { clapHostRequest(host, CLAP_REQUEST_RESTART); }
+
+@noThrow
+void clapRequestProcess(const struct ClapHost* host) { clapHostRequest(host, CLAP_REQUEST_PROCESS); }
+
+@noThrow
+void clapRequestCallback(const struct ClapHost* host) { clapHostRequest(host, CLAP_REQUEST_CALLBACK); }
+
+/// One live instance. All calls except the plug-in's atomic host requests
+/// are serialized by AudioExchangePeer or a single offline owner.
+class ClapInstance implements IHostedAudioPlugin {
+	private ClapLibrary _library;
+	private RealtimeVoice<struct ClapRenderState> _voice;
+	private struct ClapRenderState* _state = null;
+	private AtomicBuffer<uint> _requests;
+	private Vector<HostedAudioParameter> _parameters = [];
+	private uint _parameterSlots = 0u;
+	private string _name;
+	private string _vendor;
+	private string _url;
+	private string _version;
+	private bool _active = false;
+	private bool _started = false;
+
+	private ClapInstance(ClapLibrary library, string name, string vendor, string url, string version, int rate, int capacity) {
+		self._library = library;
+		self._name = name;
+		self._vendor = vendor;
+		self._url = url;
+		self._version = version;
+		self._voice = new RealtimeVoice<struct ClapRenderState>(1, capacity, 4);
+		self._requests = new AtomicBuffer<uint>((size_t)1);
+		if (!self._requests.opened()) { throw "Cannot allocate CLAP request flags"; }
+		self._requests.borrow()[0].init(0u);
+		var state = self._voice.state();
+		state->planes = self._voice.plane();
+		state->rate = rate;
+		state->capacity = capacity;
+		ClapRendering.prepare(state);
+		state->host.clap_version.major = CLAP_VERSION_MAJOR;
+		state->host.clap_version.minor = CLAP_VERSION_MINOR;
+		state->host.clap_version.revision = CLAP_VERSION_REVISION;
+		state->host.host_data = self._requests.borrow();
+		state->host.name = self._name;
+		state->host.vendor = self._vendor;
+		state->host.url = self._url;
+		state->host.version = self._version;
+		state->host.get_extension = clapHostExtension;
+		state->host.request_restart = clapRequestRestart;
+		state->host.request_process = clapRequestProcess;
+		state->host.request_callback = clapRequestCallback;
+		self._state = state;
+		self.transport(120.0, 0.0, 0.0, false, false, false, 4, 4);
+	}
+
+	/// The path identifies a flat library or bundle. An empty ID chooses
+	/// its first compatible descriptor. Call prepareRate before a change
+	/// of rate on the command thread.
+	class ClapInstance open(string path, string id, int sampleRate, int maxBlockFrames,
+		string hostName = "btrc", string hostVendor = "btrc", string hostUrl = "", string hostVersion = "1") {
+		if (sampleRate <= 0 || maxBlockFrames <= 0 || maxBlockFrames > 2147483647 / 4) { throw "Invalid CLAP processing format"; }
+		var library = ClapLibrary.open(path);
+		try {
+			var instance = ClapInstance(library, hostName, hostVendor, hostUrl, hostVersion, sampleRate, maxBlockFrames);
+			try {
+				instance.start(id);
+				return instance;
+			} catch (string reason) {
+				instance.close();
+				throw reason;
+			}
+		} catch (string reason) {
+			library.close();
+			throw reason;
+		}
+	}
+
+	private void start(string id) {
+		var state = self._state;
+		var plugin = self._library.create(&state->host, id);
+		state->plugin = plugin;
+		if (plugin == null || plugin->init == null || plugin->destroy == null || plugin->activate == null ||
+			plugin->deactivate == null || plugin->start_processing == null || plugin->stop_processing == null ||
+			plugin->process == null) { throw "CLAP create_plugin failed"; }
+		if (!plugin->init(plugin)) { throw "CLAP plugin.init failed"; }
+		self.discover();
+		if (!self.activate(state->rate)) { throw "CLAP plugin.activate failed"; }
+		if (!self.readControls(false)) { throw "Invalid or duplicate CLAP parameter ID"; }
+		if (!plugin->start_processing(plugin)) { throw "CLAP plugin.start_processing failed"; }
+		self._started = true;
+	}
+
+	private bool activate(int rate) {
+		var state = self._state;
+		var plugin = state->plugin;
+		if (!plugin->activate(plugin, (double)rate, 1u, (uint32_t)state->capacity)) { return false; }
+		self._active = true;
+		state->latency = 0;
+		if (plugin->get_extension != null) {
+			var latency = (const struct ClapPluginLatency*)plugin->get_extension(plugin, CLAP_EXT_LATENCY);
+			if (latency != null && latency->get != null) {
+				uint frames = latency->get(plugin);
+				if (frames > 2147483647u) {
+					plugin->deactivate(plugin);
+					self._active = false;
+					return false;
+				}
+				state->latency = (int)frames;
+			}
+		}
+		return true;
+	}
+
+	private bool restoreControls(struct ClapRateSnapshot* snapshot) {
+		if (snapshot->count == 0u) { return true; }
+		var state = self._state;
+		var plugin = state->plugin;
+		var params = state->params;
+		if (params == null || params->get_value == null || params->flush == null) { return false; }
+		// Most plug-ins preserve the value themselves. Avoid generating
+		// synthetic edits unless activation actually changed a value.
+		for (uint i = 0u; i < snapshot->count; i++) {
+			double value = 0.0;
+			var saved = &snapshot->values[i];
+			if (!params->get_value(plugin, saved->param_id, &value) || value != saved->value) {
+				struct ClapInputEvents incoming = {snapshot, clapRateCount, clapRateEvent};
+				struct ClapOutputEvents outgoing = {state, clapRejectOutput};
+				params->flush(plugin, &incoming, &outgoing);
+				break;
+			}
+		}
+		return true;
+	}
+
+	private bool resumeAt(int rate, int latency, struct ClapRateSnapshot* snapshot) {
+		if (!self.activate(rate)) { return false; }
+		var state = self._state;
+		var plugin = state->plugin;
+		try {
+			// Only a separately negotiated rate change may alter latency.
+			// A restart must still fit the active compensation graph.
+			if (state->rate == rate && state->latency != latency) { throw "CLAP latency changed during restart"; }
+			if (!self.readControls(true) || !self.restoreControls(snapshot) || !plugin->start_processing(plugin)) { return false; }
+			state->rate = rate;
+			self._started = true;
+			return true;
+		} finally {
+			if (!self._started) {
+				plugin->deactivate(plugin);
+				self._active = false;
+			}
+		}
+	}
+
+	/// Command thread only, with exclusive access. Snapshot actual plug-in
+	/// values before changing rate. The queue can contain different values
+	/// intended for later samples. Leave those events in place.
+	public bool prepareRate(int sampleRate) {
+		if (self._state == null || sampleRate <= 0 || !self._started) { return false; }
+		self.pollRequests();
+		return self._state->rate == sampleRate || self.reactivate(sampleRate);
+	}
+
+	private bool reactivate(int sampleRate) {
+		var state = self._state;
+		int previousRate = state->rate;
+		int latency = state->latency;
+		int inputs = state->inputPorts;
+		int notes = state->notePorts;
+		bool midi = state->midiNotes;
+		var plugin = state->plugin;
+		var params = state->params;
+		self._started = false;
+		plugin->stop_processing(plugin);
+		struct ClapRateSnapshot snapshot = {};
+		for (int i = 0; i < state->controlCount; i++) {
+			var cell = &state->controls[i];
+			cell->cookie = null;
+			double value = 0.0;
+			if (params->get_value != null && params->flush != null && params->get_value(plugin, cell->id, &value) && isfinite(value)) {
+				ClapRendering.fillControl(&snapshot.values[snapshot.count], cell->id, null, value);
+				snapshot.count++;
+			}
+		}
+		for (int i = 0; i < state->count; i++) {
+			if (state->order[i].header->type == CLAP_EVENT_PARAM_VALUE) { state->events[state->order[i].slot].param.cookie = null; }
+		}
+		plugin->deactivate(plugin);
+		self._active = false;
+		self.discover();
+		if (inputs != state->inputPorts || notes != state->notePorts || midi != state->midiNotes) {
+			throw "CLAP port layout changed during restart";
+		}
+		if (self.resumeAt(sampleRate, latency, &snapshot)) { return true; }
+		if (sampleRate != previousRate && !self.resumeAt(previousRate, latency, &snapshot)) {
+			throw "CLAP plug-in could not restore its previous rate";
+		}
+		return false;
+	}
+
+	private void discover() {
+		var state = self._state;
+		var plugin = state->plugin;
+		// The legacy single stereo bus remains the default for effects
+		// without a ports extension. A generator can explicitly omit input.
+		state->inputPorts = 1;
+		state->outputPorts = 1;
+		state->notePorts = 0;
+		state->midiNotes = false;
+		state->persistence = null;
+		state->params = null;
+		if (plugin->get_extension == null) { return; }
+		var audio = (const struct ClapPluginAudioPorts*)plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS);
+		if (audio != null) {
+			if (audio->count == null || audio->get == null || audio->count(plugin, false) != 1u) { throw "CLAP requires one stereo output"; }
+			uint inputs = audio->count(plugin, true);
+			if (inputs > 1u) { throw "CLAP requires at most one stereo input"; }
+			struct ClapAudioPortInfo info = {};
+			if (!audio->get(plugin, 0u, false, &info) || info.channel_count != 2u) { throw "CLAP requires one stereo output"; }
+			if (inputs != 0u && (!audio->get(plugin, 0u, true, &info) || info.channel_count != 2u)) { throw "CLAP input must be stereo"; }
+			state->inputPorts = (int)inputs;
+		}
+		var notes = (const struct ClapPluginNotePorts*)plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS);
+		if (notes != null && notes->count != null) {
+			uint count = notes->count(plugin, true);
+			if (count > 2147483647u) { throw "Invalid CLAP note port count"; }
+			state->notePorts = (int)count;
+			if (count > 0u && notes->get != null) {
+				struct ClapNotePortInfo info = {};
+				if (notes->get(plugin, 0u, true, &info)) {
+					state->midiNotes = (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0u &&
+						((info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) == 0u || info.preferred_dialect == CLAP_NOTE_DIALECT_MIDI);
+				}
+			}
+		}
+		var persistence = (const struct ClapPluginState*)plugin->get_extension(plugin, CLAP_EXT_STATE);
+		if (persistence != null && persistence->save != null && persistence->load != null) { state->persistence = persistence; }
+		state->params = (const struct ClapPluginParams*)plugin->get_extension(plugin, CLAP_EXT_PARAMS);
+	}
+
+	// A restart may enumerate the same controls in a new order. Keep the
+	// exchange's indices and scheduled values, and replace only the cookies.
+	private bool readControls(bool restarting) {
+		var state = self._state;
+		var params = state->params;
+		if (params == null || params->count == null || params->get_info == null) { return self._parameterSlots == 0u; }
+		uint count = params->count(state->plugin);
+		if (restarting && count != self._parameterSlots) { return false; }
+		self._parameterSlots = count;
+		bool seen[AUDIO_PIPELINE_MAX_PARAMS] = {};
+		int bound = 0;
+		for (uint i = 0u; i < count && bound < AUDIO_PIPELINE_MAX_PARAMS; i++) {
+			struct ClapParamInfo info = {};
+			if (!params->get_info(state->plugin, i, &info)) { continue; }
+			if (restarting) {
+				int index = AudioControls.lookup(&state->controlIndex, info.id);
+				if (index < 0 || seen[index]) { return false; }
+				var cell = &state->controls[index];
+				if (cell->minimum != info.min_value || cell->maximum != info.max_value ||
+					self._parameters.get(index).defaultValue != info.default_value) { return false; }
+				cell->cookie = info.cookie;
+				seen[index] = true;
+			} else {
+				if (!AudioControls.insert(&state->controlIndex, info.id, bound)) { return false; }
+				info.name[CLAP_NAME_SIZE - 1] = 0;
+				var cell = &state->controls[bound];
+				cell->id = info.id;
+				cell->cookie = info.cookie;
+				cell->minimum = info.min_value;
+				cell->maximum = info.max_value;
+				cell->value = info.default_value;
+				self._parameters.push(HostedAudioParameter.fromNative(info.id, Strings.copy(info.name), "", info.min_value, info.max_value, info.default_value));
+			}
+			bound++;
+		}
+		if (restarting) { return bound == state->controlCount; }
+		state->controlCount = bound;
+		self.refreshValues();
+		return true;
+	}
+
+	private void refreshValues() {
+		var state = self._state;
+		var params = state->params;
+		if (params == null || params->get_value == null) { return; }
+		for (int index = 0; index < state->controlCount; index++) {
+			var cell = &state->controls[index];
+			double value = cell->value;
+			if (params->get_value(state->plugin, cell->id, &value) && isfinite(value)) {
+				cell->value = value < cell->minimum ? cell->minimum : value > cell->maximum ? cell->maximum : value;
+			}
+		}
+	}
+
+	public bool requestsPending() {
+		return self._state != null && self._started && self._requests.borrow()[0].load(MemoryOrder.ACQUIRE) != 0u;
+	}
+
+	/// On the command thread, deliver requested main-thread callbacks.
+	/// The worker is already scheduled for every block. A restart must
+	/// pass through deactivate even if the rate did not change.
+	public uint pollRequests() {
+		var state = self._state;
+		if (state == null || !self._started) { return 0u; }
+		// Consume once before entering the plug-in. A callback may itself
+		// post another request. Never recurse or spin on that new batch.
+		uint flags = self._requests.borrow()[0].exchange(0u, MemoryOrder.ACQ_REL);
+		if ((flags & CLAP_REQUEST_CALLBACK) != 0u && state->plugin->on_main_thread != null) {
+			state->plugin->on_main_thread(state->plugin);
+		}
+		if ((flags & CLAP_REQUEST_RESTART) != 0u && !self.reactivate(state->rate)) {
+			throw "CLAP plug-in could not restart";
+		}
+		// The host never parks a sleeping plug-in. A process request is
+		// satisfied by the next real packet. Synthesizing one here would
+		// advance the song clock and consume queued notes while stopped.
+		return flags;
+	}
+
+	public int parameterCount() { return self._state == null ? 0 : self._state->controlCount; }
+
+	public uint parameterId(int index) {
+		return index < 0 || index >= self.parameterCount() ? CLAP_INVALID_ID : self._state->controls[index].id;
+	}
+
+	public double parameterValue(int index) {
+		return index < 0 || index >= self.parameterCount() ? 0.0 : self._state->controls[index].value;
+	}
+
+	public HostedAudioParameter parameter(int index) { return self._parameters.get(index); }
+
+	public int parameterIndex(string key) { return HostedAudioParameter.indexOf(self._parameters, key); }
+
+	public double getParameter(string id) { return self.parameterValue(self.parameterIndex(id)); }
+
+	public bool setParameter(string id, double value, int sampleOffset = 0) {
+		return self.applyParameter(self.parameterIndex(id), value, sampleOffset, true);
+	}
+
+	public bool applyParameter(int index, double value, int sampleOffset, bool persistent) {
+		return ClapRendering.parameter(self._state, index, value, sampleOffset, persistent);
+	}
+
+	public int audioInputPorts() { return self._state == null ? 0 : self._state->inputPorts; }
+	public int audioOutputPorts() { return self._state == null ? 0 : self._state->outputPorts; }
+	public int noteInputPorts() { return self._state == null ? 0 : self._state->notePorts; }
+	public int latencySamples() { return self._state == null ? 0 : self._state->latency; }
+	public bool hasNativeStateExt() { return self._state != null && self._state->persistence != null; }
+
+	public bool queueNote(int sampleOffset, bool isNoteOn, int channel, int key, double velocity) {
+		return ClapRendering.note(self._state, sampleOffset, isNoteOn, channel, key, velocity);
+	}
+
+	public bool queueMidiCC(int sampleOffset, int channel, int cc, int value) {
+		if (channel < 0 || channel > 15) { return false; }
+		return ClapRendering.midi(self._state, sampleOffset, 176 | channel, cc, value);
+	}
+
+	/// Raw channel messages such as program change, pressure and bend.
+	public bool queueMidi(int offset, int status, int data1, int data2 = 0) {
+		return ClapRendering.midi(self._state, offset, status, data1, data2);
+	}
+
+	public bool midi(int offset, int kind, int channel, int data1, int data2) {
+		if (kind == 2) { return self.queueMidiCC(offset, channel, data1, data2); }
+		if ((kind != 0 && kind != 1) || data2 < 0 || data2 > 127) { return false; }
+		return self.queueNote(offset, kind == 0, channel, data1, (double)data2 / 127.0);
+	}
+
+	public void transport(double bpm, double beat, double seconds, bool playing, bool recording, bool cycleOn, int numerator, int denominator) {
+		ClapRendering.transport(self._state, bpm, beat, seconds, playing, recording, cycleOn, numerator, denominator);
+	}
+
+	public void reset() {
+		var state = self._state;
+		if (state == null || !self._active) { return; }
+		if (state->plugin->reset != null) { state->plugin->reset(state->plugin); }
+	}
+
+	public bool render(int frames, int sampleRate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR) {
+		return self._started && ClapRendering.render(self._state, frames, sampleRate, inL, inR, outL, outR);
+	}
+
+	// Bring frame-zero edits (including restored baselines) into the
+	// extension before it snapshots the sound. Future events belong to
+	// the next process call and must never be sent through flush.
+	private bool flushControls() {
+		var state = self._state;
+		if (state->count == 0) { return true; }
+		if (state->params == null || state->params->flush == null) { return false; }
+		for (int i = 0; i < state->count; i++) {
+			if (state->events[state->order[i].slot].control == null) { return false; }
+		}
+		state->ready = state->count;
+		struct ClapInputEvents incoming = {state, clapQueueSize, clapQueueEvent};
+		state->feedbackFrames = 1;
+		struct ClapOutputEvents outgoing = {state, clapControlFeedback};
+		self._started = false;
+		state->plugin->stop_processing(state->plugin);
+		state->params->flush(state->plugin, &incoming, &outgoing);
+		ClapRendering.finishFeedback(state, true);
+		ClapRendering.clear(state);
+		self._started = state->plugin->start_processing(state->plugin);
+		if (!self._started) { throw "CLAP plug-in could not resume after parameter flush"; }
+		return true;
+	}
+
+	/// Command thread only. A null result requests the host's parameter
+	/// fallback. Empty native states still produce the four-byte CLST tag.
+	public Bytes? saveState() {
+		if (!self._started || !self.hasNativeStateExt() || !self.flushControls()) { return null; }
+		return ClapStateStreams.save(self._state->plugin, self._state->persistence);
+	}
+
+	/// State recall supersedes queued edits only after a successful load.
+	public bool loadState(Bytes data) {
+		if (!self._started || !self.hasNativeStateExt()) { return false; }
+		if (!ClapStateStreams.load(self._state->plugin, self._state->persistence, data)) { return false; }
+		ClapRendering.clear(self._state);
+		self.refreshValues();
+		return true;
+	}
+
+	/// After the last render and completion callback, release the instance
+	/// in reverse activation order. Never drop the binary under a callback.
+	public void close() {
+		var state = self._state;
+		if (state != null) {
+			self._state = null;
+			var plugin = state->plugin;
+			if (plugin != null) {
+				if (self._started) { plugin->stop_processing(plugin); }
+				if (self._active) { plugin->deactivate(plugin); }
+				if (plugin->destroy != null) { plugin->destroy(plugin); }
+			}
+			self._started = false;
+			self._active = false;
+			self._voice.close();
+			self._requests.close();
+			self._parameters.clear();
+		}
+		if (self._library != null) { self._library.close(); }
+	}
+
+	public void __del__() {
+		try { self.close(); }
+		catch (string reason) {}
+	}
+}

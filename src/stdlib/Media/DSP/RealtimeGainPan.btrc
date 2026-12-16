@@ -1,0 +1,94 @@
+//! Gain, equal-power pan and polarity for interleaved audio. Prepare once
+//! at the first sample or after a seek. Retarget at automation boundaries.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
+
+struct RealtimeGainPanParams {
+	float left;
+	float right;
+	float mono;
+	float pole;
+};
+
+struct RealtimeGainPanState {
+	struct RealtimeGainPanParams target;
+	float left;
+	float right;
+	float mono;
+};
+
+class RealtimeGainPan {
+	class EffectPreset preset() {
+		Vector<EffectControl> controls = [
+			EffectControl("gain_db", "Gain", "dB", -60.0f, 24.0f, 0.0f, 12.0f),
+			EffectControl("pan", "Pan", "", -1.0f, 1.0f, 0.0f, 12.0f),
+			EffectControl("invert_polarity", "Invert Polarity", "bool", 0.0f, 1.0f, 0.0f, 12.0f, false, 1.0f)
+		];
+		return EffectPreset(EffectModels.studioGainPan(), controls);
+	}
+
+	class struct RealtimeGainPanParams fromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel(EffectModels.studioGainPan());
+		return RealtimeGainPan.params(sampleRate, preset.getParameter("gain_db"), preset.getParameter("pan"), preset.getParameter("invert_polarity"));
+	}
+
+	/// Smooth the signed gains. A polarity change crosses zero instead of
+	/// abruptly reversing the sign of a nonzero signal.
+	@realtime
+	class struct RealtimeGainPanParams params(int sampleRate, float gainDb, float pan, float polarity) {
+		struct RealtimeGainPanParams p = {};
+		float angle = (Math.fclamp(pan, -1.0f, 1.0f) + 1.0f) * (0.25f * Math.PI());
+		float gain = Math.exp(Math.fclamp(gainDb, -60.0f, 24.0f) * 0.11512925465f);
+		p.mono = polarity >= 0.5f ? -gain : gain;
+		p.left = p.mono * Math.cos(angle) * 1.41421356f;
+		p.right = p.mono * Math.sin(angle) * 1.41421356f;
+		p.pole = EffectControls.smoothingPole(sampleRate, 12.0f);
+		return p;
+	}
+
+	@realtime
+	class void prepare(struct RealtimeGainPanState* state, struct RealtimeGainPanParams p) {
+		state->target = p;
+		state->left = p.left;
+		state->right = p.right;
+		state->mono = p.mono;
+	}
+
+	@realtime
+	class void setParams(struct RealtimeGainPanState* state, struct RealtimeGainPanParams p) {
+		state->target = p;
+	}
+
+	/// Pan the first stereo pair only. Mono and additional channels receive
+	/// gain and polarity. Unmatched outputs are left untouched. Overlapping
+	/// input and output must be the same buffer with the same stride.
+	@realtime
+	class bool processInto(struct RealtimeGainPanState* state, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+		if (state == null || !RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
+		int width = inputChannels < outputChannels ? inputChannels : outputChannels;
+		for (int i = 0; i < frames; i++) {
+			float pole = state->target.pole;
+			state->left = EffectControls.smooth(state->left, state->target.left, pole);
+			state->right = EffectControls.smooth(state->right, state->target.right, pole);
+			state->mono = EffectControls.smooth(state->mono, state->target.mono, pole);
+			size_t source = (size_t)i * (size_t)inputChannels;
+			size_t dest = (size_t)i * (size_t)outputChannels;
+			for (int c = 0; c < width; c++) {
+				float scale = width == 1 || c > 1 ? state->mono : (c == 0 ? state->left : state->right);
+				float x = 0.0f;
+				input.tryGet(source + (size_t)c, &x);
+				output.trySet(dest + (size_t)c, dspStudioGainSample(x, scale));
+			}
+		}
+		return true;
+	}
+
+	@realtime
+	class bool processBlock(struct RealtimeGainPanState* state, Span<float> samples, int channels, int frames) {
+		return RealtimeGainPan.processInto(state, samples, channels, samples, channels, frames);
+	}
+}

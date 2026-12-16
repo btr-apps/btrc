@@ -57,6 +57,7 @@ from src.compiler.python.syntax.ast.generated import (
     CastExpr,
     CharLiteral,
     ClassDecl,
+    CommaExpr,
     FieldAccessExpr,
     FloatLiteral,
     FStringExpr,
@@ -1963,7 +1964,21 @@ class OwnershipOperandOrder:
                     return True
         return False
 
-    def source_order_pin_flags(self, nodes, type_exprs, owned, *, effects=None) -> list[bool]:
+    def _replaceable_borrow(self, node) -> bool:
+        """Can a call replace the slot holding the last reference to this value?"""
+        while isinstance(node, CastExpr):
+            node = node.expr
+        if isinstance(node, Identifier):
+            return (
+                node.name in self._analyzed.global_var_types and not self._session.local_is_declared(node.name)
+            ) or id(node) in self.addressed_identifiers()
+        return (
+            isinstance(node, (FieldAccessExpr, IndexExpr, AssignExpr, CommaExpr, TernaryExpr))
+            or isinstance(node, UnaryExpr) and node.op == "*"
+            or isinstance(node, BinaryExpr) and node.op == "??"
+        )
+
+    def source_order_pin_flags(self, nodes, type_exprs, owned, *, effects=None, through_call=False) -> list[bool]:
         if effects is None:
             effects = [self.has_effect(node) for node in nodes]
         elif len(effects) != len(nodes):
@@ -1973,7 +1988,7 @@ class OwnershipOperandOrder:
                 OwnershipLowerer.borrowed_value_can_be_pinned(nodes[index])
                 and (not owned[index])
                 and self._values.is_managed(type_exprs[index])
-                and any(effects[index + 1 :])
+                and (any(effects[index + 1 :]) or through_call and self._replaceable_borrow(nodes[index]))
             )
             for index in range(len(nodes))
         ]

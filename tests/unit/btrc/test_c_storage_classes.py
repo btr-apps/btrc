@@ -24,6 +24,17 @@ def _compile(tmp_path, request, frontend, source):
 
 
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
+def test_inferred_locals_do_not_inherit_function_linkage(tmp_path, request, frontend):
+    source = (
+        'static int answer() { return 42; } static string name() { return "abc"; } '
+        "int main() { var n = answer(); var label = name(); return n == 42 && label[0] == 97 ? 0 : 1; }"
+    )
+    success, text, diagnostics = _compile(tmp_path, request, frontend, source)
+    assert success and not diagnostics, diagnostics
+    assert "static int n =" not in text and "static char* label =" not in text
+
+
+@pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize(
     "source",
     [

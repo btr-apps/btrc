@@ -1,0 +1,222 @@
+//! Publish a set of completed files with compensation for an interrupted
+//! sequence of renames. There is no filesystem transaction across paths.
+//! Readers can observe individual changes and a crash can leave backups.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Collections.Set;
+import Library.System.FileSystem.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+/// A single replacement. Recovery lives alongside the destination so a
+/// caller can dispose of its own render directory after any outcome.
+class FilePublication {
+	private string _source;
+	private string _target;
+	private string _parent;
+	private FileSnapshot _directory;
+	private FileSnapshot _ready;
+	private FileSnapshot? _expected;
+	private FileSnapshot? _saved = null;
+	private FileSnapshot? _installed = null;
+	private string _recovery = "";
+	private string _backup = "";
+
+	public FilePublication(string source, string target, FileSnapshot? expected) {
+		self._source = source;
+		self._target = target;
+		self._expected = expected;
+		self._parent = PathTools.dirname(target);
+		self._directory = self.inspect(self._parent, FILE_DIRECTORY);
+		self._ready = self.inspect(source, FILE_REGULAR);
+		if (self._directory.device() != self._ready.device()) { throw f"Stage the file on the destination volume for {target}"; }
+	}
+
+	private FileSnapshot inspect(string path, FileKind kind) {
+		var result = FileSystem.inspectExact(path);
+		if (!result.ok()) { throw result.error().message(); }
+		if (result.value().kind() != kind) { throw f"Unexpected file type at {path}"; }
+		return result.value();
+	}
+
+	private void requireParent() {
+		if (!self._directory.sameObject(self.inspect(self._parent, FILE_DIRECTORY))) { throw f"Destination directory changed at {self._parent}"; }
+	}
+
+	public void validate() {
+		self.requireParent();
+		if (!self._ready.sameStatusVersion(self.inspect(self._source, FILE_REGULAR))) { throw f"Staged file changed at {self._source}"; }
+		var current = FileSystem.inspectExact(self._target);
+		var expected = self._expected;
+		if (expected == null && !current.ok() && current.error().kind() == FS_NOT_FOUND) { return; }
+		if (expected != null && expected.kind() == FILE_REGULAR && current.ok() && expected.sameStatusVersion(current.value())) { return; }
+		throw f"Output changed at {self._target}";
+	}
+
+	private void move(string source, string target) {
+		if (FileSystem.renameNoReplace(source, target) != RENAME_NO_REPLACE_RENAMED) { throw f"Cannot publish {target}"; }
+	}
+
+	private string recoveryDirectory() {
+		if (self._recovery.isEmpty()) { self._recovery = TemporaryDirectory.reserveDirIn(self._parent, ".btrc-recovery"); }
+		return self._recovery;
+	}
+
+	public void install() {
+		self.validate();
+		var expected = self._expected;
+		if (expected != null) {
+			string backup = PathTools.join(self.recoveryDirectory(), "previous");
+			self.move(self._target, backup);
+			self._backup = backup;
+			var saved = self.inspect(backup, FILE_REGULAR);
+			if (!expected.sameVersion(saved)) { throw f"Destination changed while saving {self._target}"; }
+			self._saved = saved;
+		}
+		self.move(self._source, self._target);
+		var installed = self.inspect(self._target, FILE_REGULAR);
+		if (!self._ready.sameVersion(installed)) { throw f"Output replaced during publication at {self._target}"; }
+		self._installed = installed;
+	}
+
+	public void confirm() {
+		self.requireParent();
+		var installed = self._installed;
+		if (installed == null || !installed.sameStatusVersion(self.inspect(self._target, FILE_REGULAR))) {
+			throw f"Published file changed at {self._target}";
+		}
+	}
+
+	public FileSnapshot installedSnapshot() {
+		var installed = self._installed;
+		if (installed == null) { throw "File was not installed"; }
+		return installed;
+	}
+
+	/// Withdraw a published revision after a restart. A missing file means
+	/// the operation has already completed. Never unlink an unverified name.
+	/// @throws if the target changed or the filesystem could not remove it
+	@blocking(io)
+	class void withdraw(string path, FileSnapshot installed) {
+		if (installed == null || installed.kind() != FILE_REGULAR) { throw "Expected a published regular file"; }
+		var current = FileSystem.inspectExact(path);
+		if (!current.ok()) {
+			if (current.error().kind() == FS_NOT_FOUND) { return; }
+			throw current.error().message();
+		}
+		if (!installed.sameStatusVersion(current.value())) { throw f"Kept newer file at {path}"; }
+		string directory = TemporaryDirectory.reserveDirIn(PathTools.dirname(path), ".btrc-recovery");
+		string withdrawn = PathTools.join(directory, "withdrawn");
+		string failure = "";
+		if (FileSystem.renameNoReplace(path, withdrawn) != RENAME_NO_REPLACE_RENAMED) {
+			var after = FileSystem.inspectExact(path);
+			if (after.ok() || after.error().kind() != FS_NOT_FOUND) { failure = f"Cannot withdraw {path}"; }
+		} else {
+			// A rename changes ctime. Compare the moved object's identity,
+			// permissions, size and mtime against the recorded revision.
+			var moved = FileSystem.inspectExact(withdrawn);
+			if (!moved.ok() || !installed.sameVersion(moved.value())) {
+				failure = f"Kept newer file at {path}";
+			} else if (FileSystem.removeFile(withdrawn) != 0) {
+				failure = f"Cannot remove withdrawn file at {path}";
+			}
+			if (!failure.isEmpty() && FileSystem.renameNoReplace(withdrawn, path) != RENAME_NO_REPLACE_RENAMED) {
+				throw f"Cannot restore {path}. Recovery file at {withdrawn}";
+			}
+		}
+		if (FileSystem.removeDirectory(directory) != 0) { throw f"Recovery directory retained at {directory}"; }
+		if (!failure.isEmpty()) { throw failure; }
+	}
+
+	/// Move our own revision out of the way before restoring the original.
+	/// A changed destination or an intervening writer wins the name.
+	public void restore() {
+		if (self._installed == null && self._backup.isEmpty()) { return; }
+		self.requireParent();
+		var installed = self._installed;
+		if (installed != null) { FilePublication.withdraw(self._target, installed); }
+		if (!self._backup.isEmpty()) {
+			self.move(self._backup, self._target);
+			self._backup = "";
+		}
+	}
+
+	/// Remove only our own obsolete copy. Unexpected files stay available.
+	public string finish(bool committed) {
+		if (self._recovery.isEmpty()) { return ""; }
+		var saved = self._saved;
+		if (committed && saved != null && !self._backup.isEmpty()) {
+			var current = FileSystem.inspectExact(self._backup);
+			if (current.ok() && saved.sameStatusVersion(current.value())) { FileSystem.removeFile(self._backup); }
+		}
+		return FileSystem.removeDirectory(self._recovery) == 0 ? "" : self._recovery;
+	}
+}
+
+/// Single-use set of staged files. Register each file after writing it.
+/// Capture the expected output before rendering, or pass null for a new
+/// name. The caller owns the staging paths and must not edit them.
+class FilePublicationBatch {
+	private Vector<FilePublication> _files = [];
+	private Set<string> _names = {};
+	private Vector<string> _retained = [];
+	private bool _used = false;
+	private bool _published = false;
+
+	public FilePublicationBatch() {}
+
+	@blocking(io)
+	public void add(string staged, string destination, FileSnapshot? expected) {
+		if (self._used) { throw "Publication already attempted"; }
+		if (staged.isEmpty() || destination.isEmpty() || staged == destination || self._names.has(staged) || self._names.has(destination)) {
+			throw "Each file in a publication needs a distinct source and destination";
+		}
+		self._files.push(FilePublication(staged, destination, expected));
+		self._names.add(staged);
+		self._names.add(destination);
+	}
+
+	/// Validate the whole set first. After an error, undo completed moves
+	/// in reverse order and report every recovery directory still needed.
+	@blocking(io)
+	public void publish() {
+		if (self._used) { throw "Publication already attempted"; }
+		self._used = true;
+		for file in self._files { file.validate(); }
+		int started = 0;
+		bool committed = false;
+		string reason = "";
+		try {
+			for file in self._files { started++; file.install(); }
+			for file in self._files { file.confirm(); }
+			committed = true;
+		} catch (string problem) {
+			reason = problem;
+			for (int i = started - 1; i >= 0; i--) {
+				try { self._files.get(i).restore(); }
+				catch (string conflict) { reason += "\n" + conflict; }
+			}
+		}
+		for file in self._files {
+			string recovery = file.finish(committed);
+			if (recovery.isEmpty()) { continue; }
+			self._retained.push(recovery);
+			reason += "\nRecovery files in " + recovery;
+		}
+		if (!committed) { throw reason; }
+		self._published = true;
+	}
+
+	/// Identity at confirmation time in add order. No filesystem access.
+	/// Later readers must compare their opened file with this snapshot.
+	public FileSnapshot installedSnapshot(int ordinal) {
+		if (!self._published) { throw "No confirmed publication"; }
+		if (ordinal < 0 || ordinal >= self._files.length) { throw "Unknown publication index"; }
+		return self._files.get(ordinal).installedSnapshot();
+	}
+
+	/// Unremoved private directories, including any superseded files
+	/// that changed during publication.
+	public Vector<string> retainedBackups() { return self._retained.copy(); }
+}

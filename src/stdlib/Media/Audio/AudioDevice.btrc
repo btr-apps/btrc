@@ -46,6 +46,7 @@
 
 import Library.Core.Bytes;
 import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.OwnedBuffer;
 import Library.System.Concurrency.ConcurrentQueue;
 
 /// The outcome of an audio-device operation.
@@ -714,6 +715,195 @@ class AudioStreamRequest {
 	///
 	/// @returns frames per callback
 	public int bufferFrames() { return self._bufferFrames; }
+
+	private void offer(Vector<AudioStreamRequest> result, int rate, int frames) {
+		if (!self._exclusive && rate == self._sampleRate && frames == self._bufferFrames) { return; }
+		for (int i = 0; i < result.length; i++) {
+			var entry = result.get(i);
+			if (entry.sampleRate() == rate && entry.bufferFrames() == frames) { return; }
+		}
+		result.push(AudioStreamRequest(rate, frames));
+	}
+
+	// Both endpoints advertise sorted, disjoint ranges. Walk each list
+	// once to find the closest common rate, even for nonstandard clocks.
+	private int commonRate(AudioStreamCapability input, AudioStreamCapability output) {
+		int i = 0;
+		int j = 0;
+		int nearest = 0;
+		int distance = 0;
+		while (i < input.sampleRateRangeCount() && j < output.sampleRateRangeCount()) {
+			var a = input.sampleRateRangeAt(i);
+			var b = output.sampleRateRangeAt(j);
+			int low = a.minimum() > b.minimum() ? a.minimum() : b.minimum();
+			int high = a.maximum() < b.maximum() ? a.maximum() : b.maximum();
+			if (low <= high) {
+				int rate = self._sampleRate < low ? low : (self._sampleRate > high ? high : self._sampleRate);
+				int delta = rate < self._sampleRate ? self._sampleRate - rate : rate - self._sampleRate;
+				if (nearest == 0 || delta < distance) { nearest = rate; distance = delta; }
+			}
+			if (a.maximum() <= b.maximum()) { i++; }
+			if (b.maximum() <= a.maximum()) { j++; }
+		}
+		return nearest;
+	}
+
+	/// Shared-mode alternatives after a failed open. Keep the requested
+	/// latency where possible, then try standard and current device buffers.
+	/// Pass the active format as shared only when reusing a physical endpoint.
+	/// No alternative may change that endpoint's clock or buffer size.
+	public Vector<AudioStreamRequest> alternatives(AudioStreamCapability? input, AudioStreamCapability? output, DuplexAudioNegotiatedFormat? shared = null) {
+		Vector<AudioStreamRequest> result = [];
+		AudioStreamCapability capture = input == null ? AudioStreamCapability.unknown() : input;
+		AudioStreamCapability playback = output == null ? AudioStreamCapability.unknown() : output;
+		Vector<AudioStreamCapability> endpoints = [playback, capture];
+		int low = 16;
+		int high = 8192;
+		for (int i = 0; i < endpoints.length; i++) {
+			var cap = endpoints.get(i);
+			if (!cap.isKnown()) { continue; }
+			if (cap.minimumBufferFrames() > low) { low = cap.minimumBufferFrames(); }
+			if (cap.maximumBufferFrames() < high) { high = cap.maximumBufferFrames(); }
+		}
+		if (low > high) { return result; }
+		if (shared != null) {
+			int rate = shared.outputFormat().sampleRate();
+			int frames = shared.bufferFrames();
+			if (frames >= low && frames <= high && (!capture.isKnown() || capture.supportsSampleRate(rate)) && (!playback.isKnown() || playback.supportsSampleRate(rate))) {
+				self.offer(result, rate, frames);
+			}
+			return result;
+		}
+		int rate = self._sampleRate;
+		int nativeOut = playback.isKnown() ? playback.currentSampleRate() : 0;
+		int nativeIn = capture.isKnown() ? capture.currentSampleRate() : 0;
+		bool outputCommon = nativeOut != 0 && (!capture.isKnown() || capture.supportsSampleRate(nativeOut));
+		bool inputCommon = nativeIn != 0 && (!playback.isKnown() || playback.supportsSampleRate(nativeIn));
+		if ((playback.isKnown() && !playback.supportsSampleRate(rate)) || (capture.isKnown() && !capture.supportsSampleRate(rate))) {
+			rate = outputCommon ? nativeOut : (inputCommon ? nativeIn : self.commonRate(capture, playback));
+		}
+		if (rate == 0) { return result; }
+		int frames = self._bufferFrames < low ? low : (self._bufferFrames > high ? high : self._bufferFrames);
+		self.offer(result, rate, frames);
+		for size in [128, 256, 512] {
+			if (size >= low && size <= high) { self.offer(result, rate, size); }
+		}
+		for (int i = 0; i < endpoints.length; i++) {
+			var cap = endpoints.get(i);
+			if (!cap.isKnown()) { continue; }
+			int current = cap.currentBufferFrames();
+			int safe = current >= low && current <= high ? current : frames;
+			self.offer(result, rate, safe);
+			if ((cap.currentSampleRate() == nativeOut && outputCommon) || (cap.currentSampleRate() == nativeIn && inputCommon)) { self.offer(result, cap.currentSampleRate(), safe); }
+		}
+		if ((!capture.isKnown() || capture.supportsSampleRate(48000)) && (!playback.isKnown() || playback.supportsSampleRate(48000))) {
+			self.offer(result, 48000, low <= 128 && high >= 128 ? 128 : frames);
+		}
+		return result;
+	}
+}
+
+/// A provider's settings on one physical device. Only the final session
+/// using the device may restore its original clock and buffer.
+interface IAudioEndpointConfiguration {
+	@blocking(threadWait) AudioDeviceStatus configure(int sampleRate, int bufferFrames, bool exclusive);
+	@blocking(io) AudioDeviceStatus checkStream(int sampleRate, int bufferFrames);
+	@blocking(threadWait) AudioDeviceStatus close();
+}
+
+/// Control-thread ownership of the settings, independent of callback
+/// lifetimes. A failed candidate returns its claim without restoring
+/// anything used by the running session.
+class AudioEndpointLease {
+	private string _id;
+	private IAudioEndpointConfiguration _configuration;
+	private int _owners = 1;
+
+	public AudioEndpointLease(string id, IAudioEndpointConfiguration configuration) {
+		self._id = id;
+		self._configuration = configuration;
+	}
+
+	public string id() { return self._id; }
+
+	public AudioDeviceStatus checkStream(AudioStreamRequest stream) {
+		if (self._owners <= 0) { return AUDIO_DEVICE_WRONG_STATE; }
+		return self._configuration.checkStream(stream.sampleRate(), stream.bufferFrames());
+	}
+
+	public AudioDeviceStatus acquire(AudioStreamRequest stream) {
+		if (self._owners == 2147483647 || stream.exclusive()) { return AUDIO_DEVICE_BUSY; }
+		var status = self.checkStream(stream);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		self._owners++;
+		return AUDIO_DEVICE_OK;
+	}
+
+	public AudioDeviceStatus close() {
+		if (self._owners == 0) { return AUDIO_DEVICE_OK; }
+		if (self._owners == 1) {
+			AudioDeviceStatus status = self._configuration.close();
+			if (status != AUDIO_DEVICE_OK) { return status; }
+		}
+		self._owners--;
+		return AUDIO_DEVICE_OK;
+	}
+}
+
+/// One claim per distinct device. A duplex device used in both directions
+/// needs only the output claim. Separate providers on the same control
+/// thread may share claims during a route handoff.
+class AudioRouteSettings {
+	private AudioEndpointLease? _input;
+	private AudioEndpointLease? _output;
+
+	public AudioRouteSettings() {}
+
+	/// Own a new configuration before applying its first change, so even
+	/// partial failures can be rolled back. Shared devices are read only.
+	public AudioDeviceStatus prepare(DuplexAudioOpenRequest request, bool capture, IAudioEndpointConfiguration configuration) {
+		string id = capture ? request.inputDeviceId() : request.outputDeviceId();
+		if (id.isEmpty() || self.find(id) != null || (capture ? self._input != null : self._output != null)) { return AUDIO_DEVICE_WRONG_STATE; }
+		var stream = request.stream();
+		AudioEndpointLease? previous = request.previousSettings(id);
+		if (previous != null) {
+			var status = previous.acquire(stream);
+			// The same stable ID may have returned with a new native handle.
+			// Only a confirmed loss of the old handle allows a fresh claim.
+			if (status == AUDIO_DEVICE_NOT_FOUND) { previous = null; }
+			else if (status != AUDIO_DEVICE_OK) { return status; }
+		}
+		AudioEndpointLease lease = previous != null ? previous : AudioEndpointLease(id, configuration);
+		if (capture) { self._input = lease; }
+		else { self._output = lease; }
+		if (previous != null) { return AUDIO_DEVICE_OK; }
+		return configuration.configure(stream.sampleRate(), stream.bufferFrames(), stream.exclusive());
+	}
+
+	public AudioEndpointLease? find(string id) {
+		if (self._output != null && self._output.id() == id) { return self._output; }
+		if (self._input != null && self._input.id() == id) { return self._input; }
+		return null;
+	}
+
+	public bool matches(AudioStreamRequest stream) {
+		return self._output != null && self._output.checkStream(stream) == AUDIO_DEVICE_OK && (self._input == null || self._input.checkStream(stream) == AUDIO_DEVICE_OK);
+	}
+
+	public AudioDeviceStatus close() {
+		AudioDeviceStatus inputStatus = AUDIO_DEVICE_OK;
+		if (self._input != null) {
+			inputStatus = self._input.close();
+			if (inputStatus == AUDIO_DEVICE_OK) { self._input = null; }
+			if (inputStatus == AUDIO_DEVICE_INDETERMINATE) { return inputStatus; }
+		}
+		if (self._output != null) {
+			var status = self._output.close();
+			if (status != AUDIO_DEVICE_OK) { return status; }
+			self._output = null;
+		}
+		return inputStatus;
+	}
 }
 
 /// What to open: an output device and channels, an optional input device and
@@ -736,6 +926,7 @@ class DuplexAudioOpenRequest {
 	private string _outputDeviceId;
 	private AudioChannelSelection _outputChannels;
 	private AudioStreamRequest _stream;
+	private DuplexAudioSession? _active;
 
 	/// Describes a request in full; `outputOnly` and `duplex` are shorter.
 	///
@@ -815,6 +1006,34 @@ class DuplexAudioOpenRequest {
 	/// @returns the stream request
 	public AudioStreamRequest stream() { return self._stream; }
 
+	/// Stage this route beside a running session on another provider owned
+	/// by this control thread. Give the candidate its own callback context.
+	/// Retire either the rejected candidate or the old session before opening
+	/// another candidate. A device common to both routes keeps its clock.
+	public DuplexAudioOpenRequest replacing(DuplexAudioSession? active) {
+		var next = DuplexAudioOpenRequest(self._inventoryGeneration, self._inputDeviceId, self._inputChannels, self._outputDeviceId, self._outputChannels, self._stream);
+		next._active = active;
+		return next;
+	}
+
+	/// Providers call this on the control thread before changing a device.
+	public AudioEndpointLease? previousSettings(string id) {
+		if (self._active == null) { return null; }
+		return self._active.endpointSettings(id);
+	}
+
+	/// Two streams may run concurrently during replacement. They must
+	/// never dispatch into the same mutable callback context.
+	public bool sharesContext(RealtimeAudioProgram program) {
+		return self._active != null && self._active.sharesContext(program);
+	}
+
+	/// A shared device keeps its negotiated clock and must allow both sessions.
+	public bool requiresStop(DuplexAudioNegotiatedFormat active, bool exclusive = false) {
+		if (!active.usesDevice(self._inputDeviceId) && !active.usesDevice(self._outputDeviceId)) { return false; }
+		return exclusive || self._stream.exclusive() || self._stream.sampleRate() != active.outputFormat().sampleRate() || self._stream.bufferFrames() != active.bufferFrames();
+	}
+
 	/// Checks the request against a snapshot, as a provider does before it opens
 	/// anything.
 	///
@@ -826,10 +1045,17 @@ class DuplexAudioOpenRequest {
 	/// request's; `AUDIO_DEVICE_NOT_FOUND` when a device id is not in it;
 	/// `AUDIO_DEVICE_UNSUPPORTED_FORMAT` when a selection needs channels the device
 	/// does not have in that direction, or a device with a known capability does
-	/// not support the rate or buffer size
+	/// not support the rate or buffer size. For a replacement, a retired source
+	/// returns `AUDIO_DEVICE_WRONG_STATE`. Taking exclusive control or changing
+	/// the active clock or buffer size returns `AUDIO_DEVICE_BUSY`.
 	public AudioDeviceStatus validate(AudioDeviceInventory inventory) {
 		if (inventory == null) { return AUDIO_DEVICE_INVALID_ARGUMENT; }
 		if (inventory.generation() != self._inventoryGeneration) { return AUDIO_DEVICE_STALE_INVENTORY; }
+		var session = self._active;
+		if (session != null) {
+			if (!session.canReplace()) { return AUDIO_DEVICE_WRONG_STATE; }
+			if (self.requiresStop(session.format())) { return AUDIO_DEVICE_BUSY; }
+		}
 		AudioDeviceDescriptor? output = inventory.find(self._outputDeviceId);
 		if (output == null) { return AUDIO_DEVICE_NOT_FOUND; }
 		if (!self._outputChannels.fits(output.outputChannels())) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
@@ -916,6 +1142,10 @@ class DuplexAudioNegotiatedFormat {
 	/// @returns false for an output-only session
 	public bool hasInput() { return self._inputFormat != null; }
 
+	/// True for a physical endpoint in either direction. An absent input
+	/// has an empty ID and never counts as a shared endpoint.
+	public bool usesDevice(string id) { return !id.isEmpty() && (self._inputDeviceId == id || self._outputDeviceId == id); }
+
 	/// The input device.
 	///
 	/// @returns the id, or "" for an output-only session
@@ -957,11 +1187,22 @@ class DuplexAudioNegotiatedFormat {
 	/// Hardware safety offset in frames reported by the driver (0 when unsupported).
 	public int safetyOffsetFrames() { return self._safetyOffsetFrames; }
 
+	/// Output delay for synchronizing a visual playhead. Includes one
+	/// negotiated buffer and the driver's safety offset.
+	public long long playbackLatencyFrames() {
+		return AudioLatency.pathFrames(self._bufferFrames, self._outputLatencyFrames, self._safetyOffsetFrames);
+	}
+
+	/// Total hardware and buffering delay in the session's frame domain.
+	/// An output-only session has no input buffer or capture delay.
+	public long long roundTripLatencyFrames() {
+		long long input = self.hasInput() ? AudioLatency.pathFrames(self._bufferFrames, self._inputLatencyFrames) : 0LL;
+		return input + self.playbackLatencyFrames();
+	}
+
 	/// Estimated end-to-end audio latency in milliseconds including callback buffering and driver/hardware latency.
 	public double roundTripLatencyMs() {
-		int bufferContribution = self.hasInput() ? self._bufferFrames * 2 : self._bufferFrames;
-		int totalFrames = (self.hasInput() ? self._inputLatencyFrames : 0) + self._outputLatencyFrames + self._safetyOffsetFrames + bufferContribution;
-		return ((double)totalFrames * 1000.0) / (double)self._outputFormat.sampleRate();
+		return ((double)self.roundTripLatencyFrames() * 1000.0) / (double)self._outputFormat.sampleRate();
 	}
 
 	/// Canonical audio backend name (for example "CoreAudio", "ALSA", "PipeWire / PulseAudio", "WASAPI", "AAudio", "AVAudioSession", or "WebAudio").
@@ -1114,8 +1355,10 @@ class DuplexAudioSession {
 	private DuplexAudioNegotiatedFormat _format;
 	private RealtimeAudioProgram _program;
 	private IAudioSessionBackend? _backend;
+	private AudioRouteSettings? _settings;
 	private DuplexAudioSessionState _state;
 	private unsigned long long _streamEpoch;
+	private bool _indeterminate = false;
 
 	/// Makes a session in the ready state; providers make these in `openDuplex`.
 	///
@@ -1125,11 +1368,12 @@ class DuplexAudioSession {
 	/// succeeds
 	/// @throws "duplex audio session backend is incomplete" when an argument is
 	/// null
-	public DuplexAudioSession(DuplexAudioNegotiatedFormat format, RealtimeAudioProgram program, IAudioSessionBackend backend) {
+	public DuplexAudioSession(DuplexAudioNegotiatedFormat format, RealtimeAudioProgram program, IAudioSessionBackend backend, AudioRouteSettings? settings = null) {
 		if (format == null || program == null || backend == null) { throw "duplex audio session backend is incomplete"; }
 		self._format = format;
 		self._program = program;
 		self._backend = backend;
+		self._settings = settings;
 		self._state = DUPLEX_AUDIO_SESSION_READY;
 		self._streamEpoch = 0ULL;
 	}
@@ -1138,6 +1382,16 @@ class DuplexAudioSession {
 	///
 	/// @returns the negotiated format
 	public DuplexAudioNegotiatedFormat format() { return self._format; }
+
+	public bool canReplace() { return self._state == DUPLEX_AUDIO_SESSION_RUNNING && !self._indeterminate && self._streamEpoch != 0ULL; }
+
+	public bool sharesContext(RealtimeAudioProgram program) { return program.context() != null && self._program.context() == program.context(); }
+
+	/// Provider settings are borrowed only while the old route is running.
+	public AudioEndpointLease? endpointSettings(string id) {
+		if (!self.canReplace() || self._settings == null) { return null; }
+		return self._settings.find(id);
+	}
 
 	/// Hardware/driver input latency in frames for this session.
 	public int inputLatencyFrames() { return self._format.inputLatencyFrames(); }
@@ -1174,6 +1428,11 @@ class DuplexAudioSession {
 		return self._backend;
 	}
 
+	private AudioDeviceStatus observed(AudioDeviceStatus status) {
+		if (status == AUDIO_DEVICE_INDETERMINATE) { self._indeterminate = true; }
+		return status;
+	}
+
 	/// Starts the device calling the program.
 	///
 	/// @returns `AUDIO_DEVICE_OK` and the running state; `AUDIO_DEVICE_WRONG_STATE`
@@ -1182,13 +1441,15 @@ class DuplexAudioSession {
 	/// @throws "audio backend started without a stream epoch" when the backend
 	/// starts but reports epoch 0
 	public AudioDeviceStatus start() {
+		if (self._indeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
 		if (self._state != DUPLEX_AUDIO_SESSION_READY) { return AUDIO_DEVICE_WRONG_STATE; }
-		AudioDeviceStatus status = self.backend().start();
+		AudioDeviceStatus status = self.observed(self.backend().start());
 		if (status != AUDIO_DEVICE_OK) { return status; }
+		// Admission is already live even if the backend's epoch is invalid.
+		self._state = DUPLEX_AUDIO_SESSION_RUNNING;
 		unsigned long long epoch = self.backend().epoch();
 		if (epoch == 0ULL) { throw "audio backend started without a stream epoch"; }
 		self._streamEpoch = epoch;
-		self._state = DUPLEX_AUDIO_SESSION_RUNNING;
 		return AUDIO_DEVICE_OK;
 	}
 
@@ -1200,8 +1461,9 @@ class DuplexAudioSession {
 	/// `AUDIO_DEVICE_WRONG_STATE` unless the session is running; otherwise the
 	/// backend's failure, which leaves it running
 	public AudioDeviceStatus suspend() {
+		if (self._indeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
 		if (self._state != DUPLEX_AUDIO_SESSION_RUNNING) { return AUDIO_DEVICE_WRONG_STATE; }
-		AudioDeviceStatus status = self.backend().suspend();
+		AudioDeviceStatus status = self.observed(self.backend().suspend());
 		if (status == AUDIO_DEVICE_OK) { self._state = DUPLEX_AUDIO_SESSION_SUSPENDED; }
 		return status;
 	}
@@ -1219,8 +1481,9 @@ class DuplexAudioSession {
 	/// `AUDIO_DEVICE_WRONG_STATE` unless the session is suspended;
 	/// `AUDIO_DEVICE_INDETERMINATE` when the provider cannot tell, which is final
 	public AudioDeviceStatus drain() {
+		if (self._indeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
 		if (self._state != DUPLEX_AUDIO_SESSION_SUSPENDED) { return AUDIO_DEVICE_WRONG_STATE; }
-		AudioDeviceStatus status = self.backend().drain();
+		AudioDeviceStatus status = self.observed(self.backend().drain());
 		if (DuplexAudioSession.drainCompleted(status)) { self._state = DUPLEX_AUDIO_SESSION_DRAINED; }
 		return status;
 	}
@@ -1240,20 +1503,36 @@ class DuplexAudioSession {
 	/// the backend's failure, after which the session keeps the backend and `close`
 	/// may be called again
 	public AudioDeviceStatus close() {
+		if (self._indeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
 		if (self._state == DUPLEX_AUDIO_SESSION_CLOSED) { return AUDIO_DEVICE_OK; }
 		if (self._state != DUPLEX_AUDIO_SESSION_READY && self._state != DUPLEX_AUDIO_SESSION_DRAINED) { return AUDIO_DEVICE_WRONG_STATE; }
-		AudioDeviceStatus status = self.backend().close();
+		AudioDeviceStatus status = self.observed(self.backend().close());
 		if (status != AUDIO_DEVICE_OK) { return status; }
 		self._state = DUPLEX_AUDIO_SESSION_CLOSED;
+		self._settings = null;
 		self._backend = null;
 		return AUDIO_DEVICE_OK;
 	}
 
+	/// On the owning worker, attempt each remaining disposal step once.
+	/// A device fault reported after all callbacks drained permits closing.
+	/// Keep this session, its provider and callback context on any failure.
+	/// Retry BUSY later. INDETERMINATE is final, including on subsequent calls.
+	@blocking(threadWait)
+	public AudioDeviceStatus retire() {
+		if (self._state == DUPLEX_AUDIO_SESSION_RUNNING) {
+			var status = self.suspend();
+			if (status != AUDIO_DEVICE_OK) { return status; }
+		}
+		if (self._state == DUPLEX_AUDIO_SESSION_SUSPENDED) {
+			var status = self.drain();
+			if (!DuplexAudioSession.drainCompleted(status)) { return status; }
+		}
+		return self.close();
+	}
+
 	public void __del__() {
-		if (self._state == DUPLEX_AUDIO_SESSION_RUNNING && self.suspend() != AUDIO_DEVICE_OK) { throw "audio session could not suspend during destruction"; }
-		if (self._state == DUPLEX_AUDIO_SESSION_SUSPENDED) { self.drain(); }
-		if (self._state == DUPLEX_AUDIO_SESSION_SUSPENDED) { throw "audio session could not drain during destruction"; }
-		if (self._state != DUPLEX_AUDIO_SESSION_CLOSED && self.close() != AUDIO_DEVICE_OK) { throw "audio session could not close during destruction"; }
+		if (self.retire() != AUDIO_DEVICE_OK) { throw "audio session could not retire during destruction"; }
 	}
 }
 
@@ -1777,6 +2056,7 @@ class AudioSessionSetup {
 	private int _outputLatencyFrames;
 	private int _safetyOffsetFrames;
 	private string _backendName;
+	private AudioRouteSettings? _settings;
 
 	private AudioSessionSetup(AudioDeviceStatus status, string message, IAudioSessionBackend? backend, unsigned long long generation, int inputLatencyFrames = 0, int outputLatencyFrames = 0, int safetyOffsetFrames = 0, string backendName = "") {
 		if ((status == AUDIO_DEVICE_OK) != (backend != null && generation != 0ULL && message.isEmpty())) { throw "invalid audio session setup"; }
@@ -1796,7 +2076,14 @@ class AudioSessionSetup {
 	/// @returns the setup
 	/// @throws "invalid audio session setup" when `backend` is null or the
 	/// generation is 0
-	class AudioSessionSetup prepared(IAudioSessionBackend backend, unsigned long long generation, int inputLatencyFrames = 0, int outputLatencyFrames = 0, int safetyOffsetFrames = 0, string backendName = "") { return AudioSessionSetup(AUDIO_DEVICE_OK, "", backend, generation, inputLatencyFrames, outputLatencyFrames, safetyOffsetFrames, backendName); }
+	class AudioSessionSetup prepared(IAudioSessionBackend backend, unsigned long long generation, int inputLatencyFrames = 0, int outputLatencyFrames = 0, int safetyOffsetFrames = 0, string backendName = "", AudioRouteSettings? settings = null) {
+		var result = AudioSessionSetup(AUDIO_DEVICE_OK, "", backend, generation, inputLatencyFrames, outputLatencyFrames, safetyOffsetFrames, backendName);
+		result._settings = settings;
+		return result;
+	}
+
+	/// Settings retained across an overlapping route change, when supported.
+	public AudioRouteSettings? settings() { return self._settings; }
 
 	/// A failed setup.
 	///
@@ -1966,6 +2253,7 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	private MutexLock _platformLock = MutexLock();
 	private AudioSessionLease _lease = AudioSessionLease();
 	private IAudioSessionBackend? _pending = null;
+	private bool _cleanupIndeterminate = false;
 
 	private PlatformAudioDeviceProvider(IAudioDevicePlatform platform, IAudioDeviceChangeFeed? changes) {
 		self._open.init(true);
@@ -2006,9 +2294,11 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	/// after `close`
 	@blocking(io)
 	public AudioDeviceInventoryResult inventory() {
-		if (!self.isOpen()) { return AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_WRONG_STATE, audioDeviceStatusMessage(AUDIO_DEVICE_WRONG_STATE)); }
 		self._platformLock.lock();
-		try { return self._platform.inventory(); } finally { self._platformLock.unlock(); }
+		try {
+			if (!self.isOpen()) { return AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_WRONG_STATE, audioDeviceStatusMessage(AUDIO_DEVICE_WRONG_STATE)); }
+			return self._platform.inventory();
+		} finally { self._platformLock.unlock(); }
 	}
 
 	/// The source a watcher lists through: this provider's `inventory`, and
@@ -2038,17 +2328,24 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	@blocking(io)
 	public DuplexAudioSessionOpenResult openDuplex(DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
 		if (!self.isOpen() || request == null || program == null) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT, audioDeviceStatusMessage(AUDIO_DEVICE_INVALID_ARGUMENT)); }
+		if (request.sharesContext(program)) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT, "Audio replacement needs an independent callback context"); }
 		if (self._lease.active) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_BUSY, audioDeviceStatusMessage(AUDIO_DEVICE_BUSY)); }
 		self._platformLock.lock();
 		try { return self.openLocked(request, program); } finally { self._platformLock.unlock(); }
 	}
 
+	private AudioDeviceStatus closePending() {
+		if (self._cleanupIndeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
+		if (self._pending == null) { return AUDIO_DEVICE_OK; }
+		var status = self._pending.close();
+		if (status == AUDIO_DEVICE_OK) { self._pending = null; }
+		if (status == AUDIO_DEVICE_INDETERMINATE) { self._cleanupIndeterminate = true; }
+		return status;
+	}
+
 	private DuplexAudioSessionOpenResult openLocked(DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
-		if (self._pending != null) {
-			var cleanup = self._pending.close();
-			if (cleanup != AUDIO_DEVICE_OK) { return DuplexAudioSessionOpenResult.Failed(cleanup, "Previous audio setup cleanup is still pending"); }
-			self._pending = null;
-		}
+		var cleanup = self.closePending();
+		if (cleanup != AUDIO_DEVICE_OK) { return DuplexAudioSessionOpenResult.Failed(cleanup, "Previous audio setup cleanup is still pending"); }
 		var inventoried = self._platform.inventory();
 		if (!inventoried.succeeded()) { return DuplexAudioSessionOpenResult.Failed(inventoried.status(), inventoried.message()); }
 		var inventory = inventoried.inventory();
@@ -2063,7 +2360,7 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 		var format = DuplexAudioNegotiatedFormat(setup.generation(), request.hasInput() ? request.inputDeviceId() : "", inputFormat, request.outputDeviceId(), RealtimeAudioFormat(stream.sampleRate(), request.outputChannels().length), stream.bufferFrames(), setup.inputLatencyFrames(), setup.outputLatencyFrames(), setup.safetyOffsetFrames(), backendLabel);
 		var backend = setup.backend();
 		if (backend == null) { throw "prepared audio setup has no backend"; }
-		var session = DuplexAudioSession(format, program, LeasedAudioSessionBackend(self._lease, backend, self._platformLock));
+		var session = DuplexAudioSession(format, program, LeasedAudioSessionBackend(self._lease, backend, self._platformLock), setup.settings());
 		var result = DuplexAudioSessionOpenResult.Opened(session);
 		self._lease.active = true;
 		self._pending = null;
@@ -2071,12 +2368,9 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	}
 
 	private DuplexAudioSessionOpenResult failedSetup(AudioDeviceStatus status, string message) {
-		var pending = self._pending;
-		if (pending != null) {
-			var cleanup = pending.close();
-			if (cleanup != AUDIO_DEVICE_OK) { return DuplexAudioSessionOpenResult.Failed(cleanup, "Audio setup failed; native cleanup remains pending: " + audioDeviceStatusMessage(status)); }
-			self._pending = null;
-		}
+		if (status == AUDIO_DEVICE_INDETERMINATE) { self._cleanupIndeterminate = true; }
+		var cleanup = self.closePending();
+		if (cleanup != AUDIO_DEVICE_OK) { return DuplexAudioSessionOpenResult.Failed(cleanup, "Audio setup failed; native cleanup remains pending: " + audioDeviceStatusMessage(status)); }
 		return DuplexAudioSessionOpenResult.Failed(status, message.isEmpty() ? audioDeviceStatusMessage(status) : message);
 	}
 
@@ -2087,20 +2381,281 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	/// open for a retry
 	public AudioDeviceStatus close() {
 		if (self._lease.active) { return AUDIO_DEVICE_BUSY; }
-		var pending = self._pending;
-		if (pending != null) {
-			self._platformLock.lock();
-			try {
-				var cleanup = pending.close();
-				if (cleanup != AUDIO_DEVICE_OK) { return cleanup; }
-				self._pending = null;
-			} finally { self._platformLock.unlock(); }
-		}
-		self._open.store(false, MemoryOrder.RELEASE);
-		return AUDIO_DEVICE_OK;
+		// A listing queued behind this close must observe the new state
+		// before entering the platform, even when setup never opened a session.
+		self._platformLock.lock();
+		try {
+			var status = self.closePending();
+			if (status == AUDIO_DEVICE_OK) { self._open.store(false, MemoryOrder.RELEASE); }
+			return status;
+		} finally { self._platformLock.unlock(); }
 	}
 
 	public void __del__() {
 		if (self.isOpen() && self.close() != AUDIO_DEVICE_OK) { throw self._platform.name() + " provider destroyed before its sessions closed"; }
+	}
+}
+
+// The low two bits of cell zero select one route (1 or 2) or neither.
+// Selection and program entry must be one atomic decision. A provider may
+// still be in its muted callback when another route takes over.
+const uint BTRC_DUPLEX_RENDERING = 4u;
+const uint BTRC_DUPLEX_CLOSING = 8u;
+const uint BTRC_DUPLEX_OBSERVED = 1u;
+const uint BTRC_DUPLEX_DISCONTINUITY = 2u;
+
+struct BtrcDuplexAudioRoute {
+	RealtimeAudioProcess process;
+	void* context;
+	Atomic<uint>* cells;
+	uint slot;
+	int inputChannels;
+	int outputChannels;
+};
+
+@realtime static void btrcDuplexAudioDispatch(void* raw, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	struct BtrcDuplexAudioRoute* route = (struct BtrcDuplexAudioRoute*)raw;
+	if (route == null) { RealtimeAudioSamples.silence(outputs); return; }
+	Atomic<uint>* cells = route->cells;
+	uint slot = route->slot;
+	if (!outputs.isValid() || !inputs.isValid() || block.streamEpoch == 0ULL || block.frameCount <= 0 || block.frameCount > 65536 ||
+		block.inputChannelCount != route->inputChannels || block.outputChannelCount != route->outputChannels ||
+		inputs.length != (size_t)block.frameCount * (size_t)route->inputChannels || outputs.length != (size_t)block.frameCount * (size_t)route->outputChannels) {
+		// Readiness describes the latest callback, including loss of input
+		// between starting a replacement and committing it.
+		cells[slot].store(BTRC_DUPLEX_DISCONTINUITY, MemoryOrder.RELEASE);
+		if (outputs.isValid()) { RealtimeAudioSamples.silence(outputs); }
+		return;
+	}
+	uint expected = slot;
+	if (!cells[0].compareExchangeStrong(&expected, slot | BTRC_DUPLEX_RENDERING, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+		cells[slot].store(BTRC_DUPLEX_OBSERVED | BTRC_DUPLEX_DISCONTINUITY, MemoryOrder.RELEASE);
+		RealtimeAudioSamples.silence(outputs);
+		return;
+	}
+	struct AudioBlockView routed = block;
+	uint prior = cells[slot].fetchAnd(~BTRC_DUPLEX_DISCONTINUITY, MemoryOrder.ACQ_REL);
+	if ((prior & BTRC_DUPLEX_DISCONTINUITY) != 0u) {
+		routed.flags = routed.flags | (uint)(AUDIO_BLOCK_INPUT_DISCONTINUITY | AUDIO_BLOCK_OUTPUT_DISCONTINUITY);
+	}
+	route->process(route->context, routed, inputs, outputs);
+	// A closing owner may have blocked further entries during this call.
+	cells[0].fetchAnd(~BTRC_DUPLEX_RENDERING, MemoryOrder.RELEASE);
+}
+
+/// Switch two independent providers sharing one mutable callback program.
+/// Keep this owner and the program's borrowed context until retire succeeds.
+/// Use a single device worker for prepare, discard, collect and retire. Keep
+/// the providers open on that worker until their corresponding sessions have
+/// been released. The caller owns provider and watcher shutdown.
+///
+/// After prepare completes, a serialized control owner can tryPause, publish
+/// its new settings and commit, or resume to roll back. These three operations
+/// neither call a provider nor wait for audio. Do not run another control
+/// operation concurrently or manipulate the borrowed sessions directly.
+class DuplexAudioHandoff {
+	private OwnedBuffer<struct BtrcDuplexAudioRoute> _routes;
+	private AtomicBuffer<uint> _controls;
+	private DuplexAudioSession? _current = null;
+	private DuplexAudioSession? _candidate = null;
+	private DuplexAudioSession? _previous = null;
+	private IAudioDeviceProvider? _currentProvider = null;
+	private IAudioDeviceProvider? _candidateProvider = null;
+	private IAudioDeviceProvider? _previousProvider = null;
+	private uint _active = 0u;
+	private uint _next = 0u;
+	private bool _exclusive = false;
+	private bool _nextExclusive = false;
+	private bool _started = false;
+	private bool _paused = false;
+	private bool _closing = false;
+	private string _message = "";
+
+	public DuplexAudioHandoff(RealtimeAudioProgram program) {
+		if (program == null) { throw "audio handoff requires a callback program"; }
+		self._routes = new OwnedBuffer<struct BtrcDuplexAudioRoute>((size_t)2);
+		self._controls = new AtomicBuffer<uint>((size_t)3);
+		if (!self._routes.opened() || !self._controls.opened()) { throw "audio handoff allocation failed"; }
+		Atomic<uint>* cells = self._controls.borrow();
+		struct BtrcDuplexAudioRoute* routes = self._routes.borrow();
+		cells[0].init(0u);
+		for (int i = 0; i < 2; i++) {
+			cells[i + 1].init(0u);
+			routes[i].slot = (uint)(i + 1);
+			routes[i].cells = cells;
+			routes[i].process = program.invokePointer();
+			routes[i].context = program.context();
+		}
+	}
+
+	public DuplexAudioSession? current() { return self._current; }
+	public DuplexAudioSession? candidate() { return self._candidate; }
+	public string message() { return self._message; }
+
+	/// For a conflicting clock or exclusive device, explicitly pause,
+	/// disconnect and collect before opening the new route or restoring the old.
+	public bool requiresStop(DuplexAudioOpenRequest request) {
+		var active = self._current;
+		return active != null && request.requiresStop(active.format(), self._exclusive);
+	}
+
+	private AudioDeviceStatus failed(AudioDeviceStatus status, string reason = "") {
+		self._message = reason.isEmpty() ? audioDeviceStatusMessage(status) : reason;
+		return status;
+	}
+
+	/// Start a muted candidate. On failure the existing program stays live.
+	/// A failed candidate that could not retire remains visible via candidate()
+	/// and needs discard before another prepare.
+	@blocking(io, threadWait)
+	public AudioDeviceStatus prepare(IAudioDeviceProvider provider, DuplexAudioOpenRequest request) {
+		if (self._closing || self._paused) { return self.failed(AUDIO_DEVICE_WRONG_STATE); }
+		if (self._previous != null || self._candidate != null) { return self.failed(AUDIO_DEVICE_BUSY); }
+		if (provider == null || request == null || !provider.isOpen()) { return self.failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
+		if (self._currentProvider == provider) { return self.failed(AUDIO_DEVICE_BUSY, "Audio replacement needs a separate provider"); }
+		if (self.requiresStop(request)) { return self.failed(AUDIO_DEVICE_BUSY, "Stop the current device before changing its clock or exclusive access"); }
+		self._next = self._active == 1u ? 2u : 1u;
+		struct BtrcDuplexAudioRoute* routes = self._routes.borrow();
+		struct BtrcDuplexAudioRoute* route = &routes[self._next - 1u];
+		route->inputChannels = request.hasInput() ? request.inputChannels().length : 0;
+		route->outputChannels = request.outputChannels().length;
+		route->cells[self._next].store(BTRC_DUPLEX_DISCONTINUITY, MemoryOrder.RELEASE);
+		self._message = "";
+		AudioDeviceStatus status = AUDIO_DEVICE_FAILED;
+		try {
+			var opened = provider.openDuplex(request.replacing(self._current), RealtimeAudioProgram(btrcDuplexAudioDispatch, route));
+			if (!opened.succeeded()) { return self.failed(opened.status(), opened.message()); }
+			var candidate = opened.session();
+			self._candidate = candidate;
+			self._candidateProvider = provider;
+			self._nextExclusive = request.stream().exclusive();
+			status = candidate.start();
+			if (status == AUDIO_DEVICE_OK) {
+				self._started = true;
+				return status;
+			}
+			self._message = audioDeviceStatusMessage(status);
+		} catch (string reason) {
+			self._message = reason;
+		}
+		var cleanup = self.discard();
+		if (cleanup != AUDIO_DEVICE_OK) {
+			self._message = self._message + ". Candidate cleanup failed. " + audioDeviceStatusMessage(cleanup);
+			return cleanup;
+		}
+		return status;
+	}
+
+	/// The latest muted callback matched the requested channel layout.
+	/// A successful start alone does not promise delivery of a valid block.
+	public bool candidateReady() {
+		if (!self._started || self._closing) { return false; }
+		Atomic<uint>* cells = self._controls.borrow();
+		return (cells[self._next].load(MemoryOrder.ACQUIRE) & BTRC_DUPLEX_OBSERVED) != 0u;
+	}
+
+	/// False leaves a running route live. Try later after the current block.
+	/// True excludes all program calls until resume, commit or disconnect.
+	public bool tryPause() {
+		if (self._closing || self._previous != null || (self._candidate != null && !self._started)) { return false; }
+		if (self._paused) { return true; }
+		Atomic<uint>* cells = self._controls.borrow();
+		uint expected = self._active;
+		self._paused = cells[0].compareExchangeStrong(&expected, 0u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+		return self._paused;
+	}
+
+	public void resume() {
+		if (!self._paused || self._closing) { return; }
+		self._paused = false;
+		Atomic<uint>* cells = self._controls.borrow();
+		cells[0].store(self._active, MemoryOrder.RELEASE);
+	}
+
+	private void transfer() {
+		self._previous = self._current;
+		self._previousProvider = self._currentProvider;
+		self._current = self._candidate;
+		self._currentProvider = self._candidateProvider;
+		self._active = self._started ? self._next : 0u;
+		self._exclusive = self._started && self._nextExclusive;
+		self._candidate = null;
+		self._candidateProvider = null;
+		self._started = false;
+		self.resume();
+	}
+
+	/// After a successful prepare and tryPause, only a control sequencing
+	/// error can prevent commit. Collect the former provider's session next.
+	public AudioDeviceStatus commit() {
+		if (self._closing || !self._paused || !self._started) { return AUDIO_DEVICE_WRONG_STATE; }
+		self.transfer();
+		return AUDIO_DEVICE_OK;
+	}
+
+	/// With no candidate, transfer the paused route to collect and stay silent.
+	public AudioDeviceStatus disconnect() {
+		if (self._closing || !self._paused || self._candidate != null) { return AUDIO_DEVICE_WRONG_STATE; }
+		self.transfer();
+		return AUDIO_DEVICE_OK;
+	}
+
+	/// Restore admission before attempting to drain a rejected candidate.
+	@blocking(threadWait)
+	public AudioDeviceStatus discard() {
+		self.resume();
+		self._started = false;
+		var candidate = self._candidate;
+		if (candidate == null) { return AUDIO_DEVICE_OK; }
+		var status = candidate.retire();
+		if (status == AUDIO_DEVICE_OK) {
+			self._candidate = null;
+			self._candidateProvider = null;
+		}
+		return status;
+	}
+
+	/// The previous session's callback remains muted until its drain completes.
+	/// Keep its provider, and retry BUSY on the same worker before reusing it.
+	@blocking(threadWait)
+	public AudioDeviceStatus collect() {
+		var previous = self._previous;
+		if (previous == null) { return AUDIO_DEVICE_OK; }
+		var status = previous.retire();
+		if (status == AUDIO_DEVICE_OK) {
+			self._previous = null;
+			self._previousProvider = null;
+		}
+		return status;
+	}
+
+	/// Terminal shutdown on the device worker. Stop admission before the
+	/// provider drains the last block, even if that block is still running.
+	/// Keep the handoff and providers on failure. A drain deadline returns
+	/// BUSY and the next attempt resumes at the unfinished step.
+	@blocking(threadWait)
+	public AudioDeviceStatus retire() {
+		self._closing = true;
+		Atomic<uint>* cells = self._controls.borrow();
+		cells[0].fetchOr(BTRC_DUPLEX_CLOSING, MemoryOrder.ACQ_REL);
+		// A rejected candidate or a previous route can still be awaiting
+		// cleanup. Neither should postpone stopping the active program.
+		var active = self._current;
+		if (active != null) {
+			var status = active.retire();
+			if (status != AUDIO_DEVICE_OK) { return status; }
+			if ((cells[0].load(MemoryOrder.ACQUIRE) & BTRC_DUPLEX_RENDERING) != 0u) { return AUDIO_DEVICE_BUSY; }
+			self._current = null;
+			self._currentProvider = null;
+			self._active = 0u;
+		}
+		var rejected = self.discard();
+		return rejected == AUDIO_DEVICE_OK ? self.collect() : rejected;
+	}
+
+	public void __del__() {
+		if (self._candidate != null || self._current != null || self._previous != null) {
+			throw "audio handoff destroyed before retirement";
+		}
 	}
 }

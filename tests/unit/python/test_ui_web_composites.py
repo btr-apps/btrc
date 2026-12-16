@@ -218,7 +218,7 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("toolbar pressed add")
     page.click(".btrc-toolbar [data-btrc-item='2']")
     page.wait("toolbar toggled sidebar true")
-    page.click(".btrc-toolbar [data-btrc-item='3']")
+    tools.wait_for("document.activeElement === document.querySelector(\".btrc-toolbar [data-btrc-item='3']\")")
     tools.send("Input.insertText", {"text": "abc"})
     page.wait("toolbar searched find abc")
     page.click(".btrc-toolbar [data-btrc-item='4']")

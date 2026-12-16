@@ -102,6 +102,8 @@ def test_widths_follow_every_row(row) -> None:
     widths = CIntegerWidths.for_target(row)
     assert (widths.char, widths.short, widths.int_, widths.long_long) == (8, 16, 32, 64)
     assert widths.long == row.sizeof_long * 8
+    assert widths.pointer == row.sizeof_pointer * 8
+    assert widths.char_signed == row.char_signed
     expected = "long" if row.sizeof_long == 8 else "long long"
     assert NumericLiteralSemantics.for_target(row).integer_type("3000000000", 3000000000) == expected
 
@@ -154,6 +156,31 @@ def test_selfhost_cast_ranges_match_the_reference(target: str, immutable_btrcc: 
         assert (error in result.stderr) == narrow, result.stderr
         reference_messages = reference_errors(reference(tmp_path, source, target))
         assert [message.startswith(error) for message in reference_messages] == ([True] if narrow else [])
+
+
+@pytest.mark.parametrize("target", ("linux-x86_64", "windows-x86_64", "web-wasm32", "android-aarch64"))
+def test_realtime_final_step_fits_the_selected_target(target: str, immutable_btrcc: Path, tmp_path: Path) -> None:
+    row = ROWS[target]
+    for source, safe in (
+        ("@realtime void audio() { for (long i = 2147483647; i <= 2147483647; i++) {} }", row.sizeof_long == 8),
+        ("@realtime void audio(long n) { for (long long i = 0; i <= n; i++) {} }", row.sizeof_long == 4),
+        ("@realtime void audio() { for (char i = 127; i <= 127; i++) {} }", not row.char_signed),
+        (
+            "const size_t LIMIT = 4294967295u; "
+            "@realtime void audio() { for (size_t i = 4294967295u; i <= LIMIT; i++) {} }",
+            row.sizeof_pointer == 8,
+        ),
+    ):
+        result = reference(tmp_path, source, target)
+        compiled = selfhost(immutable_btrcc, tmp_path, source, target)
+        assert result.successful == safe, reference_errors(result)
+        if safe:
+            assert compiled.returncode == 0, compiled.stderr
+            assert compiled.stdout == result.c_source
+        else:
+            assert compiled.returncode == 1
+            assert "unproven C-style loop" in compiled.stderr
+            assert any("unproven C-style loop" in error for error in reference_errors(result))
 
 
 def test_selfhost_long_ranges_come_from_the_row_not_limits_h() -> None:

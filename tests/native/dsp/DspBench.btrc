@@ -1,16 +1,105 @@
 /* CPUDSP.computeYinCmndf, the direct O(window * lag) YIN that allocates per
  * call, against PitchDetector's FFT YIN and MPM on the same 2048-sample
  * window at 48 kHz, 60 to 1400 Hz. Prints the median time of one call over
- * nine trials, in microseconds. With "short" each runs once, to check the
- * program in a test. */
+ * nine trials, in microseconds. Also measures WSOLA callback time by
+ * instruction set. "short" reduces the workload for a smoke run. */
 
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
 import Library.Media.DSP.CPUDSP;
 import Library.Media.DSP.PitchDetector;
+import Library.Media.DSP.RealFft;
 import Library.Media.DSP.Signal;
+import Library.Media.DSP.TimeStretcher;
+import Library.Media.Realtime.OwnedBuffer;
 
 double medianMicroseconds(Vector<double> trials) {
 	Vector<double> sorted = trials.sortedBy((double a, double b) => a < b);
 	return sorted.get(sorted.length / 2);
+}
+
+double detectTime(PitchDetector detector, const float* samples, int trials, int repeats) {
+	var view = detector.view();
+	Vector<double> elapsed = [];
+	double sink = 0.0;
+	for (int trial = 0; trial < trials; trial++) {
+		long long start = MonotonicClock.nanoseconds();
+		for (int repeat = 0; repeat < repeats; repeat++) {
+			sink += (double)PitchDetectors.detect(view, samples, 2048).hz;
+		}
+		elapsed.push((double)(MonotonicClock.nanoseconds() - start) / (double)repeats / 1000.0);
+	}
+	var estimate = detector.detect(samples, 2048);
+	if (!estimate.voiced || fabs((double)estimate.hz - 196.0) > 0.5 || !(sink > 0.0)) { throw "Incorrect detector result"; }
+	return medianMicroseconds(elapsed);
+}
+
+double fftTime(RealFft fft, bool correlate, int trials, int repeats) {
+	var view = fft.view();
+	float samples[2048];
+	float work[4096];
+	float spectrum[4098];
+	for (int i = 0; i < 2048; i++) {
+		double phase = 6.283185307179586 * (double)i / 48000.0;
+		samples[i] = (float)(0.4 * sin(phase * 196.0) + 0.2 * sin(phase * 392.0 + 0.5) + 0.05 * sin(phase * 1500.0));
+	}
+	Vector<double> elapsed = [];
+	double sink = 0.0;
+	for (int trial = -1; trial < trials; trial++) {
+		long long start = MonotonicClock.nanoseconds();
+		for (int repeat = 0; repeat < repeats; repeat++) {
+			if (correlate) {
+				for (int i = 0; i < 2048; i++) {
+					work[i] = samples[i];
+					work[2048 + i] = 0.0f;
+				}
+				RealFfts.forward(view, work, spectrum);
+				RealFfts.correlate(view, spectrum, spectrum, work);
+				sink += (double)work[100];
+			} else {
+				RealFfts.forward(view, samples, spectrum);
+				sink += (double)spectrum[2];
+			}
+		}
+		double us = (double)(MonotonicClock.nanoseconds() - start) / (double)repeats / 1000.0;
+		if (trial >= 0) { elapsed.push(us); }
+	}
+	if (!isfinite(sink) || sink == 0.0) { throw "Invalid FFT benchmark result"; }
+	return medianMicroseconds(elapsed);
+}
+
+void stretchCallbacks(DspInstructionSet isa, bool quick) {
+	var stretch = TimeStretcher(TimeStretchOptions(48000, 2, 128), isa);
+	var view = stretch.view();
+	var source = new OwnedBuffer<float>((size_t)(2 * stretch.capacityFrames()));
+	float* input = source.borrow();
+	float tone[8192];
+	float output[256];
+	for (int i = 0; i < 8192; i++) {
+		double phase = 6.283185307179586 * (double)i / 48000.0;
+		tone[i] = (float)(0.4 * sin(phase * 196.0) + 0.2 * sin(phase * 392.0 + 0.5) + 0.05 * sin(phase * 1500.0));
+	}
+	int callbacks = quick ? 200 : 40000;
+	int read = 0;
+	double total = 0.0;
+	Vector<double> elapsed = [];
+	for (int call = -100; call < callbacks; call++) {
+		long long start = MonotonicClock.nanoseconds();
+		int needed = TimeStretchers.inputFramesNeeded(view, 128, 0.75);
+		for (int i = 0; i < needed; i++) {
+			float sample = tone[(read + i) & 8191];
+			input[i * 2] = sample;
+			input[i * 2 + 1] = sample;
+		}
+		read += needed;
+		int written = TimeStretchers.process(view, input, needed, output, 128, 0.75);
+		double us = (double)(MonotonicClock.nanoseconds() - start) / 1000.0;
+		if (written != 128 || !(fabsf(output[0]) <= 1.0f)) { throw "Invalid stretch output"; }
+		if (call >= 0) { elapsed.push(us); total += us; }
+	}
+	Vector<double> sorted = elapsed.sortedBy((double a, double b) => a < b);
+	printf("TimeStretcher ISA %d, 128 stereo frames at 0.75, mean %.2f p99.9 %.2f max %.2f us, most steps %d\n",
+		(int)isa, total / (double)callbacks, sorted.get(callbacks * 999 / 1000), sorted.get(callbacks - 1), stretch.mostSearchStepsPerCall());
 }
 
 int main(Vector<string> args) {
@@ -29,11 +118,7 @@ int main(Vector<string> args) {
 	CPUDSP dsp = CPUDSP(0);
 	PitchDetectorOptions yinOptions = PitchDetectorOptions(48000, 2048);
 	yinOptions.method = PITCH_YIN;
-	PitchDetector yin = PitchDetector(yinOptions);
-	PitchDetector mpm = PitchDetector(PitchDetectorOptions(48000, 2048));
 	Vector<double> direct = [];
-	Vector<double> fftYin = [];
-	Vector<double> fftMpm = [];
 	float sink = 0.0f;
 	for (int trial = 0; trial < trials; trial++) {
 		long long start = MonotonicClock.nanoseconds();
@@ -42,21 +127,36 @@ int main(Vector<string> args) {
 			sink = sink + curve.get(100);
 		}
 		direct.push((double)(MonotonicClock.nanoseconds() - start) / (double)repeats / 1000.0);
-		start = MonotonicClock.nanoseconds();
-		for (int repeat = 0; repeat < repeats * 20; repeat++) { sink = sink + yin.detect(samples, 2048).hz; }
-		fftYin.push((double)(MonotonicClock.nanoseconds() - start) / (double)(repeats * 20) / 1000.0);
-		start = MonotonicClock.nanoseconds();
-		for (int repeat = 0; repeat < repeats * 20; repeat++) { sink = sink + mpm.detect(samples, 2048).hz; }
-		fftMpm.push((double)(MonotonicClock.nanoseconds() - start) / (double)(repeats * 20) / 1000.0);
 	}
 	double directTime = medianMicroseconds(direct);
-	double yinTime = medianMicroseconds(fftYin);
-	double mpmTime = medianMicroseconds(fftMpm);
 	printf("CPUDSP.computeYinCmndf, 2048 window, lags 34-801   %10.2f us\n", directTime);
-	printf("PitchDetector YIN detect (%d)                       %10.2f us  (%.1fx faster)\n", (int)yin.instructionSet(), yinTime, directTime / yinTime);
-	printf("PitchDetector MPM detect (%d)                       %10.2f us  (%.1fx faster)\n", (int)mpm.instructionSet(), mpmTime, directTime / mpmTime);
-	PitchEstimate estimate = yin.detect(samples, 2048);
-	if (!estimate.voiced || fabs((double)estimate.hz - 196.0) > 0.5 || sink == 0.0f) { return 1; }
+	if (sink == 0.0f) { return 1; }
+	double scalarYin = 0.0;
+	double scalarMpm = 0.0;
+	double scalarFft = 0.0;
+	double scalarCorrelation = 0.0;
+	for (int code = 0; code <= (int)DSP_INSTRUCTION_SET_WASM_SIMD; code++) {
+		DspInstructionSet isa = (DspInstructionSet)code;
+		if (!RealFft.supports(isa)) { continue; }
+		double forward = fftTime(RealFft(2048, isa), false, trials, quick ? 1 : 2000);
+		double correlation = fftTime(RealFft(4096, isa), true, trials, quick ? 1 : 1000);
+		printf("RealFft ISA %d, 2048-point forward %.2f us, 4096-point autocorrelation %.2f us\n", code, forward, correlation);
+		if (isa == DSP_INSTRUCTION_SET_SCALAR) {
+			scalarFft = forward;
+			scalarCorrelation = correlation;
+		} else if (!quick && forward > 0.0 && correlation > 0.0) {
+			printf("Scalar / ISA %d, FFT %.2f, autocorrelation %.2f\n", code, scalarFft / forward, scalarCorrelation / correlation);
+		}
+		stretchCallbacks(isa, quick);
+		int calls = quick ? 1 : 500;
+		double yin = detectTime(PitchDetector(yinOptions, isa), samples, trials, calls);
+		double mpm = detectTime(PitchDetector(PitchDetectorOptions(48000, 2048), isa), samples, trials, calls);
+		if (isa == DSP_INSTRUCTION_SET_SCALAR) { scalarYin = yin; scalarMpm = mpm; }
+		printf("PitchDetector ISA %d, YIN %.2f us, MPM %.2f us\n", code, yin, mpm);
+		if (yin > 0.0 && mpm > 0.0 && !quick) {
+			printf("Scalar / ISA %d, YIN %.2f, MPM %.2f, direct / YIN %.2f\n", code, scalarYin / yin, scalarMpm / mpm, directTime / yin);
+		}
+	}
 	printf("PASS: benchmarks ran\n");
 	return 0;
 }

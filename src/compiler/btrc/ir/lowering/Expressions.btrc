@@ -3,6 +3,7 @@ import Library.Core.Text.Strings;
 import ../../analyzer/Declarations.btrc;
 import ../../analyzer/Expressions.btrc;
 import ../../analyzer/Generics.btrc;
+import ../../analyzer/GPU.btrc;
 import ../../analyzer/HostedAbi.btrc;
 import ../../analyzer/Models.btrc;
 import ../../analyzer/Operators.btrc;
@@ -461,7 +462,7 @@ class ExpressionLowerer {
 			IRNode left = values.pop();
 			Node? leftType = self.resolvedExpressionType(node.left, varTypes);
 			Node? rightType = self.resolvedExpressionType(node.right, varTypes);
-			IRNode? typed = self.lowerTypedBinaryValues(node.op, left, right, leftType, rightType);
+			IRNode? typed = self.lowerTypedBinaryValues(node.op, left, right, leftType, rightType, node);
 			values.push(typed != null ? typed : IRNode.binary(left, node.op, right));
 		}
 		return values.pop();
@@ -683,15 +684,13 @@ class ExpressionLowerer {
 	private IRNode lowerImmediateLambdaCallWithOwnership(Node call, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		OwnershipCallPlan plan = self.callOwnership.plan(call, self.context.ownershipEnvironment(varTypes), callableFlow);
 		if (plan.target.kind != CALL_TARGET_IMMEDIATE_LAMBDA || call.callee == null) {
-			print("internal compiler error: immediate lambda call has no typed target");
-			exit(1);
+			throw "internal compiler error: immediate lambda call has no typed target";
 		}
 		self.completeCallPlan(plan, varTypes);
 		int defaultIndex = 0;
 		while (defaultIndex < plan.operands.length) {
 			if (plan.operands.get(defaultIndex).defaultArgument) {
-				print("immediate lambda defaults require a declaration-owned helper");
-				exit(1);
+				throw "error: immediate lambda defaults require a declaration-owned helper";
 			}
 			defaultIndex = defaultIndex + 1;
 		}
@@ -704,8 +703,7 @@ class ExpressionLowerer {
 		while (captureIndex < lambda.captures.length) {
 			string capture = lambda.captures.get(captureIndex);
 			if (!varTypes.has(capture)) {
-				print("internal compiler error: immediate lambda capture has no type");
-				exit(1);
+				throw "internal compiler error: immediate lambda capture has no type";
 			}
 			Node captureType = varTypes.get(capture);
 			Node concreteCaptureType = self.cTypes.resolveBodyType(captureType, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0);
@@ -801,8 +799,7 @@ class ExpressionLowerer {
 		}
 		for parkedKey in parkedKeys { self.preloweredCalls.remove(parkedKey); }
 		if (finished == null) {
-			print("internal compiler error: a deeply nested call produced no value");
-			exit(1);
+			throw "internal compiler error: a deeply nested call produced no value";
 		}
 		return finished;
 	}
@@ -1186,6 +1183,18 @@ class ExpressionLowerer {
 		return slot;
 	}
 
+	private IRNode interfaceQueryProof(Node target, IRNode receiver) {
+		if (self.analyzed.isInterface(target.base)) {
+			self.context.referenceHelper("__btrc_interface_try_methods");
+			return IRNode.call("__btrc_interface_try_methods", [receiver, IRNode.literal("\"" + target.base + "\"")]);
+		}
+		/* A concrete query must match the exact closed class. */
+		string name = self.analyzed.isGenericClass(target.base) ? TypeIdentity.mangleGenericType(target.base, target.genericArgs()) : target.base;
+		self.context.referenceHelper("__btrc_arc_type_of");
+		IRNode actual = IRNode.call("__btrc_arc_type_of", [receiver, IRNode.literal("NULL")]);
+		return IRNode.binary(actual, "==", IRNode.addressOf(IRNode.variable(self.managedTypes.descriptorSymbol(name))));
+	}
+
 	/* A const object name is not a C11 integer constant expression. Use
 	 * analyzed values only, preserving literals and unevaluated C bounds. */
 	public IRNode lowerArrayBound(Node bound, Map<string, Node> varTypes, CallableFlowState callableFlow, bool isStatic = false) {
@@ -1200,9 +1209,42 @@ class ExpressionLowerer {
 		return self.lowerExpr(bound, varTypes, callableFlow);
 	}
 
+	/* A provider receives a function with its exact C signature. Only the
+	 * object pointer is converted, on entry to the proven realtime target. */
+	private IRNode realtimeContextEntry(string name, string symbol) {
+		string entry = "__btrc_realtime_context_" + symbol;
+		if (!self.context.localDefinitions.has(entry)) {
+			Node declaration = self.analyzed.funcTable.get(name);
+			var fn = IRFunction();
+			fn.name = entry;
+			fn.returnType = self.cTypes.lower(declaration.returnType);
+			fn.isStatic = true;
+			fn.isRealtime = true;
+			string context = self.cTypes.lowerParameterType(declaration.params().get(0).type);
+			fn.params.push(IRParam("void*", "__btrc_context"));
+			Vector<IRNode> args = [IRNode.cast(context, IRNode.variable("__btrc_context"))];
+			for (int i = 1; i < declaration.params().length; i++) {
+				string arg = f"__btrc_arg_{i}";
+				fn.params.push(IRParam(self.cTypes.lowerParameterType(declaration.params().get(i).type), arg));
+				args.push(IRNode.variable(arg));
+			}
+			IRNode call = IRNode.call(symbol, args);
+			Node? result = SemanticTypeSystem.resolveTypedefType(declaration.returnType, self.analyzed.typedefTable);
+			bool isVoid = result != null && result.base == "void" && result.pointerDepth == 0;
+			Vector<IRNode> body = [isVoid ? IRNode.expressionStatement(call) : IRNode.returnStatement(call)];
+			fn.body = IRNode.block(body);
+			self.context.localDefinitions.put(entry, true);
+			IRFunctionDecl prototype = IRFunctionDecl(entry, fn.returnType, true);
+			for parameter in fn.params { prototype.params.push(self.cTypes.copyParameter(parameter)); }
+			self.context.activeModule().functionDecls.push(prototype);
+			self.context.activeModule().functions.push(fn);
+		}
+		return IRNode.functionReference(entry);
+	}
+
 	public IRNode lowerExpr(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
-		self.context.diagnosticLine = node.line;
 		if (node == null) { return IRNode.literal("0"); }
+		self.context.diagnosticLine = node.line;
 		/* ARC: an owning-temporary argument hoisted into a temp var resolves to
          * that temp (mirrors expressions.lower_expr's _owning_temp_overrides
          * check). The temp is declared/initialized in the call's pre-stmts. */
@@ -1230,6 +1272,18 @@ class ExpressionLowerer {
 		}
 		if (node.kind == NK_NULL_LITERAL) { return IRNode.literal("NULL"); }
 		if (node.kind == NK_IDENTIFIER) {
+			if (self.analyzed.constantGlobalReads.length > 0 && self.analyzed.globalVarTypes.has(node.name)) {
+				string key = AstIdentity.key(node);
+				if (self.analyzed.constantGlobalReads.has(key)) {
+					/* Preserve the declared width and signedness. C has no
+					 * positive signed literal for the magnitude of LLONG_MIN. */
+					long long constant = self.analyzed.constantGlobalReads.get(key);
+					string base = self.analyzed.globalVarTypes.get(node.name).base;
+					if (base == "int" && constant >= 0) { return IRNode.literal(f"{constant}"); }
+					IRNode value = constant == LLONG_MIN ? IRNode.binary(IRNode.literal("-9223372036854775807LL"), "-", IRNode.literal("1LL")) : IRNode.literal(f"{constant}");
+					return IRNode.cast(base, value);
+				}
+			}
 			if (self.context.activeTypeMap.has(node.name)) {
 				Node boundArg = self.context.activeTypeMap.get(node.name);
 				if (TypeIdentity.isConstGenericEncoded(boundArg.base)) {
@@ -1269,7 +1323,11 @@ class ExpressionLowerer {
 			IRNode? shader = self.gpu.entryValue(node, varTypes);
 			if (shader != null) { return shader; }
 			if (self.analyzed.funcTable.has(node.name) && !varTypes.has(node.name)) {
-				return IRNode.functionReference(self.managedLifetime.foreignEntry(self.declarations.sourceFunctionSymbol(node.name)));
+				string symbol = self.declarations.sourceFunctionSymbol(node.name);
+				if (self.analyzed.realtimeContextTypes.length > 0 && self.analyzed.realtimeContextTypes.has(AstIdentity.key(node))) {
+					return self.realtimeContextEntry(node.name, symbol);
+				}
+				return IRNode.functionReference(self.managedLifetime.foreignEntry(symbol));
 			}
 			Node? constant = self.context.sourceLexicalBindings.has(node.name) ? null : self.analyzed.foldedNativeConstant(node.name);
 			if (constant != null) {
@@ -1325,8 +1383,7 @@ class ExpressionLowerer {
 		if (node.kind == NK_SUPER_EXPR) {
 			Node? parentType = self.resolvedExpressionType(node, varTypes);
 			if (parentType == null) {
-				print("internal compiler error: unresolved super expression");
-				exit(1);
+				throw "internal compiler error: unresolved super expression";
 			}
 			return IRNode.cast(self.cTypes.lower(parentType), IRNode.variable("self"));
 		}
@@ -1369,13 +1426,12 @@ class ExpressionLowerer {
 				boundary.restore(); boundary.resultOwned = true;
 				return boundary.finish(result, target, false);
 			}
-			if (source != null && self.analyzed.isInterface(source.base) && self.analyzed.isInterface(target.base) && target.isNullable && self.context.unevaluatedDepth == 0) {
+			if (source != null && self.analyzed.isInterface(source.base) && (self.analyzed.isInterface(target.base) || self.analyzed.classDecl(target.base) != null) && target.isNullable && self.context.unevaluatedDepth == 0) {
 				bool owned = self.ownershipSemantics.unconsumedOwnedResult(node.expr, self.context.ownershipEnvironment(varTypes), callableFlow);
 				OwnershipBoundary boundary = self.callOwnership.boundary(varTypes);
 				boundary.addLoweredOperand(node.expr, source, self.lowerExpr(node.expr, varTypes, callableFlow), owned, false);
 				IRNode receiver = self.lowerExpr(node.expr, varTypes, callableFlow);
-				self.context.referenceHelper("__btrc_interface_try_methods");
-				IRNode lookup = IRNode.call("__btrc_interface_try_methods", [receiver, IRNode.literal("\"" + target.base + "\"")]);
+				IRNode lookup = self.interfaceQueryProof(target, receiver);
 				IRNode result = IRNode.cast(self.cTypes.lower(target), IRNode.ternary(lookup, receiver, IRNode.literal("NULL")));
 				boundary.restore();
 				return boundary.finish(result, target, owned);
@@ -1436,9 +1492,7 @@ class ExpressionLowerer {
 		if (node.kind == NK_SPAWN_EXPR) {
 			return self.lowerSpawn(node, varTypes, callableFlow);
 		}
-		print(f"irgen: unsupported expression kind {node.kind}");
-		exit(1);
-		return IRNode.literal("0");
+		throw f"error: irgen: unsupported expression kind {node.kind}";
 	}
 
 	/* Compute a lambda's captured variable names: identifiers used in the body
@@ -1822,16 +1876,18 @@ class ExpressionLowerer {
 
 	public Node? resolvedExpressionType(Node? expression, Map<string, Node> varTypes) { return self.operandPlanner.expressionType(expression, self.context.ownershipEnvironment(varTypes)); }
 
-	@noreturn
-	public void typedOperatorFail(string message) {
+	private string typedOperatorDiagnostic(string message) {
 		int line = self.context.diagnosticLine;
 		if (line > 0) {
 			string file = self.context.sourceFileForLine(line);
-			fprintf(stderr, "error: %s at %s:%d\n", message, file, self.context.sourceLineFor(line));
-		} else {
-			fprintf(stderr, "error: %s\n", message);
+			if (!file.isEmpty()) { return f"{message} at {file}:{self.context.sourceLineFor(line)}"; }
 		}
-		exit(1);
+		return message;
+	}
+
+	@noreturn
+	public void typedOperatorFail(string message) {
+		throw "error: " + self.typedOperatorDiagnostic(message);
 	}
 
 	/* Nullable-safe lexicographic comparison. Both source operands are assigned
@@ -1868,7 +1924,7 @@ class ExpressionLowerer {
 		return info.valid && info.magnitude == 0ULL;
 	}
 
-	public IRNode lowerNumericValues(string op, IRNode left, IRNode right, Node leftType, Node rightType) {
+	public IRNode lowerNumericValues(string op, IRNode left, IRNode right, Node leftType, Node rightType, Node? site = null) {
 		IRNode loweredLeft = left;
 		IRNode loweredRight = right;
 		Node? resultType = NumericSemantics.resultType(leftType, rightType, self.analyzed);
@@ -1877,10 +1933,9 @@ class ExpressionLowerer {
 		}
 		string resultC = self.cTypes.lower(resultType);
 		if (op == "/" || op == "%") {
-			/* IEEE division by zero is defined (an infinity or NaN), so a
-			 * floating quotient is plain C division with no zero check. */
-			bool floatDiv = op == "/" && (NumericSemantics.isFloating(leftType) || NumericSemantics.isFloating(rightType));
-			if (!floatDiv) {
+			string divisor = right.kind == IRK_LITERAL ? right.text : "";
+			if (!NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed) &&
+				(site == null || !self.analyzed.positiveDivisorSites.has(site))) {
 				string helper = "__btrc_div";
 				if (op == "%") { helper = "__btrc_mod"; }
 				self.context.referenceHelper(helper);
@@ -2001,7 +2056,7 @@ class ExpressionLowerer {
 		return null;
 	}
 
-	public IRNode? lowerTypedBinaryValues(string op, IRNode left, IRNode right, Node? leftType, Node? rightType) {
+	public IRNode? lowerTypedBinaryValues(string op, IRNode left, IRNode right, Node? leftType, Node? rightType, Node? site = null) {
 		IRNode? gpuValue = self.cTypes.gpuValues.binary(op, left, right, leftType, rightType);
 		if (gpuValue != null) { return gpuValue; }
 		if (self.cTypes.gpuValues.isStorage(leftType) || self.cTypes.gpuValues.isStorage(rightType)) {
@@ -2042,7 +2097,7 @@ class ExpressionLowerer {
                  * (for example Vector<UINode>.min): the diagnostic is refused
                  * only if its definition survives stage five. */
 				if (self.context.genericBody) {
-					return IRNode.invalidExpression(failure);
+					return IRNode.invalidExpression(self.typedOperatorDiagnostic(failure));
 				}
 				self.typedOperatorFail(failure);
 			}
@@ -2061,7 +2116,7 @@ class ExpressionLowerer {
 			if (!NumericSemantics.isType(leftType, self.analyzed) || !NumericSemantics.isType(rightType, self.analyzed)) {
 				self.typedOperatorFail("operator '" + op + "' requires numeric operands");
 			}
-			return self.lowerNumericValues(op, left, right, leftType, rightType);
+			return self.lowerNumericValues(op, left, right, leftType, rightType, site);
 		}
 		return null;
 	}
@@ -2408,7 +2463,7 @@ class ExpressionLowerer {
 			return overloaded;
 		}
 
-		IRNode? typed = self.lowerTypedBinaryValues(op, left, right, leftType, rightType);
+		IRNode? typed = self.lowerTypedBinaryValues(op, left, right, leftType, rightType, node);
 		if (typed != null) {
 			if (op == "??") { self.recordValueType(typed, self.resolvedExpressionType(node, varTypes)); }
 			return typed;
@@ -3252,8 +3307,7 @@ class ExpressionLowerer {
 		int expected = 2;
 		if (name == "__btrc_hash") { expected = 1; }
 		if (args.length != expected) {
-			print(f"{name} expects {expected} operand(s), got {args.length}");
-			exit(1);
+			throw f"error: {name} expects {expected} operand(s), got {args.length}";
 		}
 
 		if (comparison) {
@@ -3295,7 +3349,7 @@ class ExpressionLowerer {
 		}
 		string failure = self.operators.hashFailure(operandType);
 		if (self.context.genericBody) {
-			return IRNode.invalidExpression(failure);
+			return IRNode.invalidExpression(self.typedOperatorDiagnostic(failure));
 		}
 		self.typedOperatorFail(failure);
 		return IRNode.literal("0");
@@ -3385,8 +3439,7 @@ class ExpressionLowerer {
 			Node? sourceType = self.resolvedExpressionType(node.args().get(0), varTypes);
 			Node? arraySize = sourceType == null || !sourceType.isArray ? null : sourceType.arraySize;
 			if (arraySize == null || !self.analyzed.constantArrayBoundKeys.has(AstIdentity.key(arraySize))) {
-				print("internal compiler error: Span construction without an extent requires fixed-array storage");
-				exit(1);
+				throw "internal compiler error: Span construction without an extent requires fixed-array storage";
 			} else {
 				/* The element count comes from the constant bound: the sequenced
 				 * operand may be a decayed pointer, which sizeof cannot measure. */
@@ -3408,9 +3461,7 @@ class ExpressionLowerer {
 	private IRNode lowerSpanStaticMethod(Node call, Node targetType, string method, Vector<IRNode> args, Map<string, Node> varTypes) {
 		Node? sourceType = call.args().length > 0 ? self.resolvedExpressionType(call.args().get(0), varTypes) : null;
 		if (sourceType == null || sourceType.base != "Span" || sourceType.genericArgs().length != 1) {
-			print("irgen: Span reinterpret requires a concrete Span source type");
-			exit(1);
-			return IRNode.literal("0");
+			throw "error: irgen: Span reinterpret requires a concrete Span source type";
 		}
 		bool realtime = self.managedLifetime.realtimeBody;
 		if (method == "reinterpret") {
@@ -3427,9 +3478,7 @@ class ExpressionLowerer {
 			self.managedLifetime.recordValueType(helperCall, self.spanHelpers.returnCType(helper));
 			return helperCall;
 		}
-		print("irgen: unsupported Span static method");
-		exit(1);
-		return IRNode.literal("0");
+		throw "error: irgen: unsupported Span static method";
 	}
 
 	private IRNode lowerSpanMethod(IRNode receiver, string method, Node receiverType, Vector<IRNode> args) {
@@ -3526,6 +3575,37 @@ class ExpressionLowerer {
 		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 	}
 
+	/* Evaluate both operands before any possibly overlapping write, even
+	 * if all the lanes from one input are omitted by the shuffle. */
+	private IRNode lowerCpuIntrinsic(Node source, Vector<IRNode> args) {
+		string name = source.callee.name;
+		if (name == "simdArchitecture") { return IRNode.call("__btrc_simd_arch", args); }
+		if (name == "simdFloatWidth") { return IRNode.call("__btrc_simd_width", args); }
+		if (name == "simdFusedWidth") { return IRNode.call("__btrc_simd_fused_width", args); }
+		bool wide = name.endsWith("8");
+		if (name.startsWith("load")) { return IRNode.call(wide ? "__btrc_simd8_load" : "__btrc_simd_load4", args); }
+		bool store = name.startsWith("store");
+		string helper = store ? "__btrc_simd_store4" : "__btrc_simd_shuffle4";
+		if (wide) { helper = store ? "__btrc_simd8_store" : "__btrc_simd8_shuffle"; }
+		Vector<IRNode> declarations = [];
+		Vector<IRNode> sequence = [];
+		Vector<IRNode> operands = [];
+		for (int i = 0; i < 2; i++) {
+			string cType = store && i == 0 ? "float*" : self.cTypes.lower(SemanticTypeSystem.primitive(wide ? "Float8" : "Float4"));
+			string saved = self.context.freshTemporary("__btrc_simd");
+			declarations.push(IRNode.variableDeclaration(cType, saved, null));
+			IRNode value = IRNode.variable(saved);
+			operands.push(value);
+			sequence.push(IRNode.binary(value, "=", args.get(i)));
+		}
+		/* The native shuffle requires immediate selectors even without optimization. */
+		for (int i = 2; i < source.args().length; i++) {
+			operands.push(IRNode.literal(Strings.fromInt(source.args().get(i).valueInt)));
+		}
+		sequence.push(IRNode.call(helper, operands));
+		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
+	}
+
 	public IRNode lowerCallCore(Node node, Map<string, Node> varTypes, CallableFlowState callableFlow) {
 		self.rejectCallClosureEscapes(node, varTypes, callableFlow);
 		Node callee = node.callee;
@@ -3546,6 +3626,7 @@ class ExpressionLowerer {
 				if (callableCall != null) { return callableCall; }
 			}
 			if (target.kind == CALL_TARGET_GPU_VALUE) {
+				if (GpuValueSemantics.cpuIntrinsic(name)) { return self.lowerCpuIntrinsic(node, args); }
 				Vector<Node> parameterTypes = [];
 				for parameter in target.signature.parameters { parameterTypes.push(parameter.type); }
 				return self.cTypes.gpuValues.call(name, args, parameterTypes);
@@ -3620,8 +3701,7 @@ class ExpressionLowerer {
 			CallableLambdaPlan lambda = self.callableLowering.prepareLambda(callee, varTypes, self.callableContext(varTypes, callableFlow));
 			CallTarget target = self.callTargets.resolve(node, varTypes, self.callableContext(varTypes, callableFlow));
 			if (target.kind != CALL_TARGET_IMMEDIATE_LAMBDA) {
-				print("internal compiler error: immediate lambda call has no direct target");
-				exit(1);
+				throw "internal compiler error: immediate lambda call has no direct target";
 			}
 			Vector<IRNode> captureValues = [];
 			int captureIndex = 0;
@@ -3719,8 +3799,7 @@ class ExpressionLowerer {
 			Node? receiverNode = target.receiver;
 			if (target.receiverRequired) {
 				if (receiverNode == null) {
-					fprintf(stderr, "internal compiler error: a method call target that requires its receiver has none\n");
-					exit(1);
+					throw "internal compiler error: a method call target that requires its receiver has none";
 				}
 				receiver = self.lowerExpr(receiverNode, varTypes, callableFlow);
 			}
@@ -3772,9 +3851,7 @@ class ExpressionLowerer {
 			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
 			return self.lowerSpanMethod(obj, method, ot, arguments);
 		}
-		print("irgen: unsupported method call");
-		exit(1);
-		return IRNode.literal("0");
+		throw "error: irgen: unsupported method call";
 	}
 
 	/* Lower a builtin string instance method (mirrors methods.py:
@@ -4630,8 +4707,7 @@ class ExpressionLowerer {
 		Node? sourceType = self.preparedSourceType(expression, targetType, varTypes);
 		string hostedMode = self.strings.hostedStringConversionMode(expression, targetType, sourceType);
 		if (hostedMode == "reject") {
-			fprintf(stderr, "error: raw char* to managed string conversion reached IR without a proven hosted ownership effect\n");
-			exit(1);
+			throw "error: raw char* to managed string conversion reached IR without a proven hosted ownership effect";
 		}
 		if (hostedMode == "adopt" || hostedMode == "copy") {
 			bool had = self.context.hasHostedConversion(expression);
@@ -4659,8 +4735,7 @@ class ExpressionLowerer {
 		Node? sourceType = self.preparedSourceType(expression, targetType, varTypes);
 		string hostedMode = self.strings.hostedStringConversionMode(expression, targetType, sourceType);
 		if (hostedMode == "reject") {
-			fprintf(stderr, "error: raw char* to managed string conversion reached IR without a proven hosted ownership effect\n");
-			exit(1);
+			throw "error: raw char* to managed string conversion reached IR without a proven hosted ownership effect";
 		}
 		if (hostedMode == "adopt" || hostedMode == "copy") {
 			bool had = self.context.hasHostedConversion(expression);
@@ -4707,8 +4782,7 @@ class ExpressionLowerer {
 		}
 		Node? canonical = self.concreteCompoundType(resolved);
 		if (canonical == null) {
-			print("internal compiler error: compound overload has no canonical signature type");
-			exit(1);
+			throw "internal compiler error: compound overload has no canonical signature type";
 		}
 		Node concrete = canonical;
 		return concrete;
@@ -4765,8 +4839,7 @@ class ExpressionLowerer {
 			if (overload != null) {
 				Node overloadResult = self.resolvedCompoundOverloadType(overload.returnType, concreteStore.valueType);
 				if (!self.compoundOverloadResultCompatible(concreteStore.valueType, overloadResult)) {
-					print("internal compiler error: compound overload result cannot be stored in managed target after specialization");
-					exit(1);
+					throw "internal compiler error: compound overload result cannot be stored in managed target after specialization";
 				}
 				overloadResultType = overloadResult;
 			}
@@ -4776,13 +4849,11 @@ class ExpressionLowerer {
 				rightTargetType = expectedRightType;
 				Node? concreteRightType = self.concreteCompoundType(plan.valueType);
 				if (concreteRightType == null) {
-					print("internal compiler error: compound overload has no concrete RHS type after specialization");
-					exit(1);
+					throw "internal compiler error: compound overload has no concrete RHS type after specialization";
 				}
 				Node actualRightType = concreteRightType;
 				if (!self.compoundOverloadArgumentCompatible(expectedRightType, actualRightType)) {
-					print("internal compiler error: compound overload argument cannot be converted after specialization");
-					exit(1);
+					throw "internal compiler error: compound overload argument cannot be converted after specialization";
 				}
 			}
 			IRNode? loweredReceiver = null;
@@ -4793,8 +4864,7 @@ class ExpressionLowerer {
 			Node? rightType = prepared.effectiveType;
 			if (rightType == null) { rightType = plan.valueType; }
 			if (rightType == null) {
-				print("internal compiler error: managed compound update has no RHS type");
-				exit(1);
+				throw "internal compiler error: managed compound update has no RHS type";
 			}
 			Node concreteRightType = rightType;
 			bool rightKeep = self.managedValues.isManaged(self.cTypes.resolveBodyType(concreteRightType, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0)) && overload != null && overload.params().length > 0 && overload.params().get(0).keep_;
@@ -4817,8 +4887,7 @@ class ExpressionLowerer {
 			return self.managedTypes.materializeCompoundStore(update, concreteComputed, computedOwned);
 		}
 		if (self.managedTypes.requiresManagedCompoundStore(assignment, plan.targetType)) {
-			print("internal compiler error: managed compound update has no owned physical storage plan");
-			exit(1);
+			throw "internal compiler error: managed compound update has no owned physical storage plan";
 		}
 		ManagedIdentifierStorePlan? identifierStore = self.managedTypes.planIdentifierStore(assignment, plan.targetType);
 		if (identifierStore != null) {

@@ -1,0 +1,273 @@
+//! Incremental FLAC encoding for mono or stereo PCM, including fixed
+//! predictors, Rice residuals, frame checksums and the STREAMINFO digest.
+
+import Library.Core.Bytes;
+import Library.Core.Bytes.MD5;
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Media.Audio.AudioEncoder;
+
+/// Feed one render window at a time. Keep the returned packets in order.
+/// The 42-byte header initially has unknown totals and an unset signature.
+/// Replace it after finish to publish the exact sample count and checksums.
+class FlacEncoder implements IAudioEncoder {
+	private int _sampleRate;
+	private int _stride;
+	private int _channels;
+	private int _bits;
+	private int _rateCode;
+	private PcmQuantizer _quantizer;
+	private Array<int> _left;
+	private Array<int> _right;
+	private int _filled = 0;
+	private int _number = 0;
+	private long long _frames = 0LL;
+	private int _minimum = 0;
+	private int _maximum = 0;
+	private MD5 _digest;
+	private Bytes _signature;
+	private AudioPacketBits _body;
+	private Bytes _packet;
+	private bool _finished = false;
+
+	/// Use the first two channels of a wider interleaved input. Quantize
+	/// to 16 or 24 bits with optional deterministic triangular dither.
+	public FlacEncoder(int sampleRate, int channels, int bitsPerSample = 16, bool dither = false) {
+		if (sampleRate <= 0 || sampleRate > 1048575 || channels < 1 || (bitsPerSample != 16 && bitsPerSample != 24)) { throw "Invalid FLAC format"; }
+		self._sampleRate = sampleRate;
+		self._stride = channels;
+		self._channels = channels == 1 ? 1 : 2;
+		self._bits = bitsPerSample;
+		self._quantizer = PcmQuantizer(bitsPerSample, dither, 0x2468ACE1u);
+		self._rateCode = 0;
+		if (sampleRate == 44100) { self._rateCode = 9; }
+		else if (sampleRate == 48000) { self._rateCode = 10; }
+		else if (sampleRate == 88200) { self._rateCode = 1; }
+		else if (sampleRate == 96000) { self._rateCode = 11; }
+		self._left = Array(4096);
+		self._right = Array(channels > 1 ? 4096 : 0);
+		self._digest = MD5();
+		self._signature = Bytes();
+		self._signature.resize(16);
+		int maximumBytes = 4096 * self._channels * (self._bits / 8) + 2;
+		self._body = AudioPacketBits(maximumBytes);
+		self._packet = Bytes();
+		self._packet.reserve(maximumBytes + 16);
+	}
+
+	private int quantize(float sample) {
+		int value = self._quantizer.quantize(sample);
+		self._digest.push(value & 255);
+		self._digest.push((value >> 8) & 255);
+		if (self._bits == 24) { self._digest.push((value >> 16) & 255); }
+		return value;
+	}
+
+	/// Validate a planned render before opening output files. STREAMINFO
+	/// holds 36 bits of sample frames, independent of channel count.
+	class void validateDuration(long long frames) {
+		if (frames < 0LL || frames > 68719476735LL) { throw "FLAC sample count exceeds STREAMINFO"; }
+	}
+
+	public Bytes feed(Array<float> samples, int firstFrame, int count, float scale = 1.0f) {
+		if (self._finished) { throw "FLAC stream already finished"; }
+		AudioSamples.requireWindow(samples, self._stride, firstFrame, count, scale);
+		FlacEncoder.validateDuration(self._frames + (long long)count);
+		self._packet.clear();
+		int source = firstFrame * self._stride;
+		for (int f = 0; f < count; f++) {
+			self._left[self._filled] = self.quantize(samples[source] * scale);
+			if (self._channels == 2) { self._right[self._filled] = self.quantize(samples[source + 1] * scale); }
+			source += self._stride;
+			self._filled++;
+			if (self._filled == 4096) { self.emitFrame(); }
+		}
+		self._frames += (long long)count;
+		return self._packet;
+	}
+
+	public Bytes finish() {
+		if (self._finished) { throw "FLAC stream already finished"; }
+		self._packet.clear();
+		if (self._filled > 0) { self.emitFrame(); }
+		self._signature = self._digest.finish();
+		self._finished = true;
+		return self._packet;
+	}
+
+	public Bytes header() {
+		var out = Bytes();
+		out.reserve(42);
+		out.appendU32BE(0x664c6143u);
+		out.appendU32BE(0x80000022u);
+		int block = 4096;
+		if (self._finished && self._frames < 4096LL) { block = Math.max(16, (int)self._frames); }
+		out.appendU16BE(block);
+		out.appendU16BE(block);
+		int minimum = self._finished ? self._minimum : 0;
+		int maximum = self._finished ? self._maximum : 0;
+		out.append((minimum >> 16) & 255);
+		out.appendU16BE(minimum & 65535);
+		out.append((maximum >> 16) & 255);
+		out.appendU16BE(maximum & 65535);
+		unsigned long long metadata = ((unsigned long long)self._sampleRate << 44) |
+			((unsigned long long)(self._channels - 1) << 41) | ((unsigned long long)(self._bits - 1) << 36);
+		if (self._finished) { metadata = metadata | (unsigned long long)self._frames; }
+		out.appendU64BE(metadata);
+		out.appendBytes(self._signature);
+		return out;
+	}
+
+	private void emitFrame() {
+		var out = self._packet;
+		int first = out.length;
+		int count = self._filled;
+		int blockCode = count == 4096 ? 12 : 7;
+		int bitsCode = self._bits == 24 ? 6 : 4;
+		out.appendU16BE(0xfff8);
+		out.append((blockCode << 4) | self._rateCode);
+		out.append(((self._channels - 1) << 4) | (bitsCode << 1));
+		FlacEncoder.frameNumber(out, self._number);
+		if (blockCode == 7) { out.appendU16BE(count - 1); }
+		out.append(FlacEncoder.crc8(out, first, out.length - first));
+		self._body.reset();
+		FlacEncoder.encodeSubframe(self._body, self._left, count, self._bits);
+		if (self._channels == 2) { FlacEncoder.encodeSubframe(self._body, self._right, count, self._bits); }
+		self._body.flushByte();
+		out.appendBytes(self._body.data);
+		out.appendU16BE(FlacEncoder.crc16(out, first, out.length - first));
+		int length = out.length - first;
+		if (self._minimum == 0 || length < self._minimum) { self._minimum = length; }
+		if (length > self._maximum) { self._maximum = length; }
+		self._number++;
+		self._filled = 0;
+	}
+
+	// The 36-bit sample count at 4096 samples per block permits 24-bit
+	// frame numbers. FLAC uses up to five bytes for this range.
+	private class void frameNumber(Bytes out, int value) {
+		if (value < 128) { out.append(value); return; }
+		int extra = value < 2048 ? 1 : (value < 65536 ? 2 : (value < 2097152 ? 3 : 4));
+		int prefix = extra == 1 ? 0xc0 : (extra == 2 ? 0xe0 : (extra == 3 ? 0xf0 : 0xf8));
+		out.append(prefix | (value >> (6 * extra)));
+		for (int i = extra - 1; i >= 0; i--) { out.append(0x80 | ((value >> (6 * i)) & 0x3f)); }
+	}
+
+	/// FLAC frame header CRC-8 (polynomial x^8 + x^2 + x^1 + 1 = 0x07).
+	class int crc8(Bytes data, int start, int length, int seed = 0) {
+		int crc = seed;
+		for (int i = 0; i < length; i++) {
+			crc = crc ^ data.get(start + i);
+			for (int b = 0; b < 8; b++) {
+				if ((crc & 0x80) != 0) {
+					crc = ((crc << 1) ^ 0x07) & 0xFF;
+				} else {
+					crc = (crc << 1) & 0xFF;
+				}
+			}
+		}
+		return crc;
+	}
+
+	/// FLAC frame footer CRC-16 (polynomial x^16 + x^15 + x^2 + 1 = 0x8005).
+	class int crc16(Bytes data, int start, int length, int seed = 0) {
+		int crc = seed;
+		for (int i = 0; i < length; i++) {
+			crc = crc ^ (data.get(start + i) << 8);
+			for (int b = 0; b < 8; b++) {
+				if ((crc & 0x8000) != 0) {
+					crc = ((crc << 1) ^ 0x8005) & 0xFFFF;
+				} else {
+					crc = (crc << 1) & 0xFFFF;
+				}
+			}
+		}
+		return crc;
+	}
+
+	private class void encodeSubframe(AudioPacketBits bw, Array<int> samples, int count, int bps) {
+		// 1. Check CONSTANT subframe (ideal for silence / DC).
+		bool allEqual = true;
+		int first = samples.get(0);
+		for (int i = 1; i < count; i++) {
+			if (samples.get(i) != first) {
+				allEqual = false;
+				break;
+			}
+		}
+		if (allEqual) {
+			bw.writeBits(0u, 8); // 0 | 000000 (CONSTANT) | 0
+			bw.writeSigned(first, bps);
+			return;
+		}
+
+		// 2. Evaluate FIXED predictor order 1 and order 2 with Rice coding (partition order 0).
+		int bestOrder = -1;
+		int bestRiceK = 0;
+		long long bestBits = (long long)count * (long long)bps; // VERBATIM baseline
+
+		if (count >= 4) {
+			for (int order = 1; order <= 2; order++) {
+				long long absSum = 0LL;
+				int maxAbsRes = 0;
+				for (int i = order; i < count; i++) {
+					int res = order == 1 ? (samples.get(i) - samples.get(i - 1)) : (samples.get(i) - 2 * samples.get(i - 1) + samples.get(i - 2));
+					int a = res < 0 ? -res : res;
+					absSum += (long long)a;
+					if (a > maxAbsRes) { maxAbsRes = a; }
+				}
+				int resCount = count - order;
+				long long meanAbs = resCount > 0 ? (absSum / (long long)resCount) : 0LL;
+				int k = 0;
+				long long m = meanAbs;
+				while (m > 0LL && k < 14) {
+					m = m >> 1;
+					k++;
+				}
+				// Ensure max unary quotient stays bounded cleanly.
+				if ((maxAbsRes >> k) > 1024) { continue; }
+				long long estBits = (long long)(8 + order * bps + 10);
+				for (int i = order; i < count; i++) {
+					int res = order == 1 ? (samples.get(i) - samples.get(i - 1)) : (samples.get(i) - 2 * samples.get(i - 1) + samples.get(i - 2));
+					unsigned int u = res >= 0 ? ((unsigned int)res << 1) : (((unsigned int)(-res) << 1) - 1u);
+					estBits += (long long)((u >> k) + 1u + (unsigned int)k);
+				}
+				if (estBits < bestBits) {
+					bestBits = estBits;
+					bestOrder = order;
+					bestRiceK = k;
+				}
+			}
+		}
+
+		if (bestOrder > 0) {
+			// FIXED subframe header: 0 | (001000 + order) | 0
+			int hdrByte = ((8 + bestOrder) << 1);
+			bw.writeBits((unsigned int)hdrByte, 8);
+			for (int i = 0; i < bestOrder; i++) {
+				bw.writeSigned(samples.get(i), bps);
+			}
+			// Residual: 00 (4-bit Rice param) | 0000 (partition order 0) | k (4 bits)
+			bw.writeBits(0u, 2);
+			bw.writeBits(0u, 4);
+			bw.writeBits((unsigned int)bestRiceK, 4);
+			unsigned int remMask = bestRiceK > 0 ? ((1u << bestRiceK) - 1u) : 0u;
+			for (int i = bestOrder; i < count; i++) {
+				int res = bestOrder == 1 ? (samples.get(i) - samples.get(i - 1)) : (samples.get(i) - 2 * samples.get(i - 1) + samples.get(i - 2));
+				unsigned int u = res >= 0 ? ((unsigned int)res << 1) : (((unsigned int)(-res) << 1) - 1u);
+				int q = (int)(u >> bestRiceK);
+				bw.writeUnary(q);
+				if (bestRiceK > 0) {
+					bw.writeBits(u & remMask, bestRiceK);
+				}
+			}
+			return;
+		}
+
+		// 3. Fallback to VERBATIM subframe (0 | 000001 | 0 = 0x02).
+		bw.writeBits(2u, 8);
+		for (int i = 0; i < count; i++) {
+			bw.writeSigned(samples.get(i), bps);
+		}
+	}
+}

@@ -1,4 +1,4 @@
-"""``@export("symbol")``: a top-level function a library exports under a fixed C name.
+"""A fixed C symbol for a library function or immutable data record.
 
 A shared library's exports are C functions a foreign program calls by name, so
 an exported function takes and returns only what C can represent (numbers,
@@ -16,9 +16,12 @@ from typing import TYPE_CHECKING
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.analyzer.types import TypeSystem
 from src.compiler.python.syntax.ast.generated import (
+    BraceInitializer,
     ClassDecl,
     EnumDecl,
+    FieldDef,
     FunctionDecl,
+    Identifier,
     ImportDecl,
     InterfaceDecl,
     RichEnumDecl,
@@ -37,7 +40,7 @@ _SYMBOL = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"')
 
 
 class ExportAnalyzer:
-    """Check every ``@export`` function and its symbol."""
+    """Check all C exports in a single symbol namespace."""
 
     def __init__(self, session: AnalysisSession, index: DeclarationIndex, types: TypeSystem) -> None:
         self.session = session
@@ -60,8 +63,8 @@ class ExportAnalyzer:
         return None
 
     @staticmethod
-    def symbol(decl: FunctionDecl) -> str:
-        """The C symbol a checked ``@export`` function is exported under, or "".
+    def symbol(decl: FunctionDecl | VarDeclStmt) -> str:
+        """The C symbol of a checked export, or "".
 
         The check refused a ``StringConcat`` symbol, so only a ``StringLiteral`` is read here.
         """
@@ -76,31 +79,37 @@ class ExportAnalyzer:
         return ""
 
     @staticmethod
-    def program_symbols(functions) -> tuple[str, ...]:
-        """The sorted symbols a checked program's functions export."""
-        return tuple(sorted({symbol for function in functions if (symbol := ExportAnalyzer.symbol(function))}))
+    def program_symbols(declarations) -> tuple[str, ...]:
+        """The sorted symbols a checked program exposes to the linker."""
+        exported = {
+            symbol
+            for decl in declarations
+            if isinstance(decl, (FunctionDecl, VarDeclStmt)) and (symbol := ExportAnalyzer.symbol(decl))
+        }
+        return tuple(sorted(exported))
 
     def analyze(self, program) -> None:
         declarations = [decl for decl in program.declarations if not isinstance(decl, ImportDecl)]
         exported: dict[str, str] = {}
         for decl in declarations:
-            if not isinstance(decl, FunctionDecl):
+            if not isinstance(decl, (FunctionDecl, VarDeclStmt)) or not decl.decorators:
                 continue
             decorators = [decorator for decorator in decl.decorators if decorator.name == EXPORT_DECORATOR]
             if not decorators:
                 continue
-            with self.session.source(decl.source_file):
+            with self.session.source(getattr(decl, "source_file", None)):
                 symbol = self._check(decl, decorators)
                 if not symbol:
                     continue
                 if symbol in exported:
                     self.session.error(
-                        f"@export symbol '{symbol}' is already exported by function '{exported[symbol]}'",
+                        f"@export symbol '{symbol}' is already exported by {exported[symbol]}",
                         decl.line,
                         decl.col,
                     )
                     continue
-                exported[symbol] = decl.name
+                kind = "function" if isinstance(decl, FunctionDecl) else "data"
+                exported[symbol] = f"{kind} '{decl.name}'"
                 if symbol != decl.name and any(self._top_level_name(other) == symbol for other in declarations):
                     self.session.error(
                         f"@export symbol '{symbol}' is the name of another declaration", decl.line, decl.col
@@ -116,11 +125,12 @@ class ExportAnalyzer:
             return decl.name
         return ""
 
-    def _check(self, decl: FunctionDecl, decorators: list) -> str:
-        """Report what is wrong with one exported function; return its symbol when its name may be checked."""
+    def _check(self, decl: FunctionDecl | VarDeclStmt, decorators: list) -> str:
+        """Validate the symbol before checking the particular kind of export."""
         decorator = decorators[0]
         if len(decorators) > 1:
-            self.session.error(f"function '{decl.name}' is exported twice", decorators[1].line, decorators[1].col)
+            kind = "function" if isinstance(decl, FunctionDecl) else "data"
+            self.session.error(f"{kind} '{decl.name}' is exported twice", decorators[1].line, decorators[1].col)
             return ""
         if len(decorator.args) == 2 and not decorator.arg_names[0] and decorator.arg_names[1] == "name":
             abi = decorator.args[0]
@@ -158,6 +168,8 @@ class ExportAnalyzer:
         if HOSTED_ABI.owned_name(symbol):
             self.session.error(f"@export symbol '{symbol}' names a C library function", decorator.line, decorator.col)
             return ""
+        if isinstance(decl, VarDeclStmt):
+            return symbol if self._data(decl, symbol) else ""
         if decl.name == "main" or decl.gpu is not None or decl.body is None:
             self.session.error(
                 f"@export function '{decl.name}' must be an ordinary function with a body", decl.line, decl.col
@@ -189,6 +201,73 @@ class ExportAnalyzer:
             self.session.error(f"@export function '{decl.name}': its return type has no C type", decl.line, decl.col)
             return ""
         return symbol
+
+    def _data(self, decl: VarDeclStmt, symbol: str) -> bool:
+        if decl.name != symbol:
+            self.session.error("@export data must use its declared name", decl.line, decl.col)
+            return False
+        declared = self.types.canonical_type(decl.type)
+        if (
+            declared is None
+            or not declared.is_const
+            or declared.is_static
+            or declared.is_extern
+            or decl.is_weak
+            or decl.is_state
+            or decl.name == "main"
+            or not self._data_field(declared, decl.initializer, record_required=True)
+        ):
+            self.session.error(
+                f"@export data '{decl.name}' requires a const struct with a complete positional initializer "
+                "of C scalars, records and matching named @noThrow callbacks",
+                decl.line,
+                decl.col,
+            )
+            return False
+        return True
+
+    def _data_field(self, declared, value, *, record_required=False) -> bool:
+        # Static-storage validation has already proved every leaf constant.
+        # A CFunction word is safe here only with its actual target in hand.
+        if (
+            declared is None
+            or declared.pointer_depth
+            or declared.is_array
+            or declared.is_nullable
+            or declared.is_volatile
+        ):
+            return False
+        record = self.index.struct_table.get(self.types.record_tag_name(declared.base))
+        if record is not None:
+            if (
+                record.is_union
+                or record.is_forward
+                or not record.fields
+                or not isinstance(value, BraceInitializer)
+                or value.entries
+                or len(value.elements) != len(record.fields)
+            ):
+                return False
+            return all(
+                isinstance(field, FieldDef)
+                and field.value is None
+                and self._data_field(self.types.canonical_type(field.type), element)
+                for field, element in zip(record.fields, value.elements)
+            )
+        if record_required:
+            return False
+        if declared.base != "__fn_ptr":
+            return self.types.is_numeric_value(declared) or declared.base == "bool"
+        target = self.index.function_table.get(value.name) if isinstance(value, Identifier) else None
+        return bool(
+            target is not None
+            and target.body is not None
+            and target.gpu is None
+            and target.name != "main"
+            and (target.is_nothrow or target.is_realtime)
+            and self._c_type(declared, allow_void=False)
+            and self.types.types_equal(declared, TypeSystem.function_value_type(target))
+        )
 
     def _c_type(self, type_expr, *, allow_void: bool) -> bool:
         """Whether C represents a value of this type the way btrc stores it."""

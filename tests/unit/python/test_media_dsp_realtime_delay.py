@@ -196,6 +196,8 @@ int studio(struct StudioDelayParams p, int channels) {
 			p.frames = part == 8 ? 13.25f : 7.75f;
 			p.feedback = part == 8 ? 0.85f : 0.3f;
 			p.pingPong = part != 8;
+			p.lowPass = part == 8 ? 0.1f : 0.8f;
+			p.highPass = part == 8 ? 0.01f : 0.05f;
 			p.mix = part == 8 ? 0.25f : 0.5f;
 			if (!StudioDelay.setParams(&s, p) || !StudioDelay.setParams(&t, p)) { return 11; }
 		}
@@ -213,6 +215,35 @@ int studio(struct StudioDelayParams p, int channels) {
 		}
 		pos += frames;
 	}
+	return 0;
+}
+
+@realtime
+int studioEdits() {
+	float left[16];
+	float right[16];
+	struct StudioDelayState state = {};
+	var a = StudioDelay.prepareRealtime(8000, 8.0f, false, 0.2f, 1000.0f, 80.0f, 0.0f, 1.0f, 0.0f, 0.0005f);
+	var b = StudioDelay.prepareRealtime(8000, 8.0f, true, 0.2f, 3000.0f, 300.0f, 0.0f, 1.0f, 0.0f, 0.0005f);
+	if (b.transitionFrames != 4 || !StudioDelay.bind(&state, left, right, 16, a)) { return 1; }
+	StudioDelay.processFrame(&state, 0.0f, 0.0f);
+	for (int i = 1; i <= 4; i++) {
+		// Repeated bank publication cannot move the deadline.
+		if (!StudioDelay.setParams(&state, b)) { return 2; }
+		StudioDelay.processFrame(&state, 1.0f, 0.0f);
+		if (left[i] != 1.0f - (float)i * 0.125f || right[i] != 0.0f) { return 3; }
+		if (i == 1 && !(state.lowPass.value > a.lowPass && state.lowPass.value < b.lowPass && state.highPass.value > a.highPass && state.highPass.value < b.highPass)) { return 4; }
+	}
+	if (state.lowPass.value != b.lowPass || state.highPass.value != b.highPass || state.cross.remaining != 0) { return 5; }
+	if (!StudioDelay.setParams(&state, a)) { return 6; }
+	StudioDelay.processFrame(&state, 0.0f, 1.0f);
+	if (left[5] != 0.375f || right[5] != 0.25f) { return 7; }
+	StudioDelay.reset(&state);
+	if (state.cross.value != 0.0f || state.highPass.value != a.highPass || state.lowPass.remaining != 0) { return 8; }
+	if (!StudioDelay.setParams(&state, b) || state.cross.value != 1.0f) { return 9; }
+	StudioDelay.processFrame(&state, 0.0f, 0.0f);
+	var immediate = StudioDelay.prepareRealtime(8000, 8.0f, false, 0.2f, 1000.0f, 80.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+	if (!StudioDelay.setParams(&state, immediate) || state.cross.value != 0.0f || state.lowPass.value != a.lowPass) { return 10; }
 	return 0;
 }
 
@@ -236,6 +267,8 @@ int main() {
 	prepared.separateMix = true;
 	status = studio(prepared, 2);
 	if (status != 0) { return 130 + status; }
+	status = studioEdits();
+	if (status != 0) { return 150 + status; }
 	if (RuntimeCounters.allocationsSince(start) != 0ULL) { return 70; }
 	return 0;
 }

@@ -19,6 +19,7 @@ class FeDependencyGraphBuilder {
 	private FeSourcePathPolicy sourcePaths;
 	private Map<string, Vector<FeDependencyEdge>> outgoing;
 	private Map<string, Vector<string>> includeParents;
+	private Map<string, Map<string, int>> edgeKinds = {};
 
 	public FeDependencyGraphBuilder(FeSourcePathPolicy sourcePaths) {
 		self.sourcePaths = sourcePaths;
@@ -37,39 +38,24 @@ class FeDependencyGraphBuilder {
 		}
 	}
 
-	private bool containsEdge(Vector<FeDependencyEdge> edges, string target, int kind) {
-		int index = 0;
-		while (index < edges.length) {
-			FeDependencyEdge edge = edges.get(index);
-			if (edge.kind == kind && edge.target == target) { return true; }
-			index++;
-		}
-		return false;
-	}
-
-	private bool containsPath(Vector<string> paths, string target) {
-		int index = 0;
-		while (index < paths.length) {
-			if (paths.get(index) == target) { return true; }
-			index++;
-		}
-		return false;
-	}
-
 	private void add(string source, string target, int kind) {
 		string sourceIdentity = self.sourcePaths.identity(source);
 		string targetIdentity = self.sourcePaths.identity(target);
+		/* A glob can add every file in a tree to one source. Index the
+		 * two independent edge bits and keep first-seen traversal order. */
+		if (!self.edgeKinds.has(sourceIdentity)) {
+			Map<string, int> empty = {};
+			self.edgeKinds.put(sourceIdentity, empty);
+		}
+		var kinds = self.edgeKinds.get(sourceIdentity);
+		int previous = kinds.has(targetIdentity) ? kinds.get(targetIdentity) : 0;
+		if ((previous & kind) != 0) { return; }
+		kinds.put(targetIdentity, previous | kind);
 		self.ensureIdentity(sourceIdentity);
 		self.ensureIdentity(targetIdentity);
-		Vector<FeDependencyEdge> edges = self.outgoing.get(sourceIdentity);
-		if (!self.containsEdge(edges, targetIdentity, kind)) {
-			edges.push(FeDependencyEdge(targetIdentity, kind));
-		}
+		self.outgoing.get(sourceIdentity).push(FeDependencyEdge(targetIdentity, kind));
 		if (kind == FE_DEPENDENCY_INCLUDE) {
-			Vector<string> parents = self.includeParents.get(targetIdentity);
-			if (!self.containsPath(parents, sourceIdentity)) {
-				parents.push(sourceIdentity);
-			}
+			self.includeParents.get(targetIdentity).push(sourceIdentity);
 		}
 	}
 
@@ -119,6 +105,18 @@ class FeDirectiveScanner {
 	}
 
 	public Vector<FeDirective> scan(string source) {
+		try {
+			return self.scanOrThrow(source);
+		} catch (string error) {
+			fprintf(stderr, "%s\n", error);
+			exit(1);
+		}
+		Vector<FeDirective> empty = [];
+		return empty;
+	}
+
+	/// Workers never print a diagnostic or exit on a malformed import.
+	public Vector<FeDirective> scanOrThrow(string source) {
 		var cache = self.cache;
 		string identity = cache == null && self.fragments == null ? "" : self.grammar.vocabulary.cacheIdentity();
 		if (self.fragments != null && self.fragmentGrammar != identity) { self.beginResolution(); }
@@ -521,8 +519,7 @@ class FeDirectiveScanner {
 				int specEnd = self.importTokenEnd(tokens, index + 1);
 				if (specEnd < 0) {
 					if (speculative) { return null; }
-					fprintf(stderr, "error: invalid import specification at line %d\n", token.line + lineOffset);
-					exit(1);
+					throw f"error: invalid import specification at line {token.line + lineOffset}";
 				}
 				int afterDirective = specEnd;
 				if (afterDirective < tokens.length && tokens.get(afterDirective).type == "SEMICOLON") {
@@ -2123,6 +2120,8 @@ class FeImportResolver {
 	private FeSourceDirectoryScanner sourceDirectories;
 	private FeSourcePathPolicy sourcePaths;
 	private FeResolvedPackages? packages;
+	private Map<string, Map<string, Vector<string>>> imports = {};
+	private Map<string, Map<string, string>> includes = {};
 
 	public FeImportResolver(FeStdlibRepository stdlib, FeStdlibRootSnapshot stdlibSnapshot, FeSourceDirectoryScanner sourceDirectories, FeResolvedPackages? packages = null) {
 		self.stdlib = stdlib;
@@ -2135,9 +2134,16 @@ class FeImportResolver {
 	/* Resolve a #include path against the including file's directory, then the
      * captured stdlib snapshot. Returns "" if unresolved. */
 	public string resolveIncludePath(string includePath, string sourceDir) {
+		if (!self.includes.has(sourceDir)) {
+			Map<string, string> empty = {};
+			self.includes.put(sourceDir, empty);
+		}
+		var paths = self.includes.get(sourceDir);
+		if (paths.has(includePath)) { return paths.get(includePath); }
 		string local = self.sourcePaths.join(sourceDir, includePath);
-		if (FileSystem.exists(local)) { return local; }
-		return self.stdlib.findFileForCompilation(includePath, self.stdlibSnapshot);
+		string resolved = FileSystem.exists(local) ? local : self.stdlib.findFileForCompilation(includePath, self.stdlibSnapshot);
+		if (!resolved.isEmpty()) { paths.put(includePath, resolved); }
+		return resolved;
 	}
 
 	private Vector<string> compilableSuffixes() {
@@ -2272,8 +2278,24 @@ class FeImportResolver {
 		exit(1);
 	}
 
-	/* Resolve the exact raw import form captured by FeDirectiveScanner. */
+	/* One instance belongs to one resolution. Share read-only paths from
+	 * shadowing with composition, including across Library importers. Keep
+	 * package/relative spellings local to their directory. An unsuccessful
+	 * speculative lookup returns empty and must run again for diagnostics. */
 	public Vector<string> resolveSpec(string spec, string sourceDir, bool exitOnError = true) {
+		string scope = spec.startsWith("Library.") ? "" : sourceDir;
+		if (!self.imports.has(scope)) {
+			Map<string, Vector<string>> empty = {};
+			self.imports.put(scope, empty);
+		}
+		var bySpec = self.imports.get(scope);
+		if (bySpec.has(spec)) { return bySpec.get(spec); }
+		Vector<string> targets = self.discoverSpec(spec, sourceDir, exitOnError);
+		if (targets.length > 0) { bySpec.put(spec, targets); }
+		return targets;
+	}
+
+	private Vector<string> discoverSpec(string spec, string sourceDir, bool exitOnError) {
 		Vector<string> empty = [];
 		int length = spec.length;
 		if (length >= 2 && spec[0] == '"' && spec[length - 1] == '"') {
@@ -2445,6 +2467,23 @@ class FeResolutionFrame {
 	}
 }
 
+/// Per-file facts that depend only on the conditioned text and grammar.
+class FeScannedSource {
+	public Vector<FeDirective> directives;
+	public Map<string, bool> typeNames;
+
+	public FeScannedSource(Vector<FeDirective> directives, Map<string, bool> typeNames) {
+		self.directives = directives;
+		self.typeNames = typeNames;
+	}
+}
+
+/// A null result asks the owner to scan the same files in discovery order.
+interface IFeSourceScans {
+	Vector<FeScannedSource>? scan(FeFrontendResolver resolver, Vector<string> texts);
+	void finish();
+}
+
 class FeFrontendResolver {
 	private FePackageImportPolicy importPolicy;
 	private FeDirectiveScanner directiveScanner;
@@ -2462,10 +2501,12 @@ class FeFrontendResolver {
 	private FeConditionalEnvironment? environment;
 	private FeSourceConditionals? conditionalsValue = null;
 	private Vector<FeConditionalTest> conditionalTests = [];
+	private IFeSourceScans? sourceScans;
 
 	/* `environment` conditions every file; by default it is the packages'
 	 * target (else the host's) with the generated hosted-ABI names. */
-	public FeFrontendResolver(GrammarInfo grammar, FeStdlibRepository stdlib, bool includeStdlib, bool strictImports, FeResolvedPackages? packages = null, FeDirectiveCache? directiveCache = null, FeConditionalEnvironment? environment = null) {
+	public FeFrontendResolver(GrammarInfo grammar, FeStdlibRepository stdlib, bool includeStdlib, bool strictImports, FeResolvedPackages? packages = null, FeDirectiveCache? directiveCache = null, FeConditionalEnvironment? environment = null, IFeSourceScans? sourceScans = null) {
+		self.sourceScans = sourceScans;
 		self.grammar = grammar;
 		self.environment = environment;
 		self.importPolicy = FePackageImportPolicy(packages == null ? null : packages.linkPlan.target);
@@ -2521,9 +2562,9 @@ class FeFrontendResolver {
 
 	/* The reader validates each requested path at publication. A canonical
 	 * cache hit alone cannot stand in for a read through another spelling. */
-	private string readForShadowing(string path) {
+	private string readForShadowing(string path, bool deferError = false) {
 		self.shadowReads.put(path, true);
-		return self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot);
+		return self.stdlib.readSourceForCompilation(path, self.stdlibSnapshot, deferError);
 	}
 
 	private string sourceForGraph(string path, string absolute) {
@@ -2663,6 +2704,25 @@ class FeFrontendResolver {
 				else { self.splice(frame, directive, directive.start); }
 			}
 		}
+	}
+
+	/* A bootstrap provider reads no workspace manifests, lockfiles or
+	 * implementation providers. Condition the root before checking imports. */
+	public FeResolvedSource bootstrap(string source, string sourcePath, string profile = "--bootstrap-runtime") {
+		string path = self.sourcePaths.absolute(sourcePath);
+		self.dependencies.ensureSource(path);
+		string text = self.conditioned(source, path);
+		Vector<FeDirective> directives = self.directiveScanner.scan(text);
+		if (directives.length > 0) {
+			fprintf(stderr, "error: %s requires one source without imports or native providers\n", profile);
+			exit(1);
+		}
+		Vector<FeLine> lines = [];
+		FeResolutionFrame(path, self.sourcePaths.directoryName(path), text, directives).emitUntilDirective(lines);
+		FeResolvedSource resolved = FeResolvedSource(text, text, "", lines, self.dependencies.build(), true, 0, path, self.stdlibSnapshot);
+		resolved.conditionalTests = self.conditionalTests;
+		resolved.preludeDisabled = true;
+		return resolved;
 	}
 
 	public FeResolvedSource resolve(string source, string sourcePath, FeStdlibRootSnapshot? existingSnapshot = null) {
@@ -2824,6 +2884,10 @@ class FeFrontendResolver {
 		return names;
 	}
 
+	public FeScannedSource scanForPrelude(string text) {
+		return FeScannedSource(self.directiveScanner.scanOrThrow(text), self.definedTypeNames(text));
+	}
+
 	private bool namesIntersect(Map<string, bool> left, Map<string, bool> right) {
 		Vector<string> names = left.keys();
 		int index = 0;
@@ -2874,44 +2938,80 @@ class FeFrontendResolver {
 		return pathId == rootId || pathId.startsWith(rootId + "/");
 	}
 
+	private void queueUserImports(string path, Vector<FeDirective> directives, Vector<string> pendingPaths) {
+		/* A selected provider is an implicit import, as in openFrame. */
+		for implementation in self.importPolicy.providersFor(path) { pendingPaths.push(implementation); }
+		string dir = self.sourcePaths.directoryName(path);
+		for directive in directives {
+			if (directive.kind == "btrc_include") {
+				string target = self.importResolver.resolveIncludePath(directive.payload, dir);
+				if (!target.isEmpty() && !target.endsWith(".c") && !self.isStdlibPath(target)) {
+					pendingPaths.push(self.sourcePaths.absolute(target));
+				}
+			} else {
+				for target in self.importResolver.resolveSpec(directive.payload, dir, false) {
+					if (!target.endsWith(".c") && !self.isStdlibPath(target)) {
+						pendingPaths.push(self.sourcePaths.absolute(target));
+					}
+				}
+			}
+		}
+	}
+
 	private void collectUserFilesAndNames(string source, string sourcePath, Vector<string> userFiles, Map<string, bool> userNames) {
 		string rootAbs = self.sourcePaths.absolute(sourcePath);
 		if (self.isStdlibPath(rootAbs)) { return; }
 		Map<string, bool> seen = {};
 		Vector<string> pendingPaths = [rootAbs];
+		IFeSourceScans? scans = self.sourceScans;
 		int cursor = 0;
 		while (cursor < pendingPaths.length) {
-			string path = pendingPaths.get(cursor);
-			bool hasText = cursor == 0;
-			cursor++;
-			string identity = self.sourcePaths.identity(path);
-			if (seen.has(identity) || path.endsWith(".c") || self.isStdlibPath(path)) { continue; }
-			seen.put(identity, true);
-			userFiles.push(path);
-			if (!hasText && !FileSystem.isFile(path)) { continue; }
-			string raw = hasText ? source : self.readForShadowing(path);
-			FeConditionedSource conditioned = self.conditionedResult(raw, path);
-			if (conditioned.failure != null) { continue; }
-			Map<string, bool> defined = self.cachedDefinedTypeNames(conditioned.text, path);
-			for name in defined.keys() { userNames.put(name, true); }
-			/* A selected provider is an implicit import, as in openFrame. */
-			for implementation in self.importPolicy.providersFor(path) { pendingPaths.push(implementation); }
-			string dir = self.sourcePaths.directoryName(path);
-			for directive in self.cachedDirectives(conditioned.text, path) {
-				if (directive.kind == "btrc_include") {
-					string target = self.importResolver.resolveIncludePath(directive.payload, dir);
-					if (!target.isEmpty() && !target.endsWith(".c") && !self.isStdlibPath(target)) {
-						pendingPaths.push(self.sourcePaths.absolute(target));
-					}
-				} else {
-					for target in self.importResolver.resolveSpec(directive.payload, dir, false) {
-						if (!target.endsWith(".c") && !self.isStdlibPath(target)) {
-							pendingPaths.push(self.sourcePaths.absolute(target));
-						}
-					}
+			/* Keep reads, target selection and graph discovery on the owner.
+			 * Only siblings already reached by the preceding wave are eligible. */
+			int end = scans == null ? cursor + 1 : pendingPaths.length;
+			Vector<string> paths = [];
+			Vector<string> texts = [];
+			string readFailure = "";
+			while (cursor < end) {
+				string path = pendingPaths.get(cursor);
+				bool hasText = cursor == 0;
+				cursor++;
+				string identity = self.sourcePaths.identity(path);
+				if (seen.has(identity) || path.endsWith(".c") || self.isStdlibPath(path)) { continue; }
+				seen.put(identity, true);
+				userFiles.push(path);
+				if (!hasText && !FileSystem.isFile(path)) { continue; }
+				string raw = source;
+				if (!hasText) {
+					try { raw = self.readForShadowing(path, true); }
+					catch (string error) { readFailure = error; break; }
 				}
+				FeConditionedSource conditioned = self.conditionedResult(raw, path);
+				if (conditioned.failure != null) { continue; }
+				paths.push(path);
+				texts.push(conditioned.text);
+			}
+			Vector<FeScannedSource>? prepared = null;
+			if (scans != null && texts.length > 1) { prepared = scans.scan(self, texts); }
+			for (int i = 0; i < paths.length; i++) {
+				string path = paths.get(i);
+				string text = texts.get(i);
+				if (prepared != null) {
+					string identity = self.sourcePaths.identity(path);
+					FeScannedSource facts = prepared.get(i);
+					self.definedTypesCache.put(identity, facts.typeNames);
+					self.directivesCache.put(identity, facts.directives);
+				}
+				for name in self.cachedDefinedTypeNames(text, path) { userNames.put(name, true); }
+				self.queueUserImports(path, self.cachedDirectives(text, path), pendingPaths);
+			}
+			if (!readFailure.isEmpty()) {
+				if (scans != null) { scans.finish(); }
+				fprintf(stderr, "%s\n", readFailure);
+				exit(1);
 			}
 		}
+		if (scans != null) { scans.finish(); }
 	}
 
 	private bool preludeClosureShadowed(string preludePath, Map<string, bool> userNames) {

@@ -233,6 +233,12 @@ class PrebuiltStdlibSource(CompilerStdlibSource):
     mentions: tuple[str, ...] = ()
 
 
+class PrebuiltPackageSource(str):
+    """An ordinary package path carrying the names from its checked bodies."""
+
+    mentions: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class StdlibReachabilityPlan:
     """The closure's answer: which stdlib declarations and method names a program reaches.
@@ -348,7 +354,7 @@ class StdlibReachability:
         worklist: list[object] = []
         for declaration in declarations:
             origin = getattr(declaration, "source_file", None)
-            if isinstance(origin, PrebuiltStdlibSource):
+            if isinstance(origin, (PrebuiltStdlibSource, PrebuiltPackageSource)):
                 if origin.mentions:
                     worklist.append(declaration)
                 continue
@@ -380,7 +386,7 @@ class StdlibReachability:
             node = worklist.pop()
             fresh: set[str] = set()
             origin = getattr(node, "source_file", None)
-            if isinstance(origin, PrebuiltStdlibSource):
+            if isinstance(origin, (PrebuiltStdlibSource, PrebuiltPackageSource)):
                 fresh.update(origin.mentions)
             else:
                 StdlibReachability.mentioned_names(node, fresh)
@@ -492,7 +498,13 @@ class StdlibReachability:
         )
 
     @staticmethod
-    def mentioned_names(root: object, names: set[str]) -> None:
+    def mentioned_names(
+        root: object,
+        names: set[str],
+        static_methods: set[str] | None = None,
+        *,
+        deferred_receivers: set[str] | None = None,
+    ) -> None:
         """Add every identifier, member, type, parent, interface and signature name a subtree mentions."""
 
         stack = [root]
@@ -507,6 +519,21 @@ class StdlibReachability:
                 names.add(node.name)
             elif isinstance(node, FieldAccessExpr):
                 names.add(node.field)
+                if (
+                    (static_methods or deferred_receivers is not None)
+                    and isinstance(node.obj, Identifier)
+                    and not node.arrow
+                    and not node.optional
+                ):
+                    label = f"{node.obj.name}.{node.field}"
+                    if deferred_receivers is not None and node.obj.name and node.field and "." not in node.field:
+                        # The worker sees the syntax before method owners have retired.
+                        deferred_receivers.add(label)
+                        continue
+                    if static_methods and label in static_methods:
+                        # Only a direct receiver can replace the whole-class read.
+                        names.add(label)
+                        continue
             elif isinstance(node, TypeExpr):
                 names.add(node.base)
                 # `struct S*` / `enum E` spell a tagged declaration by its bare name.

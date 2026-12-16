@@ -1,0 +1,167 @@
+//! A document edit can read on the I/O lane, compute on the CPU lane,
+//! then publish on the command owner. Only publication creates history.
+
+import Library.Core.Commands;
+import Library.Core.Commands.Command;
+import Library.Interop.Callback;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.TaskSlots;
+import Library.UI.Native;
+import Library.UI.Native.BackgroundDispatch;
+
+interface IPreparedPublication {
+	CommandResult publish();
+	void discard();
+}
+
+/// The worker sees only the detached draft and its stage.
+class EditStage implements IBackgroundWork {
+	private IEditPreparation _input;
+	private bool _reading;
+
+	public EditStage(IEditPreparation input, bool reading) {
+		self._input = input;
+		self._reading = reading;
+	}
+
+	@blocking(io, threadWait)
+	public void run() {
+		if (self._reading) { self._input.readInput(); }
+		else { self._input.compute(); }
+	}
+}
+
+/// The owning view decides whether a completed draft still belongs to it.
+/// An empty error means both preparation stages finished successfully.
+interface IPreparationHandler {
+	@ui void preparationFinished(long long generation, string error);
+}
+
+/// Reads detached input on the I/O lane when needed and computes on the
+/// CPU lane. A view can use this for previews without claiming Undo.
+class BackgroundPreparation implements IBackgroundCompletion, ICallbackRegistration {
+	private weak IPreparationHandler? _owner;
+	private IEditPreparation? _input = null;
+	private BackgroundDispatchHandle? _handle = null;
+	private long long _generation = 0LL;
+	private bool _reading = false;
+	private bool _closed = false;
+
+	public BackgroundPreparation(IPreparationHandler owner, CallbackScope? scope = null) {
+		self._owner = owner;
+		if (scope != null) { scope.track(self); }
+	}
+
+	public bool isOpen() { return !self._closed; }
+
+	/// Replacing a request retires both its worker and its completion.
+	public long long submit(IEditPreparation input) {
+		if (self._closed || self._owner == null) { throw "The preparation owner has closed."; }
+		if (self._generation == 9223372036854775807LL) { throw "Preparation generations exhausted"; }
+		self.interrupt();
+		self._generation++;
+		self._input = input;
+		try { self.schedule(input, input.needsInput()); }
+		catch (string error) { self.interrupt(); throw error; }
+		return self._generation;
+	}
+
+	private void schedule(IEditPreparation input, bool reading) {
+		self._reading = reading;
+		self._handle = GUI.dispatchBackground(EditStage(input, reading), self, null, reading ? TASK_IO : TASK_CPU);
+	}
+
+	public @ui void onComplete() {
+		self._handle = null;
+		var input = self._input;
+		if (input == null || self._closed) { return; }
+		if (self._owner == null) { self.interrupt(); return; }
+		if (self._reading) {
+			try { self.schedule(input, false); }
+			catch (string error) { self.onError(error); }
+			return;
+		}
+		self.finish("");
+	}
+
+	public @ui void onError(string error) {
+		self._handle = null;
+		self.finish(error.isEmpty() ? "The preparation worker stopped." : error);
+	}
+
+	private @ui void finish(string error) {
+		if (self._input == null || self._closed) { return; }
+		var owner = self._owner;
+		if (owner == null) { self.interrupt(); return; }
+		self._input = null;
+		owner.preparationFinished(self._generation, error);
+	}
+
+	/// Suppress a late delivery even if the worker already returned.
+	public bool interrupt() {
+		var input = self._input;
+		if (input == null) { return false; }
+		var handle = self._handle;
+		self._handle = null;
+		self._input = null;
+		if (handle != null) { handle.cancel(); }
+		input.cancel();
+		return true;
+	}
+
+	public CallbackCancellation cancel() {
+		self._closed = true;
+		self.interrupt();
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() {
+		return self._closed ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED;
+	}
+}
+
+/// A deferred edit owns its preparation through publication. Undo releases
+/// the preview immediately, including while the worker is still reading.
+class BackgroundEdit implements IDeferredEdit, IPreparationHandler {
+	private weak Commands? _commands;
+	private IEditPreparation _input;
+	private IPreparedPublication _owner;
+	private BackgroundPreparation _work;
+	private long long _generation = 0LL;
+	private string _job = "";
+	private bool _retired = false;
+
+	public BackgroundEdit(Commands commands, IEditPreparation input, IPreparedPublication owner) {
+		self._commands = commands;
+		self._input = input;
+		self._owner = owner;
+		self._work = BackgroundPreparation(self);
+	}
+
+	public void prepare(string job) {
+		if (!self._job.isEmpty() || self._retired) { throw "The edit has ended"; }
+		self._job = job;
+		self._generation = self._work.submit(self._input);
+	}
+
+	public @ui void preparationFinished(long long generation, string error) {
+		if (self._retired || generation != self._generation) { return; }
+		var commands = self._commands;
+		if (commands == null) { self.discard(); return; }
+		commands.finishEdit(self._job, error.isEmpty() ? HISTORY_PREPARATION_READY : HISTORY_PREPARATION_FAILED, error);
+	}
+
+	public CommandResult adopt() {
+		if (self._retired) { return CommandResult.refuse("The edit has ended"); }
+		var result = self._owner.publish();
+		if (!result.rejected) { self._retired = true; }
+		return result;
+	}
+
+	public void discard() {
+		if (self._retired) { return; }
+		self._retired = true;
+		if (!self._work.interrupt() && (self._job.isEmpty() || self._generation != 0LL)) { self._input.cancel(); }
+		self._owner.discard();
+	}
+}

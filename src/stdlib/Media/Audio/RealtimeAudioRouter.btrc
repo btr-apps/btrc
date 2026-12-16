@@ -9,15 +9,18 @@
 //! fades the old program out and the new one in, `handoffFrames` frames each.
 //!
 //! Requests travel to the callback through a 64-entry queue and take effect at
-//! the start of the next block. `detach` closes the slot's gate and waits for a
-//! call already inside it, so once it succeeds the program's context may be
-//! released. `closeAfterProviderDrain` frees the router and is valid only
-//! after the session running `providerProgram()` has completed its `drain`.
+//! the start of the next block. Transfer the old program to `retireAsync`
+//! once. The callback scope retains its owner through the last fade and
+//! signals when the context is safe to release. Cancelling the scope skips
+//! the remaining fade and still protects calls already in progress.
+//! `closeAfterProviderDrain` is valid only after the session running
+//! `providerProgram()` has completed its `drain`.
 //!
 //! Every member except the callback belongs to one control thread.
 //!
 //! @see RealtimeAudioRouter
 
+import Library.Core.Collections.Array;
 import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
@@ -37,8 +40,8 @@ enum RealtimeAudioRouteStatus {
 	/// The activation is not the latest one: another activation, a deactivation
 	/// or a detach has happened since.
 	REALTIME_AUDIO_ROUTE_STALE_ACTIVATION,
-	/// 64 requests are still waiting for the callback; try again after a block
-	/// has run.
+	/// The queue is full or a program is still needed. Keep the context alive
+	/// and try again after a block has run.
 	REALTIME_AUDIO_ROUTE_BUSY,
 	/// The router has been closed.
 	REALTIME_AUDIO_ROUTE_CLOSED
@@ -80,6 +83,12 @@ class RealtimeAudioRouteAttachment {
 	///
 	/// @returns a nonzero number
 	public unsigned long long generation() { return self._generation; }
+}
+
+/// Keep the program context and any borrowed buffers alive until this call.
+/// The scope delivers it once on the control thread, never on the audio thread.
+interface IRealtimeAudioRouteOwner {
+	void routeRetired(RealtimeAudioRouteAttachment attachment);
 }
 
 /// A handle to one activation request, needed to deactivate it.
@@ -231,6 +240,7 @@ struct BtrcRealtimeAudioRouteSlot {
 	RealtimeAudioProcess process;
 	void* context;
 	unsigned long long generation;
+	// 0 free, 1 attached but never queued, 2 admitted at least once.
 	int occupied;
 };
 
@@ -238,13 +248,13 @@ struct BtrcRealtimeAudioRouteSlot {
 struct BtrcRealtimeAudioRouteCommand {
 	int slot;
 	unsigned long long attachmentGeneration;
-	unsigned long long activationGeneration;
 };
 
 /// Internal: positions in the router's array of atomics.
 enum BtrcRealtimeAudioRouterAtomicIndex {
 	BTRC_REALTIME_AUDIO_ROUTER_LIFETIME_GATE,
 	BTRC_REALTIME_AUDIO_ROUTER_CALLBACK_ACTIVE,
+	BTRC_REALTIME_AUDIO_ROUTER_RETIRING,
 	BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START
 };
 
@@ -267,7 +277,7 @@ struct BtrcRealtimeAudioRouterContext {
 	unsigned long long currentAttachmentGeneration;
 	int pendingSlot;
 	unsigned long long pendingAttachmentGeneration;
-	float gain;
+	int fadeFrame;
 	float gainStep;
 	int transitionDirection;
 	int routeDiscontinuity;
@@ -276,39 +286,101 @@ struct BtrcRealtimeAudioRouterContext {
 /// Internal: the gate atomic of one slot. Runs on the callback thread.
 @realtime static Atomic<uint>* btrcRealtimeAudioRouterSlotGate(struct BtrcRealtimeAudioRouterContext* context, int slot) { return &context->atomics[BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START + slot]; }
 
+// One control-thread writer, at most 16 slots. A retirement is independent
+// of command queue space. Clear its bit before admitting the next generation.
+@realtime static bool btrcRealtimeAudioRouterRetiring(struct BtrcRealtimeAudioRouterContext* context, int slot) {
+	return (context->atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].load(MemoryOrder.ACQUIRE) & (1u << (uint)slot)) != 0u;
+}
+
+// Every queued activation holds one claim until it is superseded or the
+// callback finishes using that route. Claims belong to slot indexes and
+// survive forced detach and reuse so late commands can balance their claim.
+// They never grant access to program memory. The gate and generation do that.
+@realtime static Atomic<uint>* btrcRealtimeAudioRouterClaims(struct BtrcRealtimeAudioRouterContext* context, int slot) {
+	return &context->atomics[BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START + context->capacity + slot];
+}
+
+@realtime static void btrcRealtimeAudioRouterRelease(struct BtrcRealtimeAudioRouterContext* context, int slot) {
+	if (slot >= 0) { btrcRealtimeAudioRouterClaims(context, slot)->fetchSub(1u, MemoryOrder.RELEASE); }
+}
+
+// Transfer the pending claim to current. No callback will use the old
+// program again unless another command holds a separate claim.
+@realtime static void btrcRealtimeAudioRouterPromote(struct BtrcRealtimeAudioRouterContext* context) {
+	btrcRealtimeAudioRouterRelease(context, context->currentSlot);
+	context->currentSlot = context->pendingSlot;
+	context->currentAttachmentGeneration = context->pendingAttachmentGeneration;
+	context->pendingSlot = -1;
+	context->pendingAttachmentGeneration = 0ULL;
+	context->fadeFrame = 0;
+	context->transitionDirection = context->currentSlot >= 0 && context->handoffFrames > 0 ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
+	context->routeDiscontinuity = context->currentSlot >= 0 ? 1 : 0;
+}
+
 /// Internal: whether two slot and generation pairs name the same program.
 @realtime static bool btrcRealtimeAudioRouterSameRoute(int leftSlot, unsigned long long leftGeneration, int rightSlot, unsigned long long rightGeneration) { return leftSlot == rightSlot && leftGeneration == rightGeneration; }
 
 /// Internal: applies one queued request on the callback thread, starting a
 /// fade or switching at once.
 @realtime static void btrcRealtimeAudioRouterSelect(struct BtrcRealtimeAudioRouterContext* context, int slot, unsigned long long attachmentGeneration) {
+	btrcRealtimeAudioRouterRelease(context, context->pendingSlot);
 	if (btrcRealtimeAudioRouterSameRoute(context->currentSlot, context->currentAttachmentGeneration, slot, attachmentGeneration)) {
+		btrcRealtimeAudioRouterRelease(context, slot);
 		context->pendingSlot = -1;
 		context->pendingAttachmentGeneration = 0ULL;
-		context->transitionDirection = context->gain < 1.0f ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
+		context->transitionDirection = context->currentSlot >= 0 && context->fadeFrame < context->handoffFrames ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
 		return;
 	}
 	context->pendingSlot = slot;
 	context->pendingAttachmentGeneration = attachmentGeneration;
 	if (context->currentSlot < 0 || context->handoffFrames == 0) {
-		context->currentSlot = slot;
-		context->currentAttachmentGeneration = attachmentGeneration;
-		context->pendingSlot = -1;
-		context->pendingAttachmentGeneration = 0ULL;
-		context->gain = slot < 0 || context->handoffFrames == 0 ? 1.0f : 0.0f;
-		context->transitionDirection = slot >= 0 && context->handoffFrames > 0 ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
-		context->routeDiscontinuity = slot >= 0 ? 1 : 0;
+		btrcRealtimeAudioRouterPromote(context);
 		return;
 	}
 	context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT;
 }
 
-/// Internal: applies up to 64 queued requests at the start of a block.
+// Check the generation under admission. A cancelled route can have a
+// queued command or be the pending target of a multi-block fade.
+@realtime static bool btrcRealtimeAudioRouterAvailable(struct BtrcRealtimeAudioRouterContext* context, int slot, unsigned long long generation) {
+	if (slot < 0) { return true; }
+	Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(context, slot);
+	if (!callbackGateTryEnter(gate)) { return false; }
+	bool valid = context->slots[slot].generation == generation && !btrcRealtimeAudioRouterRetiring(context, slot);
+	callbackGateLeave(gate);
+	return valid;
+}
+
+/// Internal: only the last valid request in this block becomes audible.
 @realtime static void btrcRealtimeAudioRouterDrainCommands(struct BtrcRealtimeAudioRouterContext* context) {
+	int requested = -1;
+	unsigned long long generation = 0ULL;
+	bool changed = false;
 	for (uint attempt = 0u; attempt < 64u; attempt++) {
 		struct BtrcRealtimeAudioRouteCommand command;
 		if (!SPSCQueues.tryPopBorrowed(context->commands, &command)) { break; }
-		btrcRealtimeAudioRouterSelect(context, command.slot, command.attachmentGeneration);
+		if (!btrcRealtimeAudioRouterAvailable(context, command.slot, command.attachmentGeneration)) {
+			btrcRealtimeAudioRouterRelease(context, command.slot);
+			continue;
+		}
+		btrcRealtimeAudioRouterRelease(context, requested);
+		requested = command.slot;
+		generation = command.attachmentGeneration;
+		changed = true;
+	}
+	if (changed) {
+		btrcRealtimeAudioRouterSelect(context, requested, generation);
+	} else if (!btrcRealtimeAudioRouterAvailable(context, context->pendingSlot, context->pendingAttachmentGeneration)) {
+		// The target was cancelled mid-fade. Resume from the current level.
+		btrcRealtimeAudioRouterRelease(context, context->pendingSlot);
+		context->pendingSlot = -1;
+		context->pendingAttachmentGeneration = 0ULL;
+		context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_FADE_IN;
+	}
+	// If a replacement was cancelled or never queued, fade to silence.
+	// A valid replacement already owns the pending slot during fade-out.
+	if (context->currentSlot >= 0 && context->transitionDirection != BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT && btrcRealtimeAudioRouterRetiring(context, context->currentSlot)) {
+		btrcRealtimeAudioRouterSelect(context, -1, 0ULL);
 	}
 }
 
@@ -337,37 +409,29 @@ struct BtrcRealtimeAudioRouterContext {
 
 /// Internal: applies the fade gain to a block the selected program wrote.
 @realtime static void btrcRealtimeAudioRouterApplyGain(struct BtrcRealtimeAudioRouterContext* context, struct AudioBlockView block, Span<float> outputs) {
-	float gain = context->gain;
-	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_STEADY) {
-		if (gain == 1.0f) { return; }
-		if (gain == 0.0f) { RealtimeAudioSamples.silence(outputs); return; }
-	}
+	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_STEADY) { return; }
+	// Count frames, not floating point additions. Rounding a fractional
+	// step must never keep a finished route alive for one more block.
+	int position = context->fadeFrame;
+	int duration = context->handoffFrames;
 	float step = context->gainStep;
 	int frameCount = block.frameCount;
 	int channelCount = block.outputChannelCount;
 	for (int frame = 0; frame < frameCount; frame++) {
+		float gain = position >= duration ? 1.0f : (float)position * step;
 		for (int channel = 0; channel < channelCount; channel++) {
 			size_t sampleIndex = (size_t)frame * (size_t)channelCount + (size_t)channel;
 			float sample = 0.0f;
 			if (outputs.tryGet(sampleIndex, &sample)) { outputs.trySet(sampleIndex, sample * gain); }
 		}
-		if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT) {
-			gain -= step;
-			if (gain <= 0.0f) { gain = 0.0f; }
-		} else if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_IN) {
-			gain += step;
-			if (gain >= 1.0f) { gain = 1.0f; }
-		}
+		position += context->transitionDirection;
+		if (position < 0) { position = 0; }
+		if (position > duration) { position = duration; }
 	}
-	context->gain = gain;
-	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT && gain <= 0.0f) {
-		context->currentSlot = context->pendingSlot;
-		context->currentAttachmentGeneration = context->pendingAttachmentGeneration;
-		context->pendingSlot = -1;
-		context->pendingAttachmentGeneration = 0ULL;
-		context->routeDiscontinuity = context->currentSlot >= 0 ? 1 : 0;
-		context->transitionDirection = context->currentSlot >= 0 ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
-	} else if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_IN && gain >= 1.0f) {
+	context->fadeFrame = position;
+	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT && position == 0) {
+		btrcRealtimeAudioRouterPromote(context);
+	} else if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_IN && position == duration) {
 		context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_STEADY;
 	}
 }
@@ -396,13 +460,7 @@ struct BtrcRealtimeAudioRouterContext {
 	if (invoked) {
 		btrcRealtimeAudioRouterApplyGain(context, block, outputs);
 	} else {
-		context->currentSlot = context->pendingSlot;
-		context->currentAttachmentGeneration = context->pendingAttachmentGeneration;
-		context->pendingSlot = -1;
-		context->pendingAttachmentGeneration = 0ULL;
-		context->gain = context->currentSlot >= 0 && context->handoffFrames == 0 ? 1.0f : 0.0f;
-		context->transitionDirection = context->currentSlot >= 0 && context->handoffFrames > 0 ? BTRC_REALTIME_AUDIO_ROUTER_FADE_IN : BTRC_REALTIME_AUDIO_ROUTER_STEADY;
-		context->routeDiscontinuity = context->currentSlot >= 0 ? 1 : 0;
+		btrcRealtimeAudioRouterPromote(context);
 	}
 	callbackActive->store(0u, MemoryOrder.RELEASE);
 	callbackGateLeave(lifetimeGate);
@@ -422,7 +480,8 @@ struct BtrcRealtimeAudioRouterContext {
 ///
 /// The constructor allocates the callback state; `attach`, `activate` and
 /// `deactivate` do not wait and may be called while the session runs, from one
-/// control thread. `detach` and `closeAfterProviderDrain` block. None of the
+/// control thread. Use `retireAsync` with that thread's callback scope. Only
+/// `detach` and `closeAfterProviderDrain` block. None of the
 /// members may be called from the callback. Destroying a router that is not
 /// closed throws "RealtimeAudioRouter destroyed before
 /// closeAfterProviderDrain".
@@ -475,9 +534,10 @@ class RealtimeAudioRouter {
 	private int _handoffFrames;
 	private unsigned long long _nextAttachmentGeneration;
 	private unsigned long long _nextActivationGeneration;
-	private unsigned long long _latestActivationGeneration;
-	private int _latestActivationSlot;
-	private unsigned long long _latestActivationAttachmentGeneration;
+	// Only the control thread owns handles. Distinct routers can issue
+	// identical numeric generations, so match the issued handle itself.
+	private Array<RealtimeAudioRouteAttachment?> _attachments;
+	private RealtimeAudioRouteActivation? _latest = null;
 	private bool _closed;
 
 	/// Makes a router with every slot empty and no program selected.
@@ -493,7 +553,7 @@ class RealtimeAudioRouter {
 		self._closed = true;
 		if (capacity < 1 || capacity > 16 || handoffFrames < 0 || handoffFrames > 48000) { throw "invalid realtime audio router capacity or handoff"; }
 		self._slotsOwner = new OwnedBuffer<struct BtrcRealtimeAudioRouteSlot>((size_t)capacity);
-		self._atomicsOwner = new AtomicBuffer<uint>((size_t)(capacity + BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START));
+		self._atomicsOwner = new AtomicBuffer<uint>((size_t)(capacity * 2 + BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START));
 		self._contextOwner = new OwnedBuffer<struct BtrcRealtimeAudioRouterContext>((size_t)1);
 		if (!self._slotsOwner.opened() || !self._atomicsOwner.opened() || !self._contextOwner.opened()) {
 			self._slotsOwner.close();
@@ -513,13 +573,15 @@ class RealtimeAudioRouter {
 		self._handoffFrames = handoffFrames;
 		self._nextAttachmentGeneration = 1ULL;
 		self._nextActivationGeneration = 1ULL;
-		self._latestActivationGeneration = 0ULL;
-		self._latestActivationSlot = -1;
-		self._latestActivationAttachmentGeneration = 0ULL;
+		self._attachments = Array(capacity);
 		Atomic<uint>* atomics = self._atomicsOwner.borrow();
 		atomics[BTRC_REALTIME_AUDIO_ROUTER_LIFETIME_GATE].init(0u);
 		atomics[BTRC_REALTIME_AUDIO_ROUTER_CALLBACK_ACTIVE].init(0u);
-		for (int slot = 0; slot < capacity; slot++) { atomics[BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START + slot].init(1u); }
+		atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].init(0u);
+		for (int slot = 0; slot < capacity; slot++) {
+			atomics[BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START + slot].init(1u);
+			atomics[BTRC_REALTIME_AUDIO_ROUTER_SLOT_GATE_START + capacity + slot].init(0u);
+		}
 		self._context = self._contextOwner.borrow();
 		self._context->slots = self._slotsOwner.borrow();
 		self._context->atomics = atomics;
@@ -530,7 +592,7 @@ class RealtimeAudioRouter {
 		self._context->currentAttachmentGeneration = 0ULL;
 		self._context->pendingSlot = -1;
 		self._context->pendingAttachmentGeneration = 0ULL;
-		self._context->gain = 0.0f;
+		self._context->fadeFrame = 0;
 		self._context->gainStep = handoffFrames > 0 ? 1.0f / (float)handoffFrames : 1.0f;
 		self._context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_STEADY;
 		self._context->routeDiscontinuity = 0;
@@ -554,7 +616,7 @@ class RealtimeAudioRouter {
 		if (self._closed || attachment == null || attachment.slot() < 0 || attachment.slot() >= self._capacity) { return null; }
 		int slotIndex = attachment.slot();
 		struct BtrcRealtimeAudioRouteSlot* slot = &self._context->slots[slotIndex];
-		return slot->occupied != 0 && slot->generation == attachment.generation() ? slot : null;
+		return self._attachments.get(slotIndex) == attachment ? slot : null;
 	}
 
 	/// How many programs can be attached at once.
@@ -601,8 +663,9 @@ class RealtimeAudioRouter {
 				slot->context = program.context();
 				slot->generation = generation;
 				slot->occupied = 1;
-				btrcRealtimeAudioRouterSlotGate(self._context, slotIndex)->store(0u, MemoryOrder.RELEASE);
-				return RealtimeAudioRouteAttachResult.Attached(RealtimeAudioRouteAttachment(slotIndex, generation));
+				var attached = RealtimeAudioRouteAttachment(slotIndex, generation);
+				self._attachments.set(slotIndex, attached);
+				return RealtimeAudioRouteAttachResult.Attached(attached);
 			}
 		}
 		return RealtimeAudioRouteAttachResult.Failed(REALTIME_AUDIO_ROUTE_CAPACITY_EXHAUSTED);
@@ -617,14 +680,29 @@ class RealtimeAudioRouter {
 	public RealtimeAudioRouteActivateResult activate(RealtimeAudioRouteAttachment? attachment) {
 		if (self._closed) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_CLOSED); }
 		if (attachment == null) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT); }
-		if (self.matchingSlot(attachment) == null) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT); }
+		struct BtrcRealtimeAudioRouteSlot* slot = self.matchingSlot(attachment);
+		if (slot == null || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT); }
+		Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(self._context, attachment.slot());
+		if (slot->occupied == 1) {
+			// This is the only producer. A free queue position cannot be
+			// consumed by anyone else. Keep the gate closed on refusal so
+			// even a stale request for this index cannot delay rollback.
+			if (SPSCQueues.lengthBorrowed(self._commands) >= 64u) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_BUSY); }
+			slot->occupied = 2;
+			gate->store(0u, MemoryOrder.RELEASE);
+		} else if (callbackGateIsClosed(gate)) {
+			return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+		}
 		unsigned long long generation = self.nextActivationGeneration();
-		struct BtrcRealtimeAudioRouteCommand command = {attachment.slot(), attachment.generation(), generation};
-		if (!SPSCQueues.tryPushBorrowed(self._commands, &command)) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_BUSY); }
-		self._latestActivationGeneration = generation;
-		self._latestActivationSlot = attachment.slot();
-		self._latestActivationAttachmentGeneration = attachment.generation();
-		return RealtimeAudioRouteActivateResult.Activated(RealtimeAudioRouteActivation(attachment.slot(), attachment.generation(), generation));
+		struct BtrcRealtimeAudioRouteCommand command = {attachment.slot(), attachment.generation()};
+		btrcRealtimeAudioRouterClaims(self._context, attachment.slot())->fetchAdd(1u, MemoryOrder.ACQ_REL);
+		if (!SPSCQueues.tryPushBorrowed(self._commands, &command)) {
+			btrcRealtimeAudioRouterRelease(self._context, attachment.slot());
+			return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_BUSY);
+		}
+		var activation = RealtimeAudioRouteActivation(attachment.slot(), attachment.generation(), generation);
+		self._latest = activation;
+		return RealtimeAudioRouteActivateResult.Activated(activation);
 	}
 
 	/// Asks the callback to fade out the selected program and play silence.
@@ -637,13 +715,35 @@ class RealtimeAudioRouter {
 	public RealtimeAudioRouteStatus deactivate(RealtimeAudioRouteActivation? activation) {
 		if (self._closed) { return REALTIME_AUDIO_ROUTE_CLOSED; }
 		if (activation == null) { return REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT; }
-		if (activation.generation() != self._latestActivationGeneration || activation.slot() != self._latestActivationSlot || activation.attachmentGeneration() != self._latestActivationAttachmentGeneration) { return REALTIME_AUDIO_ROUTE_STALE_ACTIVATION; }
-		unsigned long long generation = self.nextActivationGeneration();
-		struct BtrcRealtimeAudioRouteCommand command = {-1, 0ULL, generation};
+		if (activation != self._latest) { return REALTIME_AUDIO_ROUTE_STALE_ACTIVATION; }
+		struct BtrcRealtimeAudioRouteCommand command = {-1, 0ULL};
 		if (!SPSCQueues.tryPushBorrowed(self._commands, &command)) { return REALTIME_AUDIO_ROUTE_BUSY; }
-		self._latestActivationGeneration = generation;
-		self._latestActivationSlot = -1;
-		self._latestActivationAttachmentGeneration = 0ULL;
+		self._latest = null;
+		return REALTIME_AUDIO_ROUTE_OK;
+	}
+
+	/// Transfer a route once, without a separate deactivate request. A playing
+	/// route fades to the next selection or silence. Queued activations of
+	/// this route become stale even when the command queue is full.
+	///
+	/// Pass finishFade=false without a running provider. This closes admission
+	/// immediately. Cancelling the scope also abandons outstanding fades.
+	/// Both paths still retain the owner until every admitted call has left.
+	///
+	/// On OK, the next scope sweep after drain calls owner.routeRetired.
+	/// Advance the scope normally with pollCompletion. Use a different scope
+	/// for follow-up work submitted from the completion. Scope admission can
+	/// throw before transfer. A rejected or duplicate handle transfers nothing.
+	public RealtimeAudioRouteStatus retireAsync(RealtimeAudioRouteAttachment? attachment, CallbackScope scope, IRealtimeAudioRouteOwner owner, bool finishFade = true) {
+		if (self._closed) { return REALTIME_AUDIO_ROUTE_CLOSED; }
+		if (attachment == null || scope == null || owner == null) { return REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT; }
+		if (self.matchingSlot(attachment) == null || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
+		scope.track(BtrcRealtimeAudioRouteRetirement(self, attachment, owner, finishFade));
+		int slot = attachment.slot();
+		self._context->atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].fetchOr(1u << (uint)slot, MemoryOrder.RELEASE);
+		if (!finishFade) { callbackGateCloseAdmission(btrcRealtimeAudioRouterSlotGate(self._context, slot)); }
+		var latest = self._latest;
+		if (latest != null && latest.slot() == slot) { self._latest = null; }
 		return REALTIME_AUDIO_ROUTE_OK;
 	}
 
@@ -660,20 +760,50 @@ class RealtimeAudioRouter {
 	/// `REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT` for null;
 	/// `REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT` when it was already detached
 	public RealtimeAudioRouteStatus detach(RealtimeAudioRouteAttachment? attachment) {
+		var status = self.tryDetach(attachment);
+		if (status != REALTIME_AUDIO_ROUTE_BUSY || attachment == null) { return status; }
+		var gate = btrcRealtimeAudioRouterSlotGate(self._context, attachment.slot());
+		callbackGateDrain(gate);
+		return self.tryDetach(attachment);
+	}
+
+	/// Closes admission immediately without waiting for an in-flight call.
+	/// A busy attachment cannot be activated again. Keep its context alive
+	/// and retry with the same handle until the method returns OK.
+	///
+	/// @returns the detach status or REALTIME_AUDIO_ROUTE_BUSY
+	public RealtimeAudioRouteStatus tryDetach(RealtimeAudioRouteAttachment? attachment) {
+		return self.releaseRoute(attachment, false);
+	}
+
+	/// Releases an outgoing program after its last fade without waiting.
+	/// First activate a replacement or deactivate the selected program.
+	/// Poll while the provider is running. If it stops delivering blocks,
+	/// use tryDetach to cancel the fade and close admission immediately.
+	///
+	/// @returns REALTIME_AUDIO_ROUTE_BUSY while the slot is queued, selected,
+	/// fading or in use, otherwise the same status as detach
+	public RealtimeAudioRouteStatus tryRetire(RealtimeAudioRouteAttachment? attachment) {
+		return self.releaseRoute(attachment, true);
+	}
+
+	private RealtimeAudioRouteStatus releaseRoute(RealtimeAudioRouteAttachment? attachment, bool finishFade) {
 		if (self._closed) { return REALTIME_AUDIO_ROUTE_CLOSED; }
 		if (attachment == null) { return REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT; }
 		struct BtrcRealtimeAudioRouteSlot* slot = self.matchingSlot(attachment);
 		if (slot == null) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
 		Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(self._context, attachment.slot());
+		if (finishFade && !callbackGateIsClosed(gate) && btrcRealtimeAudioRouterClaims(self._context, attachment.slot())->load(MemoryOrder.ACQUIRE) != 0u) {
+			return REALTIME_AUDIO_ROUTE_BUSY;
+		}
 		callbackGateCloseAdmission(gate);
-		callbackGateDrain(gate);
+		var latest = self._latest;
+		if (latest != null && latest.slot() == attachment.slot()) { self._latest = null; }
+		if (!callbackGateIsDrained(gate)) { return REALTIME_AUDIO_ROUTE_BUSY; }
 		slot->occupied = 0;
 		slot->context = null;
-		if (self._latestActivationSlot == attachment.slot() && self._latestActivationAttachmentGeneration == attachment.generation()) {
-			self._latestActivationGeneration = self.nextActivationGeneration();
-			self._latestActivationSlot = -1;
-			self._latestActivationAttachmentGeneration = 0ULL;
-		}
+		self._context->atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].fetchAnd(~(1u << (uint)attachment.slot()), MemoryOrder.RELEASE);
+		self._attachments.set(attachment.slot(), null);
 		return REALTIME_AUDIO_ROUTE_OK;
 	}
 
@@ -698,6 +828,8 @@ class RealtimeAudioRouter {
 			self._context->slots[slotIndex].occupied = 0;
 			self._context->slots[slotIndex].context = null;
 		}
+		self._latest = null;
+		self._attachments.fill(null);
 		self._context->commands = null;
 		self._context->slots = null;
 		self._context->atomics = null;
@@ -714,5 +846,40 @@ class RealtimeAudioRouter {
 
 	public void __del__() {
 		if (!self._closed) { throw "RealtimeAudioRouter destroyed before closeAfterProviderDrain"; }
+	}
+}
+
+/// Internal owner-scope registration for RealtimeAudioRouter.retireAsync.
+class BtrcRealtimeAudioRouteRetirement implements ICallbackRegistration {
+	private RealtimeAudioRouter _router;
+	private RealtimeAudioRouteAttachment _attachment;
+	private IRealtimeAudioRouteOwner? _owner;
+	private bool _finishFade;
+
+	public BtrcRealtimeAudioRouteRetirement(RealtimeAudioRouter router, RealtimeAudioRouteAttachment attachment, IRealtimeAudioRouteOwner owner, bool finishFade) {
+		self._router = router;
+		self._attachment = attachment;
+		self._owner = owner;
+		self._finishFade = finishFade;
+	}
+
+	public bool isOpen() { return false; }
+
+	public CallbackCancellation cancel() {
+		self._finishFade = false;
+		return self.pollCompletion();
+	}
+
+	public CallbackCancellation pollCompletion() {
+		var owner = self._owner;
+		if (owner == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var status = self._finishFade ? self._router.tryRetire(self._attachment) : self._router.tryDetach(self._attachment);
+		if (status == REALTIME_AUDIO_ROUTE_BUSY) { return CALLBACK_CANCELLATION_PENDING; }
+		// The handle was verified before admission. A later explicit detach
+		// or provider close already crossed the same barrier.
+		if (status != REALTIME_AUDIO_ROUTE_OK && status != REALTIME_AUDIO_ROUTE_CLOSED && status != REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT) { throw "Invalid retiring audio route"; }
+		self._owner = null;
+		owner.routeRetired(self._attachment);
+		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 }

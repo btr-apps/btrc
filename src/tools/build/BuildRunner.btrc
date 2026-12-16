@@ -58,18 +58,50 @@ class CompileSlot {
 	public int stage;
 	public BackgroundProcess? proc;
 	public Timer timer;
-	public bool finished;
-	public int exitCode;
-	public string failureStage;
+	public int jobs = 0;
 
-	public CompileSlot(CompileTargetPlan plan) {
+	private string prefix;
+	public bool finished = false;
+	public string failure = "";
+
+	public CompileSlot(CompileTargetPlan plan, string prefix) {
+		self.prefix = prefix;
 		self.plan = plan;
 		self.stage = 0;
 		self.proc = null;
 		self.timer = Timer();
-		self.finished = false;
-		self.exitCode = 0;
-		self.failureStage = "";
+	}
+
+	public void launch(ProcessCommand cmd, string label) {
+		string path = f"{self.prefix}.{self.stage}";
+		try {
+			self.proc = BackgroundProcess.start(cmd.executable, cmd.args, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, cwd=cmd.cwd, stdinMode=CHILD_STDIN_NULL, killOnDrop=true, stdoutPath=path + ".out", stderrPath=path + ".err");
+		} catch (string error) {
+			self.finish(f"could not start {label}: {error}");
+		}
+	}
+
+	public void finish(string failure = "") {
+		self.timer.stop();
+		self.failure = failure;
+		self.finished = true;
+	}
+
+	// Keep compiler output off pipes so a waiting target cannot stall a
+	// worker. Replay complete targets in request order, compile before link.
+	public void report(OutputStyle style) {
+		string duration = OutputStyle.formatSeconds(self.timer.elapsed());
+		if (!self.failure.isEmpty()) {
+			Console.error(style.red(f"Failed {self.plan.name} ({self.failure}) in {duration}"));
+		}
+		for (int i = 0; i <= self.stage; i++) {
+			string path = f"{self.prefix}.{i}";
+			string outText = FileSystem.readText(path + ".out");
+			string errText = FileSystem.readText(path + ".err");
+			if (!outText.isEmpty()) { Console.write(outText); }
+			if (!errText.isEmpty()) { Console.writeError(errText); }
+		}
+		if (self.failure.isEmpty()) { Console.log(style.green(f"Built {self.plan.name} in {duration}")); }
 	}
 }
 
@@ -246,43 +278,26 @@ class BuildRunner {
 		int jobs = self.planner.resolveJobs(opts.jobs);
 		string filterLower = filter.trim().toLower();
 
-		// 1. Collect prerequisite binaries (`depends_on` and runner targets).
-		Vector<BinTarget> prereqBins = [];
-		Map<string, bool> seenPrereq = {};
+		// Resolve all dependencies together. Multiple suites can share a
+		// runner or a dynamically loaded fixture without compiling it twice.
+		Vector<string> prerequisites = [];
 		for suite in suites {
-			if (suite.kind == TEST_SUITE_RUNNER && !suite.runBin.isEmpty()) {
-				if (!seenPrereq.has(suite.runBin)) {
-					BinTarget? bin = self.manifest.findBin(suite.runBin);
-					if (bin != null) {
-						seenPrereq.put(suite.runBin, true);
-						prereqBins.push(bin);
-					}
-				}
-			}
-			for dep in suite.dependsOn {
-				if (!seenPrereq.has(dep)) {
-					BinTarget? bin = self.manifest.findBin(dep);
-					if (bin != null) {
-						seenPrereq.put(dep, true);
-						prereqBins.push(bin);
-					}
-				}
-			}
+			if (suite.kind == TEST_SUITE_RUNNER) { prerequisites.push(suite.runBin); }
+			for name in suite.dependsOn { prerequisites.push(name); }
 		}
-
-		// Build prerequisite binaries first.
 		Map<string, string> builtBinPaths = {};
-		if (prereqBins.length > 0) {
-			int prereqInner = BuildPlanner.innerJobs(jobs, prereqBins.length);
-			Vector<CompileTargetPlan> prereqPlans = [];
-			for bin in prereqBins {
-				CompileTargetPlan plan = self.planner.planBinary(bin, opts, prereqInner);
+		if (!prerequisites.isEmpty()) {
+			var binaries = self.planner.selectBins(prerequisites);
+			var libraries = self.planner.selectLibs(prerequisites);
+			int innerJobs = BuildPlanner.innerJobs(jobs, binaries.length + libraries.length);
+			Vector<CompileTargetPlan> plans = [];
+			for bin in binaries {
+				var plan = self.planner.planBinary(bin, opts, innerJobs);
 				builtBinPaths.put(bin.name, plan.outputBin);
-				prereqPlans.push(plan);
+				plans.push(plan);
 			}
-			if (!self.executeCompilePlans(prereqPlans, jobs, opts.dryRun, opts.verbose)) {
-				return 1;
-			}
+			for lib in libraries { plans.push(self.planner.planLibrary(lib, opts, innerJobs)); }
+			if (!self.executeCompilePlans(plans, jobs, opts.dryRun, opts.verbose)) { return 1; }
 		}
 
 		// 2. Discover glob test cases and runner test cases.
@@ -376,9 +391,9 @@ class BuildRunner {
 		return 0;
 	}
 
-	/// `btrc-build check [--format] [--pure] [--layers] [--class-loc] [--strict-warnings]`
-	public int cmdCheck(bool onlyFormat, bool onlyPure, bool onlyLayers, bool onlyClassLoc, bool strictWarnings, bool dryRun, bool verbose) {
-		bool explicitSelection = onlyFormat || onlyPure || onlyLayers || onlyClassLoc;
+	/// `btrc-build check [--format] [--pure] [--sources] [--layers] [--class-loc] [--strict-warnings]`
+	public int cmdCheck(bool onlyFormat, bool onlyPure, bool onlySources, bool onlyLayers, bool onlyClassLoc, bool strictWarnings, bool dryRun, bool verbose) {
+		bool explicitSelection = onlyFormat || onlyPure || onlySources || onlyLayers || onlyClassLoc;
 		bool runPure = explicitSelection ? onlyPure : self.manifest.checks.pureBtrc;
 		bool runLayers = explicitSelection ? onlyLayers : self.manifest.checks.hasLayers();
 		bool runClassLoc = explicitSelection ? onlyClassLoc : self.manifest.checks.hasClassLocCheck();
@@ -387,6 +402,7 @@ class BuildRunner {
 		Timer totalTimer = Timer();
 		totalTimer.start();
 		bool allOk = true;
+		if (onlySources && !runPure && !dryRun) { allOk = self.checkSources(); }
 
 		if (runPure || runLayers || runClassLoc) {
 			if (dryRun) {
@@ -548,13 +564,11 @@ class BuildRunner {
 				string realCache = FileSystem.realPath(rootCache);
 				pathsToRemove.push(realCache.isEmpty() ? rootCache : realCache);
 			}
-			for pattern in self.manifest.workspace.members {
-				for memberRel in PureChecker.expandDirGlob(layout.rootDir, pattern) {
-					string memberCache = PathTools.join(PathTools.join(layout.rootDir, memberRel), ".btrc-cache");
-					if (FileSystem.exists(memberCache)) {
-						string realMember = FileSystem.realPath(memberCache);
-						pathsToRemove.push(realMember.isEmpty() ? memberCache : realMember);
-					}
+			for member in self.manifest.packages(false).entries {
+				string memberCache = PathTools.join(PathTools.join(layout.rootDir, member.relDir), ".btrc-cache");
+				if (FileSystem.exists(memberCache) && !FileSystem.isSymlink(memberCache)) {
+					string realMember = FileSystem.realPath(memberCache);
+					pathsToRemove.push(realMember.isEmpty() ? memberCache : realMember);
 				}
 			}
 		}
@@ -591,6 +605,10 @@ class BuildRunner {
 		Console.log(f"  jobs:      {jobs}");
 		if (self.manifest.workspace.members.length > 0) {
 			Console.log(f"  members:   {self.manifest.workspace.members.join(", ")}");
+		}
+
+		for member in self.manifest.packages(false).entries {
+			if (member.owned) { Console.log(f"  child:     {member.name} ({member.relDir})"); }
 		}
 
 		Console.log("");
@@ -662,6 +680,15 @@ class BuildRunner {
 		return 0;
 	}
 
+	/* Keep the file boundary independently enforceable while a workspace
+	 * still has raw-pointer findings in existing btrc modules. */
+	private bool checkSources() {
+		var report = PureCheckReport();
+		SourcePolicy.check(self.manifest, report);
+		for violation in report.violations { Console.error(f"  {violation}"); }
+		return report.ok();
+	}
+
 	/// Executes one or more `CompileTargetPlan`s (compile -> link) in parallel
 	/// using a `BackgroundProcess` worker pool bounded by `jobs`.
 	private bool executeCompilePlans(Vector<CompileTargetPlan> plans, int jobs, bool dryRun, bool verbose) {
@@ -673,6 +700,7 @@ class BuildRunner {
 			}
 			return true;
 		}
+		if (!self.checkSources()) { return false; }
 		bool anySan = false;
 		for plan in plans {
 			if (plan.sanitized) { anySan = true; }
@@ -683,6 +711,11 @@ class BuildRunner {
 		}
 		self.ensureLayout(anySan);
 		for plan in plans {
+			string outputDir = PathTools.dirname(plan.outputBin);
+			if (FileSystem.mkdirp(outputDir, 0o755) != 0) {
+				Console.error(self.style.red(f"btrc-build: cannot create target directory '{outputDir}'"));
+				return false;
+			}
 			if (FileSystem.mkdirp(plan.generatedDir, 0o755) != 0) {
 				Console.error(self.style.red(f"btrc-build: cannot create generated directory '{plan.generatedDir}'"));
 				return false;
@@ -728,10 +761,17 @@ class BuildRunner {
 		// When a package's btrc.lock is missing or stale (including when any path
 		// dependency's btrc.toml manifest-hash changed), prime that package with one
 		// compiler process first so parallel workers never race rewriting btrc.lock.
-		Vector<CompileTargetPlan> pending = [];
+		var opened = TemporaryDirectory.createIn(self.planner.layout.stateDir, "diagnostics");
+		if (!opened.ok()) { throw "cannot create build diagnostics directory"; }
+		var logs = opened.value();
+		Vector<CompileSlot> ordered = [];
+		Vector<CompileSlot> pending = [];
+		int nextReport = 0;
 		Map<string, bool> lockNeedsPrime = {};
 		for plan in plans {
-			pending.push(plan);
+			var slot = CompileSlot(plan, PathTools.join(logs.path(), Strings.fromInt(ordered.length)));
+			ordered.push(slot);
+			pending.push(slot);
 			if (!plan.packageDir.isEmpty() && !lockNeedsPrime.has(plan.packageDir)) {
 				lockNeedsPrime.put(plan.packageDir, BuildRunner.packageNeedsLockPrime(plan.packageDir));
 			}
@@ -740,38 +780,44 @@ class BuildRunner {
 		Vector<CompileSlot> active = [];
 		int builtCount = 0;
 		int failedCount = 0;
+		int available = jobs;
+		Vector<CompileSlot> ready = [];
 		try {
-			while (pending.length > 0 || active.length > 0) {
-				// Fill available worker slots with any eligible pending target.
-				while (active.length < maxWorkers && pending.length > 0) {
-					int pickIdx = -1;
-					for (int i = 0; i < pending.length; i++) {
-						CompileTargetPlan candidate = pending.get(i);
-						string pkgDir = candidate.packageDir;
-						if (!pkgDir.isEmpty() && lockNeedsPrime.getOrDefault(pkgDir, false)) {
-							if (lockPrimingDirs.has(pkgDir)) { continue; }
-						}
-						pickIdx = i;
-						break;
+			while (pending.length > 0 || active.length > 0 || !ready.isEmpty()) {
+				// Completed compilers already have a place in ready for their link.
+				// Reserve one slot per runnable package before splitting the budget.
+				int limit = maxWorkers - active.length;
+				if (limit > available) { limit = available; }
+				for (int index = 0; index < pending.length && ready.length < limit;) {
+					var waiting = pending.get(index);
+					string dir = waiting.plan.packageDir;
+					if (!dir.isEmpty() && lockNeedsPrime.getOrDefault(dir, false)) {
+						if (lockPrimingDirs.has(dir)) { index++; continue; }
+						lockPrimingDirs.put(dir, true);
 					}
-					if (pickIdx < 0) { break; }
-					CompileTargetPlan plan = pending.get(pickIdx);
-					pending.remove(pickIdx);
-					if (!plan.packageDir.isEmpty() && lockNeedsPrime.getOrDefault(plan.packageDir, false)) {
-						lockPrimingDirs.put(plan.packageDir, true);
-					}
-					CompileSlot slot = CompileSlot(plan);
-					slot.timer.start();
-					if (verbose) { Console.log(self.style.dim(f"+ {plan.compileCmd.render()}")); }
-					if (self.startCompileSlotCommand(slot, plan.compileCmd, "compile")) {
+					pending.remove(index);
+					ready.push(waiting);
+				}
+				int remaining = ready.length;
+				for slot in ready {
+					bool compiling = slot.stage == 0;
+					var cmd = compiling ? slot.plan.compileCmd : slot.plan.linkCmd;
+					int share = (available + remaining - 1) / remaining;
+					remaining--;
+					slot.jobs = cmd.assignJobs(compiling ? BuildPlanner.compilerJobs(share) : share);
+					if (compiling) { slot.timer.start(); }
+					if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
+					string stageLabel = compiling ? "compile" : "link";
+					slot.launch(cmd, stageLabel);
+					if (!slot.finished) {
+						available -= slot.jobs;
 						active.push(slot);
 					} else {
-						if (!plan.packageDir.isEmpty()) { lockPrimingDirs.remove(plan.packageDir); }
-						slot.timer.stop();
+						if (compiling) { lockPrimingDirs.remove(slot.plan.packageDir); }
 						failedCount++;
-						Console.error(self.style.red(f"Failed {plan.name} (could not start compile) in {OutputStyle.formatSeconds(slot.timer.elapsed())}"));
 					}
 				}
+				ready.clear();
 
 				bool progressed = false;
 				Vector<CompileSlot> stillRunning = [];
@@ -784,6 +830,7 @@ class BuildRunner {
 						continue;
 					}
 					progressed = true;
+					available += slot.jobs;
 					int code = status.code();
 					if (slot.stage == 0 && !slot.plan.packageDir.isEmpty()) {
 						lockPrimingDirs.remove(slot.plan.packageDir);
@@ -794,35 +841,25 @@ class BuildRunner {
 						}
 					}
 					if (code != 0) {
-						slot.timer.stop();
-						slot.finished = true;
-						slot.exitCode = code;
 						failedCount++;
 						string stageLabel = slot.stage == 0 ? "compile" : "link";
-						Console.error(self.style.red(f"Failed {slot.plan.name} ({stageLabel} exit {code}) in {OutputStyle.formatSeconds(slot.timer.elapsed())}"));
+						slot.finish(f"{stageLabel} exit {code}");
 						continue;
 					}
 					if (slot.stage == 0) {
-						// Stage 0 (compile) passed -> immediately advance this slot to stage 1 (link).
 						slot.stage = 1;
 						slot.proc = null;
-						if (verbose) { Console.log(self.style.dim(f"+ {slot.plan.linkCmd.render()}")); }
-						if (self.startCompileSlotCommand(slot, slot.plan.linkCmd, "link")) {
-							stillRunning.push(slot);
-						} else {
-							slot.timer.stop();
-							failedCount++;
-							Console.error(self.style.red(f"Failed {slot.plan.name} (could not start link) in {OutputStyle.formatSeconds(slot.timer.elapsed())}"));
-						}
+						ready.push(slot);
 					} else {
-						// Stage 1 (link) passed -> target complete!
-						slot.timer.stop();
-						slot.finished = true;
+						slot.finish();
 						builtCount++;
-						Console.log(self.style.green(f"Built {slot.plan.name} in {OutputStyle.formatSeconds(slot.timer.elapsed())}"));
 					}
 				}
 				active = stillRunning;
+				while (nextReport < ordered.length && ordered.get(nextReport).finished) {
+					ordered.get(nextReport).report(self.style);
+					nextReport++;
+				}
 				if (!progressed && active.length > 0) {
 					Timer.sleepMillis(10);
 				}
@@ -834,6 +871,7 @@ class BuildRunner {
 					proc.stop(500);
 				}
 			}
+			if (!logs.close().ok()) { Console.error("btrc-build: could not remove build diagnostics"); }
 		}
 
 		totalTimer.stop();
@@ -886,18 +924,6 @@ class BuildRunner {
 			return false;
 		} catch (string err) {
 			return true;
-		}
-	}
-
-	private bool startCompileSlotCommand(CompileSlot slot, ProcessCommand cmd, string stageLabel) {
-		try {
-			slot.proc = BackgroundProcess.start(cmd.executable, cmd.args, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, cwd=cmd.cwd, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, stdinMode=CHILD_STDIN_NULL, killOnDrop=true);
-			return true;
-		} catch (string error) {
-			slot.failureStage = stageLabel;
-			slot.exitCode = 127;
-			Console.error(f"btrc-build: failed to launch {stageLabel} for {slot.plan.name}: {error}");
-			return false;
 		}
 	}
 

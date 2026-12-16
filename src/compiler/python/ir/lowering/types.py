@@ -174,13 +174,15 @@ class GpuValueLowering:
     def value_type(self, type_expr) -> GpuType | None:
         """The built-in vector or matrix type of a plain value, or None."""
         base = self._plain_base(type_expr)
-        return self._catalog.value_type(base) if base and self._catalog.is_vector_or_matrix_name(base) else None
+        return self._catalog.cpu_value_type(base) if base else None
 
     def element_expected_type(self, type_expr, index: int) -> TypeExpr | None:
         """Contextual element or columns-array type for a GPU vector or matrix brace element."""
         gpu_value = self.value_type(type_expr)
         if gpu_value is None:
             return None
+        if gpu_value.rows == 8:
+            return TypeExpr(base="Float4") if index < 2 else None
         if gpu_value.is_matrix:
             if index != 0:
                 return None
@@ -354,7 +356,7 @@ class GpuValueLowering:
         if found is None:
             raise CodegenError(f"'{self._catalog.type_name(vector)}' has no member '{field}'")
         letters = found[0]
-        if len(letters) == 1:
+        if len(letters) == 1 or vector.rows == 8:
             return IRFieldAccess(obj=obj, field=letters, arrow=False)
         return self._call(
             self._catalog.cpu_swizzle_helper(vector, len(letters)),
@@ -408,7 +410,7 @@ class CTypeLowerer:
             enum_names=analyzed.enum_table,
         )
         self._function_pointers = FunctionPointerTypedefRegistry(self._identity)
-        self._atomic_types: dict[str, TypeExpr] = {}
+        self._atomic_proofs: dict[str, IREnumDef] = {}
         self._span_types: dict[str, TypeExpr] = {}
         self.span_helpers = SpanHelperRegistry(session, self)
         self.gpu_values = GpuValueLowering(self, session)
@@ -482,9 +484,12 @@ class CTypeLowerer:
             c_type = self._function_pointer_name(type_expr)
         elif base == "Atomic" and len(type_expr.generic_args) == 1:
             self._session.require_runtime_header("stdatomic.h")
+            payload = type_expr.generic_args[0]
+            spelling = self.render(payload)
             symbol = self._identity.generic_symbol(base, type_expr.generic_args)
-            self._atomic_types.setdefault(symbol, type_expr.generic_args[0])
-            c_type = f"_Atomic({self.render(type_expr.generic_args[0])})"
+            if symbol not in self._atomic_proofs:
+                self._atomic_proofs[symbol] = self._atomic_proof(symbol, payload, spelling)
+            c_type = f"_Atomic({spelling})"
         elif base == "MemoryOrder" and not type_expr.generic_args:
             self._session.require_runtime_header("stdatomic.h")
             c_type = "memory_order"
@@ -497,7 +502,7 @@ class CTypeLowerer:
         elif base in _PRIMITIVE_MAP and (not type_expr.generic_args):
             c_type = _PRIMITIVE_MAP[base]
         elif GpuCatalog.shared().is_cpu_value_name(base) and not type_expr.generic_args:
-            self._session.require_helper("__btrc_gpu_value_types")
+            self._session.require_helper("__btrc_simd8_types" if base == "Float8" else "__btrc_gpu_value_types")
             c_type = GpuCatalog.shared().cpu_c_type(base)
         elif GpuCatalog.shared().call_type(base) is not None and not type_expr.generic_args:
             # GPUComputeShader and its siblings, and GPUArguments (gpu-native.md 2.10).
@@ -601,45 +606,28 @@ class CTypeLowerer:
 
     def atomic_lock_free_proofs(self) -> list[IREnumDef]:
         """Prove every concrete atomic type rendered by this translation unit."""
-        proofs: list[IREnumDef] = []
-        for symbol, payload in self._atomic_types.items():
-            macro = self._atomic_lock_free_macro(payload)
-            if macro is None:
-                raise CodegenError(f"Atomic payload '{self.render(payload)}' has no lock-free proof")
-            self._session.require_runtime_header("stdatomic.h")
-            proofs.append(
-                IREnumDef(
-                    name=None,
-                    is_private=True,
-                    values=[
-                        IREnumValue(
-                            name=f"__btrc_atomic_lock_free_{symbol}",
-                            value=IRBinOp(
-                                left=IRLiteral(text="1"),
-                                op="/",
-                                right=IRBinOp(
-                                    left=IRVar(name=macro),
-                                    op="==",
-                                    right=IRLiteral(text="2"),
-                                ),
-                            ),
-                        )
-                    ],
-                )
-            )
-        return proofs
+        return list(self._atomic_proofs.values())
 
-    def _atomic_lock_free_macro(self, payload: TypeExpr) -> str | None:
-        payload = self.canonical_type(payload)
-        if payload is None:
-            return None
-        if payload.pointer_depth > 0:
-            return "ATOMIC_POINTER_LOCK_FREE"
-        if payload.base == "bool":
-            return "ATOMIC_BOOL_LOCK_FREE"
-        if payload.base in {"int", "signed", "signed int", "uint", "unsigned", "unsigned int"}:
-            return "ATOMIC_INT_LOCK_FREE"
-        return None
+    def _atomic_proof(self, symbol: str, payload: TypeExpr, spelling: str) -> IREnumDef:
+        canonical = self.canonical_type(payload)
+        family = None
+        if canonical is not None:
+            family = "POINTER" if canonical.pointer_depth > 0 else TypeSystem.atomic_scalar_family(canonical.base)
+        if family is None:
+            raise CodegenError(f"Atomic payload '{spelling}' has no lock-free proof")
+        macro = IRVar(name=f"ATOMIC_{family}_LOCK_FREE")
+        always = IRBinOp(left=macro, op="==", right=IRLiteral(text="2"))
+        return IREnumDef(
+            name=None,
+            is_private=True,
+            atomic_payload=spelling,
+            values=[
+                IREnumValue(
+                    name=f"__btrc_atomic_lock_free_{symbol}",
+                    value=IRBinOp(left=IRLiteral(text="1"), op="/", right=always),
+                )
+            ],
+        )
 
     def consume_function_pointer_typedefs(self) -> list[IRFunctionPointerTypedef]:
         """Drain callback declarations registered since the previous phase."""
@@ -961,6 +949,7 @@ class CTypeLowerer:
         allow_unresolved_c_operands: bool = False,
         left_is_optional_value: bool = False,
         coalesce_type: TypeExpr | None = None,
+        positive_divisor: bool = False,
     ) -> IRExpr | None:
         """Lower an operation owned by the shared portable type contract."""
         gpu_value = self.gpu_values.binary(operator, left, right, left_type, right_type)
@@ -1007,9 +996,8 @@ class CTypeLowerer:
         ):
             return self.lower_numeric_operation(operator, left, right, left_type, right_type)
         if operator in {"/", "%"}:
-            # IEEE division by zero is defined (an infinity or NaN), so a
-            # floating quotient is plain C division with no zero check.
-            if operator == "/" and (TypeSystem.is_floating_type(left_type) or TypeSystem.is_floating_type(right_type)):
+            divisor = right.text if isinstance(right, IRLiteral) else ""
+            if positive_divisor or TypeSystem.direct_divmod(operator, left_type, right_type, divisor, self._analyzed.enum_table):
                 return self.lower_numeric_operation(operator, left, right, left_type, right_type)
             return self.lower_checked_divmod(operator, left, right, left_type, right_type)
         if operator == "??":
@@ -1309,24 +1297,29 @@ class CTypeLowerer:
         """True if `base` is a (transitive) parent class of `sub`."""
         if not sub or not base:
             return False
+        if sub == base:
+            return True
+        return base in self.ancestor_names(sub)
+
+    def ancestor_names(self, sub: str) -> Iterator[str]:
+        """Follow implementation and inheritance edges once, including the type itself."""
         ct = self._analyzed.class_table
         native = ct.get(sub)
         if native and native.native_language in ("objective-c", "c"):
-            target = ct.get(base)
-            return bool(
-                target
-                and target.native_language == native.native_language
-                and (sub == base or base in native.native_ancestors)
-            )
+            yield sub
+            for name in native.native_ancestors:
+                target = ct.get(name)
+                if target and target.native_language == native.native_language:
+                    yield name
+            return
         seen: set[str] = set()
         pending = [sub]
         while pending:
             cur = pending.pop()
             if cur in seen:
                 continue
-            if cur == base:
-                return True
             seen.add(cur)
+            yield cur
             info = ct.get(cur)
             if info is not None:
                 pending.extend(info.interfaces)
@@ -1334,7 +1327,6 @@ class CTypeLowerer:
                 info = self._analyzed.interface_table.get(cur)
             if info is not None and info.parent:
                 pending.append(info.parent)
-        return False
 
     def upcast_class_pointer(
         self,

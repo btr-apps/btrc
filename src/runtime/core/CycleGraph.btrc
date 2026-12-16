@@ -1,0 +1,331 @@
+//! Reachability and destruction order over a borrowed ARC snapshot.
+//! Native callbacks live beside the graph. No traversal invokes a callback,
+//! allocates storage, or reads the objects behind the borrowed addresses.
+
+struct BtrcCycleVertex {
+	void* object;
+	int internal;
+	int first_edge;
+	unsigned char live;
+	unsigned char state;
+	unsigned char root;
+};
+
+struct BtrcCycleEdge {
+	int source;
+	int target;
+	int next;
+};
+
+// A snapshot borrows equal-capacity vertex and queue storage. The host
+// grows these alongside its callback tables before appending a new row.
+// No pointer into the vertex array survives a call to an object visitor.
+struct BtrcCycleGraph {
+	struct BtrcCycleVertex* vertices;
+	struct BtrcCycleEdge* edges;
+	int* queue;
+	int vertex_count;
+	int edge_count;
+	int queue_count;
+	int scan;
+	int source;
+	int seed_count;
+};
+
+@noThrow
+void cycle_graph_reset(struct BtrcCycleGraph* graph) {
+	graph->vertex_count = 0;
+	graph->edge_count = 0;
+	graph->queue_count = 0;
+	graph->scan = 0;
+	graph->source = -1;
+	graph->seed_count = 0;
+}
+
+@noThrow
+int cycle_vertex(struct BtrcCycleGraph* graph, void* object) {
+	int index = graph->vertex_count;
+	struct BtrcCycleVertex* vertex = &graph->vertices[index];
+	vertex->object = object;
+	vertex->internal = 0;
+	vertex->first_edge = -1;
+	vertex->live = 0;
+	vertex->state = 0;
+	vertex->root = 0;
+	graph->vertex_count++;
+	return index;
+}
+
+// The first discovery either proves this branch live or queues it for
+// exactly one visit. No later incoming edge can grow the queue again.
+@noThrow
+void cycle_discover(struct BtrcCycleGraph* graph, int index, bool live) {
+	struct BtrcCycleVertex* vertex = &graph->vertices[index];
+	if (vertex->state != 0) { return; }
+	if (live) {
+		vertex->state = 2;
+		vertex->live = 1;
+	} else {
+		vertex->state = 3;
+		graph->queue[graph->queue_count] = index;
+		graph->queue_count++;
+	}
+}
+
+// A partially constructed object has one constructor hold. Seeing it
+// twice in the root list is a caller error, even in a cyclic graph.
+@noThrow
+bool cycle_construction_root(struct BtrcCycleGraph* graph, int index) {
+	if (graph->vertices[index].root != 0) { return false; }
+	graph->vertices[index].root = 1;
+	cycle_discover(graph, index, false);
+	return true;
+}
+
+// A distinct slot contributes one internal hold. The graph and its ABI
+// slot table use the same edge number. Preserve the failure context by
+// letting the caller report overflow while unwinding a constructor.
+@noThrow
+int cycle_connect(struct BtrcCycleGraph* graph, int target, bool live) {
+	if (graph->vertices[target].internal == (int)((~0U) >> 1)) { return -1; }
+	int index = graph->edge_count;
+	int source = graph->source;
+	graph->edges[index].source = source;
+	graph->edges[index].target = target;
+	graph->edges[index].next = graph->vertices[source].first_edge;
+	graph->vertices[source].first_edge = index;
+	graph->vertices[target].internal++;
+	graph->edge_count++;
+	cycle_discover(graph, target, live);
+	return index;
+}
+
+// A queued object can acquire an external reference while the walk is
+// suspended. Recheck before following any of its outgoing slots.
+@noThrow
+bool cycle_visit(struct BtrcCycleGraph* graph, int index, bool live) {
+	struct BtrcCycleVertex* vertex = &graph->vertices[index];
+	if (vertex->state != 3) { return false; }
+	vertex->state = live ? 2 : 1;
+	vertex->live = live ? 1 : 0;
+	if (!live) { graph->source = index; }
+	return !live;
+}
+
+// Return the new live prefix length, -1 for inconsistent counts or -2
+// for a constructor hold that cannot be represented. The former discovery
+// queue is now available for propagation from externally published roots.
+@noThrow
+int cycle_construction_sample(struct BtrcCycleGraph* graph, int index, int tail,
+		int references, int edges, int incoming, bool traced, bool biased) {
+	struct BtrcCycleVertex* vertex = &graph->vertices[index];
+	int hold = vertex->root != 0 ? 1 : 0;
+	if (hold != 0 && vertex->internal == (int)((~0U) >> 1)) { return -2; }
+	int owned = vertex->internal + hold;
+	if (incoming != (traced ? edges : 0) || edges < vertex->internal || (!biased && references < owned)) { return -1; }
+	if (biased || references > owned) {
+		vertex->live = 1;
+		graph->queue[tail] = index;
+		tail++;
+	}
+	return tail;
+}
+
+// One cursor belongs to one snapshot. The first pass samples the native
+// reference counts. A suspended pass repeats those observations under the
+// final snapshot gate before publishing any witness or detaching a slot.
+struct BtrcCycleCursor {
+	int phase;
+	int index;
+	int head;
+	int tail;
+	int edge;
+	int work;
+	int recheck;
+	// Slots recorded before this offset can have moved between slices.
+	int slot_start;
+	int unreachable;
+	int dead;
+	int first_detach;
+};
+
+// An incoming edge from outside the snapshot keeps its target live just
+// like a strong reference. A failed construction owns the root flag for
+// its own hold and supplies a pre-seeded queue instead of calling here.
+@noThrow
+int cycle_sample(struct BtrcCycleCursor* cursor, struct BtrcCycleVertex* vertices, int* queue, int index, int rc, int biased) {
+	bool external = biased != 0 || rc > vertices[index].internal;
+	if (cursor->phase == 8) { return external == (vertices[index].root != 0) ? 1 : 0; }
+	vertices[index].root = external ? 1 : 0;
+	if (external || vertices[index].live != 0) {
+		vertices[index].live = 1;
+		queue[cursor->tail] = index;
+		cursor->tail++;
+	}
+	return 1;
+}
+
+// A nonnegative result requests the synchronized count of that vertex.
+// -2 requests a deadline sample. -1 means the plan is ready to commit.
+// Charge both vertices and edges, including each step down an adjacency
+// chain. An unlimited drain never reads the clock or increments work.
+@noThrow
+int cycle_advance(struct BtrcCycleCursor* cursor, struct BtrcCycleVertex* vertices, int count,
+				  struct BtrcCycleEdge* edges, int edgeCount, int* queue, int failedTail, bool budgeted) {
+	bool failed = failedTail >= 0;
+	while (true) {
+		// Never split the final verification. A weak reference could
+		// otherwise acquire a new root behind the verification cursor.
+		if (cursor->phase == 8) {
+			if (cursor->recheck != 0 && cursor->index < count) {
+				int index = cursor->index;
+				cursor->index++;
+				return index;
+			}
+			return -1;
+		}
+		if (budgeted) {
+			if (cursor->work == 256) { cursor->work = 0; return -2; }
+			cursor->work++;
+		}
+		if (cursor->phase == 0) {
+			if (failed) { cursor->tail = failedTail; }
+			else if (cursor->index < count) {
+				int index = cursor->index;
+				cursor->index++;
+				return index;
+			}
+			cursor->edge = -1;
+			cursor->phase = 1;
+			continue;
+		}
+		if (cursor->phase == 1) {
+			// Propagate from the live queue. Mark before enqueueing,
+			// so a diamond or self edge consumes only one queue slot.
+			if (cursor->edge >= 0) {
+				int target = edges[cursor->edge].target;
+				cursor->edge = edges[cursor->edge].next;
+				if (vertices[target].live == 0) {
+					vertices[target].live = 1;
+					queue[cursor->tail] = target;
+					cursor->tail++;
+				}
+			} else if (cursor->head < cursor->tail) {
+				cursor->edge = vertices[queue[cursor->head]].first_edge;
+				cursor->head++;
+			} else {
+				cursor->unreachable = count - cursor->tail;
+				cursor->dead = cursor->unreachable;
+				cursor->first_detach = -1;
+				cursor->index = 0;
+				cursor->phase = cursor->dead == 0 ? 8 : 2;
+			}
+			continue;
+		}
+		if (cursor->phase == 2) {
+			// Repurpose the queue for outgoing counts. Keep incoming
+			// counts intact for the final ownership check.
+			if (cursor->index < count) {
+				queue[cursor->index] = 0;
+				vertices[cursor->index].first_edge = -1;
+				cursor->index++;
+			} else {
+				cursor->index = 0;
+				cursor->phase = 3;
+			}
+			continue;
+		}
+		if (cursor->phase == 3) {
+			// Reverse only edges between unmarked objects.
+			if (cursor->index < edgeCount) {
+				int index = cursor->index;
+				int source = edges[index].source;
+				int target = edges[index].target;
+				if (vertices[source].live == 0 && vertices[target].live == 0) {
+					queue[source]++;
+					edges[index].next = vertices[target].first_edge;
+					vertices[target].first_edge = index;
+				}
+				cursor->index++;
+			} else {
+				cursor->index = 0;
+				cursor->head = -1;
+				cursor->tail = -1;
+				cursor->phase = 4;
+			}
+			continue;
+		}
+
+		if (cursor->phase == 6) {
+			// Reuse the exhausted peel queue in snapshot order. Normal
+			// collection leaves peeled resources to their owners. A failed
+			// constructor drops its slots without running its hook, so its
+			// resources must also be considered after those drops.
+			if (cursor->index < count) {
+				int index = cursor->index;
+				cursor->index++;
+				if (vertices[index].live == 0 || (failed && vertices[index].live == 2)) {
+					queue[cursor->head] = index;
+					cursor->head++;
+				}
+			} else {
+				cursor->index = edgeCount;
+				cursor->phase = 7;
+			}
+			continue;
+		}
+		if (cursor->phase == 7) {
+			// The reverse adjacency is spent. Prepend edges backwards to
+			// preserve slot order. A suspension invalidates even a partial
+			// list: the native visitor must resolve current owner slots.
+			if (cursor->slot_start != 0 || cursor->index == 0) {
+				if (cursor->slot_start != 0) { cursor->first_detach = -1; }
+				cursor->index = 0;
+				cursor->phase = 8;
+				continue;
+			}
+			cursor->index--;
+			int index = cursor->index;
+			int source = edges[index].source;
+			int target = edges[index].target;
+			if (vertices[source].live == 0 && (vertices[target].live == 0 || (failed && vertices[source].root != 0))) {
+				edges[index].next = cursor->first_detach;
+				cursor->first_detach = index;
+			}
+			continue;
+		}
+
+		// Peel sinks so destructors can still see their owned resources.
+		// Once the count reaches zero its cell becomes the FIFO link.
+		int candidate = -1;
+		if (cursor->phase == 4) {
+			if (cursor->index == count) { cursor->phase = 5; continue; }
+			candidate = cursor->index;
+			cursor->index++;
+		} else if (cursor->edge >= 0) {
+			candidate = edges[cursor->edge].source;
+			queue[candidate]--;
+			cursor->edge = edges[cursor->edge].next;
+		} else if (cursor->head >= 0) {
+			int sink = cursor->head;
+			cursor->head = queue[sink];
+			if (cursor->head < 0) { cursor->tail = -1; }
+			// A peeled resource is still dead for witness invalidation.
+			vertices[sink].live = 2;
+			cursor->dead--;
+			cursor->edge = vertices[sink].first_edge;
+			continue;
+		} else {
+			cursor->phase = !failed && cursor->dead == 0 ? 8 : 6;
+			cursor->head = 0;
+			cursor->index = 0;
+			continue;
+		}
+		if (vertices[candidate].live == 0 && queue[candidate] == 0 && (!failed || vertices[candidate].root == 0)) {
+			if (cursor->tail < 0) { cursor->head = candidate; }
+			else { queue[cursor->tail] = candidate; }
+			cursor->tail = candidate;
+			queue[candidate] = -1;
+		}
+	}
+}

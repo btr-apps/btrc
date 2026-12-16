@@ -46,8 +46,8 @@ interface IRecycledRows {
 	/// Which pool the row draws from: a small number from 0, the same for
 	/// rows that share a shape.
 	int kind(int index);
-	/// The row's height in points, or -1 to measure it from its slot's
-	/// fitting height once bound.
+	/// Length along the scroll axis, in points. A horizontal strip uses
+	/// width. Return -1 to measure the bound view along that axis.
 	double height(int index);
 	/// A stable key: a row keeps its key when rows are inserted, removed or
 	/// moved around it, so slots and the scroll anchor follow it.
@@ -58,6 +58,45 @@ interface IRecycledRows {
 	@ui void bind(IView slot, int kind, int index);
 	/// The slot leaves row `index`.
 	@ui void unbind(IView slot, int kind, int index);
+}
+
+/// Fixed-stride rows can describe an empty list before its data arrives.
+/// Their height stays constant for the lifetime of the list.
+interface IUniformRecycledRows extends IRecycledRows {
+	/// Length of any row along the scroll axis, even before loading.
+	double uniformHeight();
+}
+
+/// Ask the recycler to search the resident neighborhood of an unindexed row.
+const int RECYCLED_ROW_UNINDEXED = -2;
+
+/// Optional for a snapshot with an inverse index. The scroll view can
+/// follow a row across an arbitrary reorder without visiting hidden rows.
+interface IRecycledRowIndex {
+	/// Resolve the still-bound slot's identity in the incoming snapshot.
+	/// Return -1 if it left the list or RECYCLED_ROW_UNINDEXED when
+	/// this source lacks a lookup. The list verifies the returned key
+	/// before it retains focus or sends any new content to this slot.
+	int locateRow(IView slot, long long key);
+}
+
+/// Optional for controls whose editing session or queued action belongs
+/// to the row's stable key. A retained row can change position or content
+/// without releasing its slot. Leaving the pool still calls unbind.
+interface IRecycledRowRefresh {
+	/// Update the address and display of an already bound row. No new
+	/// subscription is needed. The key and kind have not changed.
+	@ui void refreshRow(IView slot, int kind, int index);
+}
+
+/// Optional capability of a viewport root. Focus can belong to a
+/// descendant of a row, including a control inside a mounted prefab.
+interface IRecycledSlotFocus {
+	/// Whether the slot or one of its children owns keyboard input.
+	bool hasSlotFocus(IView slot);
+	/// Return keyboard input to the window before reuse. False means native
+	/// validation kept the responder and the view must stay out of the pool.
+	bool resignSlotFocus(IView slot);
 }
 
 /// Where `RecycledViewList.scrollToRow` puts a row.

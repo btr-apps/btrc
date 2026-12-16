@@ -155,6 +155,23 @@ def test_entry_is_excluded_from_discovery_symbols_and_editor_index(tmp_path):
     assert {Path(unit.path).name for unit in units} == {"Public.btrc"}
 
 
+def test_editor_catalog_follows_owned_children_without_dependency_edges(tmp_path):
+    from src.compiler.codegen.builtins import BuiltinStdlibScanner
+    from src.compiler.codegen.hosted_abi import TargetManifest
+
+    for path, name, fields in [
+        (tmp_path, "runtime", 'exports = []\nchildren = ["Game"]'),
+        (tmp_path / "Game", "game", 'exports = []\nchildren = ["UI"]'),
+        (tmp_path / "Game/UI", "game_ui", 'exports = ["Public"]'),
+    ]:
+        path.mkdir(exist_ok=True)
+        (path / "btrc.toml").write_text(f'manifest-version = 1\n[package]\nname = "btrc_stdlib_{name}"\n{fields}\n')
+    for name in ("Public", "Private"):
+        (tmp_path / "Game/UI" / f"{name}.btrc").write_text(f"class {name} {{ class int value() {{ return 1; }} }}\n")
+    catalog = BuiltinStdlibScanner(tmp_path, TargetManifest.load_repository(REPO)).scan()
+    assert [item.name for item in catalog.static_classes] == ["Public"]
+
+
 def test_editor_catalog_excludes_nested_executable_without_a_root_manifest(tmp_path):
     from src.compiler.codegen.builtins import BuiltinStdlibScanner
     from src.compiler.codegen.hosted_abi import TargetManifest

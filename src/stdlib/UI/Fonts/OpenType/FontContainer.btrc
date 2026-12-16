@@ -1,0 +1,35 @@
+import Library.Core.Bytes;
+import Library.Core.Compression.Gzip;
+
+import ./SFNTHeader.btrc;
+import ./WOFF2Font.btrc;
+import ./WOFFFont.btrc;
+
+/* The bytes and the index into those bytes always travel together.
+ * Decoders own their output. Only bare files need copying for a snapshot. */
+class FontContainer {
+	public Bytes bytes;
+	public int faceIndex;
+
+	public FontContainer(Bytes file, int faceIndex = -1, bool snapshot = false) {
+		if (file.length < 4 || faceIndex < -1 || (snapshot && faceIndex < 0)) { throw "Invalid font data or face index"; }
+		bool gzip = file.get(0) == 0x1f && file.get(1) == 0x8b;
+		var data = gzip ? Gzip.decode(file, 268435456) : file;
+		if (data.length < 4) { throw "Cannot load font face"; }
+		unsigned int magic = data.readU32BE(0);
+		self.faceIndex = faceIndex < 0 ? 0 : faceIndex;
+		if (magic == 0x774f4632U) {
+			// An explicit request extracts one SFNT. Catalogs and shared
+			// file caches keep a TTC with the original face indices.
+			self.bytes = WOFF2Font().unpack(data, faceIndex);
+			self.faceIndex = 0;
+		} else if (magic == 0x74746366U && snapshot) {
+			self.bytes = SFNTHeader.extract(data, faceIndex);
+			self.faceIndex = 0;
+		} else if (magic == 0x774f4646U) {
+			self.bytes = WOFFFont().unpack(data);
+		} else {
+			self.bytes = snapshot && !gzip ? data.slice(0, data.length) : data;
+		}
+	}
+}

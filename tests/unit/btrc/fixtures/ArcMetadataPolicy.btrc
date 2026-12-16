@@ -1,0 +1,28 @@
+import ../../../../src/runtime/core/ArcMetadata.btrc;
+
+int main() {
+	int first = 0;
+	int last = 1;
+	struct BtrcInterfaceEntry entries[2] = {{"Audio", &first}, {"AudioStream", &last}};
+	if (interface_lookup(null, 0, "Audio") != null) { return 1; }
+	if (interface_lookup(entries, 2, "Audio") != &first) { return 2; }
+	if (interface_lookup(entries, 2, "AudioStream") != &last) { return 3; }
+	if (interface_lookup(entries, 2, "AudioSink") != null) { return 4; }
+	if (interface_lookup(entries, 2, "Video") != null) { return 5; }
+
+	// A concurrent sample may see the edge count change between loads.
+	if (arc_header_valid(true, false, false, 1, 2, false, true, false, false, false)) { return 6; }
+	if (!arc_header_valid(true, false, false, 1, 2, false, false, false, false, false)) { return 7; }
+	if (!arc_header_valid(true, false, false, 0, 1, true, true, false, false, true)) { return 8; }
+	if (arc_header_valid(true, false, false, 1, -1, true, true, false, false, false)) { return 9; }
+
+	// Queued objects may still be on the deferred list. Destruction must
+	// unlink them and discharge hook suppression before invoking callbacks.
+	if (!arc_header_valid(false, true, false, 0, 0, false, true, true, false, true)) { return 10; }
+	if (arc_header_valid(false, true, false, 0, 0, false, true, true, true, false)) { return 11; }
+	if (arc_header_valid(false, false, true, 0, 0, false, true, true, false, false)) { return 12; }
+	if (arc_header_valid(false, false, true, 0, 0, false, true, false, false, true)) { return 13; }
+	if (!arc_header_valid(false, false, true, 0, 0, false, true, false, false, false)) { return 14; }
+	if (arc_header_valid(false, false, false, 0, 0, false, true, false, false, false)) { return 15; }
+	return 0;
+}

@@ -1,0 +1,176 @@
+import ../../../../src/runtime/core/CycleGraph.btrc;
+
+// A self-cycle owns a resource through enough distinct slots to suspend
+// while walking a single adjacency chain. Only the root can be published.
+int walkGraph(bool initiallyOwned, bool finallyOwned, bool finallyBiased) {
+	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleVertex vertices[2] = {{null, 1, 0, 0, 0, 0}, {null, 0, -1, 0, 0, 0}};
+	struct BtrcCycleEdge edges[512];
+	int count = (int)(sizeof(edges) / sizeof(edges[0]));
+	int queue[2];
+	for (int i = 0; i < count; i++) {
+		edges[i].source = 0;
+		edges[i].target = i == 0 ? 0 : 1;
+		edges[i].next = i - 1;
+	}
+	vertices[0].first_edge = count - 1;
+	vertices[1].internal = count - 1;
+	bool resumed = false;
+	bool changed = initiallyOwned != (finallyOwned || finallyBiased);
+	int samples = 0;
+	while (true) {
+		int index = cycle_advance(&cursor, vertices, 2, edges, count, queue, -1, true);
+		if (index == -2) {
+			cursor.recheck = 1;
+			cursor.slot_start = count;
+			resumed = true;
+			continue;
+		}
+		if (index == -1) { break; }
+		if (index < 0 || index > 1) { return 1; }
+		bool owned = resumed ? finallyOwned : initiallyOwned;
+		int rc = vertices[index].internal + (index == 0 && owned ? 1 : 0);
+		int biased = index == 0 && resumed && finallyBiased ? 1 : 0;
+		if (cycle_sample(&cursor, vertices, queue, index, rc, biased) == 0) {
+			return resumed && changed && index == 0 ? 0 : 2;
+		}
+		samples++;
+	}
+	if (!resumed || changed || samples != 4 || cursor.first_detach != -1) { return 3; }
+	if (vertices[0].internal != 1 || vertices[1].internal != count - 1) { return 4; }
+	if (initiallyOwned) {
+		return cursor.dead == 0 && cursor.unreachable == 0 && vertices[0].live == 1 && vertices[1].live == 1 ? 0 : 5;
+	}
+	return cursor.dead == 1 && cursor.unreachable == 2 && queue[0] == 0 && vertices[0].live == 0 && vertices[1].live == 2 ? 0 : 6;
+}
+
+// Objects 0 and 2 form the cycle. Each also owns a live target and a
+// shared sink. Only an abandoned constructor drops every slot on root 0.
+bool orderedHandoff(bool failed) {
+	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleVertex vertices[5] = {
+		{null, 1, 2, 0, 0, 0}, {null, 1, -1, 0, 0, 0}, {null, 1, 5, 0, 0, 0},
+		{null, 2, -1, 0, 0, 0}, {null, 1, -1, 0, 0, 0}
+	};
+	struct BtrcCycleEdge edges[6] = {{0, 1, -1}, {0, 2, 0}, {0, 3, 1}, {2, 4, -1}, {2, 0, 3}, {2, 3, 4}};
+	int queue[5];
+	int tail = -1;
+	if (failed) {
+		vertices[0].root = 1;
+		vertices[1].live = 1;
+		vertices[4].live = 1;
+		queue[0] = 1;
+		queue[1] = 4;
+		tail = 2;
+	}
+	while (true) {
+		int index = cycle_advance(&cursor, vertices, 5, edges, 6, queue, tail, false);
+		if (index == -1) { break; }
+		if (failed || index < 0 || index >= 5) { return false; }
+		int rc = vertices[index].internal + (index == 1 || index == 4 ? 1 : 0);
+		if (cycle_sample(&cursor, vertices, queue, index, rc, 0) == 0) { return false; }
+	}
+	if (cursor.dead != 2 || cursor.unreachable != 3 || vertices[3].live != 2) { return false; }
+	if (queue[0] != 0 || queue[1] != 2 || edges[4].next != -1) { return false; }
+	if (!failed) { return cursor.first_detach == 1 && edges[1].next == 4; }
+	return queue[2] == 3 && cursor.first_detach == 0 && edges[0].next == 1 && edges[1].next == 2 && edges[2].next == 4;
+}
+
+// Let earlier deadline polls continue. Expire after some recorded slots
+// have been linked, then move storage and optionally acquire a weak root.
+bool movedSlots(bool acquireRoot) {
+	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleEdge edges[512];
+	int count = (int)(sizeof(edges) / sizeof(edges[0]));
+	struct BtrcCycleVertex vertices[1] = {{null, 0, -1, 0, 0, 0}};
+	vertices[0].internal = count;
+	vertices[0].first_edge = count - 1;
+	for (int i = 0; i < count; i++) {
+		edges[i].source = 0;
+		edges[i].target = 0;
+		edges[i].next = i - 1;
+	}
+	int queue[1];
+	bool rechecked = false;
+	while (true) {
+		int index = cycle_advance(&cursor, vertices, 1, edges, count, queue, -1, true);
+		if (index == -2) {
+			if (cursor.first_detach > 0) {
+				cursor.slot_start = count;
+				cursor.recheck = 1;
+			}
+			continue;
+		}
+		if (index == -1) { return rechecked && !acquireRoot && cursor.dead == 1 && queue[0] == 0; }
+		if (index != 0) { return false; }
+		if (cursor.recheck != 0) {
+			if (cursor.first_detach != -1 || rechecked) { return false; }
+			rechecked = true;
+		}
+		int rc = count + (rechecked && acquireRoot ? 1 : 0);
+		if (cycle_sample(&cursor, vertices, queue, index, rc, 0) == 0) { return rechecked && acquireRoot; }
+	}
+}
+
+// Revisit the same graph storage for a normal snapshot and an abandoned
+// constructor. Repeated slots count independently without duplicate visits.
+bool buildGraph() {
+	struct BtrcCycleVertex vertices[3];
+	struct BtrcCycleEdge edges[4];
+	int queue[3];
+	int objects[3];
+	struct BtrcCycleGraph graph = {0};
+	graph.vertices = vertices;
+	graph.edges = edges;
+	graph.queue = queue;
+	for (int pass = 0; pass < 2; pass++) {
+		cycle_graph_reset(&graph);
+		if (graph.source != -1 || graph.queue_count != 0 || graph.edge_count != 0) { return false; }
+		for (int i = 0; i < 3; i++) {
+			if (cycle_vertex(&graph, &objects[i]) != i || vertices[i].root != 0 || vertices[i].internal != 0) { return false; }
+		}
+		if (pass == 0) { cycle_discover(&graph, 0, false); }
+		else if (!cycle_construction_root(&graph, 0) || cycle_construction_root(&graph, 0)) { return false; }
+		if (!cycle_visit(&graph, 0, false)) { return false; }
+		if (cycle_connect(&graph, 1, false) != 0 || cycle_connect(&graph, 1, false) != 1) { return false; }
+		if (cycle_connect(&graph, 2, pass == 0) != 2 || cycle_connect(&graph, 0, false) != 3) { return false; }
+		if (vertices[0].first_edge != 3 || edges[3].next != 2 || edges[1].next != 0 || edges[0].next != -1) { return false; }
+		if (vertices[1].internal != 2 || graph.source != 0) { return false; }
+		if (pass == 0) {
+			if (graph.queue_count != 2 || vertices[2].live != 1 || cycle_visit(&graph, 1, true)) { return false; }
+			if (vertices[1].live != 1 || cycle_visit(&graph, 1, false)) { return false; }
+			continue;
+		}
+		if (graph.queue_count != 3 || !cycle_visit(&graph, 1, false) || !cycle_visit(&graph, 2, false)) { return false; }
+		if (cycle_construction_sample(&graph, 0, 0, 1, 1, 1, true, false) != -1) { return false; }
+		if (cycle_construction_sample(&graph, 0, 0, 2, 1, 1, true, false) != 0) { return false; }
+		if (cycle_construction_sample(&graph, 1, 0, 3, 2, 1, true, false) != -1) { return false; }
+		if (cycle_construction_sample(&graph, 1, 0, 3, 2, 2, true, false) != 1 || queue[0] != 1) { return false; }
+		if (cycle_construction_sample(&graph, 2, 1, 0, 1, 0, false, true) != 2 || queue[1] != 2) { return false; }
+		vertices[0].internal = (int)((~0U) >> 1);
+		if (cycle_connect(&graph, 0, false) != -1 || graph.edge_count != 4) { return false; }
+		if (cycle_construction_sample(&graph, 0, 2, 1, 1, 1, true, false) != -2) { return false; }
+	}
+	return true;
+}
+
+int main() {
+	if (!buildGraph()) { return 10; }
+	if (walkGraph(false, false, false) != 0) { return 1; }
+	if (walkGraph(true, true, false) != 0) { return 2; }
+	if (walkGraph(false, true, false) != 0) { return 3; }
+	if (walkGraph(false, false, true) != 0) { return 4; }
+	if (walkGraph(true, false, false) != 0) { return 5; }
+	if (!orderedHandoff(false) || !orderedHandoff(true)) { return 8; }
+	if (!movedSlots(false) || !movedSlots(true)) { return 9; }
+
+	// An unpublished constructor root cannot peel, even after its last
+	// owned resource has moved to the destructor queue.
+	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleVertex vertices[2] = {{null, 0, 0, 0, 0, 1}, {null, 1, -1, 0, 0, 0}};
+	struct BtrcCycleEdge edges[1] = {{0, 1, -1}};
+	int queue[2];
+	if (cycle_advance(&cursor, vertices, 2, edges, 1, queue, 0, false) != -1) { return 6; }
+	if (cursor.first_detach != 0 || edges[0].next != -1 || queue[0] != 0 || queue[1] != 1) { return 7; }
+	return cursor.dead == 1 && vertices[0].live == 0 && vertices[1].live == 2 ? 0 : 7;
+}

@@ -336,3 +336,27 @@ def test_each_output_keeps_only_the_generations_it_still_needs(tmp_path):
     assert not record.exists()
     assert generations("debug") == set(kept_debug[:2])
     assert generations("adapters") == set(kept_adapters[:2])
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_debug_generation_owns_its_objects_after_a_leaf_edit(tmp_path, monkeypatch, fallback):
+    from src.runtime.link_plan import retained
+
+    if fallback:
+        monkeypatch.setattr(retained, "_clonefile", lambda: lambda *_: -1)
+    options = debug_build(tmp_path)
+    first = NativePlanBuilder().build(**options, jobs=2)
+    original = [Path(arg) for arg in first.link_command if arg.endswith(".o")]
+    before = [path.read_bytes() for path in original]
+    options["generated_c"].write_text("int answer(void); int main(void) { return answer() - 42; }\n")
+    edited = NativePlanBuilder().build(**options, jobs=2)
+    current = [Path(arg) for arg in edited.link_command if arg.endswith(".o")]
+    assert current[0].read_bytes() != before[0]
+    assert current[1].read_bytes() == before[1]
+    assert not current[1].samefile(original[1])
+    assert [path.stat().st_mtime_ns for path in current] == [1_000_000_000] * len(current)
+    for path in options["object_cache"].glob("*.o"):
+        path.write_bytes(b"later cache damage")
+    assert [path.read_bytes() for path in original] == before
+    assert current[1].read_bytes() == before[1]
+    check_debugger(options["output"], Path(edited.units[-1].source))

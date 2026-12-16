@@ -4,20 +4,495 @@
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Core.Text.Strings;
 import Library.Interop.Callback;
+import Library.UI.Native.App;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IButton;
 import Library.UI.Native.IContainer;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.ISelect;
+import Library.UI.Native.ISlider;
 import Library.UI.Native.IStack;
+import Library.UI.Native.ITextField;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.MaterialView;
+import Library.UI.Native.Menu;
+import Library.UI.Native.ToolbarOverflow;
 import Library.UI.Native.ViewportMetrics;
 
-/// Related commands in an application toolbar. Window chrome and overflow
-/// menus remain independent of the group.
+/// A toolbar owner can handle all its native choices without a separate
+/// listener type per field. The choice is the currently committed index.
+interface IToolbarChoiceHandler {
+	@ui void chose(ISelect sender, int index);
+}
+
+class ToolbarChoiceCommit implements ISelectionControlEventHandler {
+	private weak ISelect? _sender;
+	private weak IToolbarChoiceHandler? _handler;
+
+	public ToolbarChoiceCommit(ISelect sender, IToolbarChoiceHandler handler) {
+		self._sender = sender;
+		self._handler = handler;
+	}
+
+	public @ui void selectionEvent(SelectionControlEvent event) {
+		var sender = self._sender;
+		var handler = self._handler;
+		if (event.phase != CONTROL_PHASE_COMMIT || sender == null || handler == null || !sender.isOpen() || !sender.isVisible() || !sender.isEnabled()) { return; }
+		int index = sender.selectedIndex();
+		if (index >= 0 && sender.selectedKey() == event.acceptedKey) { handler.chose(sender, index); }
+	}
+}
+
+/// An optional secondary command. Its menu entry borrows the action
+/// already registered on the button and never subscribes a second time.
+class ToolbarSecondaryAction {
+	/// Button whose state and localized name the menu mirrors.
+	public IButton button;
+	/// The group's measured slot. Its position is stable while hidden.
+	public int slot;
+	/// Whether this action moved from the group into the current menu.
+	public bool displaced = false;
+	/// Lower priorities move first. Menu IDs always follow declaration order.
+	public ToolbarItemPriority priority;
+	/// Tabs can exchange their title for a supported native symbol.
+	public string tabSymbol = "";
+	/// Measured title width while a tab is showing its symbol.
+	public double tabWidth = 0.0;
+	private weak IButtonAction? _action;
+	private weak ICallbackRegistration? _binding;
+
+	/// Keep the existing registration as the authority on action lifetime.
+	public ToolbarSecondaryAction(int slot, IButton button, IButtonAction action, ICallbackRegistration binding, ToolbarItemPriority priority = TOOLBAR_PRIORITY_NORMAL) {
+		self.slot = slot;
+		self.button = button;
+		self.priority = priority;
+		self._action = action;
+		self._binding = binding;
+	}
+
+	/// A closed registration or disabled button yields its place before
+	/// any available secondary command, even when already in More.
+	public bool available() {
+		var binding = self._binding;
+		return binding != null && binding.isOpen() && self._action != null && self.button.isOpen() && self.button.isEnabled();
+	}
+
+	/// Only a live, enabled binding can be invoked from overflow.
+	public bool enabled() { return self.displaced && self.available() && !self.button.isVisible(); }
+
+	/// Invoke the registered action directly. A hidden view cannot be clicked.
+	@ui
+	public void choose() {
+		var action = self._action;
+		if (action != null && self.enabled()) { action.invoke(); }
+	}
+}
+
+/// Measured size and explicit reservation for one action. Temporary
+/// titles can use more room without changing the reservation.
+struct ToolbarActionWidth {
+	/// Current width in logical points.
+	double width;
+	/// Owner-specified width or measured alternate title, zero if absent.
+	double minimum;
+	/// Explicit widths stay fixed when a sibling needs a taller control.
+	bool fixedWidth;
+};
+
+/// A measured group layout before any controls change visibility.
+struct ToolbarGroupFit {
+	/// Width required by the remaining inline actions and More.
+	double width;
+	/// Width with every available action inline.
+	double expandedWidth;
+	/// Smallest reachable width on this provider.
+	double minimumWidth;
+	/// Last priority displaced. All lower available priorities are in More.
+	ToolbarItemPriority displacedPriority;
+	/// First action displaced at this priority, or the secondary count when all fit.
+	int firstDisplaced;
+	/// First unavailable action in More, in the same declaration order.
+	int firstUnavailable;
+};
+
+/// A native slider with a stable, monospaced value beside its track.
+/// The command owns the value. Refreshing the caption never changes the
+/// gesture or sends a control event. Relative adjustments use the last
+/// displayed digit. The model keeps its full precision.
+class ToolbarSlider {
+	public ISlider control;
+	public ILabel label;
+	private string _title;
+	private string _unit;
+	private double _scale;
+	private int _decimals;
+	private int _divisor = 1;
+	private bool _signed;
+	private bool _showing = false;
+	private int _shown = 0;
+
+	public ToolbarSlider(ToolbarGroup group, string title, string unit, double minimum, double maximum, double reset, double width = 0.0, double scale = 1.0, string accessibleUnit = "", int decimals = 0) {
+		if (decimals < 0 || decimals > 9) { throw "Invalid toolbar slider precision"; }
+		self._decimals = decimals;
+		for (int i = 0; i < decimals; i++) { self._divisor *= 10; }
+		self._scale = scale * (double)self._divisor;
+		if (title.isEmpty() || !Math.isFinite(scale) || scale <= 0.0 || !Math.isFinite(minimum) || !Math.isFinite(maximum) ||
+			!Math.isFinite(reset) || reset < minimum || reset > maximum || minimum >= maximum ||
+			!Math.isFinite(self._scale) || !Math.isFinite(1.0 / self._scale) ||
+			Math.maxDouble(Math.absDouble(minimum), Math.absDouble(maximum)) * self._scale > 2147483647.0) { throw "Invalid toolbar slider"; }
+		self._title = title;
+		self._unit = unit;
+		self._signed = minimum < 0.0;
+		// Measure both signs and reserve the wider one before first layout.
+		self.label = group.appendReadout(self.caption(self.rounded(minimum)), self.caption(self.rounded(maximum)));
+		string measure = accessibleUnit.isEmpty() ? unit.trim() : accessibleUnit;
+		string name = measure.isEmpty() ? title : f"{title} ({measure})";
+		self.control = group.appendSlider(name, minimum, maximum, reset, width);
+		self.control.setAdjustmentStep(1.0 / self._scale);
+		self.control.setToolTip(f"{name} · Use the arrow keys to adjust. Double-click to reset.");
+		self.show(reset);
+	}
+
+	private int rounded(double value) { return (int)Math.roundDouble(value * self._scale); }
+
+	private string caption(int value) {
+		string sign = value < 0 ? "-" : (self._signed && value > 0 ? "+" : "");
+		int magnitude = Math.abs(value);
+		int whole = magnitude / self._divisor;
+		if (self._decimals == 0) { return f"{self._title} {sign}{whole}{self._unit}"; }
+		string padded = f"{self._divisor + magnitude % self._divisor}";
+		string fraction = padded.substring(1, self._decimals);
+		return f"{self._title} {sign}{whole}.{fraction}{self._unit}";
+	}
+
+	public void show(double value) {
+		int next = self.rounded(value);
+		if (self._showing && next == self._shown) { return; }
+		self.label.setText(self.caption(next));
+		self._showing = true;
+		self._shown = next;
+	}
+
+	/// Leave the title in place when the selection has no value.
+	public void clear() {
+		if (self._showing) { self.label.setText(self._title); self._showing = false; }
+	}
+}
+
+/// A number can be scrubbed locally. A release or a native text commit
+/// submits one change against the value and revision the user saw.
+interface IToolbarNumberHandler {
+	string numberText(double value);
+	@ui void commitNumber(double value, double previous, string revision);
+}
+
+/// A native button opens a real text editor for keyboard and accessibility
+/// activation. Vertical dragging previews only the readout. Shift scrubs
+/// with the finer step. The command owner publishes accepted values via sync.
+class ToolbarNumber implements IButtonAction, ITextControlEventHandler, IViewPointerHandler {
+	public ITextField field;
+	private IContainer _body;
+	private IButton _button;
+	private IToolbarNumberHandler _handler;
+	private string _name;
+	private double _minimum;
+	private double _maximum;
+	private double _step;
+	private double _fine;
+	private double _value;
+	private string _revision;
+	private double _draft;
+	private double _start = 0.0;
+	private bool _editing = false;
+	private bool _tracking = false;
+	private bool _moved = false;
+
+	public ToolbarNumber(IContainer body, IButton button, ITextField field, string name, double minimum, double maximum, double step, double fine, double value, string revision, IToolbarNumberHandler handler, CallbackScope scope) {
+		if (!Math.isFinite(minimum) || !Math.isFinite(maximum) || !Math.isFinite(step) || !Math.isFinite(fine) ||
+			minimum >= maximum || step <= 0.0 || fine <= 0.0 || fine > step || !Math.isFinite(value)) { throw "Invalid toolbar number range"; }
+		self._body = body;
+		self._button = button;
+		self.field = field;
+		self._handler = handler;
+		self._name = name;
+		self._minimum = minimum;
+		self._maximum = maximum;
+		self._step = step;
+		self._fine = fine;
+		self._value = value;
+		self._revision = revision;
+		self._draft = value;
+		self.show(value);
+		var temporary = (IInlineTextEditor?)field;
+		if (temporary != null) { temporary.finishUnchangedEdits(); }
+		body.onPointer(self, scope);
+		button.onAction(self, scope);
+		field.onCommit(self, scope);
+		field.onCancel(self, scope);
+	}
+
+	private void show(double value) {
+		string text = self._handler.numberText(value);
+		self._button.setTitle(text);
+		self._button.setAccessibilityLabel(f"{self._name} {text}");
+	}
+
+	/// Reflow and repeated snapshots preserve a live draft. Changing the
+	/// target or its value retires the old gesture, including queued text.
+	public void sync(double value, string revision) {
+		if (value == self._value && revision == self._revision) { return; }
+		self._value = value;
+		self._revision = revision;
+		if (!self.interrupt()) { self.show(value); }
+	}
+
+	public bool editing() { return self._editing; }
+	public double displayedValue() { return self._tracking ? self._draft : self._value; }
+
+	public @ui void invoke() {
+		if (self._editing || self._tracking || !self.field.isOpen()) { return; }
+		self._editing = true;
+		self.field.bindText(self._handler.numberText(self._value));
+		self._body.setVisible(false);
+		self.field.setVisible(true);
+		self.field.focus();
+	}
+
+	/// Cancel without publishing a synthetic edit. A late release after
+	/// Escape, focus loss or a target change has no gesture to finish.
+	public bool interrupt() {
+		if (!self._tracking && !self._editing) { return false; }
+		self._tracking = false;
+		bool editing = self._editing;
+		self._editing = false;
+		if (!self._button.isOpen()) { return true; }
+		self.show(self._value);
+		if (editing) {
+			self.field.setVisible(false);
+			self._body.setVisible(true);
+		}
+		return true;
+	}
+
+	private @ui void finish(double value) {
+		self.interrupt();
+		if (value != self._value) { self._handler.commitNumber(value, self._value, self._revision); }
+	}
+
+	public @ui void textEvent(TextControlEvent event) {
+		if (!self._editing) { return; }
+		if (event.phase == CONTROL_PHASE_CANCEL) {
+			self.interrupt();
+			var native = (IToolbarButton?)self._button;
+			if (native != null && event.cancelReason == CONTROL_CANCEL_ESCAPE) { native.requestToolbarFocus(); }
+			return;
+		}
+		if (event.phase != CONTROL_PHASE_COMMIT) { return; }
+		string text = Strings.replace(event.text.trim(), ",", ".");
+		if (text == self._handler.numberText(self._value)) { self.interrupt(); return; }
+		bool decimal = false;
+		bool digit = false;
+		for (int i = 0; i < text.length; i++) {
+			string ch = text.substring(i, 1);
+			if (ch == "-" && i == 0) { continue; }
+			if (ch == "." && !decimal) { decimal = true; continue; }
+			if (ch < "0" || ch > "9") { self.interrupt(); return; }
+			digit = true;
+		}
+		if (!digit) { self.interrupt(); return; }
+		double value = text.toDouble();
+		if (!Math.isFinite(value) || value < self._minimum || value > self._maximum) { self.interrupt(); return; }
+		self.finish(value);
+	}
+
+	public @ui bool pointer(AppPointerEvent event) {
+		if (event.action == APP_POINTER_PRESSED && event.button == APP_POINTER_BUTTON_PRIMARY && !self._editing) {
+			self._tracking = true;
+			self._moved = false;
+			self._start = event.logicalY;
+			self._draft = self._value;
+			return true;
+		}
+		if (!self._tracking) { return false; }
+		if (event.action == APP_POINTER_CANCELLED) { return self.interrupt(); }
+		if (event.action == APP_POINTER_DRAGGED) {
+			double clicks = Math.roundDouble((self._start - event.logicalY) / 3.0);
+			double value = Math.clampDouble(self._value + clicks * (event.modifiers.shift ? self._fine : self._step), self._minimum, self._maximum);
+			if (clicks != 0.0) { self._moved = true; }
+			if (value != self._draft) { self._draft = value; self.show(value); }
+			return true;
+		}
+		if (event.action != APP_POINTER_RELEASED) { return false; }
+		if (self._moved) { self.finish(self._draft); }
+		else { self._tracking = false; self.invoke(); }
+		return true;
+	}
+}
+
+/// A native value and caption. Two related values can share a column
+/// in a compact row. Both stay visible and keep their accessible names.
+/// Configure the cell before adding it to the group's material.
+class ToolbarReadout {
+	/// Attach pointer handling to the display, separate from its editor.
+	public IContainer body;
+	public ILabel value;
+	public ILabel caption;
+	private IContainer? _overlay = null;
+	private ITextField? _editor = null;
+	private IButton? _numberButton = null;
+	private ILabel? _other = null;
+	private ILabel? _otherCaption = null;
+	private double _width;
+	private double _second = 0.0;
+	private double _line;
+	private double _detail;
+	private double _placedHeight = 0.0;
+	private bool _compact = false;
+	private int _index = -1;
+
+	public ToolbarReadout(string title, string text, string widest = "", string name = "") {
+		self.body = GUIApplicationSlot.require().createContainer();
+		self.value = self.label(text, false);
+		self.caption = self.label(title, true);
+		self.value.setAccessibilityLabel(name.isEmpty() ? title : name);
+		self.value.setToolTip(name.isEmpty() ? title : name);
+		self._width = ToolbarReadout.measure(self.value, self.caption, widest);
+		self._line = Math.maxDouble(15.0, Math.ceilDouble(self.value.fittingHeight()));
+		self._detail = Math.maxDouble(13.0, Math.ceilDouble(self.caption.fittingHeight()));
+	}
+
+	private ILabel label(string text, bool detail) {
+		var label = GUIApplicationSlot.require().createLabel(text);
+		self.body.attach(label);
+		label.setCentered(true);
+		label.setFont(detail ? 10.5 : 12.5, !detail);
+		if (detail) { label.setSecondary(true); }
+		else { label.setMonospacedDigits(true); }
+		return label;
+	}
+
+	private class double measure(ILabel value, ILabel caption, string widest) {
+		double width = Math.maxDouble(value.fittingWidth(), caption.fittingWidth());
+		if (!widest.isEmpty()) {
+			string text = value.text();
+			value.setText(widest);
+			width = Math.maxDouble(width, value.fittingWidth());
+			value.setText(text);
+		}
+		return ControlMetrics.fit(0.0, width) + 2.0 * ToolbarGroup.padding();
+	}
+
+	/// Place another reading beside the first. At compact widths it
+	/// takes the caption line. No value or editor is replaced during reflow.
+	public ILabel pair(string title, string text, string widest = "") {
+		if (self._index >= 0 || self._other != null || self._editor != null) { throw "This readout cannot take a second value"; }
+		var other = self.label(text, false);
+		other.setAccessibilityLabel(title);
+		other.setToolTip(title);
+		var caption = self.label(title, true);
+		self._other = other;
+		self._otherCaption = caption;
+		self._second = ToolbarReadout.measure(other, caption, widest);
+		self._line = Math.maxDouble(self._line, Math.ceilDouble(other.fittingHeight()));
+		self._detail = Math.maxDouble(self._line, Math.maxDouble(self._detail, Math.ceilDouble(caption.fittingHeight())));
+		return other;
+	}
+
+	/// Overlay an inline editor. Toggle body and field visibility when
+	/// editing starts or ends. Their frames always follow the same cell.
+	public ITextField editor(string name) {
+		if (self._index >= 0 || self._other != null || self._editor != null) { throw "This readout cannot take an editor"; }
+		var app = GUIApplicationSlot.require();
+		var field = app.createTextField(self.value.text(), self.caption.text());
+		field.setAccessibilityLabel(name);
+		field.setFont(12.5);
+		field.setAlignment(TEXT_ALIGN_CENTER);
+		field.setBorderless(true);
+		var stack = app.createContainer();
+		stack.attach(self.body);
+		stack.attach(field);
+		self._width = Math.maxDouble(self._width, ControlMetrics.fit(0.0, field.fittingWidth()));
+		field.setVisible(false);
+		self._overlay = stack;
+		self._editor = field;
+		return field;
+	}
+
+	/// Add an editable value before mounting this readout in its group.
+	public ToolbarNumber number(string name, string tip, double minimum, double maximum, double step, double fine, double initial, string revision, IToolbarNumberHandler handler, CallbackScope scope) {
+		var field = self.editor(name);
+		var button = GUIApplicationSlot.require().createButton(self.value.text());
+		button.setBordered(false);
+		button.setCentered(true);
+		button.setFont(12.5);
+		button.setToolTip(tip);
+		self.body.setToolTip(tip);
+		self.body.setCursor(VIEW_CURSOR_RESIZE_NS);
+		self.value.setVisible(false);
+		self.body.attach(button);
+		self._numberButton = button;
+		self._width = Math.maxDouble(self._width, ControlMetrics.fit(0.0, button.fittingWidth()));
+		self._line = Math.maxDouble(self._line, Math.ceilDouble(button.fittingHeight()));
+		return ToolbarNumber(self.body, button, field, name, minimum, maximum, step, fine, initial, revision, handler, scope);
+	}
+
+	public double height() {
+		var field = self._editor;
+		return ControlMetrics.fit(self._line + self._detail, field == null ? 0.0 : field.fittingHeight());
+	}
+
+	public double width(bool compact) {
+		return compact ? Math.maxDouble(self._width, self._second) : self._width + self._second;
+	}
+
+	public int index() { return self._index; }
+
+	public IContainer mount(int index) {
+		if (self._index >= 0) { throw "A readout already belongs to a group"; }
+		self._index = index;
+		return self._overlay ?? self.body;
+	}
+
+	public void layout(double height, bool compact) {
+		var other = self._other;
+		var detail = self._otherCaption;
+		compact = compact && other != null;
+		if (self._placedHeight == height && self._compact == compact) { return; }
+		self._placedHeight = height;
+		self._compact = compact;
+		double width = compact ? self.width(true) : self._width;
+		double y = (height - self._line - self._detail) * 0.5;
+		self.value.arrange(0.0, y, width, self._line);
+		var button = self._numberButton;
+		if (button != null) { button.arrange(0.0, y, width, self._line); }
+		self.caption.arrange(0.0, y + self._line, width, self._detail);
+		if (other != null && detail != null) {
+			self.caption.setVisible(!compact);
+			detail.setVisible(!compact);
+			if (compact) { other.arrange(0.0, y + self._line, width, self._detail); }
+			else {
+				other.arrange(width, y, self._second, self._line);
+				detail.arrange(width, y + self._line, self._second, self._detail);
+			}
+		}
+		var field = self._editor;
+		if (field != null) {
+			self.body.arrange(0.0, 0.0, width, height);
+			field.arrange(0.0, 0.0, width, height);
+		}
+	}
+}
+
+/// Related commands in an application toolbar. Mark secondary actions
+/// for overflow and add the More button last to support compact layouts.
 ///
 /// @example Arrange an existing symbol button inside one group
 /// ```btrc no-run
@@ -35,40 +510,227 @@ import Library.UI.Native.ViewportMetrics;
 /// ToolbarGroup.place(play, 0.0, 44.0, 32.0);
 /// GUI.close();
 /// ```
-class ToolbarGroup {
+class ToolbarGroup implements IToolbarOverflowSource, IViewScrollHandler {
 	private IContainer _group;
+	private weak IScrollView? _viewport;
+	private double _viewportWidth = 0.0;
+	private double _scrollExtent = 0.0;
 	private double _height;
-	private Vector<double> _widths = [];
+	private Vector<ToolbarActionWidth> _slots = [];
+	private Vector<ToolbarReadout> _readouts = [];
+	private bool _stacked = false;
 	private double _next = 0.0;
 	private double _x = 0.0;
 	private double _y = 0.0;
 	private bool _placed = false;
+	private bool _centered = false;
+	private Vector<ToolbarSecondaryAction> _secondary = [];
+	private ToolbarOverflow? _overflow;
+	private bool _persistentMenu = false;
+	private bool _compact = false;
+	private bool _symbolTabs = false;
+	private int _choiceIndex = -1;
 
-	/// Attaches one group of equal-height actions. Append the actions before moving it.
-	public ToolbarGroup(IContainer parent, double buttonHeight) {
-		if (!Math.isFinite(buttonHeight) || buttonHeight <= 0.0) { throw "A toolbar button needs a positive height"; }
-		self._height = buttonHeight;
+	/// Attaches a group of equal-height actions. The native target is the
+	/// default. A taller viewport target can be supplied for touch input.
+	public ToolbarGroup(IContainer parent, double buttonHeight = 0.0) {
+		if (!Math.isFinite(buttonHeight) || buttonHeight < 0.0) { throw "Invalid toolbar button height"; }
+		self._height = Math.maxDouble(ControlMetrics.minimumHitTarget(), buttonHeight);
 		self._group = ToolbarGroup.create();
 		parent.attach(self._group);
 	}
 
+	/// A single row that must remain reachable even when the pinned controls
+	/// alone exceed the available width. All controls stay mounted at all sizes.
+	class ToolbarGroup scrollable(IContainer parent, CallbackScope scope, double buttonHeight = 0.0) {
+		var viewport = ToolbarGroup.horizontalViewport();
+		try {
+			var group = ToolbarGroup(viewport, buttonHeight);
+			group._viewport = viewport;
+			viewport.onScroll(group, scope);
+			parent.attach(viewport);
+			return group;
+		} catch (string error) { viewport.close(); throw error; }
+	}
+
+	/// Native clipping and scrolling for horizontal command strips.
+	class IScrollView horizontalViewport() {
+		var viewport = GUIApplicationSlot.require().createScrollView();
+		try {
+			viewport.setScrollBarsVisible(true, false);
+			viewport.setAutoHideScrollBars(true);
+			return viewport;
+		} catch (string error) { viewport.close(); throw error; }
+	}
+
+	/// Hide or restore the whole group without changing the measured layout.
+	/// Retire clicks and menu choices from the previous workspace. If focus
+	/// was inside the hidden group, optionally hand it to its reveal button.
+	public void setVisible(bool visible, IButton? reveal = null) {
+		if (visible == self.isVisible()) { return; }
+		bool transfer = false;
+		var viewport = self._viewport;
+		if (!visible) {
+			var menu = self._overflow;
+			if (menu != null) { menu.suspend(); }
+			// A slider or choice can also own the native first responder.
+			if (reveal != null && viewport != null) {
+				var focus = (IRecycledSlotFocus?)viewport;
+				transfer = focus != null && focus.hasSlotFocus(self._group);
+			}
+			for (int i = 0; i < self._slots.length; i++) {
+				var button = (IButton?)self._group.childAt(i);
+				if (button == null || !button.isOpen()) { continue; }
+				if (reveal != null && !transfer) {
+					var owner = (IToolbarButton?)button;
+					transfer = owner != null && owner.hasToolbarFocus();
+				}
+				button.cancelPendingActions();
+			}
+		}
+		self._group.setVisible(visible);
+		if (viewport != null) { viewport.setVisible(visible); }
+		if (transfer) {
+			var destination = (IToolbarButton?)reveal;
+			if (destination != null) { destination.requestToolbarFocus(); }
+		}
+	}
+
+	/// Whether the group participates in the current workspace.
+	public bool isVisible() { return self._group.isVisible(); }
+
 	/// Adds an existing action with a fixed width chosen by its owner.
 	public void append(IButton button, string accessibilityLabel, double width) {
 		if (!Math.isFinite(width) || width <= 0.0) { throw "A toolbar button needs a positive width"; }
+		if (self._overflow != null) { throw "The overflow button must be last"; }
 		ToolbarGroup.add(self._group, button, accessibilityLabel);
-		self.remember(button, width, self._height);
+		self.remember(button, width, self._height, width, true);
+	}
+
+	/// Mount a selector, text field or other control that must remain inline.
+	/// Pass a width for variable content, or measure its current native size.
+	public void appendControl(IView control, double width = 0.0) {
+		if (self._overflow != null) { throw "The overflow button must be last"; }
+		if (!Math.isFinite(width) || width < 0.0) { throw "Invalid toolbar control width"; }
+		double height = ControlMetrics.fit(self._height, control.fittingHeight());
+		double span = ControlMetrics.fit(height, width > 0.0 ? width : control.fittingWidth());
+		self._group.attach(control);
+		self.remember(control, span, height, span, true);
+	}
+
+	/// Reserve enough room for a changing numeric label without moving
+	/// adjacent controls when its digits change.
+	public ILabel appendReadout(string text, string widest, double minimumWidth = 0.0) {
+		var label = GUIApplicationSlot.require().createLabel(widest);
+		try {
+			label.setMonospacedDigits(true);
+			double width = Math.maxDouble(minimumWidth, label.fittingWidth());
+			label.setText(text);
+			self.appendControl(label, Math.maxDouble(width, label.fittingWidth()));
+		} catch (string error) { label.close(); throw error; }
+		return label;
+	}
+
+	/// A two-line display shares the same native material as its commands.
+	public void appendDisplay(ToolbarReadout field) {
+		if (self._overflow != null) { throw "The overflow button must be last"; }
+		double height = Math.maxDouble(self._height, field.height());
+		double width = field.width(self._stacked);
+		var root = field.mount(self._slots.length);
+		self._group.attach(root);
+		self._readouts.push(field);
+		field.layout(height, self._stacked);
+		self.remember(root, width, height, width, true);
+	}
+
+	/// Measure the same group before changing a caption or frame.
+	public double readoutWidth(bool stacked) {
+		double width = self.fittingWidth();
+		if (self._stacked == stacked) { return width; }
+		for field in self._readouts {
+			if (self._group.childAt(field.index()).isVisible()) { width += field.width(stacked) - field.width(self._stacked); }
+		}
+		return width;
+	}
+
+	/// Switch between adjacent and stacked paired values.
+	public void stackReadouts(bool stacked) {
+		if (self._stacked == stacked) { return; }
+		self._stacked = stacked;
+		for field in self._readouts {
+			var slot = self._slots.get(field.index());
+			slot.width = field.width(stacked);
+			self._slots.set(field.index(), slot);
+			field.layout(self._height, stacked);
+		}
+	}
+
+	/// Mount a native range control with a keyboard and accessibility name.
+	/// Reserve a usable track even on platforms with no intrinsic width.
+	public ISlider appendSlider(string label, double minimum, double maximum, double reset, double width = 0.0) {
+		var slider = GUIApplicationSlot.require().createSlider(minimum, maximum, 0);
+		try {
+			slider.setDefaultValue(reset);
+			slider.setValue(reset);
+			slider.setAccessibilityLabel(label);
+			slider.setToolTip(label);
+			self.appendControl(slider, Math.maxDouble(3.0 * self._height, width > 0.0 ? width : slider.fittingWidth()));
+		} catch (string error) { slider.close(); throw error; }
+		return slider;
+	}
+
+	/// Native text editing shares the group's layout and callback lifetime.
+	/// Bind a new document with bindText to discard stale drafts and commits.
+	public ITextField appendTextField(string label, string placeholder, ITextControlEventHandler handler, CallbackScope scope, double width = 0.0) {
+		var field = GUIApplicationSlot.require().createTextField("", placeholder);
+		try {
+			field.setAccessibilityLabel(label);
+			field.setToolTip(label);
+			field.onCommit(handler, scope);
+			self.appendControl(field, width);
+		} catch (string error) { field.close(); throw error; }
+		return field;
+	}
+
+	/// Retain the handler with the toolbar. A reserved width keeps controls
+	/// beside a changing document or preset name in place.
+	public ISelect appendChoice(string label, Vector<string> items, int selected, IToolbarChoiceHandler handler, CallbackScope scope, double width = 0.0) {
+		var choice = GUIApplicationSlot.require().createSelect();
+		try {
+			choice.setItems(items, selected);
+			choice.setAccessibilityLabel(label);
+			choice.setToolTip(label);
+			choice.onCommit(ToolbarChoiceCommit(choice, handler), scope);
+			self.appendControl(choice, width);
+		} catch (string error) { choice.close(); throw error; }
+		return choice;
 	}
 
 	/// Creates a measured, momentary action with a scoped callback. Use
 	/// setSelected only for toggles. A visible title is independent of the
 	/// accessible label. Pass reserveTitle for the widest alternate title.
-	public IButton appendAction(string label, string symbol, string tip, IButtonAction action, CallbackScope scope, string title = "", ButtonRole role = BUTTON_ROLE_DEFAULT, string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
+	/// Secondary actions can move into More. Give the active command high
+	/// priority to keep it inline longer without moving it in the menu.
+	public IButton appendAction(string label, string symbol, string tip, IButtonAction action, CallbackScope scope, string title = "", ButtonRole role = BUTTON_ROLE_DEFAULT, string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "", bool secondary = false, ToolbarItemPriority priority = TOOLBAR_PRIORITY_NORMAL) {
 		var button = GUIApplicationSlot.require().createButton("");
 		try {
 			button.setRole(role);
-			button.onAction(action, scope);
+			var binding = button.onAction(action, scope);
 			self.appendButton(button, label, symbol, tip, title, reserveTitle, fallbackSymbol, fallbackTitle);
+			if (secondary) { self.allowOverflow(button, action, binding, priority); }
 		} catch (string error) { button.close(); throw error; }
+		return button;
+	}
+
+	/// Add a named mode to a tab strip. At compact widths its native
+	/// symbol can stand in for the title. Keep an unsupported symbol's
+	/// full label. Finish with appendOverflow and use selectChoice.
+	public IButton appendTab(string title, string symbol, string tip, IButtonAction action, CallbackScope scope) {
+		var button = self.appendAction(title, "", tip, action, scope, title=title, secondary=true);
+		if (!symbol.isEmpty() && button.supportsSystemSymbol(symbol)) {
+			var tab = self._secondary.get(self._secondary.length - 1);
+			tab.tabSymbol = symbol;
+		}
 		return button;
 	}
 
@@ -76,66 +738,485 @@ class ToolbarGroup {
 	/// Try symbol, then fallbackSymbol. When neither is available, show
 	/// title, fallbackTitle or the accessible label, in that order.
 	public void appendButton(IButton button, string label, string symbol, string tip, string title = "", string reserveTitle = "", string fallbackSymbol = "", string fallbackTitle = "") {
-		ToolbarGroup.style(button, label);
+		if (self._overflow != null) { throw "The overflow button must be last"; }
 		string visible = ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		MaterialView.toolbarAction(button);
 		double height = ControlMetrics.fit(ControlMetrics.minimumHitTarget(), button.fittingHeight());
-		double width = ControlMetrics.fit(Math.maxDouble(self._height, height), button.fittingWidth());
-		if (reserveTitle != null && !reserveTitle.isEmpty() && reserveTitle != visible) {
-			button.setTitle(reserveTitle);
-			width = ControlMetrics.fit(width, button.fittingWidth());
-			height = ControlMetrics.fit(height, button.fittingHeight());
-			button.setTitle(visible);
+		double width = ToolbarGroup.actionWidth(Math.maxDouble(self._height, height), button.fittingWidth(), visible.isEmpty());
+		double minimum = 0.0;
+		if (reserveTitle != null && !reserveTitle.isEmpty()) {
+			if (reserveTitle == visible) { minimum = width; }
+			else {
+				try {
+					button.setTitle(reserveTitle);
+					height = ControlMetrics.fit(height, button.fittingHeight());
+					minimum = ControlMetrics.fit(Math.maxDouble(self._height, height), button.fittingWidth());
+				} finally { button.setTitle(visible); }
+			}
 		}
 		self._group.attach(button);
-		self.remember(button, width, height);
+		self.remember(button, Math.maxDouble(width, minimum), height, minimum);
 	}
 
-	/// Updates presentation in place. Wider content grows its slot and
-	/// moves its neighbours. Shorter content keeps the reserved hit target.
+	/// Offers a prebound control in compact layouts. Pass the same handler
+	/// and registration used for the button, in the desired menu order.
+	/// Enabled actions stay inline longer, then higher priorities, then
+	/// earlier declarations. A resize never renumbers existing menu choices.
+	public void allowOverflow(IButton button, IButtonAction action, ICallbackRegistration binding, ToolbarItemPriority priority = TOOLBAR_PRIORITY_NORMAL) {
+		if (self._overflow != null) { throw "Add secondary commands before the overflow button"; }
+		int slot = self.indexOf(button);
+		if (action == null || binding == null || !binding.isOpen()) { throw "A secondary command needs an active binding"; }
+		for item in self._secondary {
+			if (item.button == button) { throw "This command already participates in overflow"; }
+		}
+		self._secondary.push(ToolbarSecondaryAction(slot, button, action, binding, priority));
+	}
+
+	/// Change the priority of a secondary action for the next fit. Update
+	/// all affected actions before arranging, so focus moves at most once.
+	public void setPriority(IButton button, ToolbarItemPriority priority) {
+		for item in self._secondary {
+			if (item.button == button) { item.priority = priority; return; }
+		}
+		throw "Only secondary toolbar actions can change overflow priority";
+	}
+
+	/// Add More after the secondary actions. By default it appears only
+	/// when needed and lists displaced actions. If the same commands already
+	/// live in a complete context menu, supply its action to keep one stable
+	/// menu button at all widths. That action owns the menu and its tracking.
+	public IButton appendOverflow(CallbackScope scope, string label = "More actions", IButtonAction? fullMenu = null) {
+		if (self._overflow != null || self._secondary.isEmpty()) { throw "Add one overflow button after the secondary commands"; }
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			var menu = ToolbarOverflow(button, self);
+			scope.track(menu);
+			if (fullMenu != null && GUIApplicationSlot.require().hasNativeContextMenus()) {
+				button.onAction(fullMenu, scope);
+				button.setVisible(true);
+				self._persistentMenu = true;
+			} else { button.onAction(menu, scope); }
+			self.appendButton(button, label, "ellipsis", label, fallbackTitle="…");
+			self._overflow = menu;
+		} catch (string error) { button.close(); throw error; }
+		return button;
+	}
+
+	/// Full width before compacting. Actions hidden by the app are excluded.
+	public double expandedWidth() {
+		if (!self._compact) { return self.fittingWidth(); }
+		double width = 0.0;
+		int count = 0;
+		int countable = self._persistentMenu ? self._slots.length : self._slots.length - 1;
+		for (int i = 0; i < countable; i++) {
+			if (!self._group.childAt(i).isVisible()) { continue; }
+			width += self._slots.get(i).width;
+			count++;
+		}
+		for item in self._secondary {
+			if (item.displaced && !item.button.isVisible()) {
+				width += self._slots.get(item.slot).width;
+				count++;
+			}
+		}
+		return ToolbarGroup.width(width, count);
+	}
+
+	/* Try unavailable actions first, then work back through each priority.
+	 * One boundary per candidate row avoids sorting, temporary item lists
+	 * and any focus changes during measurement. */
+	private ToolbarGroupFit measureFit(double availableWidth, double wrappedWidth, double standaloneWidth, bool limits = false) {
+		ToolbarGroupFit result;
+		result.width = self.expandedWidth();
+		result.expandedWidth = result.width;
+		result.minimumWidth = result.width;
+		result.displacedPriority = TOOLBAR_PRIORITY_LOW;
+		result.firstDisplaced = self._secondary.length;
+		result.firstUnavailable = self._secondary.length;
+		var menu = self._overflow;
+		if ((!limits && result.width <= availableWidth) || menu == null || !menu.isOpen() || !GUIApplicationSlot.require().hasNativeContextMenus()) { return result; }
+		ToolbarGroupFit wrapped = result;
+		ToolbarGroupFit standalone = result;
+		ToolbarGroupFit candidate = result;
+		if (!self._persistentMenu) { candidate.width += self._slots.get(self._slots.length - 1).width + ToolbarGroup.spacing(); }
+		for (int tier = -1; tier <= (int)TOOLBAR_PRIORITY_HIGH; tier++) {
+			for (int i = self._secondary.length - 1; i >= 0; i--) {
+				var item = self._secondary.get(i);
+				if (tier >= 0 && (int)item.priority != tier) { continue; }
+				if ((!item.displaced && !item.button.isVisible()) || item.available() != (tier >= 0)) { continue; }
+				candidate.width -= self._slots.get(item.slot).width + ToolbarGroup.spacing();
+				if (tier >= 0) {
+					candidate.displacedPriority = item.priority;
+					candidate.firstDisplaced = i;
+				}
+				else { candidate.firstUnavailable = i; }
+				if (result.width <= availableWidth || candidate.width >= result.width) { continue; }
+				result = candidate;
+				if (!limits && result.width <= availableWidth) { return result; }
+				if (result.width <= wrappedWidth && wrapped.width > wrappedWidth) { wrapped = result; }
+				if (result.width <= standaloneWidth && standalone.width > standaloneWidth) { standalone = result; }
+			}
+		}
+		if (result.width > availableWidth) {
+			if (wrapped.width <= wrappedWidth) { result = wrapped; }
+			else if (standalone.width <= standaloneWidth) { result = standalone; }
+		}
+		result.minimumWidth = Math.minDouble(result.expandedWidth, candidate.width);
+		return result;
+	}
+
+	/// Returns the width fit() would leave without changing the live controls.
+	/// Pass zero by itself to measure the smallest reachable layout.
+	public double widthFitting(double availableWidth, double wrappedWidth = -1.0, double standaloneWidth = -1.0) {
+		return self.measureFit(availableWidth, wrappedWidth, standaloneWidth).width;
+	}
+
+	/// Prefers enabled secondary actions on the first usable row.
+	/// Supply the space after wrapping or on a row of its own when
+	/// the group may move. If none fit, keep the smallest usable layout.
+	/// Returns whether More is needed.
+	public bool fit(double availableWidth, double wrappedWidth = -1.0, double standaloneWidth = -1.0) {
+		if (self._overflow == null) { return false; }
+		self.applyFit(self.measureFit(availableWidth, wrappedWidth, standaloneWidth));
+		return self._compact;
+	}
+
+	/// Fit in place and return the chosen width and both limits from
+	/// the same pass, for rows that adapt around a native command group.
+	public ToolbarGroupFit fitRow(double availableWidth, double wrappedWidth = -1.0, double standaloneWidth = -1.0) {
+		ToolbarGroupFit plan = self.measureFit(availableWidth, wrappedWidth, standaloneWidth, true);
+		self.applyFit(plan);
+		return plan;
+	}
+
+	private bool applyFit(ToolbarGroupFit plan, bool deferLayout = false) {
+		var menu = self._overflow;
+		if (menu == null) { return false; }
+		bool compact = plan.firstDisplaced < self._secondary.length || plan.firstUnavailable < self._secondary.length;
+		if (!compact && !self._compact) { return false; }
+		bool changed = false;
+		for (int i = 0; i < self._secondary.length; i++) {
+			var item = self._secondary.get(i);
+			bool overflow = (int)item.priority < (int)plan.displacedPriority || (item.priority == plan.displacedPriority && i >= plan.firstDisplaced);
+			bool hide = compact && (item.available() ? overflow : i >= plan.firstUnavailable);
+			if (hide == item.displaced || (hide && !item.button.isVisible())) { continue; }
+			menu.reflow(item.button, hide);
+			item.button.setVisible(!hide);
+			item.displaced = hide;
+			changed = true;
+		}
+		self._compact = compact;
+		if (changed && !deferLayout) { self.layout(true, -1, true); }
+		return changed;
+	}
+
+	/// Reads current enabled and selected state from the original controls.
+	public Menu overflowMenu() {
+		var menu = Menu();
+		if (!self.isVisible()) { return menu; }
+		for (int i = 0; i < self._secondary.length; i++) {
+			var item = self._secondary.get(i);
+			if (!item.displaced || !item.button.isOpen()) { continue; }
+			menu.add(i + 1, item.button.accessibilityLabel(), item.enabled(), item.button.isSelected());
+		}
+		return menu;
+	}
+
+	/// Delivers a choice to the same handler used by the visible button.
+	@ui
+	public void overflowChoice(int id) {
+		if (self.isVisible() && id > 0 && id <= self._secondary.length) { self._secondary.get(id - 1).choose(); }
+	}
+
+	/// Replays a recorded native menu choice against the current group.
+	public int replayOverflow(MenuRecording recording) {
+		var menu = self._overflow;
+		return menu == null || !self.isVisible() ? 0 : menu.replay(recording);
+	}
+
+	/// Remeasures a localized title in place. Shorter titles return unused
+	/// space while preserving the hit target and any explicit reservation.
 	public void updateAction(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
 		int index = self.indexOf(button);
-		ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
+		string visible = ButtonPresentation.apply(button, label, symbol, tip, title, fallbackSymbol, fallbackTitle);
 		double height = ControlMetrics.fit(self._height, button.fittingHeight());
-		double previous = self._widths.get(index);
-		double width = ControlMetrics.fit(previous, button.fittingWidth());
-		if (width == previous && height == self._height) { return; }
-		self._widths.set(index, width);
-		self._height = height;
+		ToolbarActionWidth slot = self._slots.get(index);
+		double width = ToolbarGroup.actionWidth(Math.maxDouble(slot.minimum, height), button.fittingWidth(), visible.isEmpty());
+		if (width == slot.width && height == self._height) { return; }
+		slot.width = width;
+		self._slots.set(index, slot);
+		self.growTo(height);
 		self.layout(true);
 	}
 
-	private void remember(IButton button, double width, double height) {
-		self._widths.push(width);
+	// A taller native title also raises the minimum hit target for the
+	// symbols already in this group. Keep the material on its center line.
+	private void growTo(double height) {
+		if (height <= self._height) { return; }
+		if (self._centered) { self._y -= (height - self._height) * 0.5; }
+		self._height = height;
+		for field in self._readouts { field.layout(height, self._stacked); }
+		for (int i = 0; i < self._slots.length; i++) {
+			ToolbarActionWidth slot = self._slots.get(i);
+			if (slot.fixedWidth || slot.width >= height) { continue; }
+			slot.width = height;
+			self._slots.set(i, slot);
+		}
+	}
+
+	private void remember(IView button, double width, double height, double minimum, bool fixedWidth = false) {
+		ToolbarActionWidth slot;
+		slot.width = width;
+		slot.minimum = minimum;
+		slot.fixedWidth = fixedWidth;
+		self._slots.push(slot);
 		if (self._placed || height > self._height) {
-			self._height = Math.maxDouble(height, self._height);
+			self.growTo(height);
 			self.layout(true);
 		} else if (button.isVisible()) {
 			self._next = ToolbarGroup.place(button, self._next, width, self._height);
 		}
 	}
 
-	private int indexOf(IButton button) {
-		for (int i = 0; i < self._widths.length; i++) {
+	private int indexOf(IView button) {
+		for (int i = 0; i < self._slots.length; i++) {
 			if (self._group.childAt(i) == button) { return i; }
 		}
-		throw "Button does not belong to this toolbar group";
+		throw "Control does not belong to this toolbar group";
 	}
 
 	/// The reserved width, even when hidden. Use width(sum, count) to
 	/// compare alternate arrangements without changing visibility.
-	public double widthFor(IButton button) { return self._widths.get(self.indexOf(button)); }
+	public double widthFor(IView button) { return self._slots.get(self.indexOf(button)).width; }
 
 	/// Left edge inside the group including its padding, or -1 when hidden.
-	public double offsetFor(IButton button) { return self.layout(false, self.indexOf(button)); }
+	public double offsetFor(IView button) { return self.layout(false, self.indexOf(button)); }
 
 	/// Places visible actions in declaration order. Call after changing visibility.
 	/// The buttons begin at y and the group's material extends by padding() on each side.
-	public void move(double x, double y) {
+	public void move(double x, double y) { self.placeAt(x, y, false, false); }
+
+	private void placeAt(double x, double y, bool centered, bool commandsChanged) {
 		self._x = x;
 		self._y = y;
+		self._centered = centered;
 		self._placed = true;
-		self.layout(true);
+		self.layout(true, -1, commandsChanged);
 	}
+
+	/// Centers the buttons and their material, returning the button top.
+	public double moveCentered(double x, double centerY) {
+		double top = centerY - self._height * 0.5;
+		self.placeAt(x, top, true, false);
+		return top;
+	}
+
+	/// Fit and place a single group in the supplied rectangle. The returned
+	/// width includes material padding and any portion reachable by scrolling.
+	/// Unused trailing space stays available for a status label or other view.
+	public double arrangeIn(double x, double y, double width, double height) {
+		if (!self.isOpen()) { return 0.0; }
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { throw "Invalid toolbar bounds"; }
+		ToolbarGroupFit plan = self.measureFit(width, -1.0, -1.0);
+		self.placePlan(plan, x, y, width, height);
+		return plan.width;
+	}
+
+	private bool markChoice(int selected) {
+		if (selected < -1 || selected >= self._secondary.length) { throw "Unknown toolbar choice"; }
+		bool changed = selected != self._choiceIndex;
+		self._choiceIndex = selected;
+		for (int i = 0; i < self._secondary.length; i++) {
+			var choice = self._secondary.get(i);
+			bool active = i == selected;
+			choice.button.setSelected(active);
+			ToolbarItemPriority priority = active ? TOOLBAR_PRIORITY_HIGH : TOOLBAR_PRIORITY_NORMAL;
+			if (choice.priority != priority) { choice.priority = priority; changed = true; }
+		}
+		return changed;
+	}
+
+	/// Select one of the group's secondary actions by identity, or null to
+	/// clear. Keep pinned actions independent. An already compact group
+	/// uses its existing space to reveal the selection when it fits.
+	public void selectChoice(IButton? button) {
+		if (!self.isOpen()) { return; }
+		int selected = -1;
+		if (button != null) {
+			for (int i = 0; i < self._secondary.length; i++) {
+				if (self._secondary.get(i).button == button) { selected = i; break; }
+			}
+			if (selected < 0) { throw "Unknown toolbar choice"; }
+		}
+		if (self.markChoice(selected)) {
+			if (self._compact) { self.fit(self.fittingWidth()); }
+			self.revealSelection();
+		}
+	}
+
+	/// Present the secondary actions as one set of filters. Promote the
+	/// chosen filter before fitting, so a narrow row keeps its current
+	/// value visible. More mirrors that selection and the original order.
+	/// Return the height reserved by the row.
+	public double arrangeChoices(double x, double y, double width, int selected) {
+		if (!self.isOpen()) { return 0.0; }
+		bool changed = self.markChoice(selected);
+		double height = self.outerHeight();
+		self.arrangeIn(x, y, width, height);
+		if (changed) { self.revealSelection(); }
+		return height;
+	}
+
+	// Compare both presentations without toggling the native controls on
+	// every resize. Only an actual presentation change touches their titles.
+	private void fitTabTitles(double width) {
+		double full = self.expandedWidth();
+		if (self._symbolTabs) {
+			for tab in self._secondary {
+				if (tab.tabSymbol.isEmpty() || (!tab.displaced && !tab.button.isVisible())) { continue; }
+				full += Math.maxDouble(self._height, tab.tabWidth) - self._slots.get(tab.slot).width;
+			}
+		}
+		bool symbols = full > width;
+		if (symbols == self._symbolTabs) { return; }
+		for tab in self._secondary {
+			if (tab.tabSymbol.isEmpty()) { continue; }
+			ToolbarActionWidth slot = self._slots.get(tab.slot);
+			var button = tab.button;
+			if (symbols) {
+				tab.tabWidth = slot.width;
+				button.setTitle("");
+				button.setSystemSymbol(tab.tabSymbol);
+				self.growTo(ControlMetrics.fit(self._height, button.fittingHeight()));
+				slot.width = ToolbarGroup.actionWidth(self._height, button.fittingWidth(), true);
+			} else {
+				button.setSystemSymbol("");
+				button.setTitle(button.accessibilityLabel());
+				slot.width = Math.maxDouble(self._height, tab.tabWidth);
+			}
+			self._slots.set(tab.slot, slot);
+		}
+		self._symbolTabs = symbols;
+	}
+
+	/// Place the tab strip and a trailing group of pinned controls.
+	/// Give the trailing group's optional numeric readout any spare room.
+	/// Keep names, then symbols, then a checked menu. A scrollable group
+	/// keeps every tab reachable even without a native menu provider.
+	public double arrangeTabs(double x, double y, double width, ToolbarGroup trailing, ILabel? readout = null) {
+		if (!self.isOpen() || !trailing.isOpen()) { return 0.0; }
+		if (!Math.isFinite(width) || width < 0.0) { throw "Invalid toolbar width"; }
+		double end = trailing.fittingWidth();
+		double extra = 0.0;
+		if (readout != null && readout.isOpen()) {
+			extra = trailing.widthFor(readout) + ToolbarGroup.spacing();
+			if (readout.isVisible()) { end -= extra; }
+		}
+		double room = Math.maxDouble(0.0, width - end - 2.0 * ToolbarGroup.padding());
+		self.fitTabTitles(room);
+		if (readout != null && extra > 0.0) {
+			bool fits = room >= self.expandedWidth() + extra;
+			if (fits != readout.isVisible()) { readout.setVisible(fits); }
+			if (fits) { end += extra; room -= extra; }
+		}
+		double height = Math.maxDouble(self.outerHeight(), trailing.outerHeight());
+		self.arrangeIn(x, y, room, height);
+		trailing.moveCentered(x + Math.maxDouble(0.0, width - end), y + height * 0.5);
+		return height;
+	}
+
+	/// Align to the trailing edge of a row shared with elastic content.
+	/// Reserve the preferred content width before displacing actions.
+	/// When even the pinned controls would not fit, borrow from that
+	/// reservation down to the minimum. The return value is the space
+	/// left for the leading view, including any gap the caller reserved.
+	public double arrangeTrailing(double x, double y, double width, double height, double preferred, double minimum = 0.0) {
+		if (!self.isOpen()) { return width; }
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { throw "Invalid toolbar bounds"; }
+		if (!Math.isFinite(preferred) || !Math.isFinite(minimum) || minimum < 0.0 || preferred < minimum) { throw "Invalid toolbar reservation"; }
+		ToolbarGroupFit plan = self.measureFit(Math.maxDouble(0.0, width - preferred), -1.0, -1.0);
+		double span = Math.minDouble(Math.maxDouble(0.0, width - minimum), plan.width);
+		self.placePlan(plan, x + width - span, y, span, height);
+		return width - span;
+	}
+
+	/// Keep a section title leading and its commands trailing. Make room
+	/// for the localized title by moving secondary commands into More
+	/// before narrowing the label. A scrollable group can also fit a
+	/// viewport smaller than its pinned controls. Returns the row height.
+	public double arrangeWithTitle(IView title, double x, double y, double width) {
+		if (!self.isOpen()) { return 0.0; }
+		if (!Math.isFinite(width) || width < 0.0) { throw "Invalid toolbar width"; }
+		double gap = 2.0 * ToolbarGroup.padding();
+		double labelHeight = title.fittingHeight();
+		double height = Math.maxDouble(self.outerHeight(), labelHeight);
+		double leading = self.arrangeTrailing(x, y, width, height, title.fittingWidth() + gap);
+		double labelWidth = Math.maxDouble(0.0, leading - (leading < width ? gap : 0.0));
+		title.arrange(x, y + (height - labelHeight) * 0.5, labelWidth, labelHeight);
+		return height;
+	}
+
+	private void placePlan(ToolbarGroupFit plan, double x, double y, double width, double height) {
+		double rowHeight = Math.maxDouble(height, self.outerHeight());
+		var viewport = self._viewport;
+		double span = Math.minDouble(width, plan.width);
+		double extent = plan.width - span;
+		bool resized = span != self._viewportWidth || extent != self._scrollExtent;
+		if (viewport != null) {
+			self._viewportWidth = span;
+			self._scrollExtent = extent;
+			viewport.arrange(x, y, span, rowHeight);
+			viewport.setContentSize(plan.width, rowHeight);
+		}
+		bool changed = self.applyFit(plan, true);
+		double top = (rowHeight - self._height) * 0.5;
+		self.placeAt(viewport == null ? x : 0.0, viewport == null ? y + top : top, true, changed);
+		if (viewport != null && extent > 0.0 && span > 0.0 && (resized || changed)) {
+			self.revealFocus(viewport, span);
+			self.revealSelection();
+		}
+	}
+
+	// A shortcut can select an offscreen tab on a toolkit without More.
+	// Preserve any keyboard focus in the strip and ordinary manual scrolls.
+	private void revealSelection() {
+		var viewport = self._viewport;
+		if (self._choiceIndex < 0 || viewport == null || self._scrollExtent <= 0.0 || self._viewportWidth <= 0.0 || !self.isVisible()) { return; }
+		var focus = (IRecycledSlotFocus?)viewport;
+		if (focus != null && focus.hasSlotFocus(self._group)) { return; }
+		var item = self._secondary.get(self._choiceIndex);
+		if (!item.button.isVisible()) { return; }
+		double left = self.offsetFor(item.button);
+		ToolbarViewport.reveal(viewport, self._viewportWidth, left, left + self._slots.get(item.slot).width);
+	}
+
+	// Respect a manual scroll on repeated layouts. After a resize or a move
+	// into More, reveal the active native responder by the shortest distance.
+	/// Reveal the focused item inside a scrolling group or a shared row.
+	public void revealFocus(IScrollView viewport, double width) {
+		var focus = (IRecycledSlotFocus?)viewport;
+		if (focus == null || !focus.hasSlotFocus(self._group)) { return; }
+		double left = self._x + ToolbarGroup.padding();
+		for (int i = 0; i < self._slots.length; i++) {
+			var child = self._group.childAt(i);
+			if (!child.isVisible()) { continue; }
+			double right = left + self._slots.get(i).width;
+			if (focus.hasSlotFocus(child)) {
+				ToolbarViewport.reveal(viewport, width, left, right);
+				return;
+			}
+			left = right + ToolbarGroup.spacing();
+		}
+	}
+
+	/// A mouse wheel reaches the same controls as native horizontal scrolling.
+	public bool scroll(AppScrollEvent event) {
+		var viewport = self._viewport;
+		return viewport != null && ScrollWheel.horizontal(viewport, event, self._height + ToolbarGroup.spacing(), self._scrollExtent);
+	}
+
+	/// Height reserved for both the actions and the group material.
+	public double outerHeight() { return self._height + 2.0 * ToolbarGroup.padding(); }
 
 	/// Width of visible actions including the group's outer padding.
 	public double fittingWidth() { return self.layout(false); }
@@ -143,15 +1224,24 @@ class ToolbarGroup {
 	/// Button height measured from the y coordinate passed to move().
 	public double fittingHeight() { return self._height; }
 
-	private double layout(bool place, int find = -1) {
+	private double layout(bool place, int find = -1, bool commandsChanged = false) {
 		double offset = 0.0;
-		for (int i = 0; i < self._widths.length; i++) {
+		IButton? adjacent = null;
+		var menu = self._overflow;
+		for (int i = 0; i < self._slots.length; i++) {
 			var child = self._group.childAt(i);
-			bool visible = child.isVisible();
 			double x = ToolbarGroup.buttonX(0.0, offset);
+			double width = self._slots.get(i).width;
+			if (place && menu != null && i == self._slots.length - 1) {
+				menu.update(self._persistentMenu || self._compact, commandsChanged, self._x + x, self._y, width, self._height, adjacent);
+			}
+			bool visible = child.isVisible();
 			if (i == find) { return visible ? x : -1.0; }
 			if (!visible) { continue; }
-			double width = self._widths.get(i);
+			if (commandsChanged && !self._compact) {
+				var action = (IButton?)child;
+				if (action != null && action.isEnabled()) { adjacent = action; }
+			}
 			if (place) { child.arrange(x, ToolbarGroup.padding(), width, self._height); }
 			offset += width + ToolbarGroup.spacing();
 		}
@@ -173,17 +1263,15 @@ class ToolbarGroup {
 	/// title, symbol, tooltip, role, selection and callback stay intact.
 	/// Only call setSelected on controls that should toggle.
 	class void add(IContainer group, IButton button, string accessibilityLabel) {
-		ToolbarGroup.style(button, accessibilityLabel);
+		if (accessibilityLabel == null || accessibilityLabel.isEmpty()) { throw "A toolbar action needs an accessible name"; }
+		MaterialView.toolbarAction(button);
 		button.setAccessibilityLabel(accessibilityLabel);
 		group.attach(button);
 	}
 
-	private class void style(IButton button, string accessibilityLabel) {
-		if (accessibilityLabel == null || accessibilityLabel.isEmpty()) { throw "A toolbar action needs an accessible name"; }
-		button.setBordered(true);
-		button.setTransparent(false);
-		MaterialView.toolbarAction(button);
-	}
+	/// A symbol can use the native square hit target. A label or text
+	/// fallback must reserve the full measured title.
+	class double actionWidth(double target, double measured, bool symbolOnly) { return symbolOnly ? ControlMetrics.symbolWidth(target, measured) : ControlMetrics.fit(target, measured); }
 
 	/// Inset between the group's edge and each outer button's full hit target.
 	class double padding() { return 4.0; }
@@ -208,7 +1296,7 @@ class ToolbarGroup {
 	class double buttonX(double x, double offset) { return x + ToolbarGroup.padding() + offset; }
 
 	/// Positions a button and returns the offset for the next one. Start at zero.
-	class double place(IButton button, double offset, double width, double height) {
+	class double place(IView button, double offset, double width, double height) {
 		button.arrange(ToolbarGroup.buttonX(0.0, offset), ToolbarGroup.padding(), width, height);
 		return offset + width + ToolbarGroup.spacing();
 	}
@@ -244,6 +1332,502 @@ class ToolbarGroup {
 	}
 }
 
+/// The model supplies the page and label after accepting a navigation request.
+interface IToolbarPageHandler {
+	/// The requested page is zero-based and within the published range.
+	@ui void requestPage(ToolbarPager pager, int index);
+}
+
+class ToolbarPageStep implements IButtonAction {
+	private weak ToolbarPager? _pager;
+	private int _delta;
+	public ToolbarPageStep(ToolbarPager pager, int delta) { self._pager = pager; self._delta = delta; }
+
+	public @ui void invoke() {
+		var pager = self._pager;
+		if (pager != null) { pager.step(self._delta); }
+	}
+}
+
+/// Previous and next controls for one reusable detail view. Regardless of
+/// page count, only one native heading and two actions are mounted.
+class ToolbarPager {
+	private ToolbarGroup _group;
+	private ILabel _title;
+	private IButton _previous;
+	private IButton _next;
+	private weak IToolbarPageHandler? _handler;
+	private int _index = -1;
+	private int _count = 0;
+
+	/// Keep the handler alive with the pager. Labels also name the actions
+	/// for accessibility when the provider displays only a chevron.
+	public ToolbarPager(IContainer parent, string previous, string next, IToolbarPageHandler handler, CallbackScope scope) {
+		self._handler = handler;
+		self._title = GUIApplicationSlot.require().createLabel("");
+		parent.attach(self._title);
+		self._group = ToolbarGroup(parent);
+		self._previous = self._group.appendAction(previous, "chevron.left", previous, ToolbarPageStep(self, -1), scope, fallbackTitle="‹");
+		self._next = self._group.appendAction(next, "chevron.right", next, ToolbarPageStep(self, 1), scope, fallbackTitle="›");
+		self._previous.setEnabled(false);
+		self._next.setEnabled(false);
+	}
+
+	/// Publish a page without sending a callback. Use -1 for an empty
+	/// collection. Replacing the collection retires queued old navigation.
+	public void setPage(int index, int count, string title, bool replaced = false) {
+		if (count < 0 || (count == 0 ? index != -1 : (index < 0 || index >= count))) { throw "Invalid toolbar page"; }
+		if (replaced) { self._previous.cancelPendingActions(); self._next.cancelPendingActions(); }
+		self._index = index;
+		self._count = count;
+		self._title.setText(title);
+		self._title.setToolTip(title);
+		bool back = index > 0;
+		bool forward = index + 1 < count;
+		// Move keyboard focus before disabling the endpoint button.
+		if (back) { self._previous.setEnabled(true); }
+		if (forward) { self._next.setEnabled(true); }
+		if (back != forward) {
+			var priorButton = (IToolbarButton?)(back ? self._next : self._previous);
+			var targetButton = (IToolbarButton?)(back ? self._previous : self._next);
+			if (priorButton != null && targetButton != null && priorButton.hasToolbarFocus()) { targetButton.requestToolbarFocus(); }
+		}
+		if (!back) { self._previous.setEnabled(false); }
+		if (!forward) { self._next.setEnabled(false); }
+	}
+
+	/// Request a relative move. Repeated steps use the last accepted page.
+	public @ui void step(int delta) {
+		var handler = self._handler;
+		if (handler == null || !self._group.isOpen() || self._index < 0) { return; }
+		if ((delta == -1 && self._index > 0) || (delta == 1 && self._index + 1 < self._count)) {
+			handler.requestPage(self, self._index + delta);
+		}
+	}
+
+	/// Arrange the heading and native controls, returning their row height.
+	public double arrange(double x, double y, double width) { return self._group.arrangeWithTitle(self._title, x, y, width); }
+}
+
+/// A single-selection tool rail. Each tool has one native focus target,
+/// activation handler and accessible name. The owner publishes selection,
+/// including -1 when an inspector is collapsed. The rail remains operable.
+class ToolbarRail {
+	private IScrollView _viewport;
+	private IContainer _group;
+	private Vector<IButton> _buttons = [];
+	private double _target;
+	private double _stride = 0.0;
+	private double _height = 0.0;
+	private int _selected = -1;
+
+	/// Mount a native material group inside a vertical scrolling viewport.
+	public ToolbarRail(IContainer parent) {
+		self._target = ControlMetrics.minimumHitTarget();
+		self._viewport = GUIApplicationSlot.require().createScrollView();
+		try {
+			self._viewport.setScrollBarsVisible(false, true);
+			self._viewport.setAutoHideScrollBars(true);
+			self._group = ToolbarGroup.create();
+			self._viewport.attach(self._group);
+			parent.attach(self._viewport);
+		} catch (string error) { self._viewport.close(); throw error; }
+	}
+
+	/// Append in keyboard order. Supply a short fallback for systems
+	/// without this symbol. The full localized name remains accessible.
+	public void appendAction(string label, string symbol, string tip, IButtonAction action, CallbackScope scope, string fallbackTitle) {
+		var button = GUIApplicationSlot.require().createButton("");
+		try {
+			ButtonPresentation.apply(button, label, symbol, tip, fallbackTitle=fallbackTitle);
+			button.setSelected(false);
+			button.onAction(action, scope);
+			ToolbarGroup.add(self._group, button, label);
+		} catch (string error) { button.close(); throw error; }
+		self._target = ControlMetrics.fit(self._target, button.fittingHeight());
+		self._buttons.push(button);
+	}
+
+	/// Update localized strings without disturbing the native control.
+	public void setLabel(int index, string label, string tip) {
+		var button = self._buttons.get(index);
+		button.setAccessibilityLabel(label);
+		button.setToolTip(tip);
+	}
+
+	/// The original focus target, including while its panel is collapsed.
+	public IButton buttonAt(int index) { return self._buttons.get(index); }
+
+	/// Republish after a click or model change without firing a command.
+	public void select(int index) {
+		if (index < -1 || index >= self._buttons.length) { throw "Invalid toolbar selection"; }
+		for (int i = 0; i < self._buttons.length; i++) { self._buttons.get(i).setSelected(i == index); }
+		if (index == self._selected) { return; }
+		self._selected = index;
+		self.reveal(index);
+	}
+
+	private void reveal(int index) {
+		if (index < 0 || self._stride <= 0.0 || self._height <= 0.0) { return; }
+		double top = (double)index * self._stride;
+		double bottom = top + self._stride - ToolbarGroup.spacing() + 2.0 * ToolbarGroup.padding();
+		double current = self._viewport.scrollOffset();
+		double next = Math.minDouble(top, Math.maxDouble(current, bottom - self._height));
+		if (next != current) { self._viewport.scrollTo(next); }
+	}
+
+	/// Center the controls across the rail, shrinking gaps before hit
+	/// targets. Short windows scroll instead of clipping the last tool.
+	public void arrange(double x, double y, double width, double height) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { throw "Invalid tool rail bounds"; }
+		double pad = ToolbarGroup.padding();
+		double gap = ToolbarGroup.spacing();
+		int count = self._buttons.length;
+		double inset = Math.minDouble(pad, Math.maxDouble(0.0, (width - self._target) * 0.5));
+		double span = width - 2.0 * inset;
+		double available = height - 2.0 * pad - gap * (double)(count - 1);
+		double edge = count == 0 ? 0.0 : Math.maxDouble(self._target, Math.minDouble(span, available / (double)count));
+		double total = ToolbarGroup.width(edge * (double)count, count);
+		bool resized = height != self._height || self._stride != edge + gap;
+		self._height = height;
+		self._stride = edge + gap;
+		self._viewport.arrange(x, y, width, Math.minDouble(total, height));
+		self._viewport.setContentSize(width, total);
+		self._group.arrange(0.0, 0.0, width, total);
+		int active = self._selected;
+		for (int i = 0; i < count; i++) {
+			var button = self._buttons.get(i);
+			button.arrange(inset, pad + self._stride * (double)i, span, edge);
+			if (resized) {
+				var native = (IToolbarButton?)button;
+				if (native != null && native.hasToolbarFocus()) { active = i; }
+			}
+		}
+		if (resized && total > height) { self.reveal(active); }
+	}
+}
+
+/// A mounted toolbar wraps before it scrolls. The native viewport handles
+/// continuous gestures. A mouse wheel can reach clipped controls too.
+class ToolbarViewport implements IViewScrollHandler {
+	private weak IScrollView? _viewport;
+	private double _viewportWidth = 0.0;
+	private double _extent = 0.0;
+	/// Full width, including controls outside the visible viewport.
+	public double width = 0.0;
+	/// Height to reserve above the workspace after wrapping.
+	public double height = 0.0;
+
+	public ToolbarViewport() {}
+
+	/// Use the returned parent for all row content. The row will wrap
+	/// commands and content before scrolling any pinned control offscreen.
+	public IContainer mount(IContainer parent, CallbackScope scope) {
+		var viewport = ToolbarGroup.horizontalViewport();
+		try {
+			viewport.onScroll(self, scope);
+			parent.attach(viewport);
+			self._viewport = viewport;
+			self._viewportWidth = 0.0;
+			return viewport;
+		} catch (string error) { viewport.close(); throw error; }
+	}
+
+	/// Native two-axis input passes through. A discrete mouse wheel can
+	/// also reach commands beyond the narrowest possible layout.
+	public bool scroll(AppScrollEvent event) {
+		var viewport = self._viewport;
+		return viewport != null && viewport.isOpen() && ScrollWheel.horizontal(viewport, event, ControlMetrics.minimumHitTarget() + ToolbarGroup.spacing(), self.width - self._viewportWidth);
+	}
+
+	/// Borrow the live host. Layout-only callers do not need a scroll view.
+	public IScrollView? viewport() {
+		var host = self._viewport;
+		return host != null && host.isOpen() ? host : null;
+	}
+
+	/// Return true when a newly clipped layout should reveal keyboard focus.
+	public bool placeViewport(double span) {
+		var host = self.viewport();
+		if (host == null) { return false; }
+		bool resized = span != self._viewportWidth || self.width != self._extent;
+		self._viewportWidth = span;
+		self._extent = self.width;
+		host.arrange(0.0, 0.0, span, self.height);
+		host.setContentSize(self.width, self.height);
+		return resized && span > 0.0 && self.width > span;
+	}
+
+	/// Move by the least distance that reveals an item. Prefer the leading
+	/// edge when the viewport is narrower than the control itself.
+	class void reveal(IScrollView host, double span, double left, double right) {
+		var position = host.offset();
+		double next = Math.minDouble(left, Math.maxDouble(position.x, right - span));
+		if (position.x != next) {
+			position.x = next;
+			host.scrollToOffset(position);
+		}
+	}
+
+	/// Current width of the clipping viewport.
+	public double viewportWidth() { return self._viewportWidth; }
+}
+
+/// A centered command strip between two anchored groups. Use the strip's
+/// overflow and compact readings first, then the trailing and leading
+/// groups' overflow. Restore each group as space permits after wrapping.
+/// Keep one row through resizes. It borrows the mounted controls during
+/// arrange and never changes their parent, focus order or material.
+class ToolbarRow extends ToolbarViewport {
+	/// Left edge of the center strip.
+	public double x = 0.0;
+	/// Vertical center of the strip, including its optional content.
+	public double centerY = 0.0;
+	/// Vertical center of the leading and trailing groups.
+	public double sideY = 0.0;
+	/// One-row width with all actions inline.
+	public double expandedWidth = 0.0;
+	/// Smallest one-row width with all primary commands still inline.
+	public double minimumWidth = 0.0;
+
+	public ToolbarRow() { super(); }
+
+	/// Solve the same placement for custom controls. The left and right
+	/// reservations include their edge insets and space before the strip.
+	public void layout(double width, double minimumHeight, double left, double right, double span, double middleHeight, double sideHeight = 0.0) {
+		double sides = Math.maxDouble(minimumHeight, sideHeight);
+		double middle = Math.maxDouble(minimumHeight, middleHeight);
+		self.width = Math.maxDouble(width, Math.maxDouble(left + right, span));
+		self.expandedWidth = left + span + right;
+		self.minimumWidth = self.expandedWidth;
+		if (self.expandedWidth <= self.width) {
+			self.height = Math.maxDouble(sides, middle);
+			self.sideY = self.height * 0.5;
+			self.centerY = self.sideY;
+			self.x = Math.maxDouble(left, Math.minDouble((self.width - span) * 0.5, self.width - right - span));
+		} else {
+			self.height = sides + middle;
+			self.sideY = sides * 0.5;
+			self.centerY = sides + middle * 0.5;
+			self.x = (self.width - span) * 0.5;
+		}
+	}
+
+	private class double groupWidth(ToolbarGroup? group) {
+		return group != null && group.isOpen() && group.isVisible() ? group.fittingWidth() : 0.0;
+	}
+
+	/// Place leading, primary, content, secondary and trailing in that order.
+	/// A content reservation survives temporary changes of editor visibility.
+	/// A mounted row can give the content its own line at small widths.
+	/// Supply a measured readout group in place of fixed content to stack
+	/// paired values after the row has used its native overflow menu.
+	/// Returns the total height.
+	public double arrange(double width, double minimumHeight, ToolbarGroup? leading, ToolbarGroup primary, IView? content = null, double contentWidth = 0.0, double contentHeight = 0.0, ToolbarGroup? secondary = null, ToolbarGroup? trailing = null, double gap = 8.0, ToolbarGroup? readout = null) {
+		if (!Math.isFinite(gap) || gap < 0.0 || !Math.isFinite(contentWidth) || contentWidth < 0.0 || !Math.isFinite(contentHeight) || contentHeight < 0.0) { throw "Invalid toolbar dimensions"; }
+		if (content != null && readout != null) { throw "A toolbar row accepts one central display"; }
+		if (!primary.isOpen()) { self.layout(0.0, 0.0, 0.0, 0.0, 0.0, 0.0); return 0.0; }
+		if (content == null || !content.isOpen()) { contentWidth = 0.0; }
+		double start = ToolbarRow.groupWidth(leading);
+		double end = ToolbarRow.groupWidth(trailing);
+		double mainWidth = ToolbarRow.groupWidth(primary);
+		double middleHeight = mainWidth > 0.0 ? primary.outerHeight() : 0.0;
+		double contentX = mainWidth > 0.0 ? mainWidth + gap : 0.0;
+		double fullContent = contentWidth;
+		double compactContent = contentWidth;
+		if (readout != null && readout.isOpen() && readout.isVisible()) {
+			fullContent = readout.readoutWidth(false);
+			compactContent = readout.readoutWidth(true);
+			contentHeight = readout.outerHeight();
+		}
+
+		// Reserve the smallest usable strip before either anchor fits.
+		// Each anchor applies just one plan even if the strip must wrap.
+		double strip = compactContent > 0.0 ? contentX + compactContent : mainWidth;
+		if (secondary != null && secondary.isOpen() && secondary.isVisible()) {
+			double actions = secondary.widthFitting(0.0);
+			if (actions > 0.0) { strip += actions + (strip > 0.0 ? gap : 0.0); }
+		}
+		double before = start > 0.0 ? 2.0 * gap : gap;
+		double after = end > 0.0 ? 2.0 * gap : gap;
+		double sideRoom = width - before - after;
+		double narrowSides = before + after;
+		double fullSides = narrowSides;
+		double sideHeight = 0.0;
+		if (leading != null && start > 0.0) {
+			double budget = sideRoom;
+			if (trailing != null && end > 0.0) { budget -= trailing.widthFitting(0.0); }
+			var leftFit = leading.fitRow(budget - strip, budget);
+			start = leftFit.width;
+			narrowSides += leftFit.minimumWidth;
+			fullSides += leftFit.expandedWidth;
+			sideHeight = leading.outerHeight();
+		}
+		if (trailing != null && end > 0.0) {
+			var rightFit = trailing.fitRow(sideRoom - start - strip, sideRoom - start);
+			end = rightFit.width;
+			narrowSides += rightFit.minimumWidth;
+			fullSides += rightFit.expandedWidth;
+			sideHeight = Math.maxDouble(sideHeight, trailing.outerHeight());
+		}
+		double left = before + start;
+		double right = after + end;
+		if (readout != null && readout.isOpen() && readout.isVisible()) {
+			double reserve = strip - compactContent;
+			// Choose the first row that can retain every reading. If the row
+			// has to wrap anyway, use the extra space for the full captions.
+			double room = width - left - right - reserve;
+			if (room < compactContent) { room = width - 2.0 * gap - reserve; }
+			if (room < compactContent && self.viewport() != null) { room = width - 2.0 * gap; }
+			bool stack = room < fullContent;
+			readout.stackReadouts(stack);
+			contentWidth = stack ? compactContent : fullContent;
+		}
+		double span = mainWidth;
+		if (contentWidth > 0.0) {
+			span = contentX + contentWidth;
+			middleHeight = Math.maxDouble(middleHeight, contentHeight);
+		}
+		double offset = span > 0.0 ? span + gap : 0.0;
+		double expanded = span;
+		var viewport = self.viewport();
+		bool mounted = viewport != null;
+		if (secondary != null && secondary.isOpen() && secondary.isVisible()) {
+			double alone = mounted && contentWidth > 0.0 ? width - 2.0 * gap - contentX : -1.0;
+			var fit = secondary.fitRow(width - left - right - offset, width - 2.0 * gap - offset, alone);
+			if (fit.width > 0.0) {
+				span = offset + fit.width;
+				expanded = offset + fit.expandedWidth;
+				middleHeight = Math.maxDouble(middleHeight, secondary.outerHeight());
+			}
+		}
+		bool separate = mounted && contentWidth > 0.0 && span + 2.0 * gap > width;
+		if (separate) {
+			span = span > offset ? contentX + span - offset : mainWidth;
+			offset = contentX;
+		}
+		double extent = separate ? Math.maxDouble(span, contentWidth) : span;
+		self.layout(Math.maxDouble(width, extent + 2.0 * gap), minimumHeight, left, right, span, middleHeight, sideHeight);
+		double contentLeft = self.x + contentX;
+		double contentTop = self.centerY - contentHeight * 0.5;
+		if (separate) {
+			contentLeft = (self.width - contentWidth) * 0.5;
+			contentTop = self.height;
+			self.height += contentHeight + ToolbarGroup.padding();
+		}
+		bool reveal = self.placeViewport(width);
+		self.minimumWidth = narrowSides + strip;
+		self.expandedWidth = fullSides + expanded + (fullContent - contentWidth);
+		if (leading != null && start > 0.0) { leading.moveCentered(gap, self.sideY); }
+		if (mainWidth > 0.0) { primary.moveCentered(self.x, self.centerY); }
+		if (content != null && contentWidth > 0.0) { content.arrange(contentLeft, contentTop, contentWidth, contentHeight); }
+		if (readout != null && contentWidth > 0.0) { readout.moveCentered(contentLeft, contentTop + contentHeight * 0.5); }
+		if (secondary != null && span > offset) { secondary.moveCentered(self.x + offset, self.centerY); }
+		if (trailing != null && end > 0.0) { trailing.moveCentered(self.width - end - gap, self.sideY); }
+		if (reveal && viewport != null) {
+			if (leading != null && start > 0.0) { leading.revealFocus(viewport, width); }
+			if (mainWidth > 0.0) { primary.revealFocus(viewport, width); }
+			if (readout != null && contentWidth > 0.0) { readout.revealFocus(viewport, width); }
+			var focus = (IRecycledSlotFocus?)viewport;
+			if (content != null && contentWidth > 0.0 && focus != null && focus.hasSlotFocus(content)) {
+				ToolbarViewport.reveal(viewport, width, contentLeft, contentLeft + contentWidth);
+			}
+			if (secondary != null && span > offset) { secondary.revealFocus(viewport, width); }
+			if (trailing != null && end > 0.0) { trailing.revealFocus(viewport, width); }
+		}
+		return self.height;
+	}
+}
+
+/// Left-to-right toolbar with an elastic slot and two trailing groups.
+/// Modes can exchange a search field for navigation in the slot without
+/// moving other controls or the workspace. Hidden groups reserve their
+/// positions. Only the final actions participate in native overflow.
+class ToolbarFlow extends ToolbarViewport {
+	/// Frame of the flexible slot. All y positions are row tops.
+	public double contentX = 0.0;
+	public double contentY = 0.0;
+	public double contentWidth = 0.0;
+	/// Group immediately after the slot.
+	public double adjacentX = 0.0;
+	public double adjacentY = 0.0;
+	/// Group before the final actions.
+	public double trailingX = 0.0;
+	public double trailingY = 0.0;
+	/// Final group, anchored at the trailing edge.
+	public double actionsX = 0.0;
+	public double actionsY = 0.0;
+
+	public ToolbarFlow() { super(); }
+
+	/// Bring the flexible editor into view before a keyboard Find action.
+	public void revealContent() {
+		var host = self.viewport();
+		double span = self.viewportWidth();
+		if (host != null && span > 0.0 && self.width > span) {
+			ToolbarViewport.reveal(host, span, self.contentX, self.contentX + self.contentWidth);
+		}
+	}
+
+	/// Measure already-sized groups without changing their controls.
+	public void layout(double width, double rowHeight, double leading, double minimumContent, double preferredContent, double adjacent, double trailing, double actions, double gap = 8.0) {
+		double widest = Math.maxDouble(minimumContent, Math.maxDouble(Math.maxDouble(leading, adjacent), Math.maxDouble(trailing, actions)));
+		self.width = Math.maxDouble(width, widest + 2.0 * gap);
+		double right = self.width - gap;
+		double left = leading + 2.0 * gap;
+		self.contentY = left + minimumContent <= right ? 0.0 : rowHeight;
+		self.contentX = self.contentY == 0.0 ? left : gap;
+		double next = self.contentX + minimumContent + gap;
+		self.adjacentY = next + adjacent <= right ? self.contentY : self.contentY + rowHeight;
+		double after = (self.adjacentY == self.contentY ? next : gap) + adjacent + gap;
+
+		// Prefer a complete trailing pair over an isolated action on a new row.
+		self.actionsX = right - actions;
+		bool pair = gap + trailing + gap <= self.actionsX;
+		self.trailingX = (pair ? self.actionsX - gap : right) - trailing;
+		self.trailingY = self.trailingX >= after ? self.adjacentY : self.adjacentY + rowHeight;
+		self.actionsY = pair ? self.trailingY : self.trailingY + rowHeight;
+		double end = self.trailingY == self.contentY ? self.trailingX - gap : right;
+		if (self.adjacentY == self.contentY) { end -= adjacent + gap; }
+		self.contentWidth = Math.minDouble(Math.maxDouble(preferredContent, minimumContent), end - self.contentX);
+		self.adjacentX = self.adjacentY == self.contentY ? self.contentX + self.contentWidth + gap : gap;
+		self.height = self.actionsY + rowHeight;
+	}
+
+	/// Fit the actions beside all groups, then beside the trailing group,
+	/// then on a separate row. Only the final fit affects the live menu.
+	public double arrange(double width, double rowHeight, ToolbarGroup leading, double minimumContent, double preferredContent, ToolbarGroup adjacent, ToolbarGroup trailing, ToolbarGroup actions, double gap = 8.0, IView? content = null, ToolbarGroup? alternate = null) {
+		if (!leading.isOpen() || !adjacent.isOpen() || !trailing.isOpen() || !actions.isOpen()) {
+			self.layout(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+			return 0.0;
+		}
+		double start = leading.fittingWidth();
+		double after = adjacent.fittingWidth();
+		double end = trailing.fittingWidth();
+		double available = width - start - minimumContent - after - end - 6.0 * gap;
+		actions.fit(available, width - end - 3.0 * gap, width - 2.0 * gap);
+		self.layout(width, rowHeight, start, minimumContent, preferredContent, after, end, actions.fittingWidth(), gap);
+		bool reveal = self.placeViewport(width);
+		double center = rowHeight * 0.5;
+		leading.moveCentered(gap, center);
+		if (alternate != null && alternate.isOpen()) { alternate.moveCentered(self.contentX, self.contentY + center); }
+		adjacent.moveCentered(self.adjacentX, self.adjacentY + center);
+		trailing.moveCentered(self.trailingX, self.trailingY + center);
+		actions.moveCentered(self.actionsX, self.actionsY + center);
+		var host = self.viewport();
+		if (reveal && host != null) {
+			leading.revealFocus(host, width);
+			adjacent.revealFocus(host, width);
+			trailing.revealFocus(host, width);
+			actions.revealFocus(host, width);
+			if (alternate != null && alternate.isOpen()) { alternate.revealFocus(host, width); }
+			var focus = (IRecycledSlotFocus?)host;
+			if (content != null && content.isOpen() && focus != null && focus.hasSlotFocus(content)) { self.revealContent(); }
+		}
+		return self.height;
+	}
+}
+
 /// Forwards an inline button's queued action with the same id as a toolbar press.
 class WindowCommandAction implements IButtonAction {
 	private string _id;
@@ -273,6 +1857,8 @@ class InlineCommand {
 	public bool flexible;
 	/// Fitting width measured when content changes.
 	public double width;
+	/// Whether the provider displayed a native symbol without a title.
+	public bool symbolOnly;
 	/// Fitting height measured when content changes.
 	public double height;
 
@@ -286,6 +1872,7 @@ class InlineCommand {
 
 	/// Refreshes intrinsic size without laying out the entire command bar.
 	public void measure() {
+		self.symbolOnly = self.button.title().isEmpty();
 		self.width = self.button.fittingWidth();
 		self.height = self.button.fittingHeight();
 	}
@@ -397,6 +1984,13 @@ class WindowCommandGroup {
 		self._flexible = self._flexible || flexible;
 	}
 
+	/// Lets the system place navigation commands. Inline rows retain insertion order.
+	public void setItemNavigation(string id, bool navigation) {
+		self.requireOpen();
+		if (self._row == null) { self._toolbar.setItemNavigation(id, navigation); return; }
+		self.inlineItem(id);
+	}
+
 	/// Gives native overflow a preference. Inline rows wrap and retain every command.
 	public void setItemPriority(string id, ToolbarItemPriority priority) {
 		self.requireOpen();
@@ -444,7 +2038,7 @@ class WindowCommandGroup {
 		int springs = 0;
 		for item in self._order {
 			height = ControlMetrics.fit(height, item.height);
-			natural += ControlMetrics.fit(target, item.width) + gap;
+			natural += ToolbarGroup.actionWidth(target, item.width, item.symbolOnly) + gap;
 			if (item.separated) { natural += pad; }
 			if (item.flexible) { springs++; }
 		}
@@ -453,7 +2047,7 @@ class WindowCommandGroup {
 		double y = pad;
 		double width = 0.0;
 		for item in self._order {
-			double w = ControlMetrics.fit(target, item.width);
+			double w = ToolbarGroup.actionWidth(target, item.width, item.symbolOnly);
 			double space = (item.separated ? pad : 0.0) + (item.flexible ? stretch : 0.0);
 			if (x > pad && x + space + w + pad > available + 0.001) {
 				x = pad;

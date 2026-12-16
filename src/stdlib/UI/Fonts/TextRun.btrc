@@ -1,7 +1,65 @@
 //! Text and font settings passed to a provider that returns an owned rasterized line.
 
 import Library.Core.Bytes;
+import Library.Core.Math;
 import Library.Media.Image;
+
+import ./OpenType/FontContainer.btrc;
+
+/// A font source scoped to a text cache. A packaged face never needs
+/// to be installed or registered globally. Each cache retains its source.
+class TextFont {
+	private string _family;
+	private Bytes? _bytes;
+	private int _index;
+	private TextFont? _fallback;
+
+	private TextFont(string family, Bytes? bytes, int index, TextFont? fallback = null) {
+		self._family = family;
+		self._bytes = bytes;
+		self._index = index;
+		self._fallback = fallback;
+	}
+
+	/// The platform's current UI font.
+	class TextFont system() { return TextFont("", null, 0); }
+
+	/// Select an installed family or face by name.
+	class TextFont installed(string name) {
+		string family = name.trim();
+		if (family.isEmpty() || !Bytes.fromString(family).isNulFreeUtf8()) { throw "A font name must be nonempty UTF-8"; }
+		return TextFont(family, null, 0);
+	}
+
+	/// Snapshot a font at asset load, expanding gzip, WOFF or WOFF2 once.
+	/// faceIndex selects a zero-based collection face. Only the
+	/// selected face is retained. A bundled fallback supplies characters
+	/// the primary face cannot draw without installing either font. Chain
+	/// additional faces from last to first, all prepared at asset load.
+	@blocking(compute)
+	class TextFont packaged(Bytes bytes, int faceIndex = 0, TextFont? fallback = null) {
+		if (fallback != null && fallback.data() == null) { throw "A bundled fallback needs packaged font bytes"; }
+		var source = FontContainer(bytes, faceIndex, true);
+		if (source.faceIndex != 0) { throw "A single-face font has no such collection index"; }
+		return TextFont("", source.bytes, source.faceIndex, fallback);
+	}
+
+	/// Next private face to try for a missing character cluster.
+	public TextFont? fallback() { return self._fallback; }
+
+	/// True when the provider should choose the system UI face.
+	public bool isSystem() { return self._bytes == null && self._family.isEmpty(); }
+	/// Name requested from the installed font catalog.
+	public string family() { return self._family; }
+	/// Borrowed read-only font data for the selected provider.
+	public Bytes? data() { return self._bytes; }
+	/// Face index in data(), zero when the source has been expanded to one face.
+	public int faceIndex() { return self._index; }
+}
+
+/// A provider may reuse one prepared face across runs of the same cache.
+/// Each worker has a separate cache, so native handles never migrate.
+interface ITextFontState {}
 
 /// One shaped line in backing pixels. Providers return an owned, white,
 /// straight-alpha image; callers own tinting, placement and caching.
@@ -18,16 +76,28 @@ class TextRun {
 	private int _fontSize;
 	private int _lineHeight;
 	private int _weight;
+	private TextFont _font;
+	/// Optional provider state retained by the owner of this run.
+	public ITextFontState? fontState = null;
+
+	/// The shared range for owner-rendered and worker-rendered text.
+	class void validateTypography(int fontSize, int lineHeight, int weight) {
+		if (fontSize < 8 || fontSize > 256 || lineHeight < fontSize || lineHeight > 512 || (weight != 400 && weight != 500 && weight != 600 && weight != 700)) { throw "Invalid text run typography"; }
+	}
 
 	/// Specifies text and its backing-pixel font size, line height and weight.
-	public TextRun(string text, int fontSize, int lineHeight, int weight = 400) {
+	public TextRun(string text, int fontSize, int lineHeight, int weight = 400, TextFont? font = null) {
 		if (text == null || text.length > 4096 || !Bytes.fromString(text).isNulFreeUtf8() || text.contains("\n") || text.contains("\r")) { throw "Text run requires bounded, single-line UTF-8"; }
-		if (fontSize < 8 || fontSize > 256 || lineHeight < fontSize || lineHeight > 512 || (weight != 400 && weight != 500 && weight != 600 && weight != 700)) { throw "Invalid text run typography"; }
+		TextRun.validateTypography(fontSize, lineHeight, weight);
 		self._text = text;
 		self._fontSize = fontSize;
 		self._lineHeight = lineHeight;
 		self._weight = weight;
+		self._font = font == null ? TextFont.system() : font;
 	}
+
+	/// The font that shapes this run.
+	public TextFont font() { return self._font; }
 
 	/// Text displayed or edited by the control.
 	public string text() { return self._text; }
@@ -48,16 +118,47 @@ class TextRasterization {
 	private TextRun _run;
 	private Image? _image = null;
 
-	/// Creates a request that the provider completes with a painted image.
-	public TextRasterization(TextRun run) { self._run = run; }
+	private int _edge;
+	private int _width = 0;
+	private int _height = 0;
+
+	/// A positive edge limits coverage storage, never the shaped line.
+	/// Zero asks the provider for a full-resolution image.
+	public TextRasterization(TextRun run, int edge = 0) {
+		if (edge < 0) { throw "Invalid coverage size"; }
+		self._run = run;
+		self._edge = edge;
+	}
 
 	/// Returns the text run supplied to the rasterizer.
 	public TextRun run() { return self._run; }
 
-	/// Records the rasterized image as the result of this request.
-	public void complete(Image image) {
+	/// Maximum coverage length along an axis for a given shaped extent.
+	public int coverageSize(int extent) { return self._edge > 0 ? Math.min(extent, self._edge) : extent; }
+
+	/// Original backing dimensions, including overhangs, before sampling.
+	public int layoutWidth() { return self._width; }
+	public int layoutHeight() { return self._height; }
+
+	/// Providers that shape before allocating can paint straight into a
+	/// smaller buffer and supply the original dimensions. A provider that
+	/// returns full coverage instead gets an area-filtered reduction.
+	public void complete(Image image, int layoutWidth = 0, int layoutHeight = 0) {
 		if (self._image != null || image == null) { throw "Invalid text rasterization completion"; }
-		self._image = image;
+		int width = layoutWidth == 0 ? image.width : layoutWidth;
+		int height = layoutHeight == 0 ? image.height : layoutHeight;
+		if (width < image.width || height < image.height) { throw "Invalid text layout extent"; }
+		int w = self.coverageSize(image.width);
+		int h = self.coverageSize(image.height);
+		if (w != image.width || h != image.height) {
+			var fitted = Image(w, h);
+			if (!image.resizeInto(fitted)) { throw "Could not fit text coverage"; }
+			self._image = fitted;
+		} else {
+			self._image = image;
+		}
+		self._width = width;
+		self._height = height;
 	}
 
 	/// Returns the rasterization result if the provider supplied one.

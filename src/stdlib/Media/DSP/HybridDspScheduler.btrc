@@ -83,7 +83,7 @@ class HybridDspScheduler implements IDSP {
 		var gpu = self._gpu;
 		if (gpu == null) { return DspStats(cpuStats.dispatches, 0L, cpuStats.cpuDispatches, self.backendName(), false); }
 		DspStats gpuStats = gpu.stats();
-		return DspStats(cpuStats.dispatches + gpuStats.dispatches, gpuStats.gpuDispatches, cpuStats.cpuDispatches, self.backendName(), gpuStats.isHardwareGpu);
+		return DspStats(cpuStats.dispatches + gpuStats.dispatches, gpuStats.gpuDispatches, cpuStats.cpuDispatches + gpuStats.cpuDispatches, self.backendName(), gpuStats.isHardwareGpu);
 	}
 
 	/// Closes both underlying backends. Idempotent.
@@ -122,6 +122,15 @@ class HybridDspScheduler implements IDSP {
 			return self._cpu.aggregate(inputs, weights, mode, softClipCeiling);
 		}
 		return gpu.aggregate(inputs, weights, mode, softClipCeiling);
+	}
+
+	public void processStudioBatch(SignalBuffer input, SignalBuffer output, IStudioBatch voices, SignalBuffer? sidechain = null, int bank = 0, int first = 0, int frames = -1) {
+		var gpu = self._gpu;
+		if (gpu == null || (self.preferCpuForStateful(input) && !output.gpuDirty && (sidechain == null || !sidechain.gpuDirty))) {
+			self._cpu.processStudioBatch(input, output, voices, sidechain, bank, first, frames);
+			return;
+		}
+		gpu.processStudioBatch(input, output, voices, sidechain, bank, first, frames);
 	}
 
 	/// Routes small live slices to CPUDSP and larger multi-track buffers to GPUDSP.

@@ -78,6 +78,18 @@ struct BtrcRealtimePlatform {
 
 long long btrcRealtimePlatformNow(void) { return (long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
+long long btrcRealtimeMonotonicNanoseconds(void) { return (long long)clock_gettime_nsec_np(CLOCK_MONOTONIC); }
+
+long long btrcRealtimeCpuNanoseconds(int process) {
+    return (long long)clock_gettime_nsec_np(process ? CLOCK_PROCESS_CPUTIME_ID : CLOCK_THREAD_CPUTIME_ID);
+}
+
+int btrcRealtimeDemoteCurrentThread(void) {
+    thread_standard_policy_data_t policy = {0};
+    return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_STANDARD_POLICY,
+        (thread_policy_t)&policy, THREAD_STANDARD_POLICY_COUNT) == KERN_SUCCESS;
+}
+
 void btrcRealtimePlatformSleep(long long nanoseconds) {
     if (nanoseconds <= 0) { return; }
     struct timespec nap = {(time_t)(nanoseconds / 1000000000LL), (long)(nanoseconds % 1000000000LL)};

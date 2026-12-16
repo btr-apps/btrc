@@ -26,6 +26,7 @@
 //! ```
 
 import Library.GPU.GPUTilePool;
+import Library.System.Concurrency.Cancellation;
 import Library.UI.Collections.ContentCache;
 import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
@@ -46,17 +47,18 @@ interface IThumbnailSource {
 }
 
 /// The tile a source writes one item into: a span of the GPU upload ring,
-/// or host memory when coarser tiers are derived from it. A worker reuses one
-/// per thread, so writing into it allocates nothing.
-class ThumbnailTile {
+/// or host memory when coarser tiers are derived from it. Each decode slot
+/// reuses one tile, so writing into it allocates nothing.
+class ThumbnailTile implements ICancellationToken {
+	private Atomic<unsigned int>* _wanted = null;
 	private GPUTileTarget? _target = null;
 	private int _extent = 0;
 	/// The tile edge in texels: the most the picture's long side may span.
 	public int edge = 0;
 	/// The stage the tile is for, 0 for the coarsest.
 	public int stage = 0;
-	/// The worker thread drawing it, for sources that keep per-worker
-	/// decode buffers.
+	/// The exclusive decode slot for reusable buffers. The slot may be
+	/// assigned to a different worker thread on a later call.
 	public int worker = 0;
 
 	/// An unbound tile.
@@ -66,12 +68,20 @@ class ThumbnailTile {
 	///
 	/// @param target where the pixels go
 	/// @param stage the stage
-	public void bind(GPUTileTarget target, int stage) {
+	/// @param wanted borrowed job flag valid through the end of drawThumbnail
+	public void bind(GPUTileTarget target, int stage, Atomic<unsigned int>* wanted = null) {
+		self._wanted = wanted;
 		self._target = target;
 		self._extent = 0;
 		self.edge = target.edge;
 		self.stage = stage;
 	}
+
+	/// A codec may sample this between rows until drawThumbnail returns.
+	public bool requested() { return self._wanted != null && self._wanted[0].load(MemoryOrder.ACQUIRE) == 0u; }
+
+	/// The worker clears the borrowed flag before returning the slot.
+	public void unbind() { self._wanted = null; self._target = null; }
 
 	private GPUTileTarget bound() {
 		var target = self._target;
@@ -190,7 +200,7 @@ class CachedThumbnailSource implements IThumbnailSource {
 		Bytes? cached = self._cache.get(key);
 		if (cached != null && tile.writeRecord(cached)) { return true; }
 		if (!self._source.drawThumbnail(item, tile)) { return false; }
-		if (tile.extent != 0) { self._cache.put(key, tile.record()); }
+		if (!tile.requested() && tile.extent != 0) { self._cache.put(key, tile.record()); }
 		return true;
 	}
 }

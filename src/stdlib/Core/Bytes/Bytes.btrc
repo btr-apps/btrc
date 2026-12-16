@@ -25,6 +25,8 @@
 
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Array;
+import Library.Core.Bytes.BitPattern;
+import Library.Core.Math.Float;
 
 /// Byte order of multibyte samples in a buffer.
 enum ByteOrder { LITTLE_ENDIAN_ORDER, BIG_ENDIAN_ORDER };
@@ -171,6 +173,21 @@ class Bytes {
 				p[i] = 0;
 			}
 		}
+	}
+
+	/// Allocate exactly the requested backing store for an external size.
+	/// Returns null on invalid bounds or allocation failure. As with other
+	/// collections, the small owner object itself uses normal ARC allocation.
+	class Bytes? tryZeros(int count, int limit = 2147483646) {
+		if (count < 0 || count > limit || count > 2147483646) { return null; }
+		var result = Bytes();
+		if (count == 0) { return result; }
+		char* storage = (char*)calloc((size_t)count, (size_t)1);
+		if (storage == null) { return null; }
+		result.data = storage;
+		result.len = count;
+		result.cap = count;
+		return result;
 	}
 
 	/// A new buffer of `count` zero bytes.
@@ -400,7 +417,7 @@ class Bytes {
 		if (target == null) { throw "Missing packed word destination"; }
 		var first = self.packedStart(offset, count, 2);
 		Span<const unsigned char> source = Span(first, count * 2);
-		target.copyPackedWords(targetOffset, source, 2, order == BIG_ENDIAN_ORDER, PackedSample.unsigned16);
+		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
 	}
 
 	/// Reads count unsigned 32-bit samples into target, starting at targetOffset.
@@ -408,7 +425,7 @@ class Bytes {
 		if (target == null) { throw "Missing packed word destination"; }
 		var first = self.packedStart(offset, count, 4);
 		Span<const unsigned char> source = Span(first, count * 4);
-		target.copyPackedWords(targetOffset, source, 4, order == BIG_ENDIAN_ORDER, PackedSample.unsigned32);
+		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
 	}
 
 	/// Widens count binary16 samples into target.
@@ -419,18 +436,37 @@ class Bytes {
 		target.copyPackedWords(targetOffset, source, 2, order == BIG_ENDIAN_ORDER, PackedSample.binary16);
 	}
 
-	private class float binary32(uint word) {
-		float value = 0.0f;
-		memcpy(&value, &word, sizeof(value));
-		return value;
-	}
-
 	/// Reinterprets count binary32 samples into target, preserving their bits.
 	public void readF32Into(int offset, Array<float> target, int targetOffset, int count, ByteOrder order) {
 		if (target == null) { throw "Missing packed word destination"; }
 		var first = self.packedStart(offset, count, 4);
 		Span<const unsigned char> source = Span(first, count * 4);
-		target.copyPackedWords(targetOffset, source, 4, order == BIG_ENDIAN_ORDER, Bytes.binary32);
+		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
+	}
+
+	private void appendScalars<T>(Array<T> samples, ByteOrder order, int offset, int length) {
+		if (samples == null || offset < 0 || offset > samples.length || length < -1) { throw "Invalid packed sample range"; }
+		if (length == -1) { length = samples.length - offset; }
+		if (length > samples.length - offset) { throw "Invalid packed sample range"; }
+		if (length == 0) { return; }
+		if ((size_t)length > (size_t)(2147483646 - self.len) / sizeof(T)) { throw "Bytes length overflow"; }
+		int count = length * (int)sizeof(T);
+		self.reserve(self.len + count);
+		Span<unsigned char> target = Span((unsigned char*)self.data + self.len, (size_t)count);
+		samples.copyPackedScalarsTo(offset, target, order == BIG_ENDIAN_ORDER);
+		self.len += count;
+	}
+
+	/// Appends unsigned 16-bit samples, with offset and length in samples.
+	/// A length of -1 includes the rest of the array.
+	public void appendU16Array(Array<unsigned short> samples, ByteOrder order, int offset = 0, int length = -1) {
+		self.appendScalars(samples, order, offset, length);
+	}
+
+	/// Appends binary32 samples without conversion or normalization.
+	/// Offset and length count samples. A length of -1 includes the rest.
+	public void appendF32Array(Array<float> samples, ByteOrder order, int offset = 0, int length = -1) {
+		self.appendScalars(samples, order, offset, length);
 	}
 
 	/// Appends the low 16 bits of `value` as two bytes, least significant first.
@@ -884,26 +920,11 @@ class PackedSample {
 	class uint unsigned32(uint word) { return word; }
 
 	/// Reads the low 16 bits of a word as an IEEE half-precision float.
-	class float binary16(uint word) {
-		uint half = word & 0xFFFFu;
-		uint sign = (half & 0x8000u) << 16;
-		uint exponent = (half >> 10) & 0x1Fu;
-		uint fraction = half & 0x3FFu;
-		uint bits = sign;
-		if (exponent == 0x1Fu) {
-			bits = sign | 0x7F800000u | (fraction << 13);
-		} else if (exponent != 0u) {
-			bits = sign | ((exponent + 112u) << 23) | (fraction << 13);
-		} else if (fraction != 0u) {
-			uint shifts = 0u;
-			while ((fraction & 0x400u) == 0u) {
-				fraction <<= 1;
-				shifts++;
-			}
-			bits = sign | ((113u - shifts) << 23) | ((fraction & 0x3FFu) << 13);
-		}
-		float value = 0.0f;
-		memcpy(&value, &bits, sizeof(value));
-		return value;
+	class float binary16(uint word) { return Float.fromHalf((int)(word & 0xffffu)); }
+
+	/// Reads the low 16 bits of a word as a signed sample.
+	class short signed16(uint word) {
+		int low = (int)(word & 0xffffu);
+		return (short)(low < 32768 ? low : low - 65536);
 	}
 }

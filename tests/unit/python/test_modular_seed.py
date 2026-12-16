@@ -248,7 +248,7 @@ def test_installed_interfaces_match_a_native_client(immutable_btrcc: Path, tmp_p
     seed.mkdir(parents=True)
     digest = None
     for record in prepared.glob("*/record.txt"):
-        if not record.read_bytes().endswith(b"group-interface-v2"):
+        if not record.read_bytes().endswith(b"group-interface-v3"):
             continue
         data = base64.b64decode(record.with_name("unit.c").read_bytes(), validate=True)
         markers = {}

@@ -16,6 +16,16 @@ class SemanticTypeSystem {
 
 	public Node? canonical(Node? typeExpr) { return SemanticTypeSystem.resolveTypedefType(typeExpr, self.analyzed.typedefTable); }
 
+	class string atomicPayloadRequirement() { return "must be bool, int, uint, long long, or a raw pointer"; }
+
+	/* The C11 lock-free family for an admitted scalar payload. */
+	class string atomicScalarFamily(string base) {
+		if (base == "bool") { return "BOOL"; }
+		if (base == "int" || base == "signed" || base == "signed int" || base == "uint" || base == "unsigned" || base == "unsigned int") { return "INT"; }
+		if (base == "long long" || base == "long long int" || base == "signed long long" || base == "signed long long int") { return "LLONG"; }
+		return "";
+	}
+
 	/* A plain source alias of its own declared C tag is a redeclaration. */
 	class bool isIdentityTypedef(Node declaration, Analyzed analyzed) {
 		if (declaration.kind != NK_TYPEDEF_DECL || analyzed.isNativeDeclaration(declaration)) { return false; }

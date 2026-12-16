@@ -7,7 +7,8 @@
 //! Fenwick tree of the lengths: finding which item is at an offset, the
 //! offset of an item, and changing one item's length each take O(log n)
 //! steps and allocate nothing. Growing, inserting and removing rebuild the
-//! tree in O(n).
+//! tree in O(n). With a uniform stride, all operations take constant
+//! time and no per-item storage is needed.
 //!
 //! @example
 //!     import Library.UI.Layout.ScrollExtents;
@@ -17,21 +18,110 @@
 //!     extents.setLength(0, 50.0);
 //!     if (extents.offsetOf(2) != 70.0 || extents.indexAt(60.0) != 1 || extents.total != 20030.0) { return 1; }
 
+import Library.Core.Math;
+
+/// Prefix sums of nonnegative lengths. Loading a document takes linear
+/// work. Changing one length, looking up an offset and finding the row at
+/// an offset take logarithmic work and need no temporary storage.
+class ScrollPrefix {
+	private double* _tree = null;
+	private int _capacity = 0;
+	private int _length = 0;
+	private int _highBit = 0;
+
+	/// Reuse the existing storage for up to count entries.
+	public void reset(int count) {
+		if (count < 0 || count > 1073741823) { throw "Invalid scroll prefix capacity"; }
+		if (count > self._capacity) {
+			int capacity = self._capacity < 64 ? 64 : self._capacity;
+			while (capacity < count) { capacity *= 2; }
+			double* tree = (double*)__btrc_safe_calloc((size_t)(capacity + 1), sizeof(double));
+			free(self._tree);
+			self._tree = tree;
+			self._capacity = capacity;
+		}
+		self._length = 0;
+		self._highBit = 0;
+	}
+
+	/// Append one measured length. A Fenwick node joins the disjoint
+	/// runs immediately preceding it. Each run is joined at most once.
+	@alloc(none)
+	public void append(double length) {
+		if (self._length >= self._capacity) { throw "Scroll prefix capacity exhausted"; }
+		self._length++;
+		int node = self._length;
+		int start = node - (node & -node);
+		if (start == 0) { self._highBit = node; }
+		for (int part = node - 1; part > start; part -= part & -part) { length += self._tree[part]; }
+		self._tree[node] = length;
+	}
+
+	/// Shift every boundary after index by the measured change.
+	@alloc(none)
+	public void adjust(int index, double delta) {
+		if (index < 0 || index >= self._length) { throw "Scroll prefix row outside the document"; }
+		if (delta == 0.0) { return; }
+		for (int node = index + 1; node <= self._length; node += node & -node) { self._tree[node] += delta; }
+	}
+
+	/// Sum of lengths before index. The sentinel at length is valid.
+	@alloc(none)
+	public double offsetOf(int index) {
+		if (index < 0 || index > self._length) { throw "Scroll prefix boundary outside the document"; }
+		double sum = 0.0;
+		for (int node = index; node > 0; node -= node & -node) { sum += self._tree[node]; }
+		return sum;
+	}
+
+	/// Number of complete rows before or at the boundary. A common
+	/// header height can change independently of the indexed detail.
+	@alloc(none)
+	public int completed(double offset, double header = 0.0) {
+		int position = 0;
+		for (int step = self._highBit; step > 0; step /= 2) {
+			int next = position + step;
+			if (next > self._length) { continue; }
+			double span = self._tree[next] + (double)step * header;
+			if (span <= offset) {
+				position = next;
+				offset -= span;
+			}
+		}
+		return position;
+	}
+
+	/// Release the prefix index.
+	public void __del__() {
+		free(self._tree);
+		self._tree = null;
+	}
+}
+
 /// Item lengths along one axis, estimated until measured.
 class ScrollExtents {
-	private double* _tree = null;
+	private ScrollPrefix _prefix = ScrollPrefix();
 	private float* _lengths = null;
 	private bool* _measured = null;
 	private int _count = 0;
 	private int _capacity = 0;
 	private int _measuredCount = 0;
 	private double _estimate;
-	private int _highBit = 0;
+	private bool _uniform = false;
 
 	/// Lengths for no items yet.
 	///
 	/// @param estimate the length an item has until it is measured
 	public ScrollExtents(double estimate) { self._estimate = estimate > 0.0 ? estimate : 1.0; }
+
+	/// A known stride needs no tree or measurement array. Every row is
+	/// already measured, even after a model change.
+	class ScrollExtents uniform(double length) {
+		if (length <= 0.0 || !Math.isFinite(length)) { throw "A uniform row needs a positive finite height"; }
+		var extents = ScrollExtents(length);
+		extents._uniform = true;
+		return extents;
+	}
 
 	/// How many items there are.
 	public int length {
@@ -40,7 +130,7 @@ class ScrollExtents {
 
 	/// How many items have a measured length.
 	public int measuredCount {
-		get { return self._measuredCount; }
+		get { return self._uniform ? self._count : self._measuredCount; }
 	}
 
 	/// The length of an item not yet measured. Setting it changes every
@@ -49,6 +139,7 @@ class ScrollExtents {
 		get { return self._estimate; }
 		set {
 			if (value <= 0.0 || value == self._estimate) { return; }
+			if (self._uniform) { throw "A uniform extent has a fixed stride"; }
 			self._estimate = value;
 			for (int index = 0; index < self._count; index++) {
 				if (!self._measured[index]) { self._lengths[index] = (float)value; }
@@ -59,36 +150,26 @@ class ScrollExtents {
 
 	private void reserve(int count) {
 		if (count <= self._capacity) { return; }
+		if (count > 1073741823) { throw "Scroll extent capacity overflow"; }
 		int capacity = self._capacity < 64 ? 64 : self._capacity;
 		while (capacity < count) { capacity *= 2; }
-		double* tree = (double*)__btrc_safe_calloc((size_t)(capacity + 1), sizeof(double));
 		float* lengths = (float*)__btrc_safe_calloc((size_t)capacity, sizeof(float));
 		bool* measured = (bool*)__btrc_safe_calloc((size_t)capacity, sizeof(bool));
 		for (int index = 0; index < self._count; index++) {
 			lengths[index] = self._lengths[index];
 			measured[index] = self._measured[index];
 		}
-		free(self._tree);
 		free(self._lengths);
 		free(self._measured);
-		self._tree = tree;
 		self._lengths = lengths;
 		self._measured = measured;
 		self._capacity = capacity;
 	}
 
 	/* Rebuilds the Fenwick tree from the lengths in O(n). */
-	@alloc(none)
 	private void rebuild() {
-		int count = self._count;
-		for (int index = 1; index <= count; index++) { self._tree[index] = (double)self._lengths[index - 1]; }
-		for (int index = 1; index <= count; index++) {
-			int parent = index + (index & -index);
-			if (parent <= count) { self._tree[parent] += self._tree[index]; }
-		}
-		int bit = 1;
-		while (bit * 2 <= count) { bit *= 2; }
-		self._highBit = count > 0 ? bit : 0;
+		self._prefix.reset(self._count);
+		for (int index = 0; index < self._count; index++) { self._prefix.append((double)self._lengths[index]); }
 	}
 
 	/// Sets the number of items. New items take the estimate; items past
@@ -98,6 +179,7 @@ class ScrollExtents {
 	public void resize(int count) {
 		int wanted = count > 0 ? count : 0;
 		if (wanted == self._count) { return; }
+		if (self._uniform) { self._count = wanted; return; }
 		self.reserve(wanted);
 		for (int index = wanted; index < self._count; index++) {
 			if (self._measured[index]) { self._measuredCount--; }
@@ -117,6 +199,7 @@ class ScrollExtents {
 	public void insert(int index, int count) {
 		if (index < 0 || index > self._count) { throw "ScrollExtents: insert position outside the items"; }
 		if (count <= 0) { return; }
+		if (self._uniform) { self._count += count; return; }
 		self.reserve(self._count + count);
 		for (int from = self._count - 1; from >= index; from--) {
 			self._lengths[from + count] = self._lengths[from];
@@ -137,6 +220,7 @@ class ScrollExtents {
 	public void remove(int index, int count) {
 		if (index < 0 || count < 0 || index + count > self._count) { throw "ScrollExtents: removed range outside the items"; }
 		if (count == 0) { return; }
+		if (self._uniform) { self._count -= count; return; }
 		for (int at = index; at < index + count; at++) {
 			if (self._measured[at]) { self._measuredCount--; }
 		}
@@ -150,6 +234,7 @@ class ScrollExtents {
 
 	/// Forgets every measurement.
 	public void clearMeasurements() {
+		if (self._uniform) { return; }
 		for (int index = 0; index < self._count; index++) {
 			self._lengths[index] = (float)self._estimate;
 			self._measured[index] = false;
@@ -170,6 +255,7 @@ class ScrollExtents {
 	@alloc(none)
 	public double lengthOf(int index) {
 		self.check(index);
+		if (self._uniform) { return self._estimate; }
 		return (double)self._lengths[index];
 	}
 
@@ -180,7 +266,7 @@ class ScrollExtents {
 	@alloc(none)
 	public bool isMeasured(int index) {
 		self.check(index);
-		return self._measured[index];
+		return self._uniform || self._measured[index];
 	}
 
 	/// Records an item's measured length.
@@ -191,6 +277,10 @@ class ScrollExtents {
 	@alloc(none)
 	public double setLength(int index, double length) {
 		self.check(index);
+		if (self._uniform) {
+			if (length != self._estimate) { throw "A uniform extent cannot change one row"; }
+			return 0.0;
+		}
 		if (!self._measured[index]) {
 			self._measured[index] = true;
 			self._measuredCount++;
@@ -198,8 +288,7 @@ class ScrollExtents {
 		double old = (double)self._lengths[index];
 		self._lengths[index] = (float)length;
 		double delta = (double)self._lengths[index] - old;
-		if (delta == 0.0) { return 0.0; }
-		for (int node = index + 1; node <= self._count; node += node & -node) { self._tree[node] += delta; }
+		self._prefix.adjust(index, delta);
 		return delta;
 	}
 
@@ -210,9 +299,8 @@ class ScrollExtents {
 	@alloc(none)
 	public double offsetOf(int index) {
 		if (index < 0 || index > self._count) { throw "ScrollExtents: offset index outside the items"; }
-		double sum = 0.0;
-		for (int node = index; node > 0; node -= node & -node) { sum += self._tree[node]; }
-		return sum;
+		if (self._uniform) { return (double)index * self._estimate; }
+		return self._prefix.offsetOf(index);
 	}
 
 	/// The sum of every length.
@@ -229,24 +317,18 @@ class ScrollExtents {
 	public int indexAt(double offset) {
 		if (self._count == 0) { return -1; }
 		if (offset <= 0.0) { return 0; }
-		int position = 0;
-		double remaining = offset;
-		for (int step = self._highBit; step > 0; step /= 2) {
-			int next = position + step;
-			if (next <= self._count && self._tree[next] <= remaining) {
-				position = next;
-				remaining -= self._tree[next];
-			}
+		if (self._uniform) {
+			double row = offset / self._estimate;
+			return row >= (double)self._count ? self._count - 1 : (int)row;
 		}
+		int position = self._prefix.completed(offset);
 		return position < self._count ? position : self._count - 1;
 	}
 
 	/// Frees the storage.
 	public void __del__() {
-		free(self._tree);
 		free(self._lengths);
 		free(self._measured);
-		self._tree = null;
 		self._lengths = null;
 		self._measured = null;
 	}

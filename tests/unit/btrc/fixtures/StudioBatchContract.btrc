@@ -1,0 +1,329 @@
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.DynamicTimeWarp;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.IDSP;
+import Library.Media.DSP.RealtimeDeEsser;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.Signal;
+import Library.Media.DSP.StreamingVocalBatch;
+import Library.Media.DSP.StreamingVocalTuner;
+import Library.Media.DSP.StudioAutomation;
+import Library.Media.DSP.StudioBatch;
+import Library.Media.DSP.StudioVoice;
+
+// Compare a real interleaved voice, fed a frame at a time, with a planar
+// stream crossing the tile boundary and an unrelated subrange boundary.
+int compareStream(IDSP cpu, string model) {
+	var spec = SignalSpec(1, 2, STUDIO_TILE_FRAMES * 2 + 17);
+	var source = SignalBuffer(spec);
+	var output = SignalBuffer(spec);
+	var batch = StudioBatch(model, spec);
+	var live = StudioVoice.standard(model, spec.sampleRate);
+	var fields = StudioAutomation.fields(model);
+	var preset = EffectCatalog.preset(model, true);
+	Vector<float> controls = [];
+	for (int i = 0; i < fields.length; i++) { controls.push(preset.getParameter(fields.get(i))); }
+	batch.prepareBank(0, controls);
+	live.prepareBank(0, controls);
+	for (int i = 0; i < spec.frames; i++) {
+		source.data[i] = i == 0 ? -0.8f : (float)(i % 9 - 4) * 0.07f;
+		source.data[i + spec.frames] = (float)(i % 17 - 7) * 0.04f;
+		output.data[i] = 11.0f;
+	}
+	int split = STUDIO_TILE_FRAMES + 3;
+	cpu.processStudioBatch(source, output, batch, null, 0, 0, split);
+	if (output.data[split] != 11.0f) { return 1; }
+	cpu.processStudioBatch(source, output, batch, null, 0, split, 0);
+	if (output.data[split] != 11.0f) { return 2; }
+	cpu.processStudioBatch(source, output, batch, null, 0, split);
+	for (int i = 0; i < spec.frames; i++) {
+		float pair[2];
+		pair[0] = source.data[i];
+		pair[1] = source.data[i + spec.frames];
+		if (!StudioVoices.processBlock(live.view(), 0, false, false, Span(pair), 2, 1)) { return 3; }
+		if (pair[0] != output.data[i] || pair[1] != output.data[i + spec.frames]) { return 4; }
+	}
+	// A new frame count is still the same stream. The next samples must
+	// contain the actual stored history, including the delay and reverb.
+	var shortSpec = SignalSpec(1, 2, 19);
+	if (!batch.matches(shortSpec) || batch.matches(SignalSpec(1, 2, 19, 44100))) { return 5; }
+	var tail = SignalBuffer(shortSpec);
+	cpu.processStudioBatch(tail, tail, batch);
+	float silence[38] = {};
+	if (!StudioVoices.processBlock(live.view(), 0, false, false, Span(silence), 2, 19)) { return 6; }
+	for (int i = 0; i < 19; i++) {
+		if (tail.data[i] != silence[i * 2] || tail.data[i + 19] != silence[i * 2 + 1]) { return 7; }
+	}
+	batch.reset();
+	cpu.processStudioBatch(source, source, batch);
+	for (int i = 0; i < spec.totalSamples(); i++) {
+		if (source.data[i] != output.data[i]) { return 8; }
+	}
+	batch.close();
+	batch.close();
+	live.close();
+	if (batch.matches(spec)) { return 9; }
+	return 0;
+}
+
+int detectorWindow(IDSP cpu) {
+	var spec = SignalSpec(2, 2, STUDIO_TILE_FRAMES * 3 + 1);
+	var signal = SignalBuffer(spec);
+	var output = SignalBuffer(spec);
+	for (int i = 0; i < spec.totalSamples(); i++) { signal.data[i] = 0.25f; }
+	var mono = SignalBuffer(SignalSpec(1, 1, STUDIO_TILE_FRAMES - 7));
+	for (int i = 0; i < mono.spec.frames; i++) { mono.data[i] = 1.0f; }
+	var batch = StudioBatch(EffectModels.studioCompressor(), spec);
+	Vector<float> controls = [-40.0f, 8.0f, 0.1f, 10.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f];
+	batch.prepareBank(0, controls);
+	cpu.processStudioBatch(signal, output, batch, mono);
+	// The final silent tile must not erase an earlier peak or meter.
+	if (batch.reductionDb() <= 0.0f || batch.compressorInputDb() <= StudioVoices.compressorInputDb(batch.view())) { return 11; }
+	if (batch.reductionDb(1) != batch.reductionDb(0) || batch.compressorInputDb(1) != batch.compressorInputDb(0)) { return 12; }
+	var stereo = SignalBuffer(spec);
+	for (int i = 0; i < spec.frames; i++) { stereo.data[spec.trackStride() + i] = 1.0f; }
+	batch.reset();
+	if (batch.reductionDb() != 0.0f || batch.compressorInputDb() != -96.0f) { return 13; }
+	cpu.processStudioBatch(signal, output, batch, stereo);
+	if (batch.reductionDb(1) <= batch.reductionDb(0)) { return 14; }
+	batch.close();
+	var gate = StudioBatch(EffectModels.studioGate(), spec);
+	gate.prepareBank(0, [-36.0f, 6.0f, 1.0f, 0.0f, 50.0f, 60.0f]);
+	cpu.processStudioBatch(signal, output, gate, stereo);
+	if (StudioVoices.gateOpen(gate.view(0)) || !StudioVoices.gateOpen(gate.view(1))) { return 15; }
+	gate.reset();
+	if (StudioVoices.gateOpen(gate.view(1))) { return 16; }
+	gate.close();
+	return 0;
+}
+
+int automationBoundary(IDSP cpu) {
+	var spec = SignalSpec(2, 3, 47);
+	var batch = StudioBatch(EffectModels.studioGainPan(), spec);
+	batch.prepareBank(0, [0.0f, 0.0f, 0.0f]);
+	var signal = SignalBuffer(spec);
+	for (int i = 0; i < spec.totalSamples(); i++) { signal.data[i] = 0.5f; }
+	cpu.processStudioBatch(signal, signal, batch, null, 0, 0, 1);
+	float edit[3] = {-6.0f, 1.0f, 1.0f};
+	if (!StudioVoices.automate(batch.view(1, 2), 0, Span(edit))) { return 21; }
+	if (batch.settledGains(spec, 0) != null) { return 22; }
+	cpu.processStudioBatch(signal, signal, batch, null, 0, 1);
+	float first = signal.at(1, 2, 0);
+	float next = signal.at(1, 2, 1);
+	float last = signal.at(1, 2, spec.frames - 1);
+	if (first != 0.5f || next >= first || last >= next || last <= 0.0f || signal.at(0, 2, 1) != first) { return 23; }
+	batch.reset();
+	cpu.processStudioBatch(signal, signal, batch, null, 0, 0, 1);
+	if (signal.at(1, 2, 0) >= 0.0f || signal.at(1, 2, 1) != next) { return 24; }
+	bool rejected = false;
+	try { cpu.processStudioBatch(signal, signal, batch, null, 1); } catch (string reason) { rejected = true; }
+	if (!rejected) { return 25; }
+	batch.close();
+	return 0;
+}
+
+// A wide bus shares the detector but never the crossover integrators.
+// Move the crossover, change mode twice before the first transition ends
+// and leave an unrelated channel silent through both edits.
+int deEsserEdits(IDSP cpu) {
+	struct RealtimeDeEsserState state = {};
+	struct RealtimeDeEsserExtras extra = {};
+	var spec = SignalSpec(1, 4, STUDIO_TILE_FRAMES + 3);
+	var batch = StudioBatch(EffectModels.studioDeEsser(), spec);
+	var signal = SignalBuffer(spec);
+	var output = SignalBuffer(spec);
+	Array<float> source = Array(spec.totalSamples());
+	Array<float> direct = Array(spec.totalSamples());
+	bool attenuated = false;
+	for (int block = 0; block < 12; block++) {
+		float split = block == 4 || block == 5 ? 0.0f : 1.0f;
+		float hz = block >= 5 ? 7400.0f : 6800.0f;
+		var p = RealtimeDeEsser.params(48000, hz, -30.0f, -12.0f, split);
+		int bank = block & 1;
+		batch.prepareBank(bank, [hz, -30.0f, -12.0f, split]);
+		if (block == 0) {
+			if (!RealtimeDeEsser.prepare(&state, p, &extra)) { return 31; }
+			if (RealtimeDeEsser.processInto(&state, Span(source), 4, Span(direct), 4, spec.frames)) { return 32; }
+		} else if (!RealtimeDeEsser.setParams(&state, p)) { return 33; }
+		for (int i = 0; i < spec.frames; i++) {
+			float t = (float)(block * spec.frames + i) / 48000.0f;
+			float key = 0.5f * Math.sin(6800.0f * Math.TAU() * t);
+			float low = 0.25f * Math.sin(250.0f * Math.TAU() * t);
+			source[i * 4] = key;
+			source[i * 4 + 1] = 0.0f;
+			source[i * 4 + 2] = low;
+			source[i * 4 + 3] = 0.0f;
+			for (int c = 0; c < 4; c++) { signal.set(0, c, i, source[i * 4 + c]); }
+		}
+		if (!RealtimeDeEsser.processInto(&state, Span(source), 4, Span(direct), 4, spec.frames, &extra)) { return 34; }
+		cpu.processStudioBatch(signal, output, batch, null, bank);
+		if (state.peakReductionDb != batch.reductionDb()) { return 35; }
+		if (state.peakReductionDb > 8.0f) { attenuated = true; }
+		for (int i = 0; i < spec.frames; i++) {
+			if (direct[i * 4 + 1] != 0.0f || direct[i * 4 + 3] != 0.0f) { return 36; }
+			for (int c = 0; c < 4; c++) {
+				if (output.at(0, c, i) != direct[i * 4 + c]) { return 37; }
+			}
+		}
+	}
+	if (!attenuated) { return 38; }
+	RealtimeDeEsser.reset(&state, &extra);
+	source.fill(0.0f);
+	if (!RealtimeDeEsser.processInto(&state, Span(source), 4, Span(direct), 4, spec.frames, &extra)) { return 39; }
+	for (int i = 0; i < direct.length; i++) { if (direct[i] != 0.0f) { return 40; } }
+	return 0;
+}
+
+// A continuous bypass must return the exact samples of every singer,
+// including the mono channel beyond a stereo pair. Switch output storage
+// and split the stream on both sides of its first delayed sample.
+int vocalHistories(IDSP cpu) {
+	for rate in [44100, 96000] {
+		var primary = StreamingVocalTuner(rate);
+		var batch = StreamingVocalBatch(primary);
+		var bypass = StreamingVocalTuners.bypassParams();
+		struct StreamingVocalScoreView score = {};
+		int delay = primary.latencySamples();
+		int pos = 0;
+		for frames in [delay - 1, 2, 37, delay + 3] {
+			var input = SignalBuffer(SignalSpec(3, 3, frames, rate));
+			var output = pos == 0 ? SignalBuffer(input.spec) : input;
+			for (int c = 0; c < 9; c++) {
+				for (int f = 0; f < frames; f++) {
+					input.data[c * frames + f] = (float)(1 + c * 4096 + pos + f) / 65536.0f;
+				}
+			}
+			batch.processSignal(cpu, input, output, bypass, score, (long long)pos);
+			for (int c = 0; c < 9; c++) {
+				for (int f = 0; f < frames; f++) {
+					int heard = pos + f - delay;
+					float expected = heard < 0 ? 0.0f : (float)(1 + c * 4096 + heard) / 65536.0f;
+					if (output.data[c * frames + f] != expected) { return 51; }
+				}
+			}
+			pos += frames;
+			if (StreamingVocalTuners.hopPhase(primary.view()) != pos % primary.hopSize()) { return 52; }
+		}
+		batch.reset();
+		var silence = SignalBuffer(SignalSpec(3, 3, delay + 1, rate));
+		batch.processSignal(cpu, silence, silence, bypass, score, 12345678901LL);
+		for (int i = 0; i < silence.data.length; i++) { if (silence.data[i] != 0.0f) { return 53; } }
+	}
+	return 0;
+}
+
+// Exercise both kinds of time displacement. An in-place render must
+// gather original samples before a later grain can read a past frame.
+int vocalAlignment(IDSP cpu) {
+	int rate = 48000;
+	int n = 4099;
+	var warp = StreamingVocalWarp(n, rate);
+	warp.add(0.0f, 0.0f, 0.0f);
+	warp.add(0.009f, 0.02f, -1.0f);
+	warp.add(0.071f, 0.054f, 2.0f);
+	warp.add(0.08f, 0.08f, 0.0f);
+	warp.seal();
+	var batch = StreamingVocalBatch(StreamingVocalTuner(rate));
+	var input = SignalBuffer(SignalSpec(2, 2, n, rate));
+	var output = SignalBuffer(input.spec);
+	struct StreamingVocalScoreView score = {};
+	var params = StreamingVocalTuners.fixedShiftParams(0.0f, 0.0f);
+	for (int i = 0; i < input.data.length; i++) { input.data[i] = 0.4f * Math.sin((float)i * 0.033f); }
+	batch.processSignal(cpu, input, output, params, score, 0LL, null, warp);
+	batch.processSignal(cpu, input, input, params, score, 0LL, null, warp);
+	for (int i = 0; i < input.data.length; i++) {
+		if (input.data[i] != output.data[i]) { return 54; }
+	}
+	return 0;
+}
+
+class AlignmentCosts implements ITimeWarpCosts {
+	private bool _gaps;
+
+	public AlignmentCosts(bool gaps) { self._gaps = gaps; }
+
+	public void distances(int row, int first, int end, Array<double> destination) {
+		for (int col = first; col < end; col++) {
+			bool allowed = !_gaps || (col == 0 && row < 2) || (col == 1 && row == 3);
+			destination[col] = allowed ? 0.0 : -1.0;
+		}
+	}
+}
+
+int exactAlignment() {
+	var tied = AlignmentCosts(false);
+	// A tie favors diagonal traceback at the end, so surplus columns
+	// belong to the first source frame and surplus rows to the first note.
+	var wide = DynamicTimeWarp.align(tied, 3, 5, 0.0f);
+	if (wide.column(0) != 0 || wide.column(1) != 3 || wide.column(2) != 4) { return 61; }
+	var tall = DynamicTimeWarp.align(tied, 5, 3, 0.0f);
+	if (!tall.repeated(1) || !tall.repeated(2) || tall.column(3) != 1 || tall.column(4) != 2) { return 62; }
+	var gaps = DynamicTimeWarp.guide(AlignmentCosts(true), 4, 2, 0.55, 2.80, 0.35);
+	if (gaps.column(0) != 0 || !gaps.repeated(1) || gaps.column(1) != 0 || gaps.column(2) != -1 || gaps.column(3) != 1) { return 63; }
+	var omitted = DynamicTimeWarp.guide(tied, 3, 4, 0.0, 0.0, 0.0);
+	for (int i = 0; i < 3; i++) { if (omitted.column(i) != -1) { return 64; } }
+	Array<double> credit = Array(5);
+	Array<double> extra = Array(5);
+	credit[2] = 1.0;
+	var phrase = DynamicTimeWarp.groups(tied, 5, 2, 0.30, credit, extra);
+	if (phrase.column(1) != 0 || phrase.column(2) != 1 || phrase.repeated(2) || !phrase.repeated(4)) { return 65; }
+	return 0;
+}
+
+// Deliberate overload between the two stages catches an illegal gain
+// collapse. The second page also catches stale GPU or host residency.
+int stereoPages(IDSP dsp) {
+	var page = StudioStereoPage(3, 44100);
+	float boost[3] = {18.0f, -0.4f, 1.0f};
+	float trim[3] = {-18.0f, 0.3f, 0.0f};
+	Vector<StudioBatch> chain = [page.stationaryGain(Span(boost)), page.stationaryGain(Span(trim))];
+	struct RealtimeGainPanState a = {};
+	struct RealtimeGainPanState b = {};
+	RealtimeGainPan.prepare(&a, RealtimeGainPan.params(44100, boost[0], boost[1], boost[2]));
+	RealtimeGainPan.prepare(&b, RealtimeGainPan.params(44100, trim[0], trim[1], trim[2]));
+	for (int k = 0; k < 2; k++) {
+		float source[6] = {32.0f, -48.0f, 0.125f, 0.0f, -0.25f, 0.25f};
+		source[3] = (float)k;
+		float reference[6];
+		for (int i = 0; i < 6; i++) { reference[i] = source[i]; }
+		if (!RealtimeGainPan.processBlock(&a, Span(reference), 2, 3) || !RealtimeGainPan.processBlock(&b, Span(reference), 2, 3)) { return 71; }
+		page.process(dsp, Span(source), chain);
+		for (int i = 0; i < 6; i++) {
+			if (source[i] != reference[i]) { return 72; }
+		}
+	}
+	page.close();
+	for stage in chain { stage.close(); }
+	return 0;
+}
+
+int main() {
+	IDSP cpu = CPUDSP(1);
+	Vector<string> models = [
+		EffectModels.studioGainPan(), EffectModels.studioCompressor(), EffectModels.studioGate(),
+		EffectModels.studioLimiter(), EffectModels.studioEq(), EffectModels.studioDrive(),
+		EffectModels.studioModulation(), EffectModels.studioDelay(), EffectModels.studioReverb(),
+		EffectModels.studioNeuralAmp(), EffectModels.studioTape(), EffectModels.studioDeEsser()
+	];
+	for (int i = 0; i < models.length; i++) {
+		int code = compareStream(cpu, models.get(i));
+		if (code != 0) { throw f"Studio stream {models.get(i)} diverged at case {code}"; }
+	}
+	int pages = stereoPages(cpu);
+	if (pages != 0) { return pages; }
+	int detector = detectorWindow(cpu);
+	if (detector != 0) { return detector; }
+	int edits = deEsserEdits(cpu);
+	if (edits != 0) { return edits; }
+	int voices = vocalHistories(cpu);
+	if (voices != 0) { return voices; }
+	int aligned = vocalAlignment(cpu);
+	if (aligned != 0) { return aligned; }
+	int path = exactAlignment();
+	if (path != 0) { return path; }
+	return automationBoundary(cpu);
+}

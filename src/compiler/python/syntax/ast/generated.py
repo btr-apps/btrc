@@ -641,6 +641,7 @@ class CallExpr:
     callee: expr
     args: list[expr] = _dc_field(default_factory=list)
     arg_names: list[str] = _dc_field(default_factory=list)
+    generic_args: list[TypeExpr] = _dc_field(default_factory=list)
     line: int = _dc_field(default=0, compare=False)
     col: int = _dc_field(default=0, compare=False)
 

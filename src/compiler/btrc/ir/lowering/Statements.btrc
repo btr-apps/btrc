@@ -138,8 +138,7 @@ class StatementLowerer implements ITryBodyLowering {
 		self.managedLifetime.pushCleanupScope();
 		self.managedLifetime.pushManagedScope();
 		if (declarations.length != sourceNames.length || declarations.length != types.length || declarations.length != owned.length) {
-			print("internal compiler error: incomplete synthetic binding metadata");
-			exit(1);
+			throw "internal compiler error: incomplete synthetic binding metadata";
 		}
 		int binding = 0;
 		while (binding < declarations.length) {
@@ -276,8 +275,7 @@ class StatementLowerer implements ITryBodyLowering {
 		for pad in pads {
 			Vector<IRNode> inner = holders.get(holders.length - 1).stmts();
 			if (inner.length == 0 || inner.get(inner.length - 1).kind != IRK_BLOCK) {
-				fprintf(stderr, "error: internal compiler error: a runtime-sized array's block is not where its pad goes\n");
-				exit(1);
+				throw "error: internal compiler error: a runtime-sized array's block is not where its pad goes";
 			}
 			holders.push(inner.get(inner.length - 1));
 		}
@@ -1114,8 +1112,7 @@ class StatementLowerer implements ITryBodyLowering {
 			return;
 		}
 		/* Unsupported statement kind: abort loudly (matches unsupported_node). */
-		print(f"irgen: unsupported statement kind {node.kind}");
-		exit(1);
+		throw f"error: irgen: unsupported statement kind {node.kind}";
 	}
 
 	private TryJumpFrame? activeReturnFrame() {
@@ -1419,8 +1416,7 @@ class StatementLowerer implements ITryBodyLowering {
          * references both dispatch through the shared ownership domain. */
 		if (et == null || !self.managedValues.isManaged(self.cTypes.resolveBodyType(et, self.context.activeTypeMap, self.context.genericBody || self.context.callDefaultTypeDepth > 0))) {
 			if (self.context.genericBody) { return; }
-			print("internal compiler error: non-managed release reached IR generation");
-			exit(1);
+			throw "internal compiler error: non-managed release reached IR generation";
 		}
 		ManagedReleaseSlotPlan releasePlan = self.managedTypes.planRelease(expression, self.context.ownershipEnvironment(varTypes));
 		ManagedReleaseSlot releaseSlot = self.expressions.lowerManagedReleaseSlot(releasePlan, varTypes, out, callableFlow);
@@ -1857,8 +1853,7 @@ class StatementLowerer implements ITryBodyLowering {
 		Node? iterType = self.expressions.resolvedExpressionType(iterable, varTypes);
 		if (self.analyzed.arrayIterationCapacityKeys.has(AstIdentity.key(iterable))) {
 			if (iterType == null) {
-				fprintf(stderr, "internal compiler error: fixed-array for-in at %d:%d has no resolved iterable type\n", node.line, node.col);
-				exit(1);
+				throw f"internal compiler error: fixed-array for-in at {node.line}:{node.col} has no resolved iterable type";
 			}
 			self.lowerFixedArrayForIn(node, iterType, varTypes, out, callableFlow);
 			self.context.leaveVarScope(varTypes);
@@ -1908,8 +1903,7 @@ class StatementLowerer implements ITryBodyLowering {
 
 		self.context.leaveVarScope(varTypes);
 		self.context.restoreSourceBindings(sourceBindings);
-		print("internal compiler error: unproven for-in iterable reached IR generation");
-		exit(1);
+		throw "internal compiler error: unproven for-in iterable reached IR generation";
 	}
 
 	private void lowerSpanForIn(Node node, IRNode irIter, Node iterType, string varName, Map<string, Node> varTypes, Vector<IRNode> out, CallableFlowState callableFlow) {
@@ -1952,8 +1946,7 @@ class StatementLowerer implements ITryBodyLowering {
 		string nVar = self.context.freshTemporary("__n");
 		Node? getMethod = ControlFlowValidator.iterableMethod(iterType, "iterGet", self.analyzed);
 		if (getMethod == null) {
-			fprintf(stderr, "internal compiler error: iterable '%s' at %d:%d has no iterGet method\n", iterType.base, node.line, node.col);
-			exit(1);
+			throw f"internal compiler error: iterable '{iterType.base}' at {node.line}:{node.col} has no iterGet method";
 		}
 		Node elemT = ControlFlowValidator.iterableResolvedTypeFor(getMethod.returnType, iterType, "iterGet", self.analyzed);
 		string elemC = self.iterValueC(elemT);
@@ -1994,8 +1987,7 @@ class StatementLowerer implements ITryBodyLowering {
 		nargs.push(IRNode.variable(iterVar));
 		Node? lenMethod = ControlFlowValidator.iterableMethod(iterType, "iterLen", self.analyzed);
 		if (lenMethod == null) {
-			fprintf(stderr, "internal compiler error: iterable '%s' at %d:%d has no iterLen method\n", iterType.base, node.line, node.col);
-			exit(1);
+			throw f"internal compiler error: iterable '{iterType.base}' at {node.line}:{node.col} has no iterLen method";
 		}
 		Node lenType = ControlFlowValidator.iterableResolvedTypeFor(lenMethod.returnType, iterType, "iterLen", self.analyzed);
 		out.push(IRNode.variableDeclaration(self.cTypes.lower(lenType), nVar, IRNode.call(calleePrefix + "_iterLen", nargs)));
@@ -2056,8 +2048,7 @@ class StatementLowerer implements ITryBodyLowering {
 		IRNode start = IRNode.literal("0");
 		IRNode step = IRNode.literal("1");
 		if (args.length < 1 || args.length > 3) {
-			print(f"irgen: range expects 1 to 3 arguments, got {args.length}");
-			exit(1);
+			throw f"error: irgen: range expects 1 to 3 arguments, got {args.length}";
 		}
 		Vector<IRNode> lowered = [];
 		for argument in args { lowered.push(self.expressions.lowerExpr(argument, varTypes, callableFlow)); }

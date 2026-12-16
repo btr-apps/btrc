@@ -426,6 +426,7 @@ class AstCanonicalRenderer {
 	private IAstInterfaceSummary? interfaceSummary = null;
 	/* Positions are not part of an interface; a digest renders without them. */
 	private bool positions = true;
+	private bool templateBodies = true;
 	private int templateDepth = 0;
 	private Node? pendingBody = null;
 
@@ -434,9 +435,10 @@ class AstCanonicalRenderer {
 	/* Other groups instantiate generic templates and weave aspect hooks.
 	 * Keep those bodies in the interface and summarize other callables.
 	 * Moving a declaration alone leaves its interface unchanged. */
-	class AstCanonicalRenderer interfaceRenderer(IAstInterfaceSummary summary) {
+	class AstCanonicalRenderer interfaceRenderer(IAstInterfaceSummary summary, bool templateBodies = true) {
 		AstCanonicalRenderer renderer = AstCanonicalRenderer.positionFreeRenderer();
 		renderer.interfaceSummary = summary;
+		renderer.templateBodies = templateBodies;
 		return renderer;
 	}
 
@@ -496,7 +498,7 @@ class AstCanonicalRenderer {
 			sb.append(pad + "name=" + self.canonStr(node.name));
 			sb.append(pad + "generic_params=" + self.canonStrList(node.genericParams(), d + 1));
 			sb.append(pad + "generic_value_params=" + self.canonNodeList(node.genericValueParams(), d + 1));
-			bool keepBodies = node.isAspect || node.genericParams().length > 0;
+			bool keepBodies = node.isAspect || (self.templateBodies && node.genericParams().length > 0);
 			self.enterMembers(keepBodies);
 			sb.append(pad + "members=" + self.canonNodeList(node.members(), d + 1));
 			self.leaveMembers(keepBodies);
@@ -757,7 +759,7 @@ class AstCanonicalRenderer {
 			sb.append(pad + "generic_params=" + self.canonStrList(node.genericParams(), d + 1));
 			sb.append(pad + "generic_value_params=" + self.canonNodeList(node.genericValueParams(), d + 1));
 			sb.append(pad + "params=" + self.canonNodeList(node.params(), d + 1));
-			self.beginBody(node, node.bodyNode, node.genericParams().length > 0);
+			self.beginBody(node, node.bodyNode, self.templateBodies && node.genericParams().length > 0);
 			sb.append(pad + "body=" + self.canonNode(node.bodyNode, d + 1));
 			sb.append(pad + "gpu=" + self.canonNode(node.gpu, d + 1));
 			sb.append(pad + "is_realtime=" + self.canonBool(node.isRealtime));
@@ -874,6 +876,7 @@ class AstCanonicalRenderer {
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "initializer=" + self.canonNode(node.initializer, d + 1);
 			if (node.isState) { out = out + "\n" + self.spaces(2 * (d + 1)) + "is_state=" + self.canonBool(node.isState); }
 			if (node.isWeak) { out = out + "\n" + self.spaces(2 * (d + 1)) + "is_weak=" + self.canonBool(node.isWeak); }
+			if (node.decorators().length > 0) { out = out + "\n" + self.spaces(2 * (d + 1)) + "decorators=" + self.canonNodeList(node.decorators(), d + 1); }
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "name_line=" + self.canonInt(node.nameLine); }
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "name_col=" + self.canonInt(node.nameCol); }
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "line=" + self.canonInt(node.line); }
@@ -1101,6 +1104,7 @@ class AstCanonicalRenderer {
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "callee=" + self.canonNode(node.callee, d + 1);
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "args=" + self.canonNodeList(node.args(), d + 1);
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "arg_names=" + self.canonStrList(node.argNames(), d + 1);
+			out = out + "\n" + self.spaces(2 * (d + 1)) + "generic_args=" + self.canonNodeList(node.genericArgs(), d + 1);
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "line=" + self.canonInt(node.line); }
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "col=" + self.canonInt(node.col); }
 			return out + ")";
@@ -2111,6 +2115,9 @@ class TypeIdentity {
 		}
 		return "btrc_ZQg" + TypeIdentity.encodeNameAndTypes(base, args);
 	}
+
+	/// The concrete ARC descriptor used by both class definitions and checked queries.
+	class string arcDescriptorSymbol(string emittedName) { return "__btrc_" + emittedName + "_arc_type"; }
 
 	/* Writable class specialization entry point: fail closed on qualifiers. */
 	class string mangleGenericType(string base, Vector<Node> args) {

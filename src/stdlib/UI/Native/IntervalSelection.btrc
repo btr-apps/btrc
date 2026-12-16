@@ -1,0 +1,127 @@
+//! Selection and inverse viewport queries for editing timelines. Keep the
+//! interval index immutable while dragging. Paint unchanged intervals in
+//! the viewport, then the selection in its proposed position.
+
+import Library.Core.Collections.IntervalIndex;
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+
+/// Ordered stable identities with constant-time membership for visible rows.
+/// A marquee keeps its original selection alive until release, even if the
+/// pointer reverses direction or the gesture is cancelled.
+class IntervalSelection {
+	private Vector<string> _ids = [];
+	private Set<string> _selected = {};
+	private string _primary = "";
+	private int _anchor = -1;
+	private string _previous = "";
+	private bool _extend = false;
+	private long long _revision = 0LL;
+
+	/// Selected identities in command order. Borrow only after the marquee ends.
+	public Vector<string> ids { get { return self._ids; } }
+
+	/// The active handle without changing the order of a multi-selection.
+	public string primary { get { return self._anchor >= 0 && !self._extend && self._ids.length == self._anchor ? "" : self._primary; } }
+
+	/// Number of selected items, including an unfinished marquee.
+	public int count { get { return self._ids.length - (self._anchor >= 0 && !self._extend ? self._anchor : 0); } }
+
+	/// Changes when the visible selection or its primary handle changes.
+	public long long revision { get { return self._revision; } }
+
+	/// Test a visible identity. The temporary set contains only the current
+	/// marquee when a drag replaces the preceding selection.
+	public bool contains(string id) { return self._selected.contains(id); }
+
+	private void trim(int length) {
+		while (self._ids.length > length) {
+			int last = self._ids.length - 1;
+			self._selected.remove(self._ids.get(last));
+			self._ids.remove(last);
+		}
+	}
+
+	/// Empty the selection while keeping the buffers.
+	public void clear() {
+		if (self._anchor < 0 && self._ids.isEmpty()) { return; }
+		self._anchor = -1;
+		self._primary = "";
+		self._previous = "";
+		self.trim(0);
+		self._revision++;
+	}
+
+	/// Add a stable identity once. The first item becomes primary.
+	public void add(string id) {
+		if (id.isEmpty() || self.contains(id)) { return; }
+		if (self.count == 0) { self._primary = id; }
+		self._ids.push(id);
+		self._selected.add(id);
+		self._revision++;
+	}
+
+	/// Select one item, or focus a handle within a selection already made.
+	public void select(string id, bool preserve = false) {
+		if (!preserve || !self.contains(id)) { self.clear(); self.add(id); }
+		else if (id != self._primary) { self._primary = id; self._revision++; }
+	}
+
+	/// Extend or reduce the selection and focus the most recent handle.
+	public void toggle(string id) {
+		if (self._anchor >= 0) { self.finishMarquee(false); }
+		if (!self.contains(id)) { self.add(id); self._primary = id; return; }
+		self._selected.remove(id);
+		self._ids.remove(self._ids.indexOf(id));
+		self._primary = self._ids.isEmpty() ? "" : self._ids.get(self._ids.length - 1);
+		self._revision++;
+	}
+
+	/// Preserve the pre-press order for cancellation. Subsequent frames
+	/// replace just the candidates appended since this point.
+	public void beginMarquee(bool extend) {
+		if (self._anchor >= 0) { self.finishMarquee(false); }
+		self._anchor = self._ids.length;
+		self._previous = self._primary;
+		self._extend = extend;
+		if (!extend) { for id in self._ids { self._selected.remove(id); } }
+		self._revision++;
+	}
+
+	/// Remove the preceding frame's candidates before adding new visible hits.
+	public void resetMarquee() {
+		if (self._anchor < 0) { return; }
+		self.trim(self._anchor);
+		self._primary = self._previous;
+		self._revision++;
+	}
+
+	/// Commit the visible candidates or restore the pre-press selection.
+	public void finishMarquee(bool accept) {
+		if (self._anchor < 0) { return; }
+		if (!accept) {
+			self.resetMarquee();
+			if (!self._extend) { for id in self._ids { self._selected.add(id); } }
+		} else if (!self._extend) {
+			int count = self.count;
+			for (int i = 0; i < count; i++) { self._ids.set(i, self._ids.get(self._anchor + i)); }
+			while (self._ids.length > count) { self._ids.remove(self._ids.length - 1); }
+			if (count == 0) { self._primary = ""; }
+		}
+		self._anchor = -1;
+		self._previous = "";
+		self._revision++;
+	}
+
+	/// Find candidates for a translated or trimmed selection. A trim wider
+	/// than the viewport can invert the query bounds. Any surviving interval
+	/// must then span the inverse right boundary. Clip the returned candidates
+	/// to the view after applying the offsets.
+	class int queryPreview(IntervalIndex spans, double left, double right, double startOffset, double endOffset) {
+		if (right <= left || !Math.isFinite(left) || !Math.isFinite(right) || !Math.isFinite(startOffset) || !Math.isFinite(endOffset)) { return 0; }
+		double start = left - endOffset;
+		double end = right - startOffset;
+		return start < end ? spans.query(start, end) : spans.queryPoint(end);
+	}
+}

@@ -1,0 +1,74 @@
+import Library.Core.Collections.PersistentRegistry;
+import Library.Core.Collections.PersistentMap;
+import Library.Testing.Expect;
+
+class PracticeMark {
+	public int score;
+
+	public PracticeMark(int score) { self.score = score; }
+}
+
+void checkOrder(PersistentMap<PracticeMark> tree, Vector<string> expected) {
+	Expect.intEq(tree.count(), expected.length);
+	for (int i = 0; i < expected.length; i++) {
+		string key = expected.get(i);
+		Expect.strEq(tree.keyAt(i), key);
+		Expect.intEq(tree.indexOf(key), i);
+		Expect.isTrue(tree.at(i) == tree.get(key));
+	}
+	Expect.intEq(tree.indexOf("absent"), -1);
+	Expect.isTrue(!tree.has("absent") && tree.sameRoot(tree.remove("absent")));
+}
+
+int main() {
+	var empty = new PersistentMap<PracticeMark>();
+	var practice = empty;
+	Vector<string> keys = ["f", "d", "e", "b", "c", "a", "g", "i", "h", "k", "j"];
+	for (int i = 0; i < keys.length; i++) { practice = practice.put(keys.get(i), PracticeMark(i)); }
+	checkOrder(practice, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]);
+	var saved = practice;
+	var edited = practice.put("f", PracticeMark(20)).remove("a").remove("d").remove("k").remove("g");
+	checkOrder(edited, ["b", "c", "e", "f", "h", "i", "j"]);
+	Expect.isTrue(edited.get("e") == saved.get("e"), "unchanged values remain shared");
+	Expect.intEq(edited.at(3).score, 20);
+	Expect.intEq(saved.at(5).score, 0);
+	var diff = edited.changedKeys(saved);
+	Vector<string> expected = ["a", "d", "f", "g", "k"];
+	Expect.intEq(diff.length, expected.length);
+	var reversed = saved.changedKeys(edited);
+	Expect.intEq(reversed.length, expected.length);
+	for (int i = 0; i < expected.length; i++) {
+		Expect.strEq(diff.get(i), expected.get(i));
+		Expect.strEq(reversed.get(i), expected.get(i));
+	}
+	Expect.isTrue(saved.changedKeys(saved).isEmpty());
+	Expect.intEq(saved.changedKeys(empty).length, keys.length);
+	var rebuilt = empty;
+	for (int i = 0; i < saved.count(); i++) { rebuilt = rebuilt.put(saved.keyAt(i), saved.at(i)); }
+	Expect.isTrue(rebuilt.changedKeys(saved).isEmpty(), "shape changes alone do not invalidate records");
+	var window = edited.values(2, 3);
+	Expect.isTrue(window.length == 3 && window.get(0) == edited.at(2) && window.get(2) == edited.at(4));
+	Expect.isTrue(edited.values(edited.count(), 1).isEmpty());
+	Expect.isTrue(practice.sameRoot(saved) && !edited.sameRoot(saved));
+	for key in keys { practice = practice.remove(key); }
+	Expect.isTrue(practice.sameRoot(empty) && empty.count() == 0);
+	Expect.isTrue(saved.has("a") && saved.has("k"));
+	bool rejected = false;
+	try { edited.at(edited.count()); } catch (string failure) { rejected = true; }
+	Expect.isTrue(rejected);
+	var titles = new PersistentMap<string>();
+	titles = titles.put("é", "accent").put("", "empty").put("z", "last ASCII");
+	Expect.strEq(titles.keyAt(0), "");
+	Expect.strEq(titles.at(2), "accent");
+	var registry = new PersistentRegistry<PracticeMark>();
+	for (int i = 0; i < keys.length; i++) { registry = registry.put(keys.get(i), PracticeMark(i)); }
+	var replacement = registry.put("f", PracticeMark(50));
+	Expect.intEq(replacement.count(), keys.length);
+	Expect.intEq(replacement.values(0, 1).get(0).score, 50);
+	Expect.intEq(registry.values(0, 1).get(0).score, 0);
+	Expect.intEq(replacement.values(9, 2).get(1).score, 10);
+	Expect.isTrue(replacement.valuesByKey().get(0) == replacement.get("a"));
+	Expect.isTrue(replacement.get("missing") == null);
+	print("PASS: persistent map");
+	return 0;
+}

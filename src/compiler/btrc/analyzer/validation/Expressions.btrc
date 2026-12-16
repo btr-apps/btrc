@@ -458,6 +458,16 @@ class ExpressionValidator implements ICallInitializerValidator {
 	private bool validateGpuValueInitializer(Node canonical, Node value, string subject, Map<string, Node> vars) {
 		GpuType? gpuValue = self.gpuValues.valueType(canonical);
 		if (gpuValue == null) { return self.gpuValues.isStorage(canonical); }
+		if (gpuValue.rows == 8) {
+			if (value.elements().length > 2) {
+				TypeValidator.fail(subject + " has " + Strings.fromInt(value.elements().length) + " initializer elements but struct 'Float8' has 2 fields", value);
+			}
+			for (int i = 0; i < value.elements().length; i++) {
+				string fieldName = i == 0 ? "low" : "high";
+				self.validateInitializerValue(SemanticTypeSystem.primitive("Float4"), value.elements().get(i), subject + " field '" + fieldName + "'", vars);
+			}
+			return true;
+		}
 		if (gpuValue.isMatrix()) {
 			if (value.elements().length == 1 && value.elements().get(0).kind == NK_BRACE_INITIALIZER) {
 				Node column = self.gpuValues.typeExpr(gpuValue.column());
@@ -1093,6 +1103,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 				self.validateExpr(expression.callee.obj,  vars);
 				self.validateNativeCallbackRead(expression.callee, vars);
 				self.validateCalleeMember(expression.callee, vars);
+				if (expression.genericArgs().length > 0) { self.validateMethodTypeArguments(expression, vars); }
 			} else if (expression.callee == null || expression.callee.kind != NK_IDENTIFIER) {
 				self.validateExpr(expression.callee,  vars);
 			}
@@ -1265,6 +1276,31 @@ class ExpressionValidator implements ICallInitializerValidator {
 		}
 		if (self.state.analyzed.isClass(receiver.base) || self.state.analyzed.isGenericClass(receiver.base)) {
 			self.validateInstanceMemberProjection(callee, receiver, false, true);
+		}
+	}
+
+	private void validateMethodTypeArguments(Node call, Map<string, Node> vars) {
+		Node callee = call.callee;
+		Node object = callee.obj;
+		Node? receiver = null;
+		if (object.kind == NK_GENERIC_TYPE_REF) {
+			receiver = object.type;
+		} else if (object.kind == NK_IDENTIFIER && !vars.has(object.name) && self.state.analyzed.isClass(object.name)) {
+			receiver = SemanticTypeSystem.namedClass(object.name);
+		} else {
+			receiver = self.types.resolveAliases(self.types.inferType(object, vars));
+		}
+		Node? method = receiver == null ? null : SemanticTypeSystem.indexedMethod(receiver, callee.field, self.state.analyzed);
+		if (method == null || method.kind != NK_METHOD_DECL || method.genericParams().length == 0) {
+			TypeValidator.fail("Method '" + callee.field + "' does not take type arguments", call);
+			return;
+		}
+		if (call.genericArgs().length != method.genericParams().length) {
+			TypeValidator.fail("Generic method '" + callee.field + "' requires " + Strings.fromInt(method.genericParams().length) + " type argument(s)", call);
+		}
+		for (int i = 0; i < call.genericArgs().length; i++) {
+			Node argument = call.genericArgs().get(i);
+			self.types.validateDeclaredType(argument, "Type argument " + Strings.fromInt(i + 1) + " of method '" + callee.field + "'", "type-name", argument);
 		}
 	}
 
@@ -1696,7 +1732,14 @@ class ExpressionValidator implements ICallInitializerValidator {
 			}
 			bool interfaceQuery = source != null && target != null && self.state.analyzed.isInterface(source.base) && self.state.analyzed.isInterface(target.base) && target.isNullable && source.pointerDepth <= 1 && target.pointerDepth == 1 && !source.isArray && !target.isArray;
 			if (source != null && target != null && self.state.analyzed.isInterface(target.base) && !interfaceQuery && !self.operators.isNullType(source) && !self.operators.specializationIsSubtype(source, target)) { TypeValidator.fail("Interface casts require a proven implementation upcast or a nullable interface query", expression); }
-			if (source != null && target != null && self.state.analyzed.isInterface(source.base) && (self.state.analyzed.isClass(target.base) || self.state.analyzed.isGenericClass(target.base))) { TypeValidator.fail("Interface downcasts require a runtime type proof", expression); }
+			if (source != null && target != null && self.state.analyzed.isInterface(source.base)) {
+				Node? concrete = self.state.analyzed.classDecl(target.base);
+				if (concrete != null && (!target.isNullable || target.pointerDepth != 1 || source.pointerDepth > 1 || source.isArray || target.isArray ||
+					self.state.analyzed.nativeClassLanguage(target.base) != "" || concrete.isAbstract || concrete.isAspect ||
+					!self.state.analyzed.isSubclass(target.base, source.base))) {
+					TypeValidator.fail("Interface downcasts require a runtime type proof and a nullable concrete implementation", expression);
+				}
+			}
 			if (source != null && target != null && self.state.analyzed.nativeClassLanguage(source.base) == "objective-c" && self.state.analyzed.nativeClassLanguage(target.base) == "objective-c" && !self.state.analyzed.isSubclass(source.base, target.base)) {
 				/* Any Objective-C object may conform to a protocol, and any class
 				 * may implement one: casts to or from a protocol handle are checked. */

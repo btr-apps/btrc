@@ -233,8 +233,12 @@ static void verify_reentrant_drain(void) {
         assert(g_destroyed[i] == 1);
     }
     assert(g_hook_calls == 4);
-    assert(__btrc_tls.arc_deferred_head == NULL);
-    assert(__btrc_tls.arc_deferred_tail == NULL);
+    assert(__btrc_tls.arc_deferred.head == NULL);
+    assert(__btrc_tls.arc_deferred.tail == NULL);
+    assert(__btrc_tls.arc_deferred.count == 0);
+    assert(__btrc_tls.arc_retired.head == NULL);
+    assert(__btrc_tls.arc_retired.tail == NULL);
+    assert(__btrc_tls.arc_retired.count == 0);
     assert(__btrc_tls.arc_draining == 0);
 }
 
@@ -307,8 +311,12 @@ int main(void) {
         verify_root_mask_partition(mask);
     }
 #endif
-    assert(__btrc_tls.arc_deferred_head == NULL);
-    assert(__btrc_tls.arc_deferred_tail == NULL);
+    assert(__btrc_tls.arc_deferred.head == NULL);
+    assert(__btrc_tls.arc_deferred.tail == NULL);
+    assert(__btrc_tls.arc_deferred.count == 0);
+    assert(__btrc_tls.arc_retired.head == NULL);
+    assert(__btrc_tls.arc_retired.tail == NULL);
+    assert(__btrc_tls.arc_retired.count == 0);
     __btrc_cycle_state_cleanup();
     return 0;
 }

@@ -1,11 +1,9 @@
 import Library.UI.Native.ApplicationSlot;
-import Library.UI.Native.IButton;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
 import Library.UI.Native.IStack;
 import Library.UI.Native.MacOS.MacOSApplication;
-import Library.UI.Native.MacOS.MacOSButton;
 import Library.UI.Native.MacOS.MacOSContainer;
 import Library.UI.Native.MacOS.MacOSMaterialView;
 import Library.UI.Native.MacOS.MacOSStack;
@@ -26,12 +24,6 @@ class MaterialViewProvider {
 		var row = MacOSStack(false, spacing, MacOSToolbarLayout());
 		application.adopt(row);
 		return row;
-	}
-
-	class void toolbarAction(IButton button) {
-		var action = (IMacOSToolbarAction?)button;
-		if (action == null) { throw "Toolbar actions require a native macOS button"; }
-		action.useToolbarStyle();
 	}
 
 	class IMaterialView? tryCreate(MaterialViewKind kind) {

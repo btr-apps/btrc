@@ -177,8 +177,9 @@ static void toolbarAndSplit(void) {
 	btrcShimToolbarSetItemEnabled(toolbar, 4, false);
 	btrcShimToolbarSetItemLabel(toolbar, 1, "Reload");
 	btrcShimToolbarSetSearchText(toolbar, 3, "Restored");
+	btrcShimToolbarFocusSearch(toolbar, 3);
 	btrcShimToolbarSetSearchText(toolbar, 3, "");
-	expect(none(BTRC_SHIM_EVENT_TOOLBAR_SEARCH, 10u), "restoring and clearing a query reports no edit");
+	expect(none(BTRC_SHIM_EVENT_TOOLBAR_SEARCH, 10u), "restoring, focusing and clearing search report no edits");
 	expect(btrcShimToolbarContentInset(toolbar) == 0.0, "the bar takes nothing from the content");
 	expect(none(BTRC_SHIM_EVENT_TOOLBAR_TOGGLE, 10u), "checking an item reports nothing");
 	puts("PASS: a toolbar takes its items");

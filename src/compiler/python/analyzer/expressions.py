@@ -1569,9 +1569,17 @@ class ExpressionAnalyzer:
             )
             return
         if source.base in self.index.interface_table and target.base in self.index.class_table:
-            self.session.error(
-                "Interface downcasts require runtime type proof and are not supported", expression.line, expression.col
-            )
+            concrete = self.index.class_table[target.base]
+            if not (
+                target.is_nullable and target.pointer_depth == 1 and source.pointer_depth <= 1
+                and not source.is_array and not target.is_array
+                and not concrete.native_language and not concrete.is_abstract and not concrete.is_aspect
+                and self.types.is_subclass(target.base, source.base)
+            ):
+                self.session.error(
+                    "Interface downcasts require a runtime type proof and a nullable concrete implementation",
+                    expression.line, expression.col,
+                )
             return
         native_source = self.index.class_table.get(source.base)
         native_target = self.index.class_table.get(target.base)
@@ -2590,7 +2598,7 @@ class ExpressionAnalyzer:
             return (True, self._character_constant_value(expression.value))
         if isinstance(expression, Identifier):
             self._refuse_undefined_macro_use(expression)
-            return self._constant_identifier(expression.name, enum_owner, allowed)
+            return self._constant_identifier(expression.name, enum_owner, allowed, use=expression)
         if isinstance(expression, FieldAccessExpr):
             return self._constant_field(expression, enum_owner, allowed)
         if isinstance(expression, SizeofExpr):
@@ -2663,7 +2671,7 @@ class ExpressionAnalyzer:
             return (True, None)
         return (False, None)
 
-    def _constant_identifier(self, name, enum_owner, allowed):
+    def _constant_identifier(self, name, enum_owner, allowed, *, use=None):
         if enum_owner is not None:
             if name in allowed:
                 return (True, self.index.enum_constant_values.get((enum_owner, name)))
@@ -2703,7 +2711,13 @@ class ExpressionAnalyzer:
                 self._evaluating_globals.remove(name)
             if not valid or value is None:
                 return (False, None)
-            return self._converted_constant(value, target.base)
+            valid, converted = self._converted_constant(value, target.base)
+            # A C const object is not an integer constant expression. Record
+            # the converted value at this use, never at the declaration or
+            # a recursively visited initializer owned by a different group.
+            if use is not None and not self._evaluating_globals and valid and converted is not None:
+                self.session.constant_global_reads[id(use)] = converted
+            return valid, converted
         if self._is_constant_macro_name(name):
             return (True, None)
         return (False, None)
@@ -3074,6 +3088,10 @@ class ExpressionAnalyzer:
                 self._analyze_identifier_value(expr.callee, direct_callee=True)
             elif isinstance(expr.callee, FieldAccessExpr):
                 self._analyze_field_access(expr.callee, call_target=True)
+                if expr.generic_args and not self.calls.validate_method_type_arguments(
+                    expr, self.storage.active_type_parameters()
+                ):
+                    return
             else:
                 self._analyze_expr(expr.callee)
             self._infer_type(expr.callee)

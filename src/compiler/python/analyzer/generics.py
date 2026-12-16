@@ -15,7 +15,7 @@ from src.compiler.python.analyzer.program import (
     GenericMethodInstanceDependency,
     GenericTemplateDependency,
 )
-from src.compiler.python.analyzer.types import TypeIdentity, TypeShapeError
+from src.compiler.python.analyzer.types import TypeIdentity, TypeShapeError, TypeSystem
 from src.compiler.python.frontend.native.models import NativeHeaderSource, NativeInstantiatedProjection
 from src.compiler.python.frontend.sources import CompilerStdlibSource
 from src.compiler.python.syntax.ast.generated import (
@@ -32,7 +32,6 @@ from src.compiler.python.syntax.ast.generated import (
 
 if TYPE_CHECKING:
     from src.compiler.python.analyzer.program import AnalysisSession
-    from src.compiler.python.analyzer.types import TypeSystem
 
 _UNREGISTERED_GENERIC_INSTANCE_BASES = frozenset(
     {"Array", "Atomic", "List", "Map", "Mutex", "Set", "Span", "Thread", "Vector"}
@@ -61,8 +60,8 @@ _REALTIME_PAYLOAD_RULES = {
     "SlabPool": ("SlabPool<T> payload", "must be realtime POD without managed ownership", False),
     "ArenaSlice": ("ArenaSlice<T> payload", "must be realtime POD without managed ownership", False),
     "Span": ("Span<T> element type", "must be realtime POD without managed ownership", False),
-    "AtomicBuffer": ("AtomicBuffer<T> payload", "must be bool, int, uint, or a raw pointer", True),
-    "Atomic": ("Atomic<T> payload", "must be bool, int, uint, or a raw pointer", True),
+    "AtomicBuffer": ("AtomicBuffer<T> payload", TypeSystem.ATOMIC_PAYLOAD_REQUIREMENT, True),
+    "Atomic": ("Atomic<T> payload", TypeSystem.ATOMIC_PAYLOAD_REQUIREMENT, True),
 }
 
 
@@ -70,6 +69,7 @@ _REALTIME_PAYLOAD_RULES = {
 class GenericMethodInferencePlan:
     arguments: tuple
     bindings: tuple[tuple[int, int], ...]
+    explicit: tuple[TypeExpr, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1013,6 +1013,12 @@ class GenericAnalyzer:
         (after class-level substitution) against the corresponding argument's
         inferred type.
         """
+        if plan.explicit:
+            # The caller binds the entire list. Signature validation checks the
+            # value arguments against that specialization, including conversions.
+            if len(plan.explicit) != len(method.generic_params):
+                return None
+            return dict(zip(method.generic_params, plan.explicit))
         type_params = set(method.generic_params)
         effective_class_subs = {k: v for k, v in class_subs.items() if k not in type_params}
         subs: dict[str, TypeExpr] = {}

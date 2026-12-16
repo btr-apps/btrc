@@ -65,9 +65,23 @@ interface IPrefabSlots extends IPrefabPlacement {
 	void change(int slot, int node, int input, double value);
 }
 
+/// Optional native families in one compiled row. A slot keeps its controls
+/// while both the row key and variant are stable. When either changes, the
+/// host prepares the new controls before placement and receives every bound
+/// native input once, even when the replacement has the same values.
+interface IPrefabSlotVariants extends IPrefabSlots {
+	/// Nonnegative identity of the control variant for this row. Include
+	/// variant changes in the source's structural change ranges.
+	long long slotVariant(int index);
+	/// Prepare the native slot for its new owner. Keep the same shell when possible.
+	void prepareVariant(int slot, int index, long long variant, PrefabGeometry geometry);
+}
+
 /// Materializes and dematerializes `native = "focus"` or `native = "hover"` controls on demand.
 interface IPrefabMaterializer {
-	/// Materializes the native control for `node` in resident `slot` for row `key` at `box`.
+	/// Show the native control at its current viewport box. A repeated call for
+	/// the same node and key moves the existing control, even if its slot changed.
+	/// Preserve the field editor and selection until dematerialize.
 	///
 	/// @param slot physical slot
 	/// @param node control node in the compiled template
@@ -83,6 +97,70 @@ interface IPrefabMaterializer {
 	void dematerialize(int slot, int node, long long key);
 }
 
+/// GPU records follow screen order. A native subtree follows its key, even
+/// when a reorder puts that key in a different record. Keep both directions
+/// of the permutation so placement and control invalidation stay constant time.
+class PrefabSlotOrder {
+	private Array<int> _views;
+	private Array<int> _records;
+	private Array<int> _heads;
+	private Array<int> _next;
+
+	/// Reserve scratch space for one resident window.
+	public PrefabSlotOrder(int capacity) {
+		self._views = new Array<int>(capacity);
+		self._records = new Array<int>(capacity);
+		self._heads = new Array<int>(capacity);
+		self._next = new Array<int>(capacity);
+		for (int i = 0; i < capacity; i++) {
+			self._views[i] = i;
+			self._records[i] = i;
+		}
+	}
+
+	/// Native slot currently assigned to a record.
+	public int view(int record) { return self._views[record]; }
+
+	/// Record currently assigned to a native slot.
+	public int record(int slot) { return self._records[slot]; }
+
+	private int bucket(long long key) { return (int)((unsigned long long)key % (unsigned long long)self._heads.length); }
+
+	/// Preserve a bijection when changing a ring's modulus or row order.
+	public bool assign(int record, int slot) {
+		int displaced = self._views[record];
+		if (displaced == slot) { return false; }
+		int prior = self._records[slot];
+		self._views[record] = slot;
+		self._records[slot] = record;
+		self._views[prior] = displaced;
+		self._records[displaced] = prior;
+		return true;
+	}
+
+	/// Only structural edits need a key lookup. Ordinary scrolling keeps
+	/// the permutation and reuses the slot belonging to the outgoing row.
+	public bool follow(PrefabWindow previous, PrefabWindow current, Array<long long> keys, IPrefabSource source) {
+		if (previous.first == previous.end || current.first == current.end) { return false; }
+		int capacity = self._views.length;
+		for (int i = 0; i < capacity; i++) { self._heads[i] = -1; }
+		for (int i = previous.first; i < previous.end; i++) {
+			int slot = self._views[i % capacity];
+			int bucket = self.bucket(keys[slot]);
+			self._next[slot] = self._heads[bucket];
+			self._heads[bucket] = slot;
+		}
+		bool changed = false;
+		for (int i = current.first; i < current.end; i++) {
+			long long key = source.key(i);
+			int slot = self._heads[self.bucket(key)];
+			while (slot >= 0 && keys[slot] != key) { slot = self._next[slot]; }
+			if (slot >= 0 && self.assign(i % capacity, slot)) { changed = true; }
+		}
+		return changed;
+	}
+}
+
 /// One column's cached values and its compiled destinations.
 class PrefabColumnBinding {
 	/// Values indexed by physical slot.
@@ -92,7 +170,6 @@ class PrefabColumnBinding {
 	private long long _generation = 0LL;
 	private Vector<int> _nodes = [];
 	private Vector<int> _inputs = [];
-	private Vector<int> _nodeNatives = [];
 	private Vector<PrefabRecords> _records = [];
 	private Vector<int> _offsets = [];
 	private Vector<int> _widths = [];
@@ -108,13 +185,14 @@ class PrefabColumnBinding {
 		self._initialized = new Array<bool>(capacity);
 		for (int node = 0; node < template.nodeCount; node++) {
 			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { continue; }
-			int nativeMode = template.nodeNative.get(node);
+			// Lazy controls follow keys, not ring slots. They read a coherent
+			// snapshot after placement and all columns have finished updating.
+			if (template.nodeNative.get(node) != (int)PART_NATIVE_ALWAYS) { continue; }
 			int first = template.nodeFirstInput.get(node);
 			for (int input = first; input < first + template.nodeInputCount.get(node); input++) {
 				if (template.inputProp.get(input) == prop) {
 					self._nodes.push(node);
 					self._inputs.push(input);
-					self._nodeNatives.push(nativeMode);
 				}
 			}
 		}
@@ -146,25 +224,9 @@ class PrefabColumnBinding {
 		if (self._nodes.length > 0) { self._initialized[slot] = false; }
 	}
 
-	/// Replays the cached scalar value for `slot` to a newly materialized control `node`.
-	///
-	/// @param slot physical slot
-	/// @param node control node index
-	/// @param slots native host receiving the prop values
-	public void replayNode(int slot, int node, IPrefabSlots slots) {
-		if (!self._initialized[slot]) { return; }
-		double value = self.values[slot];
-		for (int i = 0; i < self._nodes.length; i++) {
-			if (self._nodes.get(i) == node) { slots.change(slot, node, self._inputs.get(i), value); }
-		}
-	}
-
-	private void write(int slot, double value, IPrefabSlots? slots, bool focused, bool hovered) {
+	private void write(int slot, int record, double value, IPrefabSlots? slots) {
 		if (slots != null) {
 			for (int i = 0; i < self._nodes.length; i++) {
-				int mode = self._nodeNatives.get(i);
-				if (mode == (int)PART_NATIVE_FOCUS && !focused) { continue; }
-				if (mode == (int)PART_NATIVE_HOVER && !hovered) { continue; }
 				slots.change(slot, self._nodes.get(i), self._inputs.get(i), value);
 			}
 		}
@@ -173,12 +235,12 @@ class PrefabColumnBinding {
 			var records = self._records.get(i);
 			if (self._widths.get(i) == 4) {
 				Float4 color = UIColors.hex((uint32_t)(int)value);
-				records.set(slot, offset, color.x);
-				records.set(slot, offset + 1, color.y);
-				records.set(slot, offset + 2, color.z);
-				records.set(slot, offset + 3, color.w);
+				records.set(record, offset, color.x);
+				records.set(record, offset + 1, color.y);
+				records.set(record, offset + 2, color.z);
+				records.set(record, offset + 3, color.w);
 			} else {
-				records.set(slot, offset, (float)value);
+				records.set(record, offset, (float)value);
 			}
 		}
 	}
@@ -190,11 +252,10 @@ class PrefabColumnBinding {
 	/// @param ranges reusable scratch ranges
 	/// @param damage output changed row indices
 	/// @param slots optional native host
-	/// @param keys resident row keys by slot
-	/// @param focusedKey currently focused row key, or -1
-	/// @param hoveredKey currently hovered row key, or -1
+	/// @param order optional native slot permutation
+	/// @param reordered whether draw records need new owners this frame
 	/// @returns number of changed values
-	public int update(PrefabWindow window, ChangeRanges moved, ChangeRanges ranges, ChangeRanges damage, IPrefabSlots? slots, Array<long long> keys, long long focusedKey, long long hoveredKey) {
+	public int update(PrefabWindow window, ChangeRanges moved, ChangeRanges ranges, ChangeRanges damage, IPrefabSlots? slots, PrefabSlotOrder? order = null, bool reordered = false) {
 		var column = self._column;
 		if (column == null) { throw "Missing prefab column"; }
 		ranges.clear();
@@ -207,13 +268,14 @@ class PrefabColumnBinding {
 			int first = ranges.all ? window.first : Math.max(window.first, ranges.first(i));
 			int end = ranges.all ? window.end : Math.min(window.end, ranges.end(i));
 			for (int index = first; index < end; index++) {
-				int slot = index % self.values.length;
+				int record = index % self.values.length;
+				int slot = order == null ? record : order.view(record);
 				double value = column.sample(index);
-				if (self._initialized[slot] && self.values[slot] == value) { continue; }
-				long long rowKey = keys[slot];
-				bool focused = focusedKey >= 0LL && rowKey == focusedKey;
-				bool hovered = hoveredKey >= 0LL && rowKey == hoveredKey;
-				self.write(slot, value, slots, focused, hovered);
+				if (self._initialized[slot] && self.values[slot] == value) {
+					if (reordered && !self._records.isEmpty()) { self.write(slot, record, value, null); }
+					continue;
+				}
+				self.write(slot, record, value, slots);
 				self.values[slot] = value;
 				self._initialized[slot] = true;
 				changes++;
@@ -222,6 +284,39 @@ class PrefabColumnBinding {
 		}
 		self._generation = generation;
 		return changes;
+	}
+}
+
+/// A template needs at most one live instance of each focus or hover node.
+/// Store its inputs with the control so reordering rows cannot replay stale
+/// values from the lane that happened to occupy its new slot.
+class PrefabLazyControl {
+	public int node;
+	public bool onFocus;
+	public long long key = -1LL;
+	public int index = -1;
+	public int slot = -1;
+	public BoundingBox box;
+	public bool invalidated = false;
+	private Array<double> _values;
+
+	public PrefabLazyControl(PrefabTemplate template, int node) {
+		self.node = node;
+		self.onFocus = template.nodeNative.get(node) == (int)PART_NATIVE_FOCUS;
+		self._values = new Array<double>(template.nodeInputCount.get(node));
+	}
+
+	/// Send the complete model on mount, then only changed inputs.
+	public void refresh(PrefabTemplate template, Vector<PrefabColumnBinding> bindings, IPrefabSlots slots, bool mounted) {
+		int first = template.nodeFirstInput.get(self.node);
+		for (int i = 0; i < self._values.length; i++) {
+			int prop = template.inputProp.get(first + i);
+			if (prop < 0) { continue; }
+			double value = bindings.get(prop).values[self.slot];
+			if (!mounted && value == self._values[i]) { continue; }
+			slots.change(self.slot, self.node, first + i, value);
+			self._values[i] = value;
+		}
 	}
 }
 
@@ -261,6 +356,9 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	public int activeMaterializedCount = 0;
 	private IPrefabSource _source;
 	private IPrefabSlots? _slots;
+	private IPrefabSlotVariants? _variants;
+	private Array<long long>? _slotVariants;
+	private PrefabSlotOrder? _order = null;
 	private IPrefabPlacement? _placement = null;
 	private IPrefabMaterializer? _materializer = null;
 	private IPrefabOffsets? _offsets;
@@ -288,11 +386,11 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	private bool _started = false;
 	private int _registryListener = 0;
 	private PrefabTemplate? _pendingTemplate = null;
-	private Vector<int> _lazyNodes = [];
-	private Vector<int> _lazyModes = [];
-	private Vector<int> _matSlot = [];
-	private Vector<long long> _matKey = [];
-	private Vector<bool> _matActive = [];
+	private bool _templateChanged = false;
+	private Vector<PrefabLazyControl> _lazyNodes = [];
+	private Vector<int> _conditionNodes = [];
+	private int _focusedIndex = -1;
+	private int _hoveredIndex = -1;
 	private bool _materializationDirty = false;
 
 	/// Allocates the ring and fills constant draw fields once.
@@ -313,14 +411,22 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		self._source = source;
 		self._slots = slots;
 		if (slots != null) { self._placement = slots; }
+		self._variants = (IPrefabSlotVariants?)slots;
+		if (slots != null) { self._order = PrefabSlotOrder(capacity); }
+		if (self._variants != null) {
+			var variants = new Array<long long>(capacity);
+			for (int slot = 0; slot < capacity; slot++) { variants[slot] = -1LL; }
+			self._slotVariants = variants;
+		}
 		self._offsets = offsets;
 		self._starts = new Array<double>(capacity);
+		for (int slot = 0; slot < capacity; slot++) { self._starts[slot] = -1.0; }
 		self._trailingSpace = trailingSpace;
 		if (offsets == null && trailingSpace != 0.0) { throw "Trailing space needs a row offset source"; }
 		self._margin = margin;
 		self._keys = new Array<long long>(capacity);
 		self.buildRecordsAndBindings(template, capacity);
-		self.rebuildLazyNodeTable(template);
+		self.compileNodeBindings(template);
 	}
 
 	private void fillConstants(PrefabTemplate template, int capacity) {
@@ -352,30 +458,81 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		}
 	}
 
-	private void rebuildLazyNodeTable(PrefabTemplate template) {
+	private void compileNodeBindings(PrefabTemplate template) {
 		self._lazyNodes = [];
-		self._lazyModes = [];
-		self._matSlot = [];
-		self._matKey = [];
-		self._matActive = [];
+		self._conditionNodes = [];
+		self._conditionNodes.reserve(template.nodeCount);
+		self._focusedIndex = -1;
+		self._hoveredIndex = -1;
 		self.activeMaterializedCount = 0;
 		for (int node = 0; node < template.nodeCount; node++) {
+			// Parent nodes precede their children. Jump directly between
+			// conditions, skipping intermediate layout nodes at frame time.
+			int parent = template.nodeParent.get(node);
+			int inherited = parent < 0 ? -1 : self._conditionNodes.get(parent);
+			self._conditionNodes.push(template.nodeWhen.get(node) >= 0 ? node : inherited);
 			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { continue; }
 			int mode = template.nodeNative.get(node);
 			if (mode == (int)PART_NATIVE_FOCUS || mode == (int)PART_NATIVE_HOVER) {
-				self._lazyNodes.push(node);
-				self._lazyModes.push(mode);
-				self._matSlot.push(-1);
-				self._matKey.push(-1LL);
-				self._matActive.push(false);
+				self._lazyNodes.push(PrefabLazyControl(template, node));
 			}
 		}
 		self._materializationDirty = self._lazyNodes.length > 0;
 	}
 
+	/// Row-dependent visibility shared by draw runs, accessibility and native
+	/// controls. The size class is shared and can be checked once per draw run.
+	public bool conditionsMatch(int index, int node) {
+		int gate = self._conditionNodes.get(node);
+		while (gate >= 0) {
+			if (self.value(index, self.template.nodeWhen.get(gate)) == 0.0) { return false; }
+			int parent = self.template.nodeParent.get(gate);
+			gate = parent < 0 ? -1 : self._conditionNodes.get(parent);
+		}
+		return true;
+	}
+
 	/// Number of allocated slots.
 	public int capacity {
 		get { return self._keys.length; }
+	}
+
+	/// Grow the same native host without retiring its visible controls.
+	/// Call on a newly bound collection before its first update, then retire
+	/// the old collection. Rebuild draw records and column values in the new
+	/// ring while keyed native subtrees keep their responders and scroll views.
+	public void inheritSlots(PrefabCollection previous) {
+		var order = self._order;
+		var variants = self._slotVariants;
+		var prior = previous._slotVariants;
+		if (self._started || self.window.end != self.window.first || previous == self || self.capacity < previous.capacity ||
+			self._slots != previous._slots || self._placement != previous._placement || order == null ||
+			(variants == null) != (prior == null) ||
+			self._materializer != previous._materializer || self.template.hash != previous.template.hash) {
+			throw "A prefab can only inherit compatible native slots before its first update";
+		}
+		for (int index = previous.window.first; index < previous.window.end; index++) {
+			int slot = previous.slot(index);
+			(void)order.assign(index % self.capacity, slot);
+			self._keys[slot] = previous._keys[slot];
+			self._starts[slot] = previous._starts[slot];
+			if (variants != null && prior != null) { variants[slot] = prior[slot]; }
+		}
+		self.window.first = previous.window.first;
+		self.window.end = previous.window.end;
+		self.focusedRowKey = previous.focusedRowKey;
+		self.selectedRowKey = previous.selectedRowKey;
+		self.hoveredRowKey = previous.hoveredRowKey;
+		// Transfer the editor and its input cache, never a second native
+		// owner. Disposing the old collection cannot close this responder.
+		if (previous.activeMaterializedCount > 0) {
+			var vacant = self._lazyNodes;
+			self._lazyNodes = previous._lazyNodes;
+			previous._lazyNodes = vacant;
+			self.activeMaterializedCount = previous.activeMaterializedCount;
+			previous.activeMaterializedCount = 0;
+			self._materializationDirty = true;
+		}
 	}
 
 	/// Supplies a placement host for a template containing a native slot.
@@ -384,8 +541,9 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// @returns this collection
 	/// @throws if the collection has already been placed or has a control host
 	public PrefabCollection positionWith(IPrefabPlacement host) {
-		if (self._started || self._slots != null) { throw "Configure one placement host before showing the collection"; }
+		if (self._started || self._placement != null) { throw "Configure one placement host before showing the collection"; }
 		self._placement = host;
+		self._order = PrefabSlotOrder(self.capacity);
 		return self;
 	}
 
@@ -394,8 +552,11 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// @param materializer callback receiving lazy materialize and dematerialize transitions
 	/// @returns this collection
 	public PrefabCollection materializeWith(IPrefabMaterializer materializer) {
+		if (self._materializer == materializer) { return self; }
+		self.dematerializeAll();
 		self._materializer = materializer;
 		self._materializationDirty = self._lazyNodes.length > 0;
+		if (self._started) { self.reconcileMaterialized(); }
 		return self;
 	}
 
@@ -444,6 +605,9 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		if (pending == null) { return false; }
 		self._pendingTemplate = null;
 		if (pending.hash == self.template.hash && pending.key == self.template.key) { return false; }
+		// A host may synchronize the template before calling update. Keep
+		// the layout dirty until its native slots have actually been placed.
+		self._templateChanged = true;
 		int capacity = self.capacity;
 		if (pending.structureHash() == self.template.structureHash()) {
 			self.template = pending;
@@ -461,12 +625,14 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		var placement = self._placement;
 		if (placement != null) {
 			for (int index = self.window.first; index < self.window.end; index++) {
-				placement.hide(index % capacity);
+				placement.hide(self.slot(index));
 			}
 		}
+		var variants = self._slotVariants;
 		for (int slot = 0; slot < capacity; slot++) {
 			self._keys[slot] = -1LL;
 			self._starts[slot] = -1.0;
+			if (variants != null) { variants[slot] = -1LL; }
 		}
 		self.template = pending;
 		self.geometry = pending.geometry();
@@ -475,7 +641,7 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 			int prop = pending.propIndex(self._boundPropNames.get(i));
 			if (prop >= 0) { self._bindings.get(prop).bind(self._boundColumns.get(i)); }
 		}
-		self.rebuildLazyNodeTable(pending);
+		self.compileNodeBindings(pending);
 		self._moved.invalidate();
 		self._replay.invalidate();
 		self.damage.invalidate();
@@ -521,79 +687,73 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		if (index < self.window.first || index >= self.window.end) { return false; }
 		if (node < 0 || node >= self.template.nodeCount) { return false; }
 		if (self.template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { return false; }
-		int mode = self.template.nodeNative.get(node);
-		if (mode == (int)PART_NATIVE_ALWAYS) { return true; }
-		long long rowKey = self._keys[index % self._keys.length];
-		if (mode == (int)PART_NATIVE_FOCUS) { return self.focusedRowKey >= 0LL && rowKey == self.focusedRowKey; }
-		if (mode == (int)PART_NATIVE_HOVER) { return self.hoveredRowKey >= 0LL && rowKey == self.hoveredRowKey; }
+		if (self.geometry.sizeClass < 0 || !self.template.visible(self.geometry.sizeClass, node)) { return false; }
+		if (self.template.nodeNative.get(node) == (int)PART_NATIVE_ALWAYS) { return self.conditionsMatch(index, node); }
+		for control in self._lazyNodes {
+			if (control.node == node) { return control.index == index; }
+		}
 		return false;
 	}
 
 	private int findResidentByKey(long long targetKey) {
 		if (targetKey < 0LL) { return -1; }
-		int cap = self._keys.length;
 		for (int index = self.window.first; index < self.window.end; index++) {
-			if (self._keys[index % cap] == targetKey) { return index; }
+			if (self.key(index) == targetKey) { return index; }
 		}
 		return -1;
 	}
 
-	private void dematerializeAll() {
+	private void dematerialize(PrefabLazyControl control) {
+		if (control.slot < 0) { return; }
 		var materializer = self._materializer;
-		for (int i = 0; i < self._lazyNodes.length; i++) {
-			if (!self._matActive.get(i)) { continue; }
-			if (materializer != null) {
-				materializer.dematerialize(self._matSlot.get(i), self._lazyNodes.get(i), self._matKey.get(i));
-			}
-			self._matActive.set(i, false);
-			self._matSlot.set(i, -1);
-			self._matKey.set(i, -1LL);
-			self.dematerializations++;
-			self.activeMaterializedCount--;
-		}
+		if (materializer != null) { materializer.dematerialize(control.slot, control.node, control.key); }
+		control.index = -1;
+		control.slot = -1;
+		control.key = -1LL;
+		control.invalidated = false;
+		self.dematerializations++;
+		self.activeMaterializedCount--;
 	}
 
-	private void reconcileMaterialized() {
+	private void dematerializeAll() {
+		for control in self._lazyNodes { self.dematerialize(control); }
+	}
+
+	// A sub-row scroll changes the viewport boxes without changing the
+	// resident window. Only look up keys when the window or model moved.
+	private void reconcileMaterialized(bool locate = true) {
 		self._materializationDirty = false;
 		if (self._lazyNodes.length == 0) { return; }
-		int focusedIndex = self.findResidentByKey(self.focusedRowKey);
-		int hoveredIndex = self.findResidentByKey(self.hoveredRowKey);
+		if (locate) {
+			self._focusedIndex = self.findResidentByKey(self.focusedRowKey);
+			self._hoveredIndex = self.findResidentByKey(self.hoveredRowKey);
+		}
 		var materializer = self._materializer;
 		var slots = self._slots;
-		int cap = self._keys.length;
-		for (int i = 0; i < self._lazyNodes.length; i++) {
-			int node = self._lazyNodes.get(i);
-			int mode = self._lazyModes.get(i);
-			int targetIndex = mode == (int)PART_NATIVE_FOCUS ? focusedIndex : hoveredIndex;
-			long long targetKey = targetIndex >= 0 ? self._keys[targetIndex % cap] : -1LL;
-			int targetSlot = targetIndex >= 0 ? targetIndex % cap : -1;
-			bool wasActive = self._matActive.get(i);
-			if (wasActive && self._matKey.get(i) == targetKey && self._matSlot.get(i) == targetSlot) { continue; }
-			if (wasActive) {
-				if (materializer != null) {
-					materializer.dematerialize(self._matSlot.get(i), node, self._matKey.get(i));
-				}
-				self._matActive.set(i, false);
-				self._matSlot.set(i, -1);
-				self._matKey.set(i, -1LL);
-				self.dematerializations++;
-				self.activeMaterializedCount--;
+		for control in self._lazyNodes {
+			int index = control.onFocus ? self._focusedIndex : self._hoveredIndex;
+			if (index < 0 || !self.template.visible(self.geometry.sizeClass, control.node) || !self.conditionsMatch(index, control.node)) {
+				self.dematerialize(control);
+				continue;
 			}
-			if (targetIndex >= 0) {
-				if (materializer != null) {
-					materializer.materialize(targetSlot, node, targetIndex, targetKey, self.box(targetIndex, node));
-				}
-				if (slots != null) {
-					for (int p = 0; p < self._bindings.length; p++) {
-						self._bindings.get(p).replayNode(targetSlot, node, slots);
-					}
-				}
-				self._matActive.set(i, true);
-				self._matSlot.set(i, targetSlot);
-				self._matKey.set(i, targetKey);
+			int slot = self.slot(index);
+			long long key = self._keys[slot];
+			if (control.key != key) { self.dematerialize(control); }
+			bool mounted = control.slot < 0;
+			BoundingBox box = self.box(index, control.node);
+			if (mounted || control.invalidated || control.index != index || !BoundingBoxes.same(control.box, box)) {
+				if (materializer != null) { materializer.materialize(slot, control.node, index, key, box); }
+				control.box = box;
+				control.slot = slot;
+				control.index = index;
+				control.key = key;
+			}
+			if (mounted) {
 				self.materializations++;
 				self.activeMaterializedCount++;
 			}
+			if (slots != null) { control.refresh(self.template, self._bindings, slots, mounted || control.invalidated); }
+			control.invalidated = false;
 		}
 	}
 
@@ -624,11 +784,16 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// @throws for an invalid or unused slot
 	public void invalidateSlot(int slot) {
 		if (slot < 0 || slot >= self.capacity) { throw "Invalid prefab slot"; }
-		int distance = slot - self.window.first % self.capacity;
+		var order = self._order;
+		int record = order == null ? slot : order.record(slot);
+		int distance = record - self.window.first % self.capacity;
 		if (distance < 0) { distance += self.capacity; }
 		if (distance >= self.window.end - self.window.first) { throw "Cannot replay an unused prefab slot"; }
 		int index = self.window.first + distance;
 		for (int prop = 0; prop < self._bindings.length; prop++) { self._bindings.get(prop).invalidateSlot(slot); }
+		for control in self._lazyNodes {
+			if (control.slot == slot && control.key == self._keys[slot]) { control.invalidated = true; self._materializationDirty = true; }
+		}
 		self._replay.add(index, index + 1);
 	}
 
@@ -661,7 +826,12 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	///
 	/// @param index source index
 	/// @returns slot number or -1 outside the resident window
-	public int slot(int index) { return index >= self.window.first && index < self.window.end ? index % self._keys.length : -1; }
+	public int slot(int index) {
+		if (index < self.window.first || index >= self.window.end) { return -1; }
+		int record = index % self._keys.length;
+		var order = self._order;
+		return order == null ? record : order.view(record);
+	}
 
 	/// Reads the identity of a resident item.
 	///
@@ -679,15 +849,27 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	public double value(int index, int prop) { return self._bindings.get(prop).values[self.slot(index)]; }
 
 	private void place(int index) {
-		int slot = index % self._keys.length;
+		int slot = self.slot(index);
 		long long key = self._source.key(index);
+		bool newOwner = self._keys[slot] != key;
 		var offsets = self._offsets;
 		bool horizontal = self._stripWidth > 0.0;
 		double start = offsets == null ? self._leading + (double)(index / self._columns) * self._pitch : offsets.top(index);
 		if (self._starts[slot] != start) { self.damage.invalidate(); }
-		else if (self._keys[slot] != key) { self.damage.add(index, index + 1); }
+		else if (newOwner) { self.damage.add(index, index + 1); }
 		self._starts[slot] = start;
 		self._keys[slot] = key;
+		var host = self._variants;
+		var variants = self._slotVariants;
+		if (host != null && variants != null) {
+			long long variant = host.slotVariant(index);
+			if (variant < 0LL) { throw "A prefab variant must be nonnegative"; }
+			if (newOwner || variants[slot] != variant) {
+				host.prepareVariant(slot, index, variant, self.geometry);
+				variants[slot] = variant;
+				self.invalidateSlot(slot);
+			}
+		}
 		var slots = self._placement;
 		if (slots != null) {
 			double x = horizontal ? start : (double)(index % self._columns) * self._width;
@@ -699,11 +881,17 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	private void retire(int first, int end) {
 		var slots = self._placement;
 		if (slots == null) { return; }
+		var variants = self._slotVariants;
 		for (int index = first; index < end; index++) {
-			int slot = index % self._keys.length;
-			int distance = slot - self._next.first % self._keys.length;
+			int distance = index % self._keys.length - self._next.first % self._keys.length;
 			if (distance < 0) { distance += self._keys.length; }
-			if (distance >= self._next.end - self._next.first) { slots.hide(slot); }
+			if (distance >= self._next.end - self._next.first) {
+				int slot = self.slot(index);
+				if (self._starts[slot] < 0.0) { continue; }
+				self._starts[slot] = -1.0;
+				if (variants != null) { variants[slot] = -1LL; }
+				slots.hide(slot);
+			}
 		}
 	}
 
@@ -718,22 +906,42 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// @returns whether the viewport needs repainting
 	/// @throws if a prop is unbound or the viewport exceeds the ring
 	public bool update(double width, double height, double offset, int columns = 1, double pitch = -1.0) {
-		bool reloaded = self.syncTemplate();
+		return self.updateWindow(width, height, offset, columns, pitch, false);
+	}
+
+	/// Place a section in a parent scroller. Native slots use positions
+	/// relative to the section. Viewport boxes and accessibility frames
+	/// use the parent viewport. A fully clipped section has no residents.
+	///
+	/// @param width viewport width
+	/// @param height viewport height
+	/// @param offset scroll position of the parent
+	/// @param start position of this section in the parent document
+	/// @param columns cells per row
+	/// @param pitch optional distance between row starts
+	/// @returns whether the viewport needs repainting
+	public bool updateEmbedded(double width, double height, double offset, double start, int columns = 1, double pitch = -1.0) {
+		return self.updateWindow(width, height, offset - start, columns, pitch, true);
+	}
+
+	private bool updateWindow(double width, double height, double offset, int columns, double pitch, bool embedded) {
+		self.syncTemplate();
+		bool reloaded = self._templateChanged;
 		if (width <= 0.0 || !Math.isFinite(width)) { throw "Invalid prefab viewport width"; }
 		bool horizontal = self._stripWidth > 0.0;
 		var offsets = self._offsets;
 		if (horizontal) {
 			if (columns != 1 || pitch != -1.0 || height < 0.0 || !Math.isFinite(height)) { throw "Horizontal strips need a single row and a valid height"; }
 			pitch = self._stripPitch;
-			self._next.selectStrips(self._source.count(), self._stripWidth, pitch, offset, width, self._margin, self._leading, self._trailing);
+			self._next.selectStrips(self._source.count(), self._stripWidth, pitch, offset, width, self._margin, self._leading, self._trailing, embedded);
 			self._next.contentHeight = height;
 		} else if (offsets != null) {
 			if (pitch == -1.0) { pitch = self.template.definition.rowHeight; }
 			if (columns != 1 || pitch != self.template.definition.rowHeight) { throw "Variable row offsets need a single column with the template height"; }
-			self._next.selectRows(self._source.count(), offsets, offset, height, self._margin, self._trailingSpace);
+			self._next.selectRows(self._source.count(), offsets, offset, height, self._margin, self._trailingSpace, embedded);
 		} else {
 			if (pitch == -1.0) { pitch = self.template.definition.rowHeight; }
-			self._next.select(self._source.count(), columns, pitch, offset, height, self._margin);
+			self._next.select(self._source.count(), columns, pitch, offset, height, self._margin, embedded);
 		}
 		if (self._next.end - self._next.first > self._keys.length) { throw "Prefab viewport and margins exceed the reserved slots"; }
 		if (!self._started || reloaded) {
@@ -747,9 +955,17 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		self.placements = 0;
 		self.changes = 0;
 		long long generation = self._source.structure(self._generation, self._moved);
+		var order = self._order;
+		bool inherited = !self._started && self.window.end > self.window.first;
+		if (inherited) { self._moved.invalidate(); }
+		bool reordered = order != null && (self._started || inherited) && !structuralReload && (self._moved.all || self._moved.length > 0) &&
+			order.follow(self.window, self._next, self._keys, self._source);
+		if (reordered) { self._moved.invalidate(); self.damage.invalidate(); }
 		double cellWidth = horizontal ? self._stripWidth : width / (double)columns;
 		bool resized = reloaded || cellWidth != self._width || columns != self._columns || pitch != self._pitch || (horizontal && height != self._height);
-		if (resized || width != self._viewportWidth || height != self._height || self._next.offset != self.window.offset || self._next.end != self.window.end || self._next.first != self.window.first) { self.damage.invalidate(); }
+		bool scrolled = self._next.offset != self.window.offset;
+		bool residencyChanged = self._next.end != self.window.end || self._next.first != self.window.first;
+		if (resized || width != self._viewportWidth || height != self._height || scrolled || residencyChanged) { self.damage.invalidate(); }
 		self.retire(self.window.first, Math.min(self.window.end, self._next.first));
 		self.retire(Math.max(self.window.first, self._next.end), self.window.end);
 		self._moved.add(self._next.first, Math.min(self.window.first, self._next.end));
@@ -779,13 +995,16 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		for (int i = 0; i < self._replay.length && !self._moved.all; i++) { self._moved.add(self._replay.first(i), self._replay.end(i)); }
 		self._replay.clear();
 		for (int prop = 0; prop < self._bindings.length; prop++) {
-			self.changes += self._bindings.get(prop).update(self.window, self._moved, self._ranges, self.damage, self._slots, self._keys, self.focusedRowKey, self.hoveredRowKey);
+			self.changes += self._bindings.get(prop).update(self.window, self._moved, self._ranges, self.damage, self._slots, order, reordered);
 		}
-		if (self._lazyNodes.length > 0 && (self.placements > 0 || self._materializationDirty || reloaded)) {
-			self.reconcileMaterialized();
+		if (self._lazyNodes.length > 0) {
+			bool locate = residencyChanged || self.placements > 0 || self._materializationDirty || reloaded;
+			bool inputsChanged = self.changes > 0 && (self._focusedIndex >= 0 || self._hoveredIndex >= 0);
+			if (locate || inputsChanged || (scrolled && self.activeMaterializedCount > 0)) { self.reconcileMaterialized(locate); }
 		}
 		self._generation = generation;
 		self._started = true;
+		self._templateChanged = false;
 		return self.damage.all || self.damage.length > 0;
 	}
 
@@ -821,6 +1040,7 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 			bool isSelected = self.selectedRowKey >= 0LL && rowKey == self.selectedRowKey;
 			for (int entry = 0; entry < entries; entry++) {
 				int node = template.accessNode.get(entry);
+				if (!template.visible(self.geometry.sizeClass, node) || !self.conditionsMatch(index, node)) { continue; }
 				BoundingBox box = self.box(index, node);
 				int labelInput = template.accessLabel.get(entry);
 				int valueInput = template.accessValue.get(entry);

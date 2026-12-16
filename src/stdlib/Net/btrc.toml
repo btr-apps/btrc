@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_net"
+exports = []
+children = ["HTTP", "IPC", "Sockets", "TLS"]

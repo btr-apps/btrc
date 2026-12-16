@@ -1,0 +1,31 @@
+import Library.System.FileSystem.Int64Index;
+import Library.Testing.Expect;
+
+int main() {
+	var index = Int64Index();
+	long long sign = -9223372036854775807LL - 1LL;
+	try {
+		Expect.intEq(index.getOrDefault(0LL, 7LL), 7LL);
+		index.put(0LL, sign);
+		index.put(sign, -1LL);
+		index.put(-1LL, 0LL);
+		for (int i = 1; i <= 1031; i++) {
+			long long key = (long long)i << 32;
+			index.put(key, i);
+			index.put(key, sign + i);
+			Expect.intEq(index.getOrDefault(key, 0LL), sign + i);
+			Expect.intEq(index.getOrDefault(0LL, 1LL), sign);
+		}
+		for (int i = 1031; i > 0; i--) {
+			Expect.intEq(index.getOrDefault((long long)i << 32, -1LL), sign + i);
+		}
+		Expect.intEq(index.getOrDefault(sign, 1LL), -1LL);
+		Expect.intEq(index.getOrDefault(-1LL, 1LL), 0LL);
+		Expect.intEq(index.count(), 1034LL);
+	} finally { index.close(); }
+	index.close();
+	bool closed = false;
+	try { index.getOrDefault(0LL, 9LL); } catch (string reason) { closed = true; }
+	Expect.isTrue(closed);
+	return 0;
+}

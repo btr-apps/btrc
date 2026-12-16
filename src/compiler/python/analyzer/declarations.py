@@ -6,7 +6,9 @@ import copy
 import hashlib
 import sys
 from dataclasses import fields, is_dataclass, replace
+from functools import partial
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from src.compiler.python.abi.declarations import AbiType
 from src.compiler.python.abi.hosted import HOSTED_ABI
@@ -98,6 +100,9 @@ from src.compiler.python.syntax.tokens import SourceSymbolDirective
 
 from ..frontend.native.models import NativeHeaderSource
 from .value_generics import ValueGenericEvaluator
+
+if TYPE_CHECKING:
+    from .realtime import VerificationRunner
 
 
 class EnumRegistrar:
@@ -1512,7 +1517,81 @@ class DeclarationRegistry:
         self.index.interface_table = dict(analyzed.interface_table)
         self.index.rich_enum_table = dict(analyzed.rich_enum_table)
 
-    def register(self, program: Program) -> None:
+    @staticmethod
+    def _body_weight(node) -> int:
+        if isinstance(node, PropertyDecl):
+            return len(getattr(node.getter_body, "statements", ())) + len(getattr(node.setter_body, "statements", ()))
+        return len(getattr(getattr(node, "body", None), "statements", ()))
+
+    @staticmethod
+    def verification_ranges(declarations, jobs: int, *, nested: bool, layouts: bool = False) -> list[tuple[int, int]]:
+        """Keep generic scopes intact and amortize startup over coarse declaration ranges."""
+        if jobs < 2 or len(declarations) < 2:
+            return []
+        grain = 64
+        ends = []
+        total = 0
+        for declaration in declarations:
+            total += 1 + len(getattr(declaration, "members", ())) + len(getattr(declaration, "methods", ()))
+            if layouts:
+                total += len(getattr(declaration, "fields", ())) + len(getattr(declaration, "variants", ()))
+            if nested:
+                if isinstance(declaration, ClassDecl):
+                    total += sum(map(DeclarationRegistry._body_weight, declaration.members))
+                else:
+                    total += DeclarationRegistry._body_weight(declaration)
+            ends.append(total)
+        if total < 2 * grain:
+            return []
+        slices = min(total // grain, jobs * 2)
+        width = (total - 1) // slices + 1
+        spans = []
+        start = consumed = 0
+        for end, weight in enumerate(ends, 1):
+            if total - weight < grain or len(spans) + 1 >= slices:
+                break
+            # A heavy final method can put the target width past the last
+            # legal cut. Keep a full grain of earlier work independent.
+            last_cut = total - ends[end] < grain
+            if weight - consumed >= width or (last_cut and weight - consumed >= grain):
+                spans.append((start, end))
+                start, consumed = end, weight
+        if spans:
+            spans.append((start, len(ends)))
+        return spans
+
+    @staticmethod
+    def type_views(declarations, jobs: int, owners: dict[int, ClassDecl] | None = None):
+        """Split only independent type walks. Registration and contracts always see the original class."""
+        if jobs < 2:
+            return declarations
+        views = []
+        copied = 0
+        for index, declaration in enumerate(declarations):
+            if not isinstance(declaration, ClassDecl) or len(declaration.members) < 2:
+                continue
+            spans = DeclarationRegistry.verification_ranges(declaration.members, jobs, nested=True)
+            if not spans:
+                continue
+            views.extend(declarations[copied:index])
+            copied = index + 1
+            for first, last in spans:
+                # Keep the original AST order around the borrowed members.
+                view = replace(declaration, members=declaration.members[first:last])
+                if first:
+                    view.generic_value_params = []
+                if last < len(declaration.members):
+                    view.parent_generic_args = []
+                    view.decorators = []
+                if owners is not None:
+                    owners[id(view)] = declaration
+                views.append(view)
+        if not copied:
+            return declarations
+        views.extend(declarations[copied:])
+        return views
+
+    def register(self, program: Program, runner: VerificationRunner | None = None) -> None:
         if sys.getrecursionlimit() < 40000:
             sys.setrecursionlimit(40000)
         top_level = TopLevelRegistrar(self, self.session, self.index)
@@ -1530,22 +1609,7 @@ class DeclarationRegistry:
         self.index.annotation_table = {}
         self.index.aspect_table = {}
         self.index.synthetic_class_owners = {}
-        self.normalize_record_tags(program)
-        records = {
-            declaration.name: declaration
-            for declaration in self.session.declarations(program)
-            if isinstance(declaration, StructDecl)
-        }
-        enums = {
-            declaration.name
-            for declaration in self.session.declarations(program)
-            if isinstance(declaration, EnumDecl) and not isinstance(declaration.source_file, NativeHeaderSource)
-        }
-        pre_typedefs = dict(self.index.typedef_table)
-        for declaration in self.session.declarations(program):
-            if isinstance(declaration, TypedefDecl) and not TypeSystem.is_identity_typedef(declaration, records, enums):
-                pre_typedefs[declaration.alias] = declaration.original
-        self._normalize_void_parameters(program, pre_typedefs)
+        ambiguous, identity_aliases = self._normalize_declaration_types(program, runner)
         for declaration in self.session.declarations(program):
             if isinstance(declaration, InterfaceDecl):
                 self._register_interface(declaration, top_level)
@@ -1562,7 +1626,7 @@ class DeclarationRegistry:
             elif isinstance(declaration, RichEnumDecl):
                 enum_registrar.register_rich(declaration)
             elif isinstance(declaration, TypedefDecl):
-                if TypeSystem.is_identity_typedef(declaration, records, enums):
+                if id(declaration) in identity_aliases:
                     continue
                 top_level.claim_name(
                     declaration.alias,
@@ -1589,7 +1653,8 @@ class DeclarationRegistry:
         if self.index.aspect_table and "CallSite" not in self.index.class_table:
             self._register_builtin_callsite()
         inheritance.resolve(pre_resolved_classes)
-        self._disambiguate_function_pointer_statements(program)
+        if ambiguous:
+            self._disambiguate_function_pointer_statements(program, ambiguous)
 
     def _register_builtin_callsite(self) -> None:
         """Synthesize CallSite metadata when --no-stdlib disables the Core prelude."""
@@ -1757,7 +1822,7 @@ class DeclarationRegistry:
             col=col,
         )
 
-    def _disambiguate_function_pointer_statements(self, program: Program) -> None:
+    def _disambiguate_function_pointer_statements(self, program: Program, ambiguous: list) -> None:
         """Rewrite bare-type-name ``T (*name)(list);`` statements parsed as expressions."""
         top_level_values: set[str] = set()
         for declaration in self.session.declarations(program):
@@ -1767,7 +1832,9 @@ class DeclarationRegistry:
                 for value in declaration.values:
                     if value.name:
                         top_level_values.add(value.name)
-        for declaration in self.session.declarations(program):
+        # Even declarations without ambiguous statements can shadow a type
+        # name. Only rebuilding the lexical scopes is local to each body.
+        for declaration in self.session.declarations(Program(declarations=ambiguous)):
             if isinstance(declaration, FunctionDecl) and declaration.body is not None:
                 params = {p.name for p in declaration.params if p.name} | {
                     gp.name for gp in getattr(declaration, "generic_value_params", ()) if gp.name
@@ -2002,18 +2069,11 @@ class DeclarationRegistry:
             seen.add(current.base)
             current = typedefs[current.base]
 
-    def _normalize_void_parameters(self, program: Program, typedefs: dict[str, TypeExpr]) -> None:
-        """Reduce lone unqualified ``typedef void`` parameter lists to ``()`` (C11 6.7.6.3p10)."""
-        self._walk_void_parameters(program, typedefs, report_errors=False)
-
     def validate_void_and_unnamed_parameters(self, program: Program) -> None:
         """Reject invalid ``typedef void`` parameters and deferred unnamed non-prototype parameters."""
-        self._walk_void_parameters(program, self.index.typedef_table, report_errors=True)
-
-    def _walk_void_parameters(self, program: Program, typedefs: dict[str, TypeExpr], *, report_errors: bool) -> None:
         for declaration in self.session.declarations(program):
             with self.session.source(getattr(declaration, "source_file", None)):
-                self._visit_void_param_node(declaration, typedefs, frozenset(), report_errors=report_errors)
+                self._visit_void_param_node(declaration, self.index.typedef_table, frozenset(), report_errors=True)
 
     def _check_callable_params(
         self,
@@ -2124,8 +2184,8 @@ class DeclarationRegistry:
             if isinstance(value, list) or type(value).__module__ == _AST_MODULE:
                 self._visit_void_param_node(value, typedefs, next_params, report_errors=report_errors)
 
-    def normalize_record_tags(self, program: Program) -> None:
-        """Spell every source record's C tag as the record's name (C row 9).
+    def _normalize_declaration_types(self, program: Program, runner: VerificationRunner | None) -> tuple[list, set[int]]:
+        """Normalize record names and lone void parameters in one lexical walk.
 
         btrc emits ``typedef struct P P;`` for every source record, so
         ``struct P`` and ``P`` are one C type. Rewriting the written tag, in
@@ -2146,53 +2206,175 @@ class DeclarationRegistry:
         name, bare ``T`` stays the type parameter while ``struct T`` and any
         outer declaration's type stay the concrete record so specialization
         never captures them.
+
+        Collect only the sites eligible for the C11 6.7.6.3p10 empty
+        parameter rule. Resolve them after rewriting the tags, using all
+        typedefs including later declarations. Validation still runs after
+        registration, in source order. Return the declarations that need
+        lexical value lookup and the identity aliases found in the same scope.
         """
         parameters = self._generic_parameter_names(program)
         unshadowed_records: dict[str, str] = {}
         shadowed_records: dict[str, str] = {}
-        for declaration in self.session.declarations(program):
-            if (
-                isinstance(declaration, StructDecl)
-                and declaration.name
-                and not isinstance(getattr(declaration, "source_file", None), NativeHeaderSource)
-            ):
+        records = {}
+        enums = set()
+        aliases = []
+        declarations = list(self.session.declarations(program))
+        for declaration in declarations:
+            if isinstance(declaration, StructDecl):
+                records[declaration.name] = declaration
+                if not declaration.name or isinstance(declaration.source_file, NativeHeaderSource):
+                    continue
                 keyword = TypeSystem.record_keyword(declaration)
                 if declaration.name in parameters:
                     shadowed_records.setdefault(declaration.name, keyword)
                 else:
                     unshadowed_records.setdefault(declaration.name, keyword)
-        if not unshadowed_records and not shadowed_records:
-            return
+            elif isinstance(declaration, EnumDecl) and not isinstance(declaration.source_file, NativeHeaderSource):
+                enums.add(declaration.name)
+            elif isinstance(declaration, TypedefDecl):
+                aliases.append(declaration)
+
+        selected, ambiguous = self._rewrite_candidates(declarations, unshadowed_records, shadowed_records, runner)
+        candidates = []
+        self._type_sites(selected, unshadowed_records, shadowed_records, candidates)
+        identity_aliases = {id(alias) for alias in aliases if TypeSystem.is_identity_typedef(alias, records, enums)}
+        if not candidates:
+            return ambiguous, identity_aliases
+        typedefs = dict(self.index.typedef_table)
+        for alias in aliases:
+            if id(alias) not in identity_aliases:
+                typedefs[alias.alias] = alias.original
+        for site, shadowed in candidates:
+            if isinstance(site, TypeExpr):
+                if len(site.generic_args) == 2 and self._resolve_void_typedef(
+                    site.generic_args[1], typedefs, shadowed
+                )[1]:
+                    site.generic_args.pop()
+            else:
+                self._check_callable_params(site, typedefs, shadowed, allow_unnamed=True, report_errors=False)
+        return ambiguous, identity_aliases
+
+    def _rewrite_candidates(self, declarations, unshadowed_records, shadowed_records, runner):
+        """Publish no rewrites until all read-only ranges have returned complete masks."""
+
+        def inspect(first: int, last: int) -> str:
+            return "".join(
+                self._type_sites((declarations[i],), unshadowed_records, shadowed_records, None)
+                for i in range(first, last)
+            )
+
+        mask = None
+        original = declarations
+        owners: dict[int, ClassDecl] = {}
+        if runner is not None and not self.session.errors:
+            declarations = self.type_views(original, runner.jobs, owners)
+            spans = self.verification_ranges(declarations, runner.jobs, nested=True)
+            checks = [partial(inspect, *span) for span in spans]
+            replies: list[str] = []
+            if spans and runner.run(checks, self.session, phase="declaration-types", results=replies):
+                if len(replies) == len(spans) and all(
+                    len(row) == last - first and not row.strip("+-p")
+                    for row, (first, last) in zip(replies, spans, strict=True)
+                ):
+                    mask = "".join(replies)
+        if mask is None:
+            declarations = original
+            mask = inspect(0, len(declarations))
+        selected = []
+        ambiguous = []
+        for declaration, flag in zip(declarations, mask, strict=True):
+            if flag != "-":
+                selected.append(declaration)
+            if flag == "p":
+                # Lexical lookup needs all class value parameters and the
+                # original member scope, even when several ranges flagged it.
+                owner = owners.get(id(declaration), declaration)
+                if not ambiguous or ambiguous[-1] is not owner:
+                    ambiguous.append(owner)
+        return selected, ambiguous
+
+    def _type_sites(self, declarations, unshadowed_records, shadowed_records, candidates: list | None) -> str:
+        """Select type rewrites (+) and possible pointer declarations (p). Only the owner writes."""
+        flag = "-"
+        has_records = bool(unshadowed_records or shadowed_records)
         empty: frozenset[str] = frozenset()
-        stack: list[tuple[object, frozenset[str]]] = [
-            (declaration, empty) for declaration in self.session.declarations(program)
+        stack: list[tuple[object, frozenset[str], bool]] = [
+            (declaration, empty, True) for declaration in reversed(declarations)
         ]
         while stack:
-            node, shadowed = stack.pop()
+            node, shadowed, parameters_allowed = stack.pop()
             if isinstance(node, list):
                 for item in node:
-                    stack.append((item, shadowed))
+                    stack.append((item, shadowed, parameters_allowed))
                 continue
             if type(node).__module__ != _AST_MODULE:
                 continue
+            if candidates is None and isinstance(node, (ExprStmt, ForInitExpr)):
+                expression = node.expr if isinstance(node, ExprStmt) else node.expression
+                if self._extract_fn_ptr_expr(expression) is not None:
+                    return "p"
             if isinstance(node, TypeExpr):
-                self._normalize_record_tag(node, unshadowed_records, shadowed_records, shadowed)
-            elif isinstance(node, TypedefDecl) and (
+                if has_records and flag == "-":
+                    spelling = self._record_spelling(node, unshadowed_records, shadowed_records, shadowed)
+                    if spelling != node.base:
+                        if candidates is None:
+                            flag = "+"
+                        else:
+                            node.base = spelling
+                if has_records or candidates is None:
+                    # Bounds and value expressions carry tags, but are not
+                    # parameter lists within the containing type.
+                    if node.array_size is not None:
+                        stack.append((node.array_size, shadowed, False))
+                    if node.elements:
+                        stack.append((node.elements, shadowed, False))
+                    if node.generic_value is not None:
+                        stack.append((node.generic_value, shadowed, False))
+                if (
+                    parameters_allowed
+                    and node.base in ("__fn_ptr", "__realtime_fn_ptr")
+                    and len(node.generic_args) == 2
+                ):
+                    if candidates is None:
+                        flag = "+"
+                    else:
+                        candidates.append((node, shadowed))
+                for argument in node.generic_args:
+                    stack.append((argument, shadowed, parameters_allowed))
+                continue
+            if isinstance(node, TypedefDecl) and (
                 self._names_its_own_tag(node) or (node.original is not None and node.original.base == node.alias)
             ):
                 if node.original is not None:
                     for argument in node.original.generic_args:
-                        stack.append((argument, shadowed))
+                        stack.append((argument, shadowed, parameters_allowed))
                 continue
             next_shadowed = shadowed
-            if isinstance(node, (ClassDecl, InterfaceDecl, FunctionDecl, MethodDecl)) and getattr(
+            if flag == "-" and isinstance(node, (ClassDecl, InterfaceDecl, FunctionDecl, MethodDecl)) and getattr(
                 node, "generic_params", ()
             ):
                 next_shadowed = shadowed | frozenset(node.generic_params)
+            if parameters_allowed:
+                if isinstance(node, (FunctionDecl, MethodDecl, LambdaExpr)):
+                    if len(node.params) == 1 and not node.params[0].name:
+                        if candidates is None:
+                            flag = "+"
+                        else:
+                            candidates.append((node.params, next_shadowed))
+                elif isinstance(node, (InterfaceDecl, RichEnumDecl)):
+                    members = node.methods if isinstance(node, InterfaceDecl) else node.variants
+                    for member in members:
+                        if len(member.params) == 1 and not member.params[0].name:
+                            if candidates is None:
+                                flag = "+"
+                            else:
+                                candidates.append((member.params, next_shadowed))
             for member in fields(node):
                 value = getattr(node, member.name)
                 if isinstance(value, list) or type(value).__module__ == _AST_MODULE:
-                    stack.append((value, next_shadowed))
+                    stack.append((value, next_shadowed, parameters_allowed))
+        return flag
 
     def _generic_parameter_names(self, program: Program) -> set[str]:
         """Every generic parameter a class, interface, function or method declares."""
@@ -2206,18 +2388,19 @@ class DeclarationRegistry:
         return names
 
     @staticmethod
-    def _normalize_record_tag(
+    def _record_spelling(
         type_expr: TypeExpr,
         unshadowed_records: dict[str, str],
         shadowed_records: dict[str, str],
         shadowed: frozenset[str],
-    ) -> None:
+    ) -> str:
         keyword, separator, name = type_expr.base.partition(" ")
         if separator:
             if keyword in ("struct", "union") and unshadowed_records.get(name) == keyword:
-                type_expr.base = name
+                return name
         elif type_expr.base in shadowed_records and type_expr.base not in shadowed:
-            type_expr.base = f"{shadowed_records[type_expr.base]} {type_expr.base}"
+            return f"{shadowed_records[type_expr.base]} {type_expr.base}"
+        return type_expr.base
 
     @staticmethod
     def _names_its_own_tag(declaration: TypedefDecl) -> bool:
@@ -2673,7 +2856,7 @@ class AspectWeaver:
             if dec.name == EXPORT_DECORATOR:
                 # ExportAnalyzer checks the symbol and signature once types resolve.
                 if not allow_export:
-                    self.session.error("@export applies only to top-level functions", dec.line, dec.col)
+                    self.session.error("@export applies only to top-level functions or immutable data", dec.line, dec.col)
                 continue
             if dec.name in {"packed", "align"}:
                 if not allow_layout:

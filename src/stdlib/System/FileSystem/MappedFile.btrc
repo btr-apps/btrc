@@ -11,7 +11,7 @@
 //! file while it is mapped, touching the lost pages ends the program with
 //! `SIGBUS`.
 //!
-//! The accessors copy out of the mapping and belong to the thread that owns
+//! Accessors borrow the mapping for each call and belong to the thread that owns
 //! the object. `BitReader.ofMapped` reads a range in place instead: it pins
 //! the range through `IMappedBytes`, and the mapping outlives `close` until
 //! every pinned range is unpinned. Pinning and unpinning may happen on any
@@ -19,6 +19,8 @@
 
 import Library.Core.Bytes;
 import Library.Core.Bytes.BitReader;
+import Library.Core.Bytes.BitPattern;
+import Library.Core.Bytes.CRC32;
 import Library.Core.Collections.Array;
 
 /// A file opened read-only for random access, with little- and big-endian
@@ -138,18 +140,37 @@ class MappedFile implements IMappedBytes {
 		}
 	}
 
+	// Accessors run on the owner thread. Never return this view to a
+	// caller or retain it across close. Longer reads use pinBytes.
+	private Span<const unsigned char> view(long long offset, long long length) {
+		self.checkRange(offset, length);
+		const unsigned char* base = btrcMappedFileData(self._region);
+		if (length == 0LL) { return Span(base, (size_t)0); }
+		return Span(base + offset, (size_t)length);
+	}
+
+	/// Extends a CRC over a mapped range without allocating a buffer.
+	/// The previous checksum defaults to zero for the first range.
+	public uint crc32(long long offset, long long length, CRC32 checksum, uint previous = 0u) {
+		return checksum.updateSpan(previous, self.view(offset, length));
+	}
+
+	/// Decodes signed 16-bit samples directly into reusable storage.
+	/// Checks both ranges before changing the destination.
+	public void readI16Into(long long offset, Array<short> target, int targetOffset, int count, ByteOrder order) {
+		if (target == null || count < 0) { throw "MappedFile.readI16Into invalid target"; }
+		var bytes = self.view(offset, (long long)count * 2LL);
+		target.copyPackedScalars(targetOffset, bytes, order == BIG_ENDIAN_ORDER);
+	}
+
 	/// The byte at `offset`.
 	///
 	/// @returns a value from 0 to 255
 	/// @throws "MappedFile read out of bounds" outside the file
 	/// @throws "MappedFile is closed" after `close`
 	public int byteAt(long long offset) {
-		self.checkRange(offset, 1LL);
-		unsigned char b = 0;
-		if (btrcMappedFileCopy(self._region, offset, (void*)&b, (size_t)1) == 0) {
-			throw "MappedFile read failed";
-		}
-		return (int)b;
+		var bytes = self.view(offset, 1LL);
+		return (int)bytes[0];
 	}
 
 	/// An unsigned 16-bit little-endian value.
@@ -158,11 +179,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the two bytes are not all in the
 	/// file
 	public int readU16LE(long long offset) {
-		self.checkRange(offset, 2LL);
-		unsigned char buf[2];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)2) == 0) {
-			throw "MappedFile readU16LE failed";
-		}
+		var buf = self.view(offset, 2LL);
 		return (int)buf[0] | ((int)buf[1] << 8);
 	}
 
@@ -172,11 +189,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the two bytes are not all in the
 	/// file
 	public int readU16BE(long long offset) {
-		self.checkRange(offset, 2LL);
-		unsigned char buf[2];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)2) == 0) {
-			throw "MappedFile readU16BE failed";
-		}
+		var buf = self.view(offset, 2LL);
 		return ((int)buf[0] << 8) | (int)buf[1];
 	}
 
@@ -186,11 +199,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the four bytes are not all in
 	/// the file
 	public unsigned int readU32LE(long long offset) {
-		self.checkRange(offset, 4LL);
-		unsigned char buf[4];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)4) == 0) {
-			throw "MappedFile readU32LE failed";
-		}
+		var buf = self.view(offset, 4LL);
 		return (unsigned int)buf[0] | ((unsigned int)buf[1] << 8) | ((unsigned int)buf[2] << 16) | ((unsigned int)buf[3] << 24);
 	}
 
@@ -200,11 +209,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the four bytes are not all in
 	/// the file
 	public unsigned int readU32BE(long long offset) {
-		self.checkRange(offset, 4LL);
-		unsigned char buf[4];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)4) == 0) {
-			throw "MappedFile readU32BE failed";
-		}
+		var buf = self.view(offset, 4LL);
 		return ((unsigned int)buf[0] << 24) | ((unsigned int)buf[1] << 16) | ((unsigned int)buf[2] << 8) | (unsigned int)buf[3];
 	}
 
@@ -214,10 +219,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the four bytes are not all in
 	/// the file
 	public int readI32LE(long long offset) {
-		unsigned int raw = self.readU32LE(offset);
-		int out = 0;
-		memcpy(&out, &raw, (size_t)4);
-		return out;
+		return BitPattern32.signedInteger(self.readU32LE(offset));
 	}
 
 	/// A signed 32-bit big-endian value.
@@ -226,10 +228,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the four bytes are not all in
 	/// the file
 	public int readI32BE(long long offset) {
-		unsigned int raw = self.readU32BE(offset);
-		int out = 0;
-		memcpy(&out, &raw, (size_t)4);
-		return out;
+		return BitPattern32.signedInteger(self.readU32BE(offset));
 	}
 
 	/// An unsigned 64-bit little-endian value.
@@ -238,14 +237,13 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the eight bytes are not all in
 	/// the file
 	public unsigned long long readU64LE(long long offset) {
-		self.checkRange(offset, 8LL);
-		unsigned char buf[8];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)8) == 0) {
-			throw "MappedFile readU64LE failed";
-		}
+		return MappedFile.little64(self.view(offset, 8LL), (size_t)0);
+	}
+
+	private class unsigned long long little64(Span<const unsigned char> bytes, size_t start) {
 		unsigned long long value = 0ULL;
 		for (int i = 0; i < 8; i++) {
-			value = value | ((unsigned long long)buf[i] << (i * 8));
+			value |= (unsigned long long)bytes[start + (size_t)i] << (i * 8);
 		}
 		return value;
 	}
@@ -256,11 +254,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the eight bytes are not all in
 	/// the file
 	public unsigned long long readU64BE(long long offset) {
-		self.checkRange(offset, 8LL);
-		unsigned char buf[8];
-		if (btrcMappedFileCopy(self._region, offset, (void*)buf, (size_t)8) == 0) {
-			throw "MappedFile readU64BE failed";
-		}
+		var buf = self.view(offset, 8LL);
 		unsigned long long value = 0ULL;
 		for (int i = 0; i < 8; i++) {
 			value = (value << 8) | (unsigned long long)buf[i];
@@ -274,10 +268,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the eight bytes are not all in
 	/// the file
 	public long long readI64LE(long long offset) {
-		unsigned long long raw = self.readU64LE(offset);
-		long long out = 0LL;
-		memcpy(&out, &raw, (size_t)8);
-		return out;
+		return BitPattern64.signedInteger(self.readU64LE(offset));
 	}
 
 	/// An IEEE 754 single-precision value stored little-endian.
@@ -286,10 +277,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the four bytes are not all in
 	/// the file
 	public float readF32LE(long long offset) {
-		unsigned int raw = self.readU32LE(offset);
-		float out = 0.0f;
-		memcpy(&out, &raw, (size_t)4);
-		return out;
+		return BitPattern32.floatingPoint(self.readU32LE(offset));
 	}
 
 	/// An IEEE 754 double-precision value stored little-endian.
@@ -298,10 +286,7 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the eight bytes are not all in
 	/// the file
 	public double readF64LE(long long offset) {
-		unsigned long long raw = self.readU64LE(offset);
-		double out = 0.0;
-		memcpy(&out, &raw, (size_t)8);
-		return out;
+		return BitPattern64.floatingPoint(self.readU64LE(offset));
 	}
 
 	/// A copy of `length` bytes starting at `offset`.
@@ -312,26 +297,14 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile read out of bounds" when the range is not all in the file
 	public Bytes sliceBytes(long long offset, int length) {
 		if (length < 0) { throw "MappedFile.sliceBytes length cannot be negative"; }
-		self.checkRange(offset, (long long)length);
-		Bytes out = Bytes();
-		if (length == 0) { return out; }
-		char buf[4096];
-		int copied = 0;
-		while (copied < length) {
-			int chunk = length - copied;
-			if (chunk > 4096) { chunk = 4096; }
-			if (btrcMappedFileCopy(self._region, offset + (long long)copied, (void*)buf, (size_t)chunk) == 0) {
-				throw "MappedFile.sliceBytes copy failed";
-			}
-			out.appendRaw(buf, chunk);
-			copied = copied + chunk;
-		}
-		return out;
+		var source = self.view(offset, (long long)length);
+		var output = Bytes.zeros(length);
+		if (length > 0) { output.asSpan().copyFrom(source); }
+		return output;
 	}
 
 	/// Copies `count` 32-bit values starting at `offset` into the first `count`
-	/// slots of `dst`, in the host's byte order (little-endian on every btrc
-	/// target).
+	/// slots of `dst`, in little-endian byte order.
 	///
 	/// @param dst the array to fill; it must hold at least `count` values
 	/// @throws "MappedFile.copyToIntArray invalid target" when `dst` is null, `count`
@@ -340,24 +313,12 @@ class MappedFile implements IMappedBytes {
 	public void copyToIntArray(long long offset, Array<int> dst, int count) {
 		if (dst == null || count < 0 || count > dst.length) { throw "MappedFile.copyToIntArray invalid target"; }
 		if (count == 0) { return; }
-		long long byteLen = (long long)count * 4LL;
-		self.checkRange(offset, byteLen);
-		int buf[1024];
-		int copied = 0;
-		while (copied < count) {
-			int chunk = count - copied;
-			if (chunk > 1024) { chunk = 1024; }
-			if (btrcMappedFileCopy(self._region, offset + (long long)copied * 4LL, (void*)buf, (size_t)chunk * (size_t)4) == 0) {
-				throw "MappedFile.copyToIntArray copy failed";
-			}
-			for (int i = 0; i < chunk; i++) { dst.set(copied + i, buf[i]); }
-			copied = copied + chunk;
-		}
+		var bytes = self.view(offset, (long long)count * 4LL);
+		dst.copyPackedScalars(0, bytes);
 	}
 
 	/// Copies `count` 64-bit values starting at `offset` into the first `count`
-	/// slots of `dst`, in the host's byte order (little-endian on every btrc
-	/// target).
+	/// slots of `dst`, in little-endian byte order.
 	///
 	/// @param dst the array to fill; it must hold at least `count` values
 	/// @throws "MappedFile.copyToLongArray invalid target" when `dst` is null,
@@ -366,24 +327,12 @@ class MappedFile implements IMappedBytes {
 	public void copyToLongArray(long long offset, Array<long long> dst, int count) {
 		if (dst == null || count < 0 || count > dst.length) { throw "MappedFile.copyToLongArray invalid target"; }
 		if (count == 0) { return; }
-		long long byteLen = (long long)count * 8LL;
-		self.checkRange(offset, byteLen);
-		long long buf[512];
-		int copied = 0;
-		while (copied < count) {
-			int chunk = count - copied;
-			if (chunk > 512) { chunk = 512; }
-			if (btrcMappedFileCopy(self._region, offset + (long long)copied * 8LL, (void*)buf, (size_t)chunk * (size_t)8) == 0) {
-				throw "MappedFile.copyToLongArray copy failed";
-			}
-			for (int i = 0; i < chunk; i++) { dst.set(copied + i, buf[i]); }
-			copied = copied + chunk;
-		}
+		var bytes = self.view(offset, (long long)count * 8LL);
+		dst.copyPackedScalars(0, bytes);
 	}
 
 	/// Copies `count` single-precision values starting at `offset` into the first
-	/// `count` slots of `dst`, in the host's byte order (little-endian on every btrc
-	/// target).
+	/// `count` slots of `dst`, in little-endian byte order.
 	///
 	/// @param dst the array to fill; it must hold at least `count` values
 	/// @throws "MappedFile.copyToFloatArray invalid target" when `dst` is null,
@@ -392,19 +341,8 @@ class MappedFile implements IMappedBytes {
 	public void copyToFloatArray(long long offset, Array<float> dst, int count) {
 		if (dst == null || count < 0 || count > dst.length) { throw "MappedFile.copyToFloatArray invalid target"; }
 		if (count == 0) { return; }
-		long long byteLen = (long long)count * 4LL;
-		self.checkRange(offset, byteLen);
-		float buf[1024];
-		int copied = 0;
-		while (copied < count) {
-			int chunk = count - copied;
-			if (chunk > 1024) { chunk = 1024; }
-			if (btrcMappedFileCopy(self._region, offset + (long long)copied * 4LL, (void*)buf, (size_t)chunk * (size_t)4) == 0) {
-				throw "MappedFile.copyToFloatArray copy failed";
-			}
-			for (int i = 0; i < chunk; i++) { dst.set(copied + i, buf[i]); }
-			copied = copied + chunk;
-		}
+		var bytes = self.view(offset, (long long)count * 4LL);
+		dst.copyPackedScalars(0, bytes);
 	}
 
 	/// Whether the bytes at `offset` equal `text`, as in a magic number check.
@@ -412,8 +350,15 @@ class MappedFile implements IMappedBytes {
 	/// @returns false when closed, `text` is null, or the text does not fit before
 	/// the end of the file; true for an empty `text`
 	public bool matchesAscii(long long offset, string text) {
-		if (!self.isOpen() || text == null) { return false; }
-		return btrcMappedFileMatches(self._region, offset, text, (size_t)text.length) != 0;
+		if (!self.isOpen() || text == null || offset < 0LL) { return false; }
+		int length = text.length;
+		if (length == 0) { return true; }
+		if (offset > self._size - (long long)length) { return false; }
+		var bytes = self.view(offset, (long long)length);
+		for (int i = 0; i < length; i++) {
+			if (bytes[i] != (unsigned char)text[i]) { return false; }
+		}
+		return true;
 	}
 
 	/// A NUL-terminated or fixed-width text field.
@@ -425,14 +370,7 @@ class MappedFile implements IMappedBytes {
 	/// remain after `offset`
 	public string readAscii(long long offset, int maxLength) {
 		if (maxLength <= 0) { return ""; }
-		Bytes raw = self.sliceBytes(offset, maxLength);
-		int actual = 0;
-		while (actual < maxLength && raw.get(actual) != 0) { actual++; }
-		if (actual == 0) { return ""; }
-		if (actual == maxLength) { return raw.toString(); }
-		Bytes trimmed = Bytes.zeros(actual);
-		for (int i = 0; i < actual; i++) { trimmed.set(i, raw.get(i)); }
-		return trimmed.toString();
+		return self.sliceBytes(offset, maxLength).toString();
 	}
 
 	/// Finds the first place where byte `b0` is followed by byte `b1`.
@@ -446,6 +384,15 @@ class MappedFile implements IMappedBytes {
 	/// @throws "MappedFile is closed" after `close`
 	public long long findPair(long long start, long long end, int b0, int b1) {
 		if (!self.isOpen()) { throw "MappedFile is closed"; }
-		return btrcMappedFileFindPair(self._region, start, end, b0, b1);
+		if (start < 0LL) { start = 0LL; }
+		if (end > self._size) { end = self._size; }
+		if (end <= start || end - start < 2LL) { return -1LL; }
+		var bytes = self.view(start, end - start);
+		var first = (unsigned char)(b0 & 255);
+		var second = (unsigned char)(b1 & 255);
+		for (size_t i = 1; i < bytes.length; i++) {
+			if (bytes[i - 1] == first && bytes[i] == second) { return start + (long long)i - 1LL; }
+		}
+		return -1LL;
 	}
 }

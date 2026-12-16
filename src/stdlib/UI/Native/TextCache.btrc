@@ -1,15 +1,12 @@
-//! Bounded LRU cache of rasterized text coverage masks, tinted images, and native handles.
-//!
-//! `TextCache` avoids per-lookup string formatting and duplicate hash probes by
-//! storing entries in preallocated open-addressed struct-keyed tables. Rasterized
-//! coverage masks are cached independently of colour so tinting the same text in
-//! multiple colours never re-shapes or re-rasterizes it, and GPU callers can read
-//! the untinted coverage mask directly via `getMask`.
+//! Native text entries retain optional platform handles for images supplied by
+//! the same bounded coverage and tint pools used by headless renderers.
 
 import Library.Core.Collections.Array;
 import Library.Core.Math;
 import Library.Media.Image;
 import Library.UI.Fonts.TextRun;
+import Library.UI.Fonts.TextRunCache;
+import Library.UI.Fonts.TextRunIndex;
 import Library.UI.Native.IImageHandle;
 import Library.UI.Native;
 
@@ -65,212 +62,50 @@ class TextCacheNode {
 	}
 }
 
-/// Fixed-capacity open-addressed LRU table keyed by `(text, TextCacheKey)`
-/// with zero allocations on lookup hits and single-probe open addressing.
+/// Existing point-scale key interface backed by the shared text slot index.
 class TextLruTable {
-	private int _capacity;
-	private int _bucketMask;
-	private int _count = 0;
-	private int _head = -1;
-	private int _tail = -1;
-	private int _freeHead = 0;
-	private int _tombstones = 0;
-	private Array<int> _buckets;
-	private Array<string> _texts;
-	private Array<int> _sizeCenti;
-	private Array<int> _scaleMilli;
-	private Array<int> _boldFlag;
-	private Array<unsigned int> _rgba;
-	private Array<unsigned long long> _hashes;
+	private TextRunIndex _index;
 	private Array<CachedText?> _values;
-	private Array<int> _prev;
-	private Array<int> _next;
-	private Array<bool> _used;
 
-	/// Allocates a fixed-capacity LRU table holding at most `capacity` entries.
+	/// Allocate a fixed number of native entry slots.
 	public TextLruTable(int capacity) {
-		self._capacity = capacity;
-		int buckets = 8;
-		while (buckets < capacity * 4) { buckets = buckets * 2; }
-		self._bucketMask = buckets - 1;
-		self._buckets = Array(buckets);
-		self._texts = Array(capacity);
-		self._sizeCenti = Array(capacity);
-		self._scaleMilli = Array(capacity);
-		self._boldFlag = Array(capacity);
-		self._rgba = Array(capacity);
-		self._hashes = Array(capacity);
+		self._index = TextRunIndex(capacity);
 		self._values = Array(capacity);
-		self._prev = Array(capacity);
-		self._next = Array(capacity);
-		self._used = Array(capacity);
-		self.clear();
 	}
 
-	/// Number of live entries currently cached in the table.
-	public int length() { return self._count; }
+	/// Number of resident entries.
+	public int length() { return self._index.length(); }
 
-	/// Removes every cached entry and resets the LRU list and probe buckets.
+	/// Clear both keys and native entries.
 	public void clear() {
-		int bucketCount = self._bucketMask + 1;
-		for (int i = 0; i < bucketCount; i++) { self._buckets.set(i, -1); }
-		for (int i = 0; i < self._capacity; i++) {
-			self._texts.set(i, "");
-			self._sizeCenti.set(i, 0);
-			self._scaleMilli.set(i, 0);
-			self._boldFlag.set(i, 0);
-			self._rgba.set(i, 0u);
-			self._hashes.set(i, 0ULL);
-			self._values.set(i, null);
-			self._prev.set(i, -1);
-			self._next.set(i, i + 1 < self._capacity ? i + 1 : -1);
-			self._used.set(i, false);
-		}
-		self._count = 0;
-		self._head = -1;
-		self._tail = -1;
-		self._freeHead = self._capacity > 0 ? 0 : -1;
-		self._tombstones = 0;
+		self._index.clear();
+		self._values.fill(null);
 	}
 
-	private void rebuildBuckets() {
-		int bucketCount = self._bucketMask + 1;
-		for (int i = 0; i < bucketCount; i++) { self._buckets.set(i, -1); }
-		self._tombstones = 0;
-		for (int slot = 0; slot < self._capacity; slot++) {
-			if (!self._used.get(slot)) { continue; }
-			int idx = (int)(self._hashes.get(slot) & (unsigned long long)self._bucketMask);
-			while (self._buckets.get(idx) >= 0) {
-				idx = (idx + 1) & self._bucketMask;
-			}
-			self._buckets.set(idx, slot);
-		}
+	private class struct TextRunKey convert(TextCacheKey key) {
+		struct TextRunKey result = {key.sizeCenti, key.scaleMilli, key.boldFlag, key.rgba, key.hash};
+		return result;
 	}
 
-	private void attachFront(int slot) {
-		self._prev.set(slot, -1);
-		self._next.set(slot, self._head);
-		if (self._head >= 0) { self._prev.set(self._head, slot); }
-		else { self._tail = slot; }
-		self._head = slot;
-	}
-
-	private void unlink(int slot) {
-		int p = self._prev.get(slot);
-		int n = self._next.get(slot);
-		if (p >= 0) { self._next.set(p, n); }
-		else { self._head = n; }
-		if (n >= 0) { self._prev.set(n, p); }
-		else { self._tail = p; }
-		self._prev.set(slot, -1);
-		self._next.set(slot, -1);
-	}
-
-	private void moveToFront(int slot) {
-		if (self._head == slot) { return; }
-		self.unlink(slot);
-		self.attachFront(slot);
-	}
-
-	private bool matches(int slot, string text, TextCacheKey key) {
-		if (self._hashes.get(slot) != key.hash) { return false; }
-		if (self._sizeCenti.get(slot) != key.sizeCenti) { return false; }
-		if (self._scaleMilli.get(slot) != key.scaleMilli) { return false; }
-		if (self._boldFlag.get(slot) != key.boldFlag) { return false; }
-		if (self._rgba.get(slot) != key.rgba) { return false; }
-		return self._texts.get(slot) == text;
-	}
-
-	/// Single-probe lookup that promotes hits to most-recently-used with zero allocations.
+	/// Promote a matching entry to most recently used.
 	public CachedText? lookup(string text, TextCacheKey key) {
-		int idx = (int)(key.hash & (unsigned long long)self._bucketMask);
-		int bucketCount = self._bucketMask + 1;
-		for (int step = 0; step < bucketCount; step++) {
-			int entry = self._buckets.get(idx);
-			if (entry == -1) { return null; }
-			if (entry >= 0 && self.matches(entry, text, key)) {
-				self.moveToFront(entry);
-				return self._values.get(entry);
-			}
-			idx = (idx + 1) & self._bucketMask;
-		}
-		return null;
+		int slot = self._index.lookup(text, TextLruTable.convert(key));
+		if (slot < 0) { return null; }
+		return self._values.get(slot);
 	}
 
-	private void removeBucketForSlot(int slot) {
-		int idx = (int)(self._hashes.get(slot) & (unsigned long long)self._bucketMask);
-		int bucketCount = self._bucketMask + 1;
-		for (int step = 0; step < bucketCount; step++) {
-			int entry = self._buckets.get(idx);
-			if (entry == -1) { return; }
-			if (entry == slot) {
-				self._buckets.set(idx, -2);
-				self._tombstones++;
-				return;
-			}
-			idx = (idx + 1) & self._bucketMask;
-		}
-	}
-
-	private int evictTailSlot() {
-		int victim = self._tail;
-		if (victim < 0) { return -1; }
-		self.unlink(victim);
-		self.removeBucketForSlot(victim);
-		self._used.set(victim, false);
-		self._values.set(victim, null);
-		self._texts.set(victim, "");
-		self._count--;
-		return victim;
-	}
-
-	/// Inserts `value` under `(text, key)`, evicting the least-recently-used entry when full.
+	/// Store the image at the selected slot, replacing an existing value for the same key.
 	public void insert(string text, TextCacheKey key, CachedText value) {
-		int slot = -1;
-		if (self._count >= self._capacity) {
-			slot = self.evictTailSlot();
-		} else if (self._freeHead >= 0) {
-			slot = self._freeHead;
-			self._freeHead = self._next.get(slot);
-		}
-		if (slot < 0) { return; }
-		if ((self._count + self._tombstones + 1) * 2 > self._bucketMask + 1) {
-			self.rebuildBuckets();
-		}
-		self._texts.set(slot, text);
-		self._sizeCenti.set(slot, key.sizeCenti);
-		self._scaleMilli.set(slot, key.scaleMilli);
-		self._boldFlag.set(slot, key.boldFlag);
-		self._rgba.set(slot, key.rgba);
-		self._hashes.set(slot, key.hash);
+		var converted = TextLruTable.convert(key);
+		int slot = self._index.lookup(text, converted);
+		if (slot < 0) { slot = self._index.insert(text, converted); }
 		self._values.set(slot, value);
-		self._used.set(slot, true);
-		self._count++;
-		self.attachFront(slot);
-		int idx = (int)(key.hash & (unsigned long long)self._bucketMask);
-		int firstTomb = -1;
-		int bucketCount = self._bucketMask + 1;
-		for (int step = 0; step < bucketCount; step++) {
-			int entry = self._buckets.get(idx);
-			if (entry == -1) {
-				int target = firstTomb >= 0 ? firstTomb : idx;
-				if (firstTomb >= 0) { self._tombstones--; }
-				self._buckets.set(target, slot);
-				return;
-			}
-			if (entry == -2 && firstTomb < 0) { firstTomb = idx; }
-			idx = (idx + 1) & self._bucketMask;
-		}
 	}
 }
 
-/// Bounded LRU cache of coverage-backed text rasters and lazily created native image handles.
-///
-/// Lookups hash `(text, fontSize, bold, backingScale, colour)` directly into a
-/// preallocated open-addressed table with zero string formatting and a single probe.
-/// Coverage masks are cached independently of colour so rendering the same string in
-/// multiple colours rasterizes only once, and GPU callers can sample coverage directly
-/// through `getMask`.
+/// Bounded cache of coverage masks, tinted text and lazily created native handles.
+/// Requests that resolve to the same backing-pixel typography share a raster.
+/// The platform provider retains its natural line height.
 ///
 /// @example Cache and evict rasterized lines with a custom rasterizer
 /// ```btrc
@@ -299,186 +134,80 @@ class TextLruTable {
 /// }
 /// ```
 class TextCache {
-	private int _capacity;
-	private TextLruTable _entries;
-	private TextLruTable _masks;
-	private int _hits = 0;
-	private int _misses = 0;
-	private int _rasterizations = 0;
-	private TextRunRasterizer _rasterizer;
+	private TextRunCache _runs;
+	private Array<CachedText?> _entries;
+	private Array<CachedText?> _masks;
 
-	/// Creates an empty text cache holding up to `capacity` entries.
-	///
-	/// @param capacity maximum number of cached entries; must be at least 1
-	/// @throws when `capacity` is less than 1
-	public TextCache(int capacity = 256) {
-		if (capacity < 1) { throw "TextCache capacity must be at least 1"; }
-		self._capacity = capacity;
-		self._entries = TextLruTable(capacity);
-		self._masks = TextLruTable(capacity);
-		self._rasterizer = GUI.rasterizeText;
+	/// Preallocate the coverage and tint pools for one native renderer.
+	public TextCache(int capacity = 256, TextFont? font = null) {
+		self._runs = TextRunCache(capacity, GUI.rasterizeText, false, font);
+		self._entries = Array(capacity);
+		self._masks = Array(capacity);
 	}
 
-	/// Replaces the text rasterizer callback used on cache misses.
-	///
-	/// @param rasterizer callback completing `TextRasterization` requests
-	/// @throws when `rasterizer` is null
+	/// Replace the provider and remove entries made by the old provider.
 	public void setRasterizer(TextRunRasterizer rasterizer) {
-		if (rasterizer == (TextRunRasterizer)null) { throw "TextCache rasterizer is missing"; }
-		self._rasterizer = rasterizer;
+		self._runs.setRasterizer(rasterizer);
+		self.releaseEntries();
 	}
 
-	/// Maximum number of entries this cache retains before evicting the least-recently-used entry.
-	///
-	/// @returns the configured capacity
-	public int capacity() { return self._capacity; }
+	/// Maximum number of entries in each pool.
+	public int capacity() { return self._entries.length; }
 
-	/// Current number of cached tinted entries.
-	///
-	/// @returns the number of resident entries
-	public int length() { return self._entries.length(); }
+	/// Resident tinted entries.
+	public int length() { return self._runs.length(); }
 
-	/// Current number of cached colour-independent coverage masks.
-	///
-	/// @returns the number of resident coverage masks
-	public int maskCount() { return self._masks.length(); }
+	/// Resident masks, shared across colours.
+	public int maskCount() { return self._runs.maskCount(); }
 
-	/// Cumulative number of cache hits across `get`, `getMask`, and `getHandle`.
-	///
-	/// @returns total hits since creation
-	public int hits() { return self._hits; }
+	/// Requests served by cached entries.
+	public int hits() { return self._runs.hits(); }
 
-	/// Cumulative number of cache misses across `get`, `getMask`, and `getHandle`.
-	///
-	/// @returns total misses since creation
-	public int misses() { return self._misses; }
+	/// Requests requiring a new entry.
+	public int misses() { return self._runs.misses(); }
 
-	/// Cumulative number of underlying rasterizer invocations (shared across colours).
-	///
-	/// @returns total rasterizations performed since creation
-	public int rasterizations() { return self._rasterizations; }
+	/// Successful calls to the rasterizer.
+	public int rasterizations() { return self._runs.rasterizations(); }
 
-	/// Removes every cached entry and coverage mask while preserving cumulative counters.
+	private void releaseEntries() {
+		self._entries.fill(null);
+		self._masks.fill(null);
+	}
+
+	/// Drop images and handles while retaining counters.
 	public void clear() {
-		self._entries.clear();
-		self._masks.clear();
+		self._runs.clear();
+		self.releaseEntries();
 	}
 
-	private class TextCacheKey makeKey(string text, double fontSize, unsigned int rgba, bool bold, double backingScale) {
-		int sizeCenti = (int)Math.floorDouble(fontSize * 100.0 + 0.5);
-		int scaleMilli = (int)Math.floorDouble(backingScale * 1000.0 + 0.5);
-		int boldFlag = bold ? 1 : 0;
-		unsigned long long h = 14695981039346656037ULL;
-		h = (h ^ (unsigned long long)(unsigned int)sizeCenti) * 1099511628211ULL;
-		h = (h ^ (unsigned long long)(unsigned int)scaleMilli) * 1099511628211ULL;
-		h = (h ^ (unsigned long long)(unsigned int)boldFlag) * 1099511628211ULL;
-		h = (h ^ (unsigned long long)rgba) * 1099511628211ULL;
-		int len = text.length;
-		for (int i = 0; i < len; i++) {
-			h = (h ^ (unsigned long long)(unsigned char)text.charAt(i)) * 1099511628211ULL;
-		}
-		TextCacheKey key;
-		key.sizeCenti = sizeCenti;
-		key.scaleMilli = scaleMilli;
-		key.boldFlag = boldFlag;
-		key.rgba = rgba;
-		key.hash = h;
-		return key;
+	/// Resolve points to the same backing pixel size for native and scene caches.
+	class int pixelSize(double fontSize, double backingScale) {
+		if (!Math.isFinite(fontSize) || fontSize <= 0.0) { throw "TextCache: fontSize must be finite and positive"; }
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) { throw "TextCache: backingScale must be finite and positive"; }
+		double pixels = fontSize * backingScale;
+		if (pixels >= 256.0) { return 256; }
+		if (pixels <= 8.0) { return 8; }
+		return (int)Math.floorDouble(pixels + 0.5);
 	}
 
-	private class unsigned int packColor(RGBA color) {
-		unsigned int r = (unsigned int)RGBA.channel(color.red);
-		unsigned int g = (unsigned int)RGBA.channel(color.green);
-		unsigned int b = (unsigned int)RGBA.channel(color.blue);
-		unsigned int a = (unsigned int)RGBA.channel(color.alpha);
-		return (r << 24) | (g << 16) | (b << 8) | a;
+	private class CachedText entry(Array<CachedText?> entries, TextRunImage run) {
+		var existing = entries.get(run.slot());
+		if (existing != null && existing.image == run.image()) { return existing; }
+		var value = CachedText(run.image());
+		entries.set(run.slot(), value);
+		return value;
 	}
 
-	private Image rasterizeCoverage(string text, double fontSize, bool bold, double backingScale) {
-		if (text.isEmpty()) { return Image.empty(); }
-		int pixelFont = (int)Math.floorDouble(fontSize * backingScale + 0.5);
-		if (pixelFont < 8) { pixelFont = 8; }
-		if (pixelFont > 256) { pixelFont = 256; }
-		int lineHeight = (int)Math.ceilDouble((double)pixelFont * 1.25);
-		if (lineHeight < pixelFont) { lineHeight = pixelFont; }
-		if (lineHeight > 512) { lineHeight = 512; }
-		int weight = bold ? 700 : 400;
-		var run = TextRun(text, pixelFont, lineHeight, weight);
-		var request = TextRasterization(run);
-		self._rasterizer(request);
-		self._rasterizations++;
-		return request.image();
-	}
-
-	private CachedText lookupOrRasterizeMask(string text, double fontSize, bool bold, double backingScale) {
-		var maskKey = TextCache.makeKey(text, fontSize, 4294967295u, bold, backingScale);
-		var existingMask = self._masks.lookup(text, maskKey);
-		if (existingMask != null) { return existingMask; }
-		var raw = self.rasterizeCoverage(text, fontSize, bold, backingScale);
-		var entry = CachedText(raw, null);
-		self._masks.insert(text, maskKey, entry);
-		return entry;
-	}
-
-	/// Looks up or rasterizes a colour-independent white coverage mask for GPU tinting.
-	///
-	/// @param text single-line UTF-8 text to render
-	/// @param fontSize logical font size in points; must be finite and positive
-	/// @param bold true for bold weight (700), false for regular weight (400)
-	/// @param backingScale physical pixels per logical point; must be finite and positive
-	/// @returns the cached untinted coverage `CachedText`
-	/// @throws when `text` is null, or `fontSize` or `backingScale` is not finite and positive
+	/// White coverage for GPU tinting.
 	public CachedText getMask(string text, double fontSize, bool bold = false, double backingScale = 1.0) {
-		if (text == null) { throw "TextCache: text is null"; }
-		if (!Math.isFinite(fontSize) || fontSize <= 0.0) { throw "TextCache: fontSize must be finite and positive"; }
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0) { throw "TextCache: backingScale must be finite and positive"; }
-		var maskKey = TextCache.makeKey(text, fontSize, 4294967295u, bold, backingScale);
-		var existing = self._masks.lookup(text, maskKey);
-		if (existing != null) {
-			self._hits++;
-			return existing;
-		}
-		self._misses++;
-		var raw = self.rasterizeCoverage(text, fontSize, bold, backingScale);
-		var entry = CachedText(raw, null);
-		self._masks.insert(text, maskKey, entry);
-		return entry;
+		int size = TextCache.pixelSize(fontSize, backingScale);
+		return TextCache.entry(self._masks, self._runs.maskEntry(text, size, (size * 5 + 3) / 4, bold ? 700 : 400));
 	}
 
-	/// Looks up or rasterizes a tinted text image, promoting hits to most-recently-used.
-	/// Reuses cached coverage masks across colours without invoking the rasterizer again.
-	///
-	/// @param text single-line UTF-8 text to render
-	/// @param fontSize logical font size in points; must be finite and positive
-	/// @param color straight-alpha text colour
-	/// @param bold true for bold weight (700), false for regular weight (400)
-	/// @param backingScale physical pixels per logical point; must be finite and positive
-	/// @returns the cached entry holding the tinted `Image` and its dimensions
-	/// @throws when `text` or `color` is null, or `fontSize` or `backingScale` is not finite and positive
+	/// Tinted text in backing pixels.
 	public CachedText get(string text, double fontSize, RGBA color, bool bold = false, double backingScale = 1.0) {
-		if (text == null) { throw "TextCache: text is null"; }
-		if (color == null) { throw "TextCache: color is null"; }
-		if (!Math.isFinite(fontSize) || fontSize <= 0.0) { throw "TextCache: fontSize must be finite and positive"; }
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0) { throw "TextCache: backingScale must be finite and positive"; }
-		unsigned int packed = TextCache.packColor(color);
-		var key = TextCache.makeKey(text, fontSize, packed, bold, backingScale);
-		var existing = self._entries.lookup(text, key);
-		if (existing != null) {
-			self._hits++;
-			var maskKey = TextCache.makeKey(text, fontSize, 4294967295u, bold, backingScale);
-			self._masks.lookup(text, maskKey);
-			return existing;
-		}
-		self._misses++;
-		var maskEntry = self.lookupOrRasterizeMask(text, fontSize, bold, backingScale);
-		Image image = maskEntry.image;
-		if (!image.isEmpty() && packed != 4294967295u) {
-			image = image.crop(0, 0, image.width, image.height);
-			image.tintCoverage(RGBA(RGBA.channel(color.red), RGBA.channel(color.green), RGBA.channel(color.blue), RGBA.channel(color.alpha)));
-		}
-		var entry = CachedText(image, null);
-		self._entries.insert(text, key, entry);
-		return entry;
+		int size = TextCache.pixelSize(fontSize, backingScale);
+		return TextCache.entry(self._entries, self._runs.rasterEntry(text, size, (size * 5 + 3) / 4, bold ? 700 : 400, color));
 	}
 
 	/// Returns a cached native `IImageHandle` for the requested text, creating it lazily on first use.
@@ -499,7 +228,4 @@ class TextCache {
 		entry.handle = created;
 		return created;
 	}
-
-	/// Clears cached tables before destruction.
-	public void __del__() { self.clear(); }
 }

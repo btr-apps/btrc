@@ -1,0 +1,374 @@
+//! Vocal inserts over planar and interleaved audio. Each singer has an
+//! independent pitch tracker, delay and guide history. Buffer lengths
+//! can change between calls without restarting a note.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.DspCpuWorkers;
+import Library.Media.DSP.IDSP;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.Signal;
+import Library.Media.DSP.StreamingVocalTuner;
+#if !defined(BTRC_PLATFORM_WEB)
+import Library.System.Concurrency.ParallelWork;
+#endif
+
+/// A negative target lets the underlying scale control the next hop.
+struct StreamingVocalGuide {
+	float centerMidi;
+	float targetMidi;
+};
+
+/// Invoked at the start of each analysis hop, including across block
+/// boundaries. Independent streams may call this concurrently. Use the
+/// supplied center and the tuner's chord history for per-stream state.
+interface IStreamingVocalGuide {
+	struct StreamingVocalGuide vocalGuide(struct StreamingVocalTunerView tuner, long long first, float previousCenter, float humanize);
+}
+
+class VocalWarpAnchor {
+	public float source;
+	public float target;
+	public float shift;
+
+	public VocalWarpAnchor(float sourceSeconds, float targetSeconds, float semitones) {
+		self.source = sourceSeconds;
+		self.target = targetSeconds;
+		self.shift = semitones;
+	}
+}
+
+/// A noncausal timing map for a complete analyzed take. The samples of
+/// each grain retain their original spacing. Pitch correction follows
+/// alignment and uses the same analysis hop as the streaming tuner.
+/// One render owns the scratch until the last channel finishes.
+class StreamingVocalWarp {
+	private int _frames;
+	private int _rate;
+	private int _half;
+	private int _step;
+	private int _hop;
+	private Vector<VocalWarpAnchor> _anchors = [];
+	private Array<int> _source;
+	private Array<float> _window;
+	private Array<float> _shift;
+	private Array<float> _left;
+	private Array<float> _right;
+	private bool _sealed = false;
+
+	public StreamingVocalWarp(int frames, int sampleRate) {
+		int hopSize = StreamingVocalTuners.hopForRate(sampleRate);
+		if (frames < 1 || hopSize <= 0) { throw "Invalid vocal warp layout"; }
+		self._frames = frames;
+		self._rate = sampleRate;
+		self._half = Math.clamp(sampleRate / 60, 128, 512);
+		self._step = self._half / 2;
+		self._hop = hopSize;
+		self._source = Array(1 + (frames - 1) / self._step);
+		self._shift = Array(1 + (frames - 1) / hopSize);
+		self._window = Array(2 * self._half + 1);
+		self._left = Array(0);
+		self._right = Array(0);
+	}
+
+	public void add(float sourceSeconds, float targetSeconds, float semitones) {
+		if (self._sealed || !Math.isFiniteFloat(sourceSeconds) || !Math.isFiniteFloat(targetSeconds) || !Math.isFiniteFloat(semitones)
+			|| sourceSeconds < 0.0f || targetSeconds < 0.0f) { throw "Invalid vocal alignment point"; }
+		if (!self._anchors.isEmpty() && targetSeconds < self._anchors.get(self._anchors.length - 1).target) { throw "Unordered vocal alignment"; }
+		self._anchors.push(VocalWarpAnchor(sourceSeconds, targetSeconds, semitones));
+	}
+
+	/// Compile in two monotonic passes. Store one source center per grain
+	/// and one control per pitch hop. No per-sample weight plane is needed.
+	public void seal() {
+		if (self._sealed) { return; }
+		if (self._anchors.isEmpty()) { throw "Missing vocal alignment points"; }
+		for (int i = 0; i < self._window.length; i++) {
+			self._window[i] = 0.5f + 0.5f * Math.cos(Math.PI() * (float)(i - self._half) / (float)self._half);
+		}
+		int lag = 0;
+		for (int pass = 0; pass < 2; pass++) {
+			int count = pass == 0 ? self._source.length : self._shift.length;
+			int stride = pass == 0 ? self._step : self._hop;
+			int k = 0;
+			for (int i = 0; i < count; i++) {
+				int frame = i * stride;
+				float time = (float)frame / (float)self._rate;
+				while (k + 2 < self._anchors.length && time > self._anchors.get(k + 1).target) { k++; }
+				var a = self._anchors.get(k);
+				float source = time + (a.source - a.target);
+				float pitch = a.shift;
+				if (k + 1 < self._anchors.length) {
+					var b = self._anchors.get(k + 1);
+					float u = Math.fclamp((time - a.target) / Math.fmax(0.0001f, b.target - a.target), 0.0f, 1.0f);
+					source = a.source + u * (b.source - a.source);
+					pitch = a.shift + u * (b.shift - a.shift);
+				}
+				if (pass == 0) {
+					float scaled = source * (float)self._rate;
+					int center = scaled <= 0.0f ? 0 : (scaled >= (float)(self._frames - 1) ? self._frames - 1 : Math.round(scaled));
+					self._source[i] = center;
+					lag = Math.max(lag, frame - center);
+				} else { self._shift[i] = Math.fclamp(pitch, -12.0f, 12.0f); }
+			}
+		}
+		// Only backward reads can encounter overwritten input. The lag
+		// stays constant across each grain. Reuse this pair for all tracks.
+		self._left = Array(lag);
+		self._right = Array(lag);
+		self._anchors.clear();
+		self._sealed = true;
+	}
+
+	public bool matches(int frames, int rate) {
+		return self._sealed && self._frames == frames && self._rate == rate;
+	}
+
+	public float shift(int frame) { return self._shift[frame / self._hop]; }
+
+	/// Gather overlapping grains in source order before writing either
+	/// output. The saved originals are only read from earlier frames of
+	/// this channel, so a new track needs no scratch clearing pass.
+	public struct StreamingVocalFrame aligned(Array<float> samples, int left, int right, int stride, int frame) {
+		int first = frame <= self._half ? 0 : (frame - self._half + self._step - 1) / self._step;
+		int last = Math.min(self._source.length - 1, (int)(((long long)frame + (long long)self._half) / (long long)self._step));
+		int lag = self._left.length;
+		float weight = 0.0f;
+		struct StreamingVocalFrame result = {};
+		for (int g = first; g <= last; g++) {
+			int delta = frame - g * self._step;
+			int center = self._source[g];
+			if (delta < -center || delta >= self._frames - center) { continue; }
+			int src = center + delta;
+			float w = self._window[delta + self._half];
+			float l;
+			float r;
+			if (src < frame && lag > 0) {
+				int slot = src % lag;
+				l = self._left[slot];
+				r = self._right[slot];
+			} else {
+				l = samples[left + src * stride];
+				r = samples[right + src * stride];
+			}
+			result.left += RealtimeEffectMath.studioSample(l, false) * w;
+			result.right += RealtimeEffectMath.studioSample(r, false) * w;
+			weight += w;
+		}
+		if (lag > 0) {
+			int slot = frame % lag;
+			self._left[slot] = samples[left + frame * stride];
+			self._right[slot] = samples[right + frame * stride];
+		}
+		if (weight > 0.0001f) {
+			float inverse = 1.0f / weight;
+			result.left *= inverse;
+			result.right *= inverse;
+		}
+		return result;
+	}
+}
+
+/// An insert can switch between interleaved blocks and matching planar
+/// windows without resetting its first voice. Each additional track and
+/// each channel beyond a stereo pair owns a separate tuner. A caller
+/// supplies the first tuner to keep latency and telemetry on that voice.
+/// Prepare wider layouts outside the audio callback. Realtime hosts use
+/// StreamingVocalTuners directly on a borrowed view.
+class StreamingVocalBatch implements IStudioBatch, IParallelWork {
+	private Vector<StreamingVocalTuner> _voices = [];
+	private Array<float> _centers;
+	private Array<float> _targets;
+	private int _rate;
+	private int _tracks = 0;
+	private int _channels = 0;
+	private int _perTrack = 1;
+	private struct StreamingVocalTunerParams _params;
+	private struct StreamingVocalScoreView _score;
+	private long long _first;
+	private IStreamingVocalGuide? _guide = null;
+	private StreamingVocalWarp? _warp = null;
+	private SignalBuffer? _input = null;
+	private SignalBuffer? _output = null;
+
+	public StreamingVocalBatch(StreamingVocalTuner primary) {
+		if (primary.sampleRate() == 0) { throw "Closed vocal tuner"; }
+		self._voices.push(primary);
+		self._rate = primary.sampleRate();
+		self._centers = Array(1);
+		self._targets = Array(1);
+		self._targets[0] = -1.0f;
+	}
+
+	public void reset() {
+		for voice in self._voices { voice.reset(); }
+		self._centers.fill(0.0f);
+		self._targets.fill(-1.0f);
+	}
+
+	/// Frame counts can change freely. Rebuild the layout only when the
+	/// association between a track and a tuner changes.
+	public void prepare(int tracks, int channels, int rate) {
+		if (tracks < 1 || channels < 1 || tracks > 2147483647 / channels || StreamingVocalTuners.latencyForRate(rate) == 0) {
+			throw "Invalid vocal batch layout";
+		}
+		var primary = self._voices.get(0);
+		if (self._tracks == tracks && self._channels == channels && self._rate == rate && primary.sampleRate() == rate) { return; }
+		int perTrack = Math.max(1, channels - 1);
+		int count = tracks * perTrack;
+		if (count != self._voices.length) {
+			Vector<StreamingVocalTuner> next = [primary];
+			for (int i = 1; i < count; i++) { next.push(StreamingVocalTuner(rate)); }
+			self._centers = Array(count);
+			self._targets = Array(count);
+			self._voices = next;
+		}
+		for voice in self._voices {
+			if (!voice.prepareSampleRate(rate)) { throw "Vocal tuner unavailable"; }
+		}
+		if (self._tracks != 0 || count != 1) { self.reset(); }
+		self._tracks = tracks;
+		self._channels = channels;
+		self._rate = rate;
+		self._perTrack = perTrack;
+	}
+
+	public struct StreamingVocalTunerTelemetry telemetry(int track = 0, int channel = 0) {
+		if (track < 0 || track >= self._tracks || channel < 0 || channel >= self._channels) { throw "Invalid vocal stream"; }
+		return self._voices.get(track * self._perTrack + Math.max(0, channel - 1)).telemetry();
+	}
+
+	private void begin(int frames, struct StreamingVocalTunerParams params, struct StreamingVocalScoreView score,
+			long long first, IStreamingVocalGuide? guide, StreamingVocalWarp? warp) {
+		if (frames > 0 && first > 9223372036854775807LL - (long long)(frames - 1)) { throw "Vocal input position overflow"; }
+		if (warp != null) {
+			if (!warp.matches(frames, self._rate) || params.mode != (int)SVT_MODE_FIXED_SHIFT) {
+				throw "Vocal warp requires its complete analyzed take and fixed-shift controls";
+			}
+			self.reset();
+		}
+		self._params = params;
+		self._score = score;
+		self._first = first;
+		self._guide = guide;
+		self._warp = warp;
+	}
+
+	private void finish() {
+		self._guide = null;
+		self._warp = null;
+		self._input = null;
+		self._output = null;
+		struct StreamingVocalScoreView empty = {};
+		self._score = empty;
+	}
+
+	/// A host position names the first input sample, before compensation.
+	/// Call reset on a seek. A loop changes this position but keeps the hop.
+	/// The tuner borrows the score and guide only for this call.
+	public void processInterleaved(Array<float> source, int inputChannels, Array<float> output, int outputChannels,
+			int frames, int rate, struct StreamingVocalTunerParams params, struct StreamingVocalScoreView score,
+			long long first, IStreamingVocalGuide? guide = null, StreamingVocalWarp? warp = null) {
+		if (inputChannels < 1 || outputChannels < 1 || frames < 0 || frames > source.length / inputChannels ||
+			frames > output.length / outputChannels || (source == output && inputChannels != outputChannels)) {
+			throw "Invalid interleaved vocal layout";
+		}
+		if (frames == 0) { return; }
+		self.prepare(1, Math.min(inputChannels, outputChannels), rate);
+		self.begin(frames, params, score, first, guide, warp);
+		try {
+			for (int v = 0; v < self._perTrack; v++) {
+				int ch = v == 0 ? 0 : v + 1;
+				int other = v == 0 && self._channels > 1 ? 1 : ch;
+				self.processVoice(v, source, ch, other, inputChannels, output, ch, other, outputChannels, frames);
+			}
+		} finally { self.finish(); }
+	}
+
+	/// Render matching planar tensors without materializing a track copy.
+	/// Stateful pitch correction executes on CPU workers even with a GPU
+	/// backend. The backend flushes outstanding writes and counts the work.
+	@blocking(gpuWait, compute)
+	public void processSignal(IDSP dsp, SignalBuffer input, SignalBuffer output, struct StreamingVocalTunerParams params,
+			struct StreamingVocalScoreView score, long long first, IStreamingVocalGuide? guide = null, StreamingVocalWarp? warp = null) {
+		var spec = input.spec;
+		if (!spec.equals(output.spec) || input.data.length != spec.totalSamples() || output.data.length != spec.totalSamples()) {
+			throw "Mismatched planar vocal layout";
+		}
+		self.prepare(spec.tracks, spec.channels, spec.sampleRate);
+		self.begin(spec.frames, params, score, first, guide, warp);
+		self._input = input;
+		self._output = output;
+		try { dsp.processStudioBatch(input, output, self); }
+		finally { self.finish(); }
+	}
+
+	public Array<float>? settledGains(SignalSpec spec, int bank) { return null; }
+
+	public void renderHost(SignalBuffer input, SignalBuffer output, SignalBuffer? sidechain, int bank, int first, int frames, int workerThreads) {
+		if (self._input != input || self._output != output || sidechain != null || bank != 0 || first != 0 ||
+			(frames != -1 && frames != input.spec.frames)) { throw "Invalid vocal batch dispatch"; }
+		input.ensureCpuResident();
+		// An aligned take reuses one pair of lookback rings for every
+		// channel. Ordinary correction runs independent tracks in parallel.
+		DspCpuPool.run(self._tracks, self._warp == null ? workerThreads : 1, input.spec.totalSamples(), self);
+		output.markCpuModified();
+	}
+
+	public void run(int track) {
+		var input = self._input;
+		var output = self._output;
+		if (input == null || output == null || track < 0 || track >= self._tracks) { throw "Inactive vocal track"; }
+		int n = input.spec.frames;
+		for (int v = 0; v < self._perTrack; v++) {
+			int left = (track * self._channels + (v == 0 ? 0 : v + 1)) * n;
+			int right = v == 0 && self._channels > 1 ? left + n : left;
+			self.processVoice(track * self._perTrack + v, input.data, left, right, 1, output.data, left, right, 1, n);
+		}
+	}
+
+	private void processVoice(int voice, Array<float> source, int inL, int inR, int stepIn,
+			Array<float> output, int outL, int outR, int stepOut, int frames) {
+		var tuner = self._voices.get(voice).view();
+		var guide = self._guide;
+		var warp = self._warp;
+		var score = self._score;
+		long long first = self._first;
+		int hop = StreamingVocalTuners.hopSize(tuner);
+		int phase = StreamingVocalTuners.hopPhase(tuner);
+		int pos = 0;
+		while (pos < frames) {
+			var params = self._params;
+			if (guide != null) {
+				if (phase == 0) {
+					var next = guide.vocalGuide(tuner, first + (long long)pos, self._centers[voice], params.humanize);
+					self._centers[voice] = next.centerMidi;
+					self._targets[voice] = next.targetMidi;
+				}
+				if (params.mode == (int)SVT_MODE_SCALE && self._targets[voice] >= 0.0f) {
+					params.mode = (int)SVT_MODE_EXTERNAL_TARGET;
+					params.externalTargetMidi = self._targets[voice];
+				}
+			}
+			if (warp != null) { params.fixedShiftSemitones = warp.shift(pos); }
+			StreamingVocalTuners.setParams(tuner, params);
+			bool dry = params.mode == (int)SVT_MODE_BYPASS;
+			int count = guide == null && warp == null ? frames - pos : Math.min(hop - phase, frames - pos);
+			int end = pos + count;
+			for (int i = pos; i < end; i++) {
+				struct StreamingVocalFrame pair = {};
+				if (warp != null) { pair = warp.aligned(source, inL, inR, stepIn, i); }
+				else {
+					pair.left = source[inL + i * stepIn];
+					pair.right = source[inR + i * stepIn];
+				}
+				var frame = StreamingVocalTuners.processScoredFrame(tuner, pair.left, pair.right, score, first + (long long)i);
+				output[outL + i * stepOut] = dry ? frame.left : RealtimeEffectMath.studioSample(frame.left, false);
+				if (outR != outL) { output[outR + i * stepOut] = dry ? frame.right : RealtimeEffectMath.studioSample(frame.right, false); }
+			}
+			pos = end;
+			phase = 0;
+		}
+	}
+}

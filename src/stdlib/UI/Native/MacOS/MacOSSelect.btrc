@@ -1,5 +1,6 @@
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.AppKitEvents;
+import Library.UI.Native.MacOS.AppKitControlSize;
 import Library.Core.Collections.Vector;
 import Library.Core.Collections.Set;
 import Library.UI.Native.ControlEventQueue;
@@ -146,6 +147,8 @@ class MacOSSelect implements ISelect, IMacOSView, IMacOSViewEligibility, IAppKit
 	private Vector<MacOSSelectEntry> _entries = [];
 	private bool _publishingModel = false;
 	private double _cachedNaturalHeight = -1.0;
+	private double _slotHeight = 0.0;
+	private double _fontSize = 0.0;
 
 	public MacOSSelect() {
 		if (!NSThread.isMainThread()) { throw "Native selections require the main thread"; }
@@ -485,7 +488,12 @@ class MacOSSelect implements ISelect, IMacOSView, IMacOSViewEligibility, IAppKit
 
 	private double naturalHeight() {
 		if (self._cachedNaturalHeight <= 0.0) {
-			self._cachedNaturalHeight = self.control().btrcIntrinsicHeight();
+			// A popup's cell measures without creating an Auto Layout engine.
+			var cell = self.control().cell();
+			if (cell == null) { throw "Native selection cell is unavailable"; }
+			var size = cell.cellSize();
+			if (!Math.isFinite(size.height) || size.height <= 0.0) { return 0.0; }
+			self._cachedNaturalHeight = size.height;
 		}
 		return self._cachedNaturalHeight;
 	}
@@ -494,19 +502,10 @@ class MacOSSelect implements ISelect, IMacOSView, IMacOSViewEligibility, IAppKit
 
 	public double fittingHeight() { return self.naturalHeight(); }
 
-	/* A pop-up button's bezel has one height, and in a taller frame it sits
-	 * at the top: a click lower down would open the menu with the pointer over
-	 * the wrong item. The control keeps its own height, centred in the frame
-	 * it is given, and stays centred when that frame's parent resizes.
-	 * Measure the cell directly instead of [NSView fittingSize] so arranging
-	 * a popup never initializes AppKit's NSISEngine AutoLayout solver. */
+	/// A stretched popup can open the menu over the wrong item.
 	public void arrange(double x, double y, double width, double height) {
-		double natural = self.naturalHeight();
-		if (natural > 0.0 && height > natural) { y = y + (height - natural) / 2.0; height = natural; }
-		self._view.arrange(x, y, width, height);
-		var button = self.nativeView();
-		unsigned long mask = button.autoresizingMask();
-		if ((mask & NSViewHeightSizable) != 0UL) { button.setAutoresizingMask((mask & ~NSViewHeightSizable) | NSViewMinYMargin | NSViewMaxYMargin); }
+		AppKitControlSize.arrange(self._view, x, y, width, height, self.naturalHeight());
+		self._slotHeight = height;
 	}
 
 	public bool isVisible() { return self._view.isVisible(); }
@@ -673,6 +672,20 @@ class MacOSSelect implements ISelect, IMacOSView, IMacOSViewEligibility, IAppKit
 		self.setSelectedKey(self.keyAt(index));
 	}
 
+	public void bindSelectedIndex(int index) {
+		self.setSelectedIndex(index);
+		/* An unchanged key leaves the old popup tracking. Block target-action
+		 * reentry while AppKit unwinds the menu, as in setOptions. */
+		if (self._tracking) {
+			self._publishingModel = true;
+			try { self.cancelMenu(CONTROL_ORIGIN_MODEL, CONTROL_CANCEL_MODEL_REPLACEMENT); }
+			finally { self._publishingModel = false; }
+		}
+		var changed = self._changed; if (changed != null) { changed.discardPending(); }
+		var commit = self._commit; if (commit != null) { commit.discardPending(); }
+		var cancel = self._cancel; if (cancel != null) { cancel.discardPending(); }
+	}
+
 	public string selectedTitle() { self.control(); return self._selected >= 0 && self._selected < self._titles.length ? self._titles.get(self._selected) : ""; }
 
 	public void setEnabled(bool enabled) {
@@ -685,9 +698,12 @@ class MacOSSelect implements ISelect, IMacOSView, IMacOSViewEligibility, IAppKit
 		var button = self.control();
 		/* A larger outer frame does not grow AppKit's popup bezel. */
 		if (size > SelectTypography.maximumSize()) { throw "Native selections support font sizes up to 20 points"; }
-		button.setControlSize(size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
+		if (self._fontSize == size) { return; }
+		button.setControlSize(AppKitControlSize.forFont(size));
 		button.setFont(NSFont.systemFontOfSize(size));
+		self._fontSize = size;
 		self._cachedNaturalHeight = -1.0;
+		if (self._slotHeight > 0.0) { AppKitControlSize.refit(self._view, self._slotHeight, self.naturalHeight()); }
 	}
 
 	public bool isEnabled() { return self.control().isEnabled(); }

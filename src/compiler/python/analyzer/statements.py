@@ -2951,7 +2951,9 @@ class StatementAnalyzer:
                 if define_binding:
                     self.session.scope.define(stmt.name, self._var_symbol(stmt))
                 return
-            stmt.type = self._inferred_array_binding_type(inferred, stmt.initializer)
+            # A local takes the value type, never the storage class of a
+            # referenced declaration or the linkage of a called function.
+            stmt.type = self.types.value_type(self._inferred_array_binding_type(inferred, stmt.initializer))
             self.storage.validate_volatile_reference_conversion(
                 stmt.type, stmt.initializer, f"Variable '{stmt.name}'", stmt.line, stmt.col
             )

@@ -1,0 +1,127 @@
+//! Worker-owned packet encoders. The caller manages files, publication
+//! and cancellation. No method performs I/O or runs on an audio callback.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Media.Realtime.RealtimeClock;
+
+/// Write header once, append each returned packet immediately, then
+/// replace the header at byte zero after finish. A packet can be empty
+/// while the encoder fills its next frame. Dropping the owner aborts it.
+interface IAudioEncoder {
+	/// Fixed-size stream header, finalized after finish.
+	Bytes header();
+	/// Consume interleaved PCM starting at firstFrame in this array.
+	/// Packet storage is reused on the next feed or finish.
+	Bytes feed(Array<float> samples, int firstFrame, int count, float scale = 1.0f);
+	/// Flush the final partial block and the codec's overlap history once.
+	Bytes finish();
+}
+
+/// Conversions shared by in-memory imports and packet encoding.
+class AudioSamples {
+	/// Round to the nearest destination frame. A nonempty clip retains
+	/// at least one frame, even when downsampled to less than half a frame.
+	class long long resampledFrames(long long frames, int sourceRate, int targetRate) {
+		long long count = RealtimeFrameRate.convert(frames, sourceRate, targetRate);
+		if (count < 0LL) { throw "Invalid audio duration or sample rate"; }
+		return frames > 0LL && count == 0LL ? 1LL : count;
+	}
+
+	/// Sample between p1 and p2 at a fractional source position.
+	class float cubic(float p0, float p1, float p2, float p3, float t) {
+		float a0 = -0.5f * p0 + 1.5f * p1 - 1.5f * p2 + 0.5f * p3;
+		float a1 = p0 - 2.5f * p1 + 2.0f * p2 - 0.5f * p3;
+		float a2 = -0.5f * p0 + 0.5f * p2;
+		return ((a0 * t + a1) * t + a2) * t + p1;
+	}
+
+	class void requireWindow(Array<float> samples, int channels, int firstFrame, int count, float scale) {
+		if (samples == null || channels <= 0 || firstFrame < 0 || count < 0 ||
+			firstFrame > samples.length / channels - count || !Math.isFiniteFloat(scale)) { throw "Invalid PCM packet window"; }
+	}
+}
+
+/// A stream's integer PCM conversion state. Advance the generator once
+/// per sample pair of random draws, in interleaved channel order.
+class PcmQuantizer {
+	private int _top;
+	private bool _dither;
+	private uint _rng;
+
+	public PcmQuantizer(int bits, bool dither, uint seed) {
+		if (bits != 16 && bits != 24) { throw "Expected 16-bit or 24-bit integer PCM"; }
+		self._top = (1 << (bits - 1)) - 1;
+		self._dither = dither;
+		self._rng = seed;
+	}
+
+	private float randomUnit() {
+		uint value = self._rng;
+		value = value ^ (value << 13);
+		value = value ^ (value >> 17);
+		value = value ^ (value << 5);
+		self._rng = value;
+		return (float)(value & 65535u) / 65536.0f;
+	}
+
+	public int quantize(float sample) {
+		float scaled = Math.isFiniteFloat(sample) ? Math.fclamp(sample, -1.0f, 1.0f) * (float)self._top : 0.0f;
+		if (self._dither) {
+			float u = self.randomUnit();
+			scaled += u - self.randomUnit();
+		}
+		return Math.clamp(Math.round(scaled), -self._top - 1, self._top);
+	}
+}
+
+/// Shared MSB-first packet writer for frame bodies and side information.
+class AudioPacketBits {
+	public Bytes data;
+	public int totalBits;
+	private int _pending;
+	private int _count;
+
+	public AudioPacketBits(int capacity) {
+		self.data = Bytes();
+		self.data.reserve(capacity);
+		self.reset();
+	}
+
+	public void reset() {
+		self.data.clear();
+		self.totalBits = 0;
+		self._pending = 0;
+		self._count = 0;
+	}
+
+	public void writeBits(uint value, int count) {
+		self.totalBits += count;
+		while (count > 0) {
+			int n = Math.min(count, 8 - self._count);
+			count -= n;
+			self._pending = (self._pending << n) | (int)((value >> count) & ((1u << n) - 1u));
+			self._count += n;
+			if (self._count == 8) {
+				self.data.append(self._pending);
+				self._count = 0;
+				self._pending = 0;
+			}
+		}
+	}
+
+	public void writeSigned(int value, int bits) { self.writeBits((uint)value, bits); }
+
+	public void writeUnary(int zeros) {
+		while (zeros >= 32) {
+			self.writeBits(0u, 32);
+			zeros -= 32;
+		}
+		self.writeBits(1u, zeros + 1);
+	}
+
+	public void flushByte() {
+		if (self._count > 0) { self.writeBits(0u, 8 - self._count); }
+	}
+}

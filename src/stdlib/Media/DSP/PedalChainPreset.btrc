@@ -1,0 +1,356 @@
+//! Control-thread editor for hosts with a flat parameter list. The ordered
+//! pedal record stays intact for session storage, interchange and undo.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.PedalChain;
+
+class PedalChainPreset {
+	private Vector<EffectPreset> _stages;
+	private Vector<int> _stageIndices;
+	private Vector<string> _localIds;
+	private Map<string, int> _indices;
+	private Map<int, int> _positions;
+	private int _maxStages;
+	private long long _nextId = 0LL;
+	private bool _persistNextId = false;
+	private EffectControl _bypass;
+
+	/// A saved stage ID follows its pedal through a reorder. Records without
+	/// IDs use their original zero-based position. A prepared voice can
+	/// accept a new order of the same stages through an idle bank.
+	public PedalChainPreset(JSONValue? saved, int maxStages = 2147483647, Vector<EffectPreset>? stages = null) {
+		if (stages != null) {
+			if (saved != null) { throw "Expected one source for a pedal chain"; }
+			self._stages = PedalChain.copyStages(stages, maxStages);
+		} else {
+			if (saved == null) { throw "Missing pedal chain"; }
+			self._stages = PedalChain.fromJson(saved, maxStages);
+		}
+		self._maxStages = maxStages;
+		self._stageIndices = [];
+		self._localIds = [];
+		self._indices = {};
+		self._positions = {};
+		self._bypass = EffectControl("bypassed", "Bypass", "bool", 0.0f, 1.0f, 0.0f, 0.0f, false, 1.0f);
+		for (int i = 0; i < self._stages.length; i++) {
+			var stage = self._stages.get(i);
+			self._positions.put(stage.stageId(), i);
+			long long next = (long long)stage.stageId() + 1LL;
+			if (next > self._nextId) { self._nextId = next; }
+			int count = stage.controlCount();
+			for (int j = 0; j <= count; j++) {
+				string key = j == count ? self._bypass.id : stage.controlAt(j).id;
+				self._indices.put(PedalChainPreset.qualified(stage, key), self._localIds.length);
+				self._stageIndices.push(i);
+				self._localIds.push(key);
+			}
+		}
+		if (saved != null && saved.has("nextStageId")) {
+			var number = saved.get("nextStageId");
+			if (!number.isInt() || number.asFloat() < (double)self._nextId || number.asFloat() > 2147483648.0) { throw "Invalid next pedal stage ID"; }
+			self.reserveIds((long long)number.asFloat());
+		}
+	}
+
+	/// Build an independent editor from authored presets. Assign implicit
+	/// stage IDs in signal order without rebinding the original presets.
+	class PedalChainPreset fromStages(Vector<EffectPreset> stages, int maxStages = 2147483647) {
+		return PedalChainPreset(null, maxStages, stages);
+	}
+
+	/// Prefix for filtering one pedal's controls, including bypass.
+	/// The trailing period distinguishes e.g. stages 1 and 10.
+	class string stagePrefix(int stageId) {
+		if (stageId < 0) { throw "Invalid pedal stage ID"; }
+		return f"stage.{stageId}.";
+	}
+
+	private class string qualified(EffectPreset stage, string key) {
+		return f"{PedalChainPreset.stagePrefix(stage.stageId())}{stage.model()}.{key}";
+	}
+
+	public int stageCount() { return self._stages.length; }
+
+	/// The next unused identity for insertion or duplication. Never reuse
+	/// a removed pedal's control IDs, even after reloading the document.
+	public int nextStageId() {
+		if (self._nextId > 2147483647LL) { throw "Pedal stage IDs exhausted"; }
+		return (int)self._nextId;
+	}
+
+	/// Exclusive identity boundary, including 2147483648 after the last
+	/// representable stage ID. Keep the largest value in this undo history.
+	public long long idLimit() { return self._nextId; }
+
+	/// Branch from an older board without reusing an ID from a later edit.
+	/// A lower boundary never frees an identity. Only the independent copy
+	/// carries the new boundary into subsequent edits and exports.
+	public PedalChainPreset reservingIds(long long next) {
+		if (next < 0LL || next > 2147483648LL) { throw "Invalid pedal identity boundary"; }
+		var result = self.edited(self._stages);
+		result.reserveIds(next);
+		return result;
+	}
+
+	/// Two presets can have the same surviving pedals but reserve different
+	/// IDs. Check this as well as sameStages before reusing an editor on recall.
+	public bool sameIdentityHistory(PedalChainPreset? other) {
+		return other != null && self._nextId == other._nextId;
+	}
+
+	/// Persistent identity at this signal-path position.
+	public int stageId(int stageIndex) { return self.stageAt(stageIndex).stageId(); }
+
+	/// Resolve a saved identity in this order. Missing IDs never fall back
+	/// to a position or to another instance of the same model.
+	public int positionOf(int stageId) { return self._positions.getOrDefault(stageId, -1); }
+
+	private int requireStage(int stageId) {
+		int position = self.positionOf(stageId);
+		if (position < 0) { throw f"Unknown pedal stage {stageId}"; }
+		return position;
+	}
+
+	/// Compare identities and models independently of editable controls.
+	/// Pass ordered=false to check whether a voice can retain its histories.
+	public bool sameStages(PedalChainPreset? other, bool ordered = true) {
+		if (other == null || other.stageCount() != self.stageCount()) { return false; }
+		if (other == self) { return true; }
+		for (int i = 0; i < self.stageCount(); i++) {
+			var stage = self.stageAt(i);
+			int position = other.positionOf(stage.stageId());
+			if (position < 0 || (ordered && position != i) || other.stageAt(position).model() != stage.model()) { return false; }
+		}
+		return true;
+	}
+
+	/// Whether any identified pedal survives an insertion or removal.
+	/// Compare only within one logical insert or authored board.
+	public bool sharesStage(PedalChainPreset? other) {
+		if (other == null) { return false; }
+		for stage in self._stages {
+			int position = other.positionOf(stage.stageId());
+			if (position >= 0 && other.stageAt(position).model() == stage.model()) { return true; }
+		}
+		return false;
+	}
+
+	/// Qualify a model-local control or "bypassed" for session automation.
+	public string controlId(int stageId, string key) {
+		var stage = self.stageAt(self.requireStage(stageId));
+		if (key == null || (key != self._bypass.id && stage.indexOf(key) < 0)) { throw f"Unknown control for pedal stage {stageId}"; }
+		return PedalChainPreset.qualified(stage, key);
+	}
+
+	/// The editable stage, including its bypass switch.
+	public EffectPreset stageAt(int index) { return self._stages.get(index); }
+
+	public int controlCount() { return self._localIds.length; }
+
+	public int stageIndex(int controlIndex) { return self._stageIndices.get(controlIndex); }
+
+	/// Resolve once when binding a lane. The bypass follows the model's
+	/// native controls and can be automated through the same numeric path.
+	public int localIndex(int controlIndex) {
+		var stage = self.stageAt(self.stageIndex(controlIndex));
+		string key = self._localIds.get(controlIndex);
+		return key == self._bypass.id ? stage.controlCount() : stage.indexOf(key);
+	}
+
+	/// Each pedal's controls in their original units, followed by its bypass.
+	public EffectControl controlAt(int index) {
+		int slot = self.stageIndex(index);
+		var stage = self.stageAt(slot);
+		string key = self._localIds.get(index);
+		var control = key == self._bypass.id ? self._bypass.copy() : stage.controlAt(stage.indexOf(key));
+		control.id = PedalChainPreset.qualified(stage, key);
+		return control;
+	}
+
+	public int indexOf(string id) { return self._indices.getOrDefault(id, -1); }
+
+	private int requireIndex(string id) {
+		int index = self.indexOf(id);
+		if (index < 0) { throw f"Unknown pedal chain control {id}"; }
+		return index;
+	}
+
+	public float getParameter(string id) { return self.valueAt(self.requireIndex(id)); }
+
+	private float valueAt(int index) {
+		var stage = self.stageAt(self.stageIndex(index));
+		string key = self._localIds.get(index);
+		if (key == self._bypass.id) { return stage.bypassed ? 1.0f : 0.0f; }
+		return stage.getParameter(key);
+	}
+
+	/// Return the edited slot so the host can compile just that stage.
+	public int setParameter(string id, float value) {
+		int index = self.requireIndex(id);
+		if (!Math.isFiniteFloat(value)) { throw f"Invalid pedal value for {id}"; }
+		int slot = self.stageIndex(index);
+		var stage = self.stageAt(slot);
+		string key = self._localIds.get(index);
+		if (key == self._bypass.id) { stage.bypassed = self._bypass.bounded(value) == 1.0f; }
+		else { stage.setParameter(key, value); }
+		return slot;
+	}
+
+	/// Preserve an explicit next identity only when the surviving stages
+	/// alone cannot recover it. Unedited legacy chains keep their shape.
+	public JSONValue toJson() {
+		var saved = PedalChain.toJson(self._stages);
+		if (self._persistNextId) { saved.set("nextStageId", JSONValue.makeIntegral((double)self._nextId)); }
+		return saved;
+	}
+
+	private void reserveIds(long long next) {
+		if (next > self._nextId) {
+			self._nextId = next;
+			self._persistNextId = true;
+		}
+	}
+
+	private PedalChainPreset edited(Vector<EffectPreset> stages) {
+		var result = PedalChainPreset.fromStages(stages, self._maxStages);
+		result.reserveIds(self._nextId);
+		return result;
+	}
+
+	/// Snapshot all qualified values, including unsnapped controls and the
+	/// bypass switch for each stage. Useful for atomic preset recall.
+	public Map<string, float> values() {
+		Map<string, float> result = {};
+		for id, index in self._indices { result.put(id, self.valueAt(index)); }
+		return result;
+	}
+
+	/// Build an independent command result. A rejected edit leaves both
+	/// the original editor and any published bank unchanged.
+	public PedalChainPreset withParameter(int stageId, string key, double value) {
+		string id = self.controlId(stageId, key);
+		float stored = self.controlAt(self.requireIndex(id)).checkedValue(value);
+		var result = self.edited(self._stages);
+		result.setParameter(id, stored);
+		return result;
+	}
+
+	/// Apply a group of qualified controls as one command. Omitted controls
+	/// keep their current values. A stale ID or invalid value rejects all edits.
+	public PedalChainPreset withValues(Map<string, float> values) {
+		if (values == null) { throw "Missing pedal values"; }
+		var result = self.edited(self._stages);
+		for id, value in values {
+			float stored = self.controlAt(self.requireIndex(id)).checkedValue((double)value);
+			result.setParameter(id, stored);
+		}
+		return result;
+	}
+
+	public PedalChainPreset withBypass(int stageId, bool bypassed) {
+		return self.withParameter(stageId, self._bypass.id, bypassed ? 1.0f : 0.0f);
+	}
+
+	/// Move one stage to its final zero-based signal-path position.
+	public PedalChainPreset moveStage(int stageId, int toIndex) {
+		int from = self.requireStage(stageId);
+		if (toIndex < 0 || toIndex >= self.stageCount()) { throw "Invalid pedal destination"; }
+		var stages = self._stages.copy();
+		var moved = stages.get(from);
+		stages.remove(from);
+		stages.insert(toIndex, moved);
+		return self.edited(stages);
+	}
+
+	private PedalChainPreset insertDetached(EffectPreset stage, int toIndex, int stageId) {
+		if (self.stageCount() >= self._maxStages) { throw "Pedal stage limit reached"; }
+		if (toIndex < 0 || toIndex > self.stageCount()) { throw "Invalid pedal destination"; }
+		int id = stageId == -1 ? self.nextStageId() : stageId;
+		if ((long long)id < self._nextId) { throw "Pedal stage ID is already reserved"; }
+		stage.bindStage(id);
+		var stages = self._stages.copy();
+		stages.insert(toIndex, stage);
+		return self.edited(stages);
+	}
+
+	/// Insert the catalog defaults before toIndex, or append at stageCount().
+	/// An explicit identity must be at least nextStageId(). Restore a prior
+	/// preset for undo instead of reassigning an old identity.
+	public PedalChainPreset insertStage(string model, int toIndex, int stageId = -1) {
+		return self.insertDetached(EffectCatalog.preset(model), toIndex, stageId);
+	}
+
+	/// Insert a detached copy with the same settings and an unused ID.
+	/// Existing lanes remain attached to their original stages.
+	public PedalChainPreset duplicateStage(int stageId, int toIndex) {
+		var stage = self.stageAt(self.requireStage(stageId));
+		return self.insertDetached(EffectCatalog.canonical(stage, false), toIndex, -1);
+	}
+
+	/// Drop exactly one identity. Its old qualified controls no longer
+	/// resolve, so remove matching automation lanes in the same command.
+	public PedalChainPreset removeStage(int stageId) {
+		int position = self.requireStage(stageId);
+		var stages = self._stages.copy();
+		stages.remove(position);
+		return self.edited(stages);
+	}
+
+	/// Sum the processing delays in series. Echo taps and tails are musical
+	/// time effects and are excluded by the individual model descriptors.
+	public int latencyFrames(int sampleRate) { return self.duration(sampleRate, false); }
+
+	/// Silent input frames needed to drain the settled board. A bypassed
+	/// pedal adds no tail. Feedback and filters without a fixed cutoff
+	/// return -1 so the host can meter the decay.
+	public int tailFrames(int sampleRate) { return self.duration(sampleRate, true); }
+
+	private int duration(int sampleRate, bool tail) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid pedal sample rate"; }
+		int frames = 0;
+		for stage in self._stages {
+			if (tail && stage.bypassed) { continue; }
+			var info = EffectCatalog.describe(stage, sampleRate);
+			int count = tail ? info.tailFrames : info.latencyFrames;
+			if (count < 0) { return -1; }
+			if (count > 2147483647 - frames) { throw "Pedal duration exceeds frame range"; }
+			frames += count;
+		}
+		return frames;
+	}
+
+	/// Compile on the control thread. Pack in signal-path order into the
+	/// inactive bank and publish the complete bank for PedalChain.applySnapshot.
+	public struct PedalEdit prepareStage(int sampleRate, int stageIndex) {
+		return PedalChain.prepareEdit(sampleRate, self.stageAt(stageIndex));
+	}
+
+	/// Fill exactly one writable bank on the control thread. Keep it private
+	/// until this call returns, then publish it unchanged for the renderer.
+	public void prepareSnapshot(int sampleRate, struct PedalEdit* destination, int count) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid pedal sample rate"; }
+		if (count != self.stageCount() || (count != 0 && destination == null)) { throw "Invalid pedal snapshot storage"; }
+		for (int i = 0; i < count; i++) { destination[i] = self.prepareStage(sampleRate, i); }
+	}
+
+	/// Create a new independent voice with room to automate every control.
+	/// Reject the entire preset if it cannot fit the host's stereo sample pool.
+	public PedalChain prepare(int sampleRate, int maxSampleFloats) {
+		return PedalChain(sampleRate, self._stages, maxSampleFloats, reserveAutomation=true);
+	}
+
+	/// Prepare an insert whose stage histories can outlive its layout.
+	public PedalChain prepareEditable(int sampleRate, int maxNewSamples, PedalChain? previous = null) {
+		return PedalChain.editable(sampleRate, self._stages, maxNewSamples, previous);
+	}
+
+	/// Extra sample storage beyond surviving stages of the same insert.
+	public int additionalSampleFloats(PedalChain previous) {
+		return previous.additionalSampleFloats(self._stages);
+	}
+}

@@ -1,0 +1,659 @@
+// Exercise the same planner and pool that drive StreamPlayback. The
+// synthetic decoder makes every sample identify its source and position.
+import Library.Core.Collections.Vector;
+import Library.Media.Transport.StreamState;
+import Library.Media.Transport.StreamingBanks;
+import Library.Media.Transport.StreamingPlanner;
+import Library.Media.Transport.StreamingPool;
+import Library.Media.Transport.StreamingStore;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.Concurrency.WakeSignal;
+
+const int PAGE_FRAMES = 16;
+const long long PAGE_BYTES = 8LL * PAGE_FRAMES;
+const long long LAST_FRAME = 9223372036854775807LL;
+
+void demand(bool ok, string reason) {
+	if (!ok) { throw reason; }
+}
+
+void complete(struct StreamCache* cache, int slot) {
+	int frames = StreamPool.jobFrames(cache, slot);
+	int decoder = StreamPool.jobDecoder(cache, slot);
+	long long start = StreamPool.jobStart(cache, slot);
+	float* left = StreamPool.jobChannel(cache, slot, 0);
+	float* right = StreamPool.jobChannel(cache, slot, 1);
+	demand(frames > 0 && left != null && right != null, "missing decode planes");
+	for (int i = 0; i < frames; i++) {
+		left[i] = (float)(100LL * decoder + start + i);
+		right[i] = -left[i];
+	}
+	StreamPool.complete(cache, slot, frames);
+}
+
+int fill(struct StreamCache* cache) {
+	int count = StreamingPlanner.plan(cache, 8192);
+	for (int i = 0; i < count; i++) { complete(cache, StreamPool.slot(cache, i)); }
+	return count;
+}
+
+void spans(struct StreamGroup* group, struct StreamSource* source, long long offset, long long frames) {
+	demand(StreamBanks.beginSpans(group) != 0, "begin initial edit");
+	demand(StreamBanks.addSpan(group, source, 0LL, offset, frames, 1.0) != 0, "add initial span");
+	demand(StreamBanks.commitSpans(group) != 0, "publish initial spans");
+}
+
+// The prefix and sparse contracts use the caller's exact plane lengths.
+int readFrames(struct StreamReader* reader, long long first, Span<float> left, Span<float> right,
+		int count, bool sparse = false) {
+	bool ok = false;
+	Span<float> l = left.trySlice((size_t)0, (size_t)count, &ok);
+	demand(ok, "left plane extent");
+	Span<float> r = right.trySlice((size_t)0, (size_t)count, &ok);
+	demand(ok, "right plane extent");
+	if (sparse) { return StreamPool.readRange(reader, first, l, r); }
+	return StreamPool.read(reader, first, l, r);
+}
+
+void firstDecode() {
+	var cache = StreamStore.open(PAGE_BYTES, 2LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("partial", PAGE_FRAMES + 1, 1);
+	var reader = StreamStore.readerOpen(group, source);
+	demand(reader != null && StreamBanks.window(group, 0.0, 0.0) != 0, "open partial source");
+	spans(group, source, 0LL, PAGE_FRAMES + 1);
+	demand(StreamingPlanner.plan(cache, 1) == 1, "schedule first page");
+	int slot = StreamPool.slot(cache, 0);
+	float left[2] = {1.0f, 1.0f};
+	float right[2] = {1.0f, 1.0f};
+	demand(StreamPool.read(reader, 0LL, Span(left), Span(right)) == 0, "slot visible before decode");
+	demand(left[0] == 0.0f && right[1] == 0.0f, "untouched plane leaked");
+	float* l = StreamPool.jobChannel(cache, slot, 0);
+	float* r = StreamPool.jobChannel(cache, slot, 1);
+	l[0] = 42.0f;
+	r[0] = -42.0f;
+	StreamPool.complete(cache, slot, 1);
+	demand(StreamPool.readRange(reader, 0LL, Span(left), Span(right)) == 2 &&
+		left[0] == 0.0f && right[0] == 0.0f, "partial decode became resident");
+	demand(fill(cache) == 1, "retry short decode");
+
+	// Reuse a full page for a one-frame tail. Its old suffix must stay hidden.
+	StreamBanks.setPlayhead(group, PAGE_FRAMES, 1.0);
+	demand(StreamingPlanner.plan(cache, 1) == 1 && StreamPool.slot(cache, 0) == slot, "reuse slot");
+	demand(StreamPool.jobFrames(cache, slot) == 1, "tail extent");
+	demand(StreamPool.read(reader, PAGE_FRAMES, Span(left), Span(right)) == 0 &&
+		left[0] == 0.0f && right[0] == 0.0f, "tail visible while loading");
+	complete(cache, slot);
+	demand(StreamPool.read(reader, PAGE_FRAMES, Span(left), Span(right)) == 1, "tail prefix");
+	demand(left[0] == 100.0f + PAGE_FRAMES && right[0] == -left[0] &&
+		left[1] == 0.0f && right[1] == 0.0f, "stale page suffix");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void moveAdmission() {
+	// A playing period wraps across two pages. A third page feeds both
+	// halves of a proposed move. Its speculative fourth page cannot fit.
+	var cache = StreamStore.open(3LL * PAGE_BYTES, 3LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("move", 6 * PAGE_FRAMES, 1);
+	demand(StreamBanks.window(group, 0.0, 0.0) != 0, "open playing source");
+	spans(group, source, 0LL, 6 * PAGE_FRAMES);
+	StreamBanks.setPlayhead(group, 30LL, 1.0, 30LL, 32LL, 0LL, 2LL);
+	var request = StreamingReservation();
+	request.window = StreamBanks.prefetchWindow(group, 0LL, 0LL);
+	request.first = 50LL;
+	request.end = 64LL;
+	request.second = 48LL;
+	request.secondEnd = 52LL;
+	request.ahead = 80LL;
+	request.flag()->store(1u, MemoryOrder.RELEASE);
+	int jobs = StreamingPlanner.plan(cache, 8, null, request);
+	demand(jobs == 3 && request.progress() == 0LL, "unexpected opening plan");
+	for (int i = 0; i < jobs; i++) {
+		int slot = StreamPool.slot(cache, i);
+		complete(cache, slot);
+		StreamingPlanner.published(request, &cache->slots[slot], PAGE_FRAMES);
+		if (i < 2) { demand(request.progress() == 0LL, "playback extended the seek deadline"); }
+	}
+	demand(request.progress() == 1LL && StreamingPlanner.admit(request), "wrapped page must count once");
+	demand(StreamingPlanner.plan(cache, 8, null, request) == 0, "lookahead displaced required audio");
+	request.flag()->store(0u, MemoryOrder.RELEASE);
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void seekRequests() {
+	var cache = StreamStore.open(5LL * PAGE_BYTES, 5LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("seek", 6 * PAGE_FRAMES, 1);
+	demand(group != null && source != null && StreamBanks.window(group, 0.0, 0.0) != 0, "open seek source");
+	spans(group, source, 0LL, 6 * PAGE_FRAMES);
+	demand(fill(cache) == 1, "prime seek origin");
+	demand(StreamBanks.requestPrefetch(group, PAGE_FRAMES, 3 * PAGE_FRAMES) != 0, "seek hint");
+	demand(StreamBanks.requestPrefetch(group, 2 * PAGE_FRAMES, 3 * PAGE_FRAMES) != 0, "replace hint");
+	demand(StreamBanks.requestPrefetch(group, -1LL, 0LL) == 0, "accepted negative hint");
+	demand(StreamBanks.requestPrefetch(group, PAGE_FRAMES, 0LL) == 0, "accepted reversed hint");
+	demand(StreamingPlanner.plan(cache, 4) == 1, "overlapping hint retained");
+	int old = StreamPool.slot(cache, 0);
+	demand(StreamPool.jobStart(cache, old) == 2 * PAGE_FRAMES && StreamPool.deadline(cache, old) == 0LL, "wrong seek deadline");
+
+	// The offline lease survives replacement of the callback's seek hint.
+	demand(StreamingPlanner.prefetch(group, PAGE_FRAMES, 2 * PAGE_FRAMES) == 0, "premature offline readiness");
+	demand(StreamBanks.requestPrefetch(group, 3 * PAGE_FRAMES, 4 * PAGE_FRAMES) != 0, "supersede loading hint");
+	demand(fill(cache) == 2 && StreamPool.deadline(cache, old) < 0LL, "stale job still wanted");
+	StreamPool.complete(cache, old, 0);
+	demand(StreamingPlanner.prefetch(group, PAGE_FRAMES, 2 * PAGE_FRAMES) == 1, "lost offline lease");
+	demand(fill(cache) == 0, "duplicate offline decode");
+	StreamStore.invalidate(source);
+	demand(fill(cache) == 2, "playhead and offline lease after invalidation");
+	demand(StreamingPlanner.prefetch(group, 0LL, 0LL) != 0, "clear offline lease");
+	demand(StreamBanks.requestPrefetch(group, 3 * PAGE_FRAMES, 4 * PAGE_FRAMES) != 0, "queue withdrawn hint");
+	demand(StreamBanks.requestPrefetch(group, 0LL, 0LL) != 0 && fill(cache) == 0, "withdrawn hint still active");
+
+	// A skipped block retires even if no jobs were available.
+	demand(StreamBanks.requestPrefetch(group, 2 * PAGE_FRAMES, 3 * PAGE_FRAMES) != 0, "queue skipped hint");
+	demand(StreamingPlanner.plan(cache, 0) == 0, "job without capacity");
+	StreamBanks.setPlayhead(group, 4 * PAGE_FRAMES, 1.0);
+	demand(fill(cache) == 1 && StreamPool.jobStart(cache, StreamPool.slot(cache, 0)) == 4 * PAGE_FRAMES, "skipped hint survived");
+	demand(StreamBanks.requestPrefetch(group, 2 * PAGE_FRAMES, 3 * PAGE_FRAMES) != 0, "queue backward seek");
+	demand(StreamingPlanner.plan(cache, 1) == 1, "old playhead cancelled new backward seek");
+	old = StreamPool.slot(cache, 0);
+	demand(StreamPool.jobStart(cache, old) == 2 * PAGE_FRAMES, "wrong backward seek page");
+	StreamBanks.setPlayhead(group, PAGE_FRAMES, -1.0);
+	demand(fill(cache) == 0 && StreamPool.deadline(cache, old) < 0LL, "backward seek failed to retire");
+	StreamPool.complete(cache, old, 0);
+	StreamStore.groupClose(group);
+	demand(StreamBanks.requestPrefetch(group, 0LL, PAGE_FRAMES) == 0, "closed group accepted hint");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void competingGroups() {
+	var cache = StreamStore.open(4LL * PAGE_BYTES, 4LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var a = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var b = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("duet", 8 * PAGE_FRAMES, 1);
+	demand(source != null && StreamBanks.window(a, 4.0, 0.0) != 0 && StreamBanks.window(b, 4.0, 0.0) != 0, "duet windows");
+	spans(a, source, 0LL, 4 * PAGE_FRAMES);
+	spans(b, source, 4 * PAGE_FRAMES, 4 * PAGE_FRAMES);
+	demand(StreamingPlanner.plan(cache, 2) == 2, "missing simultaneous head");
+	int first = StreamPool.slot(cache, 0);
+	int second = StreamPool.slot(cache, 1);
+	int retained = StreamPool.jobStart(cache, first) == 0LL ? first : second;
+	int dropped = retained == first ? second : first;
+	demand(StreamPool.jobStart(cache, retained) == 0LL && StreamPool.jobStart(cache, dropped) == 4 * PAGE_FRAMES, "lookahead beat a playback head");
+	StreamStore.groupClose(b);
+	demand(StreamingPlanner.plan(cache, 0) == 0 && StreamPool.slot(cache, 0) == -1, "stale plan entries");
+	demand(StreamPool.deadline(cache, dropped) < 0LL && StreamPool.deadline(cache, retained) == 0LL, "closed window not rescored");
+	StreamPool.complete(cache, dropped, 0);
+	complete(cache, retained);
+	demand(StreamingPlanner.plan(cache, 0) == 0, "lead update consumed job");
+	demand(StreamBanks.metric(a, BTRC_STREAM_LEAD) == PAGE_FRAMES, "wrong active lead");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void sharing() {
+	demand(StreamStore.open(1LL, PAGE_BYTES, PAGE_FRAMES, 0.0) == null, "accepted a sub-page budget");
+	var cache = StreamStore.open(2LL * PAGE_BYTES, 5LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	demand(cache != null, "open shared cache");
+	var a = registrations.open("take", 53LL, 1);
+	var b = registrations.open("take", 53LL, 2);
+	demand(a != null && a == b && StreamStore.decoder(b) == 1, "first decoder lost");
+	demand(registrations.open("take", 54LL, 2) == null, "accepted changed duration under one key");
+	var g = StreamStore.groupOpen(cache, 16);
+	var h = StreamStore.groupOpen(cache, 16);
+	demand(g != null && h != null, "open shared groups");
+	demand(StreamBanks.window(g, 1.0, 0.0) != 0 && StreamBanks.window(h, 1.0, 0.0) != 0, "shared windows");
+	spans(g, a, 0LL, 53LL);
+	spans(h, b, 0LL, 53LL);
+	var r = StreamStore.readerOpen(g, a);
+	var s = StreamStore.readerOpen(h, b);
+	float left[64];
+	float right[64];
+	Span<float> l = Span(left);
+	Span<float> rr = Span(right);
+	demand(readFrames(r, 0LL, l, rr, 32) == 0, "cold prefix");
+	demand(StreamingPlanner.prefetch(g, 0LL, 16LL) == 0, "cold prefetch");
+	demand(fill(cache) == 1, "decoder ran twice for one source");
+	demand(StreamingPlanner.prefetch(g, 0LL, 16LL) == 1 && StreamingPlanner.prefetch(g, 0LL, 0LL) == 1, "prefetch shared page");
+	left[8] = 6.0f;
+	right[8] = 7.0f;
+	demand(readFrames(s, 13LL, l, rr, 8) == 3, "shared prefix");
+	demand(left[0] == 113.0f && right[2] == -115.0f && left[3] == 0.0f && right[7] == 0.0f, "partial prefix silence");
+	demand(left[8] == 6.0f && right[8] == 7.0f, "read beyond requested span");
+	demand(StreamBanks.metric(h, BTRC_STREAM_MISSES) == 5LL && StreamBanks.metric(g, BTRC_STREAM_MISSES) == 32LL, "per-group misses");
+
+	// A prefix read silences everything after a hole. A sparse read resumes
+	// at the next resident page and counts only missing in-source frames.
+	StreamBanks.setPlayhead(h, 32LL, 1.0);
+	demand(fill(cache) == 1, "fetch page beyond gap");
+	demand(readFrames(r, 0LL, l, rr, 48) == 16 && left[36] == 0.0f, "prefix crossed gap");
+	demand(readFrames(r, -1LL, l, rr, 49, true) == 16, "sparse missing frames");
+	demand(left[0] == 0.0f && left[1] == 100.0f && right[17] == 0.0f && left[33] == 132.0f, "sparse range across gap");
+	long long minimum = -LAST_FRAME - 1LL;
+	demand(StreamPool.readRange(r, minimum, l, rr) == 0 && left[33] == 0.0f, "minimum sparse frame");
+	demand(StreamPool.readRange(r, LAST_FRAME, l, rr) == 0 && right[17] == 0.0f, "maximum sparse frame");
+	left[0] = 1.0f;
+	right[63] = 1.0f;
+	demand(StreamPool.read(r, minimum, l, rr) == 0 && left[0] == 0.0f && right[63] == 0.0f, "minimum prefix frame");
+	demand(readFrames(r, -1LL, l, rr, 2) == 0 && left[1] == 0.0f, "prefix played through preroll");
+	demand(readFrames(r, -1LL, l, rr, 2, true) == 0 && left[1] == 100.0f, "sparse preroll lost onset");
+	demand(readFrames(null, 0LL, l, rr, 2, true) == -1 && left[1] == 0.0f, "missing sparse reader");
+
+	demand(StreamPool.setBudget(cache, 6LL * PAGE_BYTES) == 0, "budget above maximum");
+	demand(StreamPool.setBudget(cache, 5LL * PAGE_BYTES) != 0, "grow budget");
+	demand(StreamBanks.window(g, 4.0, 0.0) != 0 && fill(cache) == 2, "fill extended window");
+	demand(fill(cache) == 0 && StreamBanks.metric(g, BTRC_STREAM_TOTAL) == 4LL, "extended residency");
+	demand(StreamPool.read(s, 0LL, l, rr) == 53 && left[52] == 152.0f && right[53] == 0.0f, "shared EOF");
+	demand(readFrames(r, LAST_FRAME, l, rr, 2) == 0, "maximum prefix frame");
+	demand(StreamPool.setBudget(cache, PAGE_BYTES) != 0, "shrink budget");
+	demand(StreamBanks.metric(g, BTRC_STREAM_TOTAL) == 1LL, "excess pages not evicted");
+
+	registrations.releaseSource("take", b);
+	long long generation = StreamPool.readerVersion(r);
+	StreamStore.invalidate(a);
+	demand(StreamPool.readerVersion(r) != generation && StreamPool.readRange(r, 0LL, l, rr) == 53, "stale revision readable");
+	demand(StreamBanks.metric(g, BTRC_STREAM_TOTAL) == 0LL, "stale residency");
+	demand(StreamingPlanner.plan(cache, 1) == 1, "plan invalidated source");
+	int slot = StreamPool.slot(cache, 0);
+	StreamStore.invalidate(a);
+	demand(StreamPool.deadline(cache, slot) < 0LL, "stale worker deadline");
+	complete(cache, slot);
+	demand(readFrames(s, 32LL, l, rr, 1) == 0, "stale completion published");
+	StreamStore.readerClose(r);
+	demand(fill(cache) == 1, "remaining reader starved");
+	demand(readFrames(r, 0LL, l, rr, 1) == 0, "closed reader audible");
+	StreamBanks.setPlayhead(g, 1LL, 1.0);
+	fill(cache);
+	demand(readFrames(r, 0LL, l, rr, 1) == 0, "closed reader revived");
+	registrations.releaseSource("take", a);
+	demand(readFrames(s, 32LL, l, rr, 1) == 0, "retired source audible");
+	var reopened = registrations.open("take", 54LL, 2);
+	demand(reopened != null && reopened != a && StreamStore.decoder(reopened) == 2, "retired key did not reopen independently");
+	registrations.releaseSource("take", a);
+	demand(StreamStore.frames(reopened) == 54LL, "obsolete release closed a new registration");
+	registrations.releaseSource("take", reopened);
+	StreamStore.groupClose(g);
+	StreamStore.groupClose(h);
+	for (int i = 0; i < 2; i++) {
+		StreamBanks.setPlayhead(g, i, 0.0);
+		StreamBanks.setPlayhead(h, i, 0.0);
+		demand(fill(cache) == 0, "closed group scheduled work");
+	}
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void releaseDrainedGroup() {
+	var cache = StreamStore.open(PAGE_BYTES, PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("return", PAGE_FRAMES, 0);
+	demand(StreamStore.readerOpen(group, source) != null, "open drained reader");
+	spans(group, source, 0LL, PAGE_FRAMES);
+	demand(StreamingPlanner.plan(cache, 1) == 1, "running decode");
+	int slot = StreamPool.slot(cache, 0);
+	registrations.releaseSource("return", source);
+	StreamStore.groupClose(group, true);
+	demand(StreamingPlanner.plan(cache, 0) == 0 && cache->groups == group, "job lost its group");
+	var next = registrations.open("return", PAGE_FRAMES, 1);
+	demand(next != null && next != source, "still borrowing an old registration");
+	complete(cache, slot);
+	demand(StreamingPlanner.plan(cache, 0) == 0 && cache->groups == null, "waiting for a stopped playhead");
+	demand(cache->sources == next && next->next == null && cache->resident == 0, "late decode reached replacement");
+	registrations.releaseSource("return", next);
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void publication() {
+	var cache = StreamStore.open(PAGE_BYTES, PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var a = registrations.open("old", 32LL, 1);
+	var b = registrations.open("replacement", 32LL, 2);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	demand(StreamBanks.prepareSpans(group, 1) != 0 && StreamBanks.prepareSpans(group, 1) != 0, "repeat reserve");
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.beginSpans(group) == 0, "overlapping edit");
+	demand(StreamBanks.prepareSpans(group, 2) == 0, "grew reserved bank mid-edit");
+	demand(StreamBanks.addSpan(group, a, 0LL, 0LL, PAGE_FRAMES, 1.0) != 0 && fill(cache) == 0, "unpublished span visible");
+	demand(StreamBanks.commitSpans(group) != 0 && StreamBanks.beginSpans(group) == 0, "reused bank before planning");
+	demand(fill(cache) == 1 && StreamBanks.metric(group, BTRC_STREAM_DECODED) == 1LL, "first publication");
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, b, 0LL, 0LL, PAGE_FRAMES, 1.0) != 0, "begin overflow edit");
+	demand(StreamBanks.addSpan(group, b, PAGE_FRAMES, PAGE_FRAMES, PAGE_FRAMES, 1.0) == 0, "accepted overfull edit");
+	demand(StreamBanks.commitSpans(group) == 0 && fill(cache) == 0, "partial bank published");
+
+	// A source can retire while its replacement still belongs to an editor.
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, b, 0LL, 0LL, PAGE_FRAMES, 1.0) != 0, "stage replacement");
+	registrations.releaseSource("replacement", b);
+	demand(fill(cache) == 0 && StreamBanks.commitSpans(group) != 0, "commit with retired source");
+	StreamStore.invalidate(a);
+	demand(fill(cache) == 1 && StreamPool.jobDecoder(cache, StreamPool.slot(cache, 0)) == 1, "working spans discarded");
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, a, 0LL, PAGE_FRAMES, PAGE_FRAMES, 1.0) != 0, "edit before close");
+	StreamStore.groupClose(group);
+	registrations.releaseSource("old", a);
+	StreamBanks.setPlayhead(group, 0LL, 0.0);
+	StreamBanks.setPlayhead(group, 0LL, 0.0);
+	demand(fill(cache) == 0, "closed group retained pending work");
+	StreamBanks.cancelSpans(group);
+	demand(fill(cache) == 0, "cancel revived closed group");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+// A single producer can own the inactive bank while the planner consumes
+// the published spans. Park only when the previous bank is still in use.
+class SpanEditor implements INativeWorkerBody {
+	private struct StreamGroup* _group;
+	private struct StreamSource* _source;
+	private WakeSignal _planned;
+	private Atomic<int> _done;
+
+	public SpanEditor(struct StreamGroup* group, struct StreamSource* source) {
+		self._group = group;
+		self._source = source;
+		self._planned = WakeSignal();
+		self._done.init(0);
+	}
+
+	public void planned() { self._planned.notify(); }
+
+	public bool done() { return self._done.load(MemoryOrder.ACQUIRE) != 0; }
+
+	public void stop() {
+		self._done.store(1, MemoryOrder.RELEASE);
+		self._planned.notify();
+	}
+
+	public int workLoop() {
+		try {
+			for (int i = 0; i < 1000; i++) {
+				while (true) {
+					int seen = self._planned.generation;
+					if (self.done()) { return 1; }
+					if (StreamBanks.beginSpans(self._group) != 0) { break; }
+					self._planned.park(seen);
+				}
+				long long offset = (i & 1) != 0 ? 0LL : 2LL * PAGE_FRAMES;
+				if (StreamBanks.addSpan(self._group, self._source, 0LL, offset, PAGE_FRAMES, 1.0) == 0) {
+					StreamBanks.cancelSpans(self._group);
+					return 2;
+				}
+				if (i % 3 == 0) {
+					StreamBanks.cancelSpans(self._group);
+					continue;
+				}
+				if (StreamBanks.addSpan(self._group, self._source, PAGE_FRAMES, offset + PAGE_FRAMES, PAGE_FRAMES, 1.0) == 0) {
+					StreamBanks.cancelSpans(self._group);
+					return 3;
+				}
+				if (StreamBanks.commitSpans(self._group) == 0) { return 4; }
+			}
+		} finally {
+			self._done.store(1, MemoryOrder.RELEASE);
+		}
+		return 0;
+	}
+}
+
+void publishWhilePlanning() {
+	var cache = StreamStore.open(2LL * PAGE_BYTES, 2LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var source = registrations.open("edit", 4 * PAGE_FRAMES, 1);
+	demand(StreamBanks.prepareSpans(group, 2) != 0, "reserve paired edit");
+	var edit = SpanEditor(group, source);
+	var thread = NativeWorker();
+	demand(thread.start(edit) == NATIVE_WORKER_STARTED, "start concurrent editor");
+	bool joined = false;
+	int pairs = 0;
+	try {
+		while (true) {
+			bool last = edit.done();
+			StreamStore.invalidate(source);
+			int count = fill(cache);
+			edit.planned();
+			if (count != 0) {
+				demand(count == 2, "planner observed a partial edit");
+				long long first = StreamPool.jobStart(cache, StreamPool.slot(cache, 0));
+				demand(first == 0LL || first == 2 * PAGE_FRAMES, "unexpected edit start");
+				demand(StreamPool.jobStart(cache, StreamPool.slot(cache, 1)) == first + PAGE_FRAMES, "mixed span generations");
+				pairs++;
+			}
+			if (last) { break; }
+		}
+	} finally {
+		edit.stop();
+		joined = thread.join();
+	}
+	demand(joined && !thread.workerFailed() && pairs > 0, "concurrent edit failed");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void interpolation() {
+	var cache = StreamStore.open(2LL * PAGE_BYTES, 2LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var source = registrations.open("half-rate", 2 * PAGE_FRAMES, 1);
+	var group = StreamStore.groupOpen(cache, 48000);
+	demand(StreamBanks.window(group, 0.0, 0.0) != 0 && StreamBanks.prepareSpans(group, 1) != 0, "prepare interpolation");
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, source, 0LL, PAGE_FRAMES / 2, PAGE_FRAMES, 0.5) != 0, "half-rate span");
+	demand(StreamBanks.commitSpans(group) != 0 && fill(cache) == 1, "half-rate source page");
+	demand(StreamingPlanner.prefetch(group, 0LL, PAGE_FRAMES) == 0, "missing right interpolation tap");
+	demand(fill(cache) == 1 && StreamingPlanner.prefetch(group, 0LL, PAGE_FRAMES) != 0, "prefetch right tap");
+	demand(StreamingPlanner.prefetch(group, 0LL, 0LL) != 0, "clear interpolation lease");
+	for (int direction = -1; direction <= 1; direction += 2) {
+		StreamStore.invalidate(source);
+		StreamBanks.setPlayhead(group, PAGE_FRAMES - 1, (double)direction);
+		demand(StreamingPlanner.plan(cache, 1) == 1, "schedule first tap");
+		complete(cache, StreamPool.slot(cache, 0));
+		demand(StreamingPlanner.plan(cache, 1) == 1, "schedule second tap");
+		demand(StreamBanks.metric(group, BTRC_STREAM_LEAD) == 0LL, "reported lead for incomplete interpolation");
+		demand(StreamPool.deadline(cache, StreamPool.slot(cache, 0)) == 0LL, "late interpolation deadline");
+		complete(cache, StreamPool.slot(cache, 0));
+		demand(fill(cache) == 0 && StreamBanks.metric(group, BTRC_STREAM_RESIDENT) == 2LL, "tap residency");
+	}
+	// At EOF the right tap collapses onto the final valid sample.
+	StreamStore.invalidate(source);
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, source, 0LL, 2 * PAGE_FRAMES - 1, 2LL, 0.5) != 0, "stage final tap");
+	demand(StreamBanks.commitSpans(group) != 0, "publish final tap");
+	StreamBanks.setPlayhead(group, 1LL, 1.0);
+	demand(fill(cache) == 1 && StreamingPlanner.prefetch(group, 0LL, 2LL) != 0, "prefetch at EOF");
+	registrations.detach();
+	StreamStore.close(cache);
+
+	cache = StreamStore.open(2LL * PAGE_BYTES, 2LL * PAGE_BYTES, PAGE_FRAMES, 1.0);
+	registrations = StreamRegistrations(cache);
+	source = registrations.open("seek-taps", 2 * PAGE_FRAMES, 1);
+	group = StreamStore.groupOpen(cache, 48000);
+	demand(StreamBanks.window(group, 0.0, 0.0) != 0, "prepare seek taps");
+	demand(StreamBanks.beginSpans(group) != 0 && StreamBanks.addSpan(group, source, 1000LL, PAGE_FRAMES - 1, 2LL, 0.5) != 0, "stage seek taps");
+	demand(StreamBanks.commitSpans(group) != 0 && fill(cache) == 2, "preload both seek taps");
+	demand(fill(cache) == 0 && StreamBanks.metric(group, BTRC_STREAM_SEEK_STARTS) == 2LL, "tap seek metric");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void longTimeline() {
+	long long end = 9007199254741008LL;
+	float fraction = 1.0f;
+	demand(StreamingPlanner.scale(end - 1LL, 48000, 48000, false, &fraction) == end - 1LL && fraction == 0.0f, "identity above double precision");
+	demand(StreamingPlanner.scale(end - 1LL, 48000, 24000, false, &fraction) == end / 2LL - 1LL && fraction == 0.5f, "fraction above double precision");
+	demand(StreamingPlanner.scale(end - 1LL, 48000, 24000, true, null) == end / 2LL, "round up large position");
+	demand(StreamingPlanner.scale(LAST_FRAME, 1, 2147483647, false, null) == LAST_FRAME, "saturate scale overflow");
+	demand(StreamingPlanner.scale(42LL, 0, 1, false, &fraction) == 0LL && fraction == 0.0f, "invalid source rate");
+	var cache = StreamStore.open(PAGE_BYTES, PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var source = registrations.open("long", end + PAGE_FRAMES, 0);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var reader = StreamStore.readerOpen(group, source);
+	demand(reader != null && StreamBanks.window(group, 0.0, 0.0) != 0, "long timeline source");
+	spans(group, source, 0LL, end);
+	StreamBanks.setPlayhead(group, end - 1LL, 0.0);
+	demand(fill(cache) == 1, "exact final page");
+	float left[1];
+	float right[1];
+	demand(StreamPool.read(reader, end - 1LL, Span(left), Span(right)) == 1, "last frame rounded out of span");
+	demand(StreamPool.read(reader, end, Span(left), Span(right)) == 0, "frame after span was prefetched");
+	demand(StreamingPlanner.prefetch(group, end - 1LL, end) == 1, "last frame prefetch");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void seeking() {
+	var cache = StreamStore.open(4LL * PAGE_BYTES, 4LL * PAGE_BYTES, PAGE_FRAMES, 0.25);
+	var registrations = StreamRegistrations(cache);
+	var source = registrations.open("long", LAST_FRAME, 1);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var reader = StreamStore.readerOpen(group, source);
+	demand(cache != null && source != null && reader != null && StreamBanks.window(group, 1.0, 0.0) != 0, "open reverse playback");
+	demand(StreamBanks.beginSpans(group) != 0, "begin reverse-order edit");
+	for (int i = 4095; i >= 0; i--) {
+		demand(StreamBanks.addSpan(group, source, 128LL * i, 128LL * i, 128LL, 1.0) != 0, "append reverse-order span");
+	}
+	demand(StreamBanks.commitSpans(group) != 0, "commit reverse-order edit");
+	StreamBanks.setPlayhead(group, 128LL * 3276LL + 47LL, -1.0);
+	demand(StreamingPlanner.plan(cache, 2) == 2, "reverse plan");
+	int old = StreamPool.slot(cache, 0);
+	int oldPin = StreamPool.slot(cache, 1);
+	demand(StreamPool.jobStart(cache, old) == 128LL * 3276LL + 32LL, "reverse head priority");
+	StreamBanks.setPlayhead(group, 47LL, -1.0);
+	demand(StreamingPlanner.plan(cache, 2) == 2, "reverse seek plan");
+	demand(StreamPool.deadline(cache, old) < 0LL && StreamPool.deadline(cache, oldPin) < 0LL, "stale head or pin");
+	complete(cache, old);
+	StreamPool.complete(cache, oldPin, 0);
+	complete(cache, StreamPool.slot(cache, 0));
+	complete(cache, StreamPool.slot(cache, 1));
+	demand(fill(cache) == 1, "reverse lookahead");
+	float left[48];
+	float right[48];
+	demand(StreamBanks.metric(group, BTRC_STREAM_SEEK_STARTS) == 1LL, "seek start residency");
+	demand(StreamPool.read(reader, 0LL, Span(left), Span(right)) == 48, "reverse prefix");
+	demand(StreamBanks.pin(group, 64LL, 80LL) != 0 && fill(cache) == 1, "load pinned region");
+	demand(readFrames(reader, 64LL, Span(left), Span(right), 1) == 1, "pinned frame");
+	demand(StreamBanks.pin(group, 0LL, 0LL) != 0 && StreamBanks.cue(group, 96LL) != 0, "replace pin with cue");
+	demand(fill(cache) == 1, "cue residency");
+	demand(readFrames(reader, 96LL, Span(left), Span(right), 1) == 1 && left[0] == 196.0f, "cue sample");
+
+	// A rejected edit cannot replace the last published spans.
+	demand(StreamBanks.beginSpans(group) != 0, "begin overflow edit");
+	demand(StreamBanks.addSpan(group, source, LAST_FRAME, 0LL, 2LL, 1.0) == 0, "overflowing span accepted");
+	demand(StreamBanks.commitSpans(group) == 0, "overflowing span committed");
+	StreamStore.invalidate(source);
+	demand(StreamingPlanner.plan(cache, 1) == 1, "dropped previous spans on rejection");
+	StreamPool.complete(cache, StreamPool.slot(cache, 0), -1);
+	demand(StreamBanks.metric(group, BTRC_STREAM_ERRORS) == 1LL, "decode failure metric");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+// Every read racing a slot rewrite must see a complete page or silence.
+// Validate both planes in the realtime function before signaling readiness.
+@realtime
+bool coherentRead(struct StreamReader* reader) {
+	float left[PAGE_FRAMES];
+	float right[PAGE_FRAMES];
+	int count = StreamPool.read(reader, 0LL, Span(left), Span(right));
+	if (count != PAGE_FRAMES && count != 0) { return false; }
+	for (int i = 0; i < PAGE_FRAMES; i++) {
+		float expected = count == 0 ? 0.0f : (float)(100 + i);
+		if (left[i] != expected || right[i] != -expected) { return false; }
+	}
+	return true;
+}
+
+class ConcurrentReads implements INativeWorkerBody {
+	private struct StreamReader* _reader;
+	private Atomic<int> _stop;
+	private WakeSignal _started;
+
+	public ConcurrentReads(struct StreamReader* reader) {
+		self._reader = reader;
+		self._stop.init(0);
+		self._started = WakeSignal();
+	}
+
+	public void awaitReaders(int count) {
+		while (true) {
+			int seen = self._started.generation;
+			if (seen >= count) { return; }
+			self._started.park(seen);
+		}
+	}
+
+	public void stop() { self._stop.store(1, MemoryOrder.RELEASE); }
+
+	public int workLoop() {
+		bool valid = coherentRead(self._reader);
+		self._started.notify();
+		if (!valid) { return 1; }
+		while (self._stop.load(MemoryOrder.ACQUIRE) == 0) {
+			if (!coherentRead(self._reader)) { return 2; }
+		}
+		return 0;
+	}
+}
+
+void reuse() {
+	var cache = StreamStore.open(PAGE_BYTES, PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var source = registrations.open("loop", 32LL, 1);
+	var group = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	demand(group != null && StreamBanks.window(group, 1.0, 0.0) != 0, "reuse group");
+	spans(group, source, 0LL, 32LL);
+	demand(fill(cache) == 1, "prime reuse");
+	var reads = ConcurrentReads(StreamStore.readerOpen(group, source));
+	var workers = new Vector<NativeWorker>();
+	bool joined = true;
+	try {
+		for (int i = 0; i < 4; i++) {
+			var worker = NativeWorker();
+			workers.push(worker);
+			demand(worker.start(reads) == NATIVE_WORKER_STARTED, "reader startup");
+		}
+		reads.awaitReaders(workers.length);
+		for (int i = 0; i < 10000; i++) {
+			StreamBanks.setPlayhead(group, (i & 1) * PAGE_FRAMES, 1.0);
+			fill(cache);
+			if (i % 37 == 0) { StreamStore.invalidate(source); }
+		}
+	} finally {
+		reads.stop();
+		for (int i = 0; i < workers.length; i++) {
+			var worker = workers.get(i);
+			if (!worker.join() || worker.workerFailed()) { joined = false; }
+		}
+	}
+	demand(joined, "reader observed stale or torn samples");
+	demand(StreamBanks.metric(group, BTRC_STREAM_READS) >= 4 * PAGE_FRAMES, "reader coverage");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+int main() {
+	moveAdmission();
+	try {
+		firstDecode();
+		competingGroups();
+		sharing();
+		seekRequests();
+		publication();
+		releaseDrainedGroup();
+		publishWhilePlanning();
+		interpolation();
+		longTimeline();
+		seeking();
+		reuse();
+	} catch (string reason) {
+		print(reason);
+		return 1;
+	}
+	print("PASS");
+	return 0;
+}

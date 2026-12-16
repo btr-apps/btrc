@@ -1,0 +1,53 @@
+//! Both hosted and freestanding programs use the same allocation policy.
+//! The target supplies raw storage, a process-wide counter and diagnostics
+//! that can run without a working heap.
+
+@noThrow
+void storage_free(void* address);
+@noThrow
+void* storage_realloc(void* address, size_t bytes);
+@noThrow
+void* storage_calloc(size_t count, size_t width);
+@noThrow
+void allocation_record();
+@noThrow
+void allocation_failed(const char* operation, size_t bytes);
+@noThrow
+void runtime_fatal(const char* message);
+@noThrow
+bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result);
+
+// Releasing through realloc must never depend on the host's realloc(p, 0)
+// convention. Releases do not count as new heap blocks.
+@noThrow
+void* safe_realloc(void* address, size_t bytes) {
+	if (bytes == (size_t)0) {
+		storage_free(address);
+		return (void*)0;
+	}
+	void* block = storage_realloc(address, bytes);
+	if (block == (void*)0) {
+		allocation_failed("realloc", bytes);
+		return (void*)0;
+	}
+	allocation_record();
+	return block;
+}
+
+// A zero-sized calloc may return null or a freeable address. Both count
+// as successful requests, as on the existing hosted ABI.
+@noThrow
+void* safe_calloc(size_t count, size_t width) {
+	size_t bytes = (size_t)0;
+	if (!btrcBoundedSize(count, width, ~(size_t)0, &bytes)) {
+		runtime_fatal("btrc: calloc size overflow");
+		return (void*)0;
+	}
+	void* block = storage_calloc(count, width);
+	if (block == (void*)0 && bytes != (size_t)0) {
+		allocation_failed("calloc", bytes);
+		return (void*)0;
+	}
+	allocation_record();
+	return block;
+}

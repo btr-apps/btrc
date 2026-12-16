@@ -1,0 +1,286 @@
+//! Streaming BS.1770 stereo metering. The callback owns only the two
+//! filters and FIR delay lines. The streaming meter retains a fixed
+//! history for an arbitrarily long render, independent of block size.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.IDSP;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.Signal;
+
+struct LoudnessWeighting {
+	struct DspBiquadCoeffs stage1;
+	struct DspBiquadCoeffs stage2;
+};
+
+/// Zero initialization starts both channels at rest. Use one history per
+/// rendered bus and clear it on discontinuity or a change of sample rate.
+struct LoudnessHistory {
+	struct DspKWeightState left;
+	struct DspKWeightState right;
+	struct TruePeakHistory peakLeft;
+	struct TruePeakHistory peakRight;
+	int primed;
+};
+
+struct LoudnessFrame {
+	double energy;
+	float truePeak;
+};
+
+class LoudnessMeters {
+	/// Prepare the two biquads once on the control thread. Coefficients
+	/// follow the standard denominator convention (subtract a1 and a2).
+	class struct LoudnessWeighting weighting(int sampleRate) {
+		int rate = sampleRate > 0 ? sampleRate : 48000;
+		struct LoudnessWeighting p = {};
+		p.stage1 = dspComputeKWeightStage1(rate);
+		p.stage2 = dspComputeKWeightStage2(rate);
+		return p;
+	}
+
+	/// Exact 48 kHz coefficients without a trigonometric call.
+	@realtime
+	class struct LoudnessWeighting reference() {
+		struct LoudnessWeighting p = {};
+		p.stage1 = dspKWeightReferenceShelf();
+		p.stage2 = dspKWeightReferenceRlb();
+		return p;
+	}
+
+	/// The raw sample peak is visible immediately. The FIR confirms the
+	/// interval six samples behind it. Ignore intervals before sample zero.
+	@realtime
+	class struct LoudnessFrame sample(struct LoudnessWeighting weighting, struct LoudnessHistory* state, float left, float right) {
+		struct LoudnessFrame result = {};
+		if (state == null) { return result; }
+		left = dspLoudnessSample(left);
+		right = dspLoudnessSample(right);
+		state->left = dspKWeightStep(state->left, weighting.stage1, weighting.stage2, left);
+		state->right = dspKWeightStep(state->right, weighting.stage1, weighting.stage2, right);
+		double a = (double)state->left.filtered;
+		double b = (double)state->right.filtered;
+		result.energy = a * a + b * b;
+		float peak = dspAbs(left) > dspAbs(right) ? dspAbs(left) : dspAbs(right);
+		float l = RealtimeLimiter.truePeak(&state->peakLeft, left);
+		float r = RealtimeLimiter.truePeak(&state->peakRight, right);
+		if (state->primed < (LIMITER_PEAK_TAPS >> 1)) { state->primed++; }
+		else {
+			if (l > peak) { peak = l; }
+			if (r > peak) { peak = r; }
+		}
+		result.truePeak = peak;
+		return result;
+	}
+
+	/// Close only the unmeasured intervals in a copy. A read between
+	/// contiguous blocks must never append silence to the live FIR.
+	@realtime
+	class float trailingPeak(struct LoudnessHistory* state) {
+		if (state == null || state->primed == 0) { return 0.0f; }
+		struct TruePeakHistory left = state->peakLeft;
+		struct TruePeakHistory right = state->peakRight;
+		float peak = 0.0f;
+		int latency = LIMITER_PEAK_TAPS >> 1;
+		for (int i = 0; i < latency; i++) {
+			float l = RealtimeLimiter.truePeak(&left, 0.0f);
+			float r = RealtimeLimiter.truePeak(&right, 0.0f);
+			if (i < latency - state->primed) { continue; }
+			if (l > peak) { peak = l; }
+			if (r > peak) { peak = r; }
+		}
+		return peak;
+	}
+}
+
+// Tenths of a loudness unit from the absolute gate to +50 LUFS, including
+// the studio headroom above full scale. Index zero is the tree sentinel.
+const int LOUDNESS_BINS = 1201;
+const int LOUDNESS_MOMENTARY_HOPS = 4;
+const int LOUDNESS_SHORT_HOPS = 30;
+
+/// One owner per continuous render or analysis stream. Process stereo, or
+/// monitor a mono source on both outputs. Wider buses use the first pair.
+/// Momentary and short-term describe the latest complete 100 ms hop.
+class StreamingLoudnessMeter {
+	private int _rate;
+	private int _hopFrames;
+	private struct LoudnessWeighting _weighting;
+	private struct LoudnessHistory _history;
+	private Array<double> _hops;
+	private int _count;
+	private int _next;
+	private double _partial;
+	private int _frames;
+	private Array<long long> _counts;
+	private Array<double> _energy;
+	private long long _gated;
+	private double _gatedEnergy;
+	private float _momentary;
+	private float _shortTerm;
+	private float _integrated;
+	private float _peak;
+
+	public StreamingLoudnessMeter(int sampleRate = 48000) {
+		self._hops = Array(LOUDNESS_SHORT_HOPS);
+		self._counts = Array(LOUDNESS_BINS + 1);
+		self._energy = Array(LOUDNESS_BINS + 1);
+		self._rate = 0;
+		self.configureSampleRate(sampleRate);
+	}
+
+	public int sampleRate() { return self._rate; }
+	public long long gatedHopCount() { return self._gated; }
+
+	public void configureSampleRate(int sampleRate) {
+		int rate = sampleRate > 0 ? sampleRate : 48000;
+		if (self._rate == rate) { return; }
+		self._weighting = LoudnessMeters.weighting(rate);
+		self._rate = rate;
+		self._hopFrames = Math.max(1, rate / 10);
+		self.reset();
+	}
+
+	public void reset() {
+		struct LoudnessHistory empty = {};
+		self._history = empty;
+		self._count = 0;
+		self._next = 0;
+		self._partial = 0.0;
+		self._frames = 0;
+		self._counts.fill(0LL);
+		self._energy.fill(0.0);
+		self._gated = 0LL;
+		self._gatedEnergy = 0.0;
+		self._momentary = -70.0f;
+		self._shortTerm = -70.0f;
+		self._integrated = -70.0f;
+		self._peak = 0.0f;
+	}
+
+	// Reverse the level bins so every relative gate is a prefix. The two
+	// Fenwick trees retain exact sums and counts within each 0.1 LU bin.
+	private class int bin(float lufs) {
+		int index = Math.clamp(Math.round((lufs + 70.0f) * 10.0f), 0, LOUDNESS_BINS - 1);
+		return LOUDNESS_BINS - index;
+	}
+
+	/// Append a complete 100 ms stereo mean-square after K weighting.
+	/// Four successive hops form one overlapping integrated gate interval.
+	public void commitHop(double meanSquare) {
+		double clean = meanSquare > 0.0 && Math.isFiniteFloat((float)meanSquare) ? meanSquare : 0.0;
+		self._hops[self._next] = clean;
+		self._next = (self._next + 1) % LOUDNESS_SHORT_HOPS;
+		if (self._count < LOUDNESS_SHORT_HOPS) { self._count++; }
+		double recent = 0.0;
+		double total = 0.0;
+		for (int i = 0; i < self._count; i++) {
+			int pos = (self._next - 1 - i + LOUDNESS_SHORT_HOPS) % LOUDNESS_SHORT_HOPS;
+			total += self._hops[pos];
+			if (i < LOUDNESS_MOMENTARY_HOPS) { recent = total; }
+		}
+		double window = recent / (double)Math.min(self._count, LOUDNESS_MOMENTARY_HOPS);
+		self._momentary = dspLufsFromMeanSquare((float)window);
+		self._shortTerm = dspLufsFromMeanSquare((float)(total / (double)self._count));
+		if (self._gated == 0LL) { self._integrated = self._momentary; }
+		if (self._count < LOUDNESS_MOMENTARY_HOPS || self._momentary <= -70.0f) { return; }
+
+		int i = StreamingLoudnessMeter.bin(self._momentary);
+		while (i <= LOUDNESS_BINS) {
+			self._counts[i] = self._counts[i] + 1LL;
+			self._energy[i] = self._energy[i] + window;
+			i += i & -i;
+		}
+		self._gated++;
+		self._gatedEnergy += window;
+		float threshold = dspLufsFromMeanSquare((float)(self._gatedEnergy / (double)self._gated)) - 10.0f;
+		long long count = 0LL;
+		double sum = 0.0;
+		i = StreamingLoudnessMeter.bin(threshold);
+		while (i > 0) {
+			count += self._counts[i];
+			sum += self._energy[i];
+			i -= i & -i;
+		}
+		if (count > 0LL) { self._integrated = dspLufsFromMeanSquare((float)(sum / (double)count)); }
+	}
+
+	public void processSamplePair(float sampleL, float sampleR) {
+		var frame = LoudnessMeters.sample(self._weighting, &self._history, sampleL, sampleR);
+		if (frame.truePeak > self._peak) { self._peak = frame.truePeak; }
+		self._partial += frame.energy;
+		self._frames++;
+		if (self._frames == self._hopFrames) {
+			self.commitHop(self._partial / (double)self._frames);
+			self._frames = 0;
+			self._partial = 0.0;
+		}
+	}
+
+	public void processBlock(Span<float> interleaved, int channels, int frames, int sampleRate = 0) {
+		if (channels < 1 || frames < 0 || !interleaved.isValid() || (size_t)frames > interleaved.length() / (size_t)channels) { throw "Invalid loudness block"; }
+		if (sampleRate > 0) { self.configureSampleRate(sampleRate); }
+		for (int i = 0; i < frames; i++) {
+			size_t offset = (size_t)i * (size_t)channels;
+			float left = 0.0f;
+			interleaved.tryGet(offset, &left);
+			float right = left;
+			if (channels > 1) { interleaved.tryGet(offset + (size_t)1, &right); }
+			self.processSamplePair(left, right);
+		}
+		self.flushShortBlockEstimate();
+	}
+
+	/// Consume a planar block from the same stream without interleaving or
+	/// allocating a second copy. Complete pending GPU commands first.
+	public void processSignal(SignalBuffer signal, int trackIndex = 0) {
+		var spec = signal.spec;
+		if (trackIndex < 0 || trackIndex >= spec.tracks || signal.data.length != spec.totalSamples()) { throw "Invalid loudness track"; }
+		signal.ensureCpuResident();
+		self.configureSampleRate(spec.sampleRate);
+		int left = trackIndex * spec.trackStride();
+		int right = spec.channels > 1 ? left + spec.frames : left;
+		var data = signal.data;
+		for (int i = 0; i < spec.frames; i++) { self.processSamplePair(data[left + i], data[right + i]); }
+		self.flushShortBlockEstimate();
+	}
+
+	/// Independent whole-signal inspection. IDSP supplies the maximum
+	/// momentary and short-term values, unlike continuous playback.
+	public DspLoudnessMetrics measureSignalWithDsp(IDSP dsp, SignalBuffer signal, int trackIndex = 0) {
+		Vector<DspLoudnessMetrics> results = dsp.measureLufsAndTruePeak(signal);
+		if (results.isEmpty()) { return DspLoudnessMetrics(); }
+		var result = results.get(Math.clamp(trackIndex, 0, results.length - 1));
+		self.configureSampleRate(signal.spec.sampleRate);
+		self._momentary = result.momentaryLufs;
+		self._shortTerm = result.shortTermLufs;
+		self._integrated = result.integratedLufs;
+		if (result.truePeakLinear > self._peak) { self._peak = result.truePeakLinear; }
+		return result;
+	}
+
+	/// Estimate the first partial hop without inserting it into the gates.
+	public void flushShortBlockEstimate() {
+		if (self._count == 0 && self._frames > 0) {
+			self._momentary = dspLufsFromMeanSquare((float)(self._partial / (double)self._frames));
+			self._shortTerm = self._momentary;
+			self._integrated = self._momentary;
+		}
+	}
+
+	public float momentaryLufs() { return self._momentary; }
+	public float shortTermLufs() { return self._shortTerm; }
+	public float integratedLufs() { return self._integrated; }
+
+	public float truePeakLinear() {
+		float end = LoudnessMeters.trailingPeak(&self._history);
+		return end > self._peak ? end : self._peak;
+	}
+
+	public float truePeakDb() {
+		float peak = self.truePeakLinear();
+		return peak <= 1.0e-6f ? -96.0f : dspLinearToDb(peak);
+	}
+}

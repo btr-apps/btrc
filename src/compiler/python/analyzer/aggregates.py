@@ -241,6 +241,14 @@ class InitializerAnalyzer:
             capacity = len(canonical.generic_args)
             excess = max(len(initializer.elements) - capacity, 0)
             aggregate_name = f"tuple '{self.types.format(canonical)}'"
+        elif canonical.base == "Float8" and not canonical.generic_args:
+            slots = [
+                (element, field, TypeExpr(base="Float4"))
+                for element, field in zip(initializer.elements, ("low", "high"), strict=False)
+            ]
+            capacity = 2
+            excess = max(len(initializer.elements) - capacity, 0)
+            aggregate_name = "struct 'Float8'"
         elif GpuCatalog.shared().is_cpu_value_name(canonical.base) and not canonical.generic_args:
             # A built-in value type initializes as the C struct it is (gpu-native.md 2.3).
             value = GpuCatalog.shared().value_type(canonical.base)
@@ -566,18 +574,25 @@ class AggregateAnalyzer:
             )
         return True
 
-    def validate_declarations(self, program) -> None:
+    def validate_declarations(
+        self, program, *, signatures_checked: bool = False, layouts: dict[str, set[str]] | None = None
+    ) -> None:
         """Reject source layouts that no strict-C declaration order can satisfy."""
-        declarations = list(self.session.declarations(program))
+        declarations = program.declarations
         self._validate_typedef_cycles(declarations)
-        graph: dict[str, set[str]] = {}
+        graph: dict[str, set[str]] = {} if layouts is None else layouts
         owners = {}
         for declaration in declarations:
-            with self.session.source(getattr(declaration, "source_file", None)):
-                self._validate_union_members(declaration)
-                if isinstance(declaration, StructDecl) and not declaration.is_forward:
-                    self._validate_anonymous_members(declaration, declaration)
-                self._collect_aggregate_dependencies(declaration, graph, owners)
+            if isinstance(declaration, (StructDecl, RichEnumDecl)):
+                if isinstance(declaration, StructDecl) and declaration.is_forward:
+                    continue
+                owners[declaration.name] = declaration
+                if layouts is None:
+                    with self.session.source(declaration.source_file):
+                        graph[declaration.name] = self.layout_dependencies(declaration)
+            elif not signatures_checked:
+                with self.session.source(getattr(declaration, "source_file", None)):
+                    self._validate_signature(declaration)
         self._report_dependency_cycles(graph, owners, "Aggregate")
 
     def _validate_union_members(self, declaration) -> None:
@@ -626,26 +641,34 @@ class AggregateAnalyzer:
                     field.col,
                 )
 
-    def _collect_aggregate_dependencies(self, declaration, graph, owners) -> None:
-        if isinstance(declaration, StructDecl) and (not declaration.is_forward):
-            owners[declaration.name] = declaration
-            graph[declaration.name] = set()
+    def layout_dependencies(self, declaration: StructDecl | RichEnumDecl) -> set[str]:
+        """Validate a single complete definition and collect its direct storage edges."""
+        targets: set[str] = set()
+        if isinstance(declaration, StructDecl):
+            self._validate_union_members(declaration)
+            self._validate_anonymous_members(declaration, declaration)
             for field in TypeSystem.record_fields(declaration):
                 subject = (
                     f"{TypeSystem.record_keyword(declaration).capitalize()} field '{declaration.name}.{field.name}'"
                 )
                 self.validate_complete_aggregate_use(field.type, subject, field.line, field.col)
-                graph[declaration.name].update(self._value_aggregate_names(field.type))
+                targets.update(self._value_aggregate_names(field.type))
             self._validate_flexible_array_members(declaration)
-        elif isinstance(declaration, RichEnumDecl):
-            owners[declaration.name] = declaration
-            graph[declaration.name] = set()
+        else:
             for variant in declaration.variants:
                 for parameter in variant.params:
                     subject = f"Rich-enum payload '{declaration.name}.{variant.name}.{parameter.name}'"
                     self.validate_complete_aggregate_use(parameter.type, subject, parameter.line, parameter.col)
-                    graph[declaration.name].update(self._value_aggregate_names(parameter.type))
-        elif isinstance(declaration, FunctionDecl) and declaration.body:
+                    targets.update(self._value_aggregate_names(parameter.type))
+        return targets
+
+    def validate_signatures(self, program) -> None:
+        """Read the registered layouts without constructing the owner's dependency graph."""
+        for declaration in self.session.declarations(program):
+            self._validate_signature(declaration)
+
+    def _validate_signature(self, declaration) -> None:
+        if isinstance(declaration, FunctionDecl) and declaration.body:
             self._validate_callable_complete_types(declaration, declaration.name)
         elif isinstance(declaration, FunctionDecl):
             self._reject_flexible_array_signature(declaration, declaration.name)
@@ -926,10 +949,8 @@ class AggregateAnalyzer:
         typedefs = {
             declaration.alias: declaration for declaration in declarations if isinstance(declaration, TypedefDecl)
         }
-        graph = {
-            name: self._referenced_aliases(declaration.original, set(typedefs))
-            for name, declaration in typedefs.items()
-        }
+        names = set(typedefs)
+        graph = {name: self._referenced_aliases(declaration.original, names) for name, declaration in typedefs.items()}
         self._report_dependency_cycles(graph, typedefs, "Cyclic typedef")
 
     def _referenced_aliases(self, type_expr, aliases) -> set[str]:

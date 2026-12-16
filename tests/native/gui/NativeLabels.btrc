@@ -26,6 +26,16 @@ int labelInkRows(Image image) {
 	return rows;
 }
 
+int firstInkColumn(Image image) {
+	int scale = image.width / 240;
+	for (int x = 20 * scale; x < 220 * scale; x++) {
+		for (int y = 20 * scale; y < 180 * scale; y++) {
+			if (image.pixel(x, y).red > 90) { return x; }
+		}
+	}
+	throw "Expected visible label text";
+}
+
 /* An all-M caption must end in a short dot, not a clipped full-height M.
  * Inspect the rightmost connected ink columns at actual backing resolution. */
 int finalGlyphHeight(Image image) {
@@ -75,6 +85,18 @@ class LabelLayout implements IApplicationWork {
 		label.setText("MMMM");
 		var shortText = labelPixels(self._background);
 		Expect.isTrue(label.text() == "MMMM" && finalGlyphHeight(shortText) > 8 * scale);
+		// The convenience setter and explicit alignment share one state.
+		int leading = firstInkColumn(shortText);
+		label.setCentered(true);
+		int middle = firstInkColumn(labelPixels(self._background));
+		Expect.isTrue(middle > leading);
+		label.setAlignment(TEXT_ALIGN_LEADING);
+		Expect.isTrue(firstInkColumn(labelPixels(self._background)) == leading);
+		label.setAlignment(TEXT_ALIGN_TRAILING);
+		Expect.isTrue(firstInkColumn(labelPixels(self._background)) > middle);
+		label.setCentered(true);
+		Expect.isTrue(firstInkColumn(labelPixels(self._background)) == middle);
+		label.setCentered(false);
 		// A caption that fits on one line must keep the same ink when wrapping
 		// changes. AppKit's single-line drawing mode doubled small glyphs.
 		label.setText("Original  Target  Analyze");
@@ -82,6 +104,22 @@ class LabelLayout implements IApplicationWork {
 		int captionRows = labelInkRows(labelPixels(self._background));
 		label.setWrapping(true);
 		Expect.isTrue(captionRows > 0 && captionRows == labelInkRows(labelPixels(self._background)), "a short caption has the same height in both modes");
+		// A time display keeps its digit advances across playback. Changing
+		// the size must preserve that setting and invalidate measurement.
+		label.setWrapping(false);
+		label.setFont(14.0, true);
+		label.setMonospacedDigits(true);
+		label.setText("111111");
+		double digits = label.fittingWidth();
+		label.setText("888888");
+		Expect.isTrue(digits > 0.0 && label.fittingWidth() == digits);
+		label.setFont(20.0);
+		double larger = label.fittingWidth();
+		label.setText("111111");
+		Expect.isTrue(larger > digits && label.fittingWidth() == larger);
+		label.setMonospacedDigits(false);
+		label.setMonospacedDigits(true);
+		Expect.isTrue(label.fittingWidth() == larger && label.text() == "111111");
 		Expect.isTrue(self._background.detach(label) == label);
 		label.close();
 		label.close();

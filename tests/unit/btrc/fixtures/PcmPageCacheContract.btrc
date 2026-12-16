@@ -1,0 +1,422 @@
+import Library.Core.Collections.Array;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.Realtime.PcmPageCache;
+import Library.Media.Transport.PcmRegionBank;
+
+// Deliberately change ownership and keys inside the source call, where a
+// real worker might yield for disk I/O. No lane can be pinned at that point.
+class PageSource implements IPcmPageSource {
+	public int calls = 0;
+	public bool missing = false;
+	public bool resetDuringRead = false;
+	public bool editDuringRead = false;
+	public bool fail = false;
+	private PcmPageCache _cache;
+
+	public PageSource(PcmPageCache cache) { self._cache = cache; }
+
+	@blocking(io)
+	public PcmPageResult readPcmPage(long long hi, long long lo, int firstFrame, Array<float> stereo) {
+		self.calls++;
+		if (self.fail) { throw "Read failed"; }
+		if (self.resetDuringRead && !self._cache.reset()) { throw "I/O retained a page pin"; }
+		if (self.editDuringRead && !self._cache.setKey(0, 0, 40LL, lo)) { throw "Cannot edit a loading lane"; }
+		if (hi == 0LL && lo == 0LL) { throw "Unexpected read of a missing key"; }
+		if (self.missing) { return PCM_PAGE_MISSING; }
+		if (hi == -1LL) { return PCM_PAGE_SILENT; }
+		for (int i = 0; i < stereo.length; i++) {
+			stereo.set(i, (float)(hi + firstFrame + (i >> 1)) * ((i & 1) == 0 ? 1.0f : -1.0f));
+		}
+		return PCM_PAGE_DATA;
+	}
+}
+
+@realtime
+int renderPageSeam(struct PcmPageView view) {
+	if (!PcmPages.enter(view)) { return 1; }
+	float lr[6] = {};
+	int failure = 0;
+	if (PcmPages.streamingLanes(view) != 1 || !PcmPages.streaming(view, 0)) { failure = 2; }
+	if (PcmPages.residentFrames(view, 0, 7LL) != 1 || !PcmPages.readBlock(view, 0, 7LL, Span(lr), 3)) { failure = 3; }
+	if (lr[0] != 17.0f || lr[1] != -17.0f || lr[2] != 0.0f || lr[5] != 0.0f) { failure = 4; }
+	if (!PcmPages.readFrame(view, 0, 4LL, Span(lr), 2) || lr[4] != 14.0f || lr[5] != -14.0f) { failure = 5; }
+	if (PcmPages.readFrame(view, 0, 4LL, Span(lr), 3) || PcmPages.readBlock(view, 0, 4LL, Span(lr), 4)) { failure = 6; }
+	if (PcmPages.readBlock(view, 0, 9223372036854775807LL, Span(lr), 2)) { failure = 7; }
+	PcmPages.noteUnderrun(view, 0, 8589934595LL);
+	PcmPages.leave(view);
+	return failure;
+}
+
+@blocking(io)
+int densePages() {
+	var cache = PcmPageCache(1, 3, 2, 2);
+	var source = PageSource(cache);
+	var view = cache.view();
+	if (!cache.tryPublish(0) || cache.tryPublish(0) || PcmPages.enter(view)) { return 8; }
+	if (!cache.configure(0, 2, 2, 0LL, 0LL) || !cache.setKey(0, 0, 10LL, 1LL) || !cache.setKey(0, 1, -1LL, 2LL)) { return 9; }
+	cache.setStreaming(0, true);
+	cache.endPublish();
+	if (!PcmPages.enter(view) || cache.reset() || cache.tryPublish(0)) { return 10; }
+	PcmPages.leave(view);
+	long long wanted[2] = {1LL, 2LL};
+	long long revision = PcmPages.windowRevision(view);
+	if (cache.prefetchStep(revision, Span(wanted), source) != 0 || source.calls != 2) { return 11; }
+	if (PcmPages.resolvedPages(view, -1, Span(wanted)) != 2 || PcmPages.laneSegments(view, 0) != 2) { return 12; }
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = renderPageSeam(view);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 13; }
+	if (result != 0) { return result; }
+	if (PcmPages.underruns(view) != 1 || PcmPages.lastUnderrunLane(view) != 0 || PcmPages.lastUnderrunFrame(view) != 8589934595LL) { return 14; }
+	if (!cache.setKey(0, 0, 10LL, 1LL) || PcmPages.windowRevision(view) != revision) { return 15; }
+	if (!cache.setKey(0, 1, 30LL, 2LL) || PcmPages.resolvedPages(view, 0, Span(wanted)) != 1) { return 16; }
+	cache.prefetchStep(revision, Span(wanted), source);
+	if (source.calls != 2) { return 17; }
+	source.missing = true;
+	if (cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source) != 1 || source.calls != 3) { return 18; }
+	if (PcmPages.resolvedPages(view, 0, Span(wanted)) != 2 || !PcmPages.enter(view)) { return 19; }
+	if (PcmPages.residentFrames(view, 0, 8LL) != 0) { return 20; }
+	PcmPages.leave(view);
+	cache.setStreaming(0, false);
+	cache.setStreaming(0, true);
+	if (PcmPages.resolvedPages(view, -1, Span(wanted)) != 1) { return 21; }
+	source.missing = false;
+	if (cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source) != 0 || source.calls != 4) { return 22; }
+	return 0;
+}
+
+@blocking(io)
+int sparsePages() {
+	var cache = PcmPageCache(35, 3, 2, 2);
+	var view = cache.view();
+	var source = PageSource(cache);
+	// A long sparse timeline still has only two explicit keys. Both
+	// requested pages map to the same direct slot on opposite loop ends.
+	if (!cache.configure(34, 1500000000, 2, -1LL, 4LL)) { return 23; }
+	if (!cache.setKey(34, 0, 1LL, 0LL) || cache.setKey(34, 0, 3LL, 0LL)) { return 24; }
+	cache.setStreaming(34, true);
+	if (PcmPages.streaming(view, 34)) { return 25; }
+	if (!cache.setKey(34, 1499999999, 9LL, 0LL)) { return 26; }
+	cache.setStreaming(34, true);
+	long long wanted[2] = {2999999998LL, 0LL};
+	cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source);
+	if (PcmPages.resolvedPages(view, -1, Span(wanted)) != 2 || !PcmPages.enter(view)) { return 27; }
+	float stereo[4] = {};
+	if (!PcmPages.readFrame(view, 34, 11999999992LL, Span(stereo), 0) || !PcmPages.readFrame(view, 34, 0LL, Span(stereo), 1)) { return 28; }
+	PcmPages.leave(view);
+	if (stereo[0] != 9.0f || stereo[3] != -1.0f) { return 29; }
+	wanted[0] = 2LL;
+	wanted[1] = 3000000000LL;
+	if (cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source) != 0 || source.calls != 3) { return 30; }
+	if (PcmPages.resolvedPages(view, -1, Span(wanted)) != 2 || !PcmPages.enter(view)) { return 31; }
+	if (PcmPages.residentFrames(view, 34, 8LL) != 4 || PcmPages.residentFrames(view, 34, 12000000000LL) != 0) { return 32; }
+	PcmPages.leave(view);
+	return 0;
+}
+
+@blocking(io)
+int retirement() {
+	var cache = PcmPageCache(1, 3, 2, 2);
+	var view = cache.view();
+	var source = PageSource(cache);
+	cache.configure(0, 1, 1, 0LL, 0LL);
+	cache.setKey(0, 0, 1LL, 2LL);
+	cache.setStreaming(0, true);
+	long long wanted[1] = {0LL};
+	source.fail = true;
+	try { cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source); return 33; } catch (string reason) {}
+	source.fail = false;
+	source.editDuringRead = true;
+	cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source);
+	if (PcmPages.resolvedPages(view, 0, Span(wanted)) != 0 || source.calls != 2) { return 34; }
+	source.editDuringRead = false;
+	cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source);
+	float stereo[2] = {};
+	if (!PcmPages.enter(view) || !PcmPages.readBlock(view, 0, 0LL, Span(stereo), 1) || stereo[0] != 40.0f) { return 35; }
+	PcmPages.leave(view);
+	source.resetDuringRead = true;
+	wanted[0] = 1LL;
+	cache.prefetchStep(PcmPages.windowRevision(view), Span(wanted), source);
+	if (PcmPages.streamingLanes(view) != 0 || PcmPages.laneSegments(view, 0) != 0 || !cache.tryPublish(0)) { return 36; }
+	cache.endPublish();
+	return 0;
+}
+
+@blocking(io)
+int preparedLanes() {
+	var cache = PcmPageCache(1, 2, 2, 2);
+	var view = cache.view();
+	var source = PageSource(cache);
+	var first = cache.prepareLane(0, 2, 2, 0LL, 0LL);
+	if (!first.setKey(0, 10LL, 1LL) || first.ready() || !first.setKey(1, 20LL, 2LL)) { return 61; }
+	if (!cache.tryInstall(first, true) || first.ready() || first.setKey(0, 99LL, 9LL)) { return 62; }
+	long long pages[2] = {0LL, 1LL};
+	long long before = PcmPages.windowRevision(view);
+	if (cache.prefetchStep(before, Span(pages), source) != 0 || !PcmPages.enter(view)) { return 63; }
+	// Materialize and then replace an edit while a render lease stays live.
+	var invalid = cache.prepareLane(0, 12, 2, 0LL, 0LL);
+	if (!invalid.setKey(1, 1LL, 0LL) || invalid.setKey(1, 2LL, 0LL) || invalid.ready()) { return 64; }
+	try { cache.tryInstall(invalid, true); return 65; } catch (string error) {}
+	var abandoned = cache.prepareLane(0, 0, 0, 0LL, 0LL);
+	var edit = cache.prepareLane(0, 1500000000, 1, 30LL, 3LL);
+	if (abandoned.ready() || !edit.setKey(0, 10LL, 1LL) || !edit.ready()) { return 66; }
+	try { cache.tryInstall(abandoned, true); return 67; } catch (string error) {}
+	var other = PcmPageCache(1, 2, 2, 2);
+	try { other.tryInstall(edit, true); return 68; } catch (string error) {}
+	if (cache.tryInstall(edit, true) || !edit.ready() || PcmPages.windowRevision(view) != before) { return 69; }
+	float stereo[2] = {};
+	if (!PcmPages.readFrame(view, 0, 4LL, Span(stereo), 0) || stereo[0] != 20.0f) { return 70; }
+	PcmPages.leave(view);
+	if (!cache.tryInstall(edit, true) || PcmPages.windowRevision(view) != before + 1LL) { return 71; }
+	if (PcmPages.resolvedPages(view, 0, Span(pages)) != 1) { return 72; }
+	if (cache.prefetchBatch(PcmPages.windowRevision(view), Span(pages), source) != 0 || source.calls != 3) { return 73; }
+	if (!PcmPages.enter(view) || !PcmPages.readFrame(view, 0, 4LL, Span(stereo), 0) || stereo[0] != 30.0f) { return 74; }
+	PcmPages.leave(view);
+	var remove = cache.prepareLane(0, 0, 0, 0LL, 0LL);
+	if (!cache.tryInstall(remove, true) || PcmPages.streamingLanes(view) != 0 || PcmPages.laneSegments(view, 0) != 0) { return 75; }
+	var canceled = cache.prepareLane(0, 2, 0, -1LL, 0LL);
+	cache.cancelLane(0);
+	if (canceled.ready()) { return 76; }
+	var orphan = cache.prepareLane(0, 2, 0, -1LL, 0LL);
+	if (!cache.reset() || orphan.ready()) { return 77; }
+	return 0;
+}
+
+@blocking(io)
+int workerTurns() {
+	var cache = PcmPageCache(34, 3, 2, 2);
+	var source = PageSource(cache);
+	var view = cache.view();
+	var left = cache.prepareLane(0, 1, 0, 10LL, 1LL);
+	var right = cache.prepareLane(33, 1, 0, 20LL, 2LL);
+	if (!cache.tryInstall(left, true) || !cache.tryInstall(right, true)) { return 78; }
+	long long pages[2] = {0LL, 1LL};
+	long long revision = PcmPages.windowRevision(view);
+	source.missing = true;
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 2 || source.calls != 1) { return 79; }
+	source.missing = false;
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 2 || source.calls != 2) { return 80; }
+	if (PcmPages.resolvedPages(view, -1, Span(pages)) != 1) { return 81; }
+	// Finish the entire nearest page before moving ahead. A miss in the
+	// first turn still asks for a delayed retry after the last.
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 2 || source.calls != 3) { return 82; }
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 1 || source.calls != 4) { return 83; }
+	if (cache.prefetchBatch(revision, Span(pages), source) != 0 || source.calls != 5) { return 84; }
+	// Changing the order with the same revision must revisit the first
+	// lane. A replacement must cancel a turn even with identical bounds.
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 2) { return 85; }
+	pages[0] = 1LL;
+	pages[1] = 0LL;
+	if (cache.prefetchBatch(revision, Span(pages), source, 3) != 2) { return 86; }
+	var replacement = cache.prepareLane(0, 1, 0, 40LL, 4LL);
+	if (!cache.tryInstall(replacement, true)) { return 87; }
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 0 || source.calls != 5) { return 88; }
+	revision = PcmPages.windowRevision(view);
+	if (cache.prefetchBatch(revision, Span(pages), source, 1) != 2 || source.calls != 6) { return 89; }
+	if (PcmPages.resolvedPages(view, 0, Span(pages)) != 1) { return 90; }
+	source.resetDuringRead = true;
+	if (cache.prefetchBatch(revision, Span(pages), source, 2) != 0 || source.calls != 7) { return 91; }
+	if (PcmPages.streamingLanes(view) != 0) { return 92; }
+	return 0;
+}
+
+@realtime
+bool checkLaneBorrow(struct PcmPageView snapshot, int lane, float expected) {
+	var pages = PcmPages.pinLane(snapshot, lane);
+	float stereo[2] = {};
+	bool ok = PcmPages.residentFrames(pages, lane, 0LL) > 0
+		&& PcmPages.readFrame(pages, lane, 0LL, Span(stereo), 0)
+		&& stereo[0] == expected;
+	PcmPages.unpinLane(pages);
+	return ok;
+}
+
+@blocking(io)
+int independentLanes() {
+	var cache = PcmPageCache(2, 3, 2, 2);
+	var source = PageSource(cache);
+	var view = cache.view();
+	if (!cache.tryInstall(cache.prepareLane(0, 1, 0, 10LL, 0LL), true)) { return 93; }
+	if (!cache.tryInstall(cache.prepareLane(1, 1, 0, 20LL, 0LL), true)) { return 94; }
+	long long pages[1] = {0LL};
+	if (cache.prefetchStep(PcmPages.windowRevision(view), Span(pages), source) != 0) { return 95; }
+	var prior = PcmPages.snapshot(view);
+	if (!PcmPages.enter(prior)) { return 96; }
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!checkLaneBorrow(prior, 0, 10.0f) || RuntimeCounters.allocationsSince(before) != 0ULL) { return 97; }
+	var reading = PcmPages.pinLane(prior, 1);
+	if (cache.reset() || PcmPages.residentFrames(reading, 1, 0LL) != 4) { return 98; }
+	var changed = cache.prepareLane(0, 1, 0, 30LL, 0LL);
+	var held = cache.prepareLane(1, 0, 0, 0LL, 0LL);
+	if (cache.tryInstall(held, false) || !cache.tryInstall(changed, true)) { return 99; }
+	if (cache.prefetchBatch(PcmPages.windowRevision(view), Span(pages), source) != 0) { return 100; }
+	// The old graph still sees lane one. It must never read the new
+	// edition of lane zero, even after the replacement becomes resident.
+	if (checkLaneBorrow(prior, 0, 30.0f) || !checkLaneBorrow(prior, 1, 20.0f)) { return 101; }
+	if (PcmPages.residentFrames(reading, 0, 0LL) != 0 || PcmPages.residentFrames(prior, 1, 0LL) != 0) { return 102; }
+	PcmPages.unpinLane(reading);
+	if (!cache.tryInstall(held, false) || cache.reset()) { return 103; }
+	var current = PcmPages.snapshot(prior);
+	if (!PcmPages.enter(current) || !checkLaneBorrow(current, 0, 30.0f)) { return 104; }
+	if (PcmPages.streaming(current, 1) || PcmPages.streamingLanes(current) != 1) { return 105; }
+	PcmPages.leave(current);
+	PcmPages.leave(prior);
+	return cache.reset() ? 0 : 106;
+}
+
+// Simulate an outstanding first read. Run a second turn on the same
+// lane and optionally replace that lane before the first source returns.
+class OverlappingPageSource implements IPcmPageSource {
+	private PcmPageCache _cache;
+	public PageSource other;
+	public int calls = 0;
+	public bool replace = false;
+
+	public OverlappingPageSource(PcmPageCache cache) {
+		self._cache = cache;
+		self.other = PageSource(cache);
+	}
+
+	@blocking(io)
+	public PcmPageResult readPcmPage(long long hi, long long lo, int firstFrame, Array<float> stereo) {
+		self.calls++;
+		if (firstFrame != 0) { throw "Wrong read-ahead partition"; }
+		for (int i = 0; i < stereo.length; i++) { stereo.set(i, (float)hi); }
+		long long pages[2] = {0LL, 1LL};
+		long long revision = PcmPages.windowRevision(self._cache.view());
+		if (self._cache.prefetchBatch(revision, Span(pages), self.other, 1, 0) != 1) { throw "Reused an active worker"; }
+		if (self._cache.prefetchStep(revision, Span(pages), self.other) != 1) { throw "Reused a batch for a full pass"; }
+		if (self._cache.prefetchBatch(revision, Span(pages), self.other, 1, 1) != 0) { throw "Other read-ahead worker blocked"; }
+		if (stereo.get(0) != (float)hi) { throw "Workers shared their sample scratch"; }
+		if (self.replace && !self._cache.tryInstall(self._cache.prepareLane(0, 1, 0, 50LL, lo), true)) {
+			throw "Outstanding file read blocked lane replacement";
+		}
+		return PCM_PAGE_DATA;
+	}
+}
+
+@blocking(io)
+int overlappingFills() {
+	var cache = PcmPageCache(1, 3, 2, 2, 2);
+	var source = OverlappingPageSource(cache);
+	var view = cache.view();
+	if (!cache.tryInstall(cache.prepareLane(0, 1, 0, 10LL, 0LL), true)) { return 107; }
+	long long pages[2] = {0LL, 1LL};
+	long long revision = PcmPages.windowRevision(view);
+	if (cache.prefetchBatch(revision, Span(pages), source, 1, 0) != 0) { return 108; }
+	if (source.calls != 1 || source.other.calls != 1 || PcmPages.resolvedPages(view, 0, Span(pages)) != 2) { return 109; }
+	if (!PcmPages.enter(view)) { return 110; }
+	float stereo[4] = {};
+	if (!PcmPages.readBlock(view, 0, 3LL, Span(stereo), 2) || stereo[0] != 10.0f || stereo[2] != 14.0f) { return 111; }
+	PcmPages.leave(view);
+	if (!cache.tryInstall(cache.prepareLane(0, 1, 0, 30LL, 0LL), true)) { return 112; }
+	source.replace = true;
+	revision = PcmPages.windowRevision(view);
+	if (cache.prefetchBatch(revision, Span(pages), source, 1, 0) != 0) { return 113; }
+	if (source.calls != 2 || source.other.calls != 2 || PcmPages.resolvedPages(view, 0, Span(pages)) != 0) { return 114; }
+	if (cache.prefetchStep(PcmPages.windowRevision(view), Span(pages), source.other) != 0 || source.other.calls != 4) { return 115; }
+	return 0;
+}
+
+int timeline() {
+	var cache = PcmPageCache(1, 3, 2, 2);
+	var view = cache.view();
+	long long bounds[3] = {};
+	PcmPages.setSeekFrame(view, 8589934597LL);
+	if (PcmPages.seekFrame(view) != 8589934597LL) { return 37; }
+	PcmPages.setSeekFrame(view, 8589934598LL);
+	PcmPages.setSeekFrame(view, 4294967294LL);
+	if (PcmPages.seekFrame(view) != 4294967294LL) { return 43; }
+	PcmPages.publishPlayhead(view, 8LL, 4LL, 11LL);
+	long long revision = PcmPages.windowRevision(view);
+	PcmPages.publishPlayhead(view, 10LL, 4LL, 11LL);
+	if (PcmPages.windowRevision(view) != revision) { return 38; }
+	PcmPages.publishPlayhead(view, 11LL, 4LL, 11LL);
+	if (PcmPages.windowRevision(view) == revision || !PcmPages.hint(view, 8589934597LL, true)) { return 39; }
+	PcmPages.publishPlayhead(view, 12LL, 4LL, 11LL);
+	if (PcmPages.window(view, Span(bounds)) != 1 || bounds[0] != 8589934597LL || bounds[1] != 4LL || bounds[2] != 11LL) { return 40; }
+	if (!PcmPages.hint(view, 16LL, false) || PcmPages.window(view, Span(bounds)) != 1 || bounds[0] != 16LL) { return 41; }
+	PcmPages.publishPlayhead(view, 13LL, 0LL, 0LL);
+	if (PcmPages.window(view, Span(bounds)) != 1 || bounds[0] != 13LL || bounds[1] != 0LL || bounds[2] != 0LL) { return 42; }
+	return 0;
+}
+
+struct PcmRegion placed(long long start, long long end) {
+	return PcmRegions.placement(start, end, 17LL, 0.75f, 1.5, 2LL, 2LL, 0LL, 0LL, 0LL, 0LL);
+}
+
+// A cut inside a resampled take must not change its phase or fade.
+int compWindows() {
+	Array<float> source = Array(9);
+	for (int i = 0; i < 8; i++) { source[i] = (float)(i + 1); }
+	source[8] = 1000.0f;
+	Array<float> reference = Array(12);
+	Array<float> sliced = Array(12);
+	reference.fill(0.0f);
+	sliced.fill(0.0f);
+	var full = PcmRegions.placement(-2LL, 10LL, 1LL, 1.0f, 0.75, 6LL, 7LL, 0LL, 0LL, 0LL, 0LL);
+	var whole = PcmRegions.window(full, -2LL, -2LL, 10LL, 8LL);
+	PcmRegions.mixSamples(whole, source, 1, 9, -2LL, reference, 1, 12);
+	for (int i = 0; i < 12; i++) {
+		long long start = (long long)i - 2LL;
+		var piece = PcmRegions.placement(start, start + 1LL, 1LL, 1.0f, 0.75, 6LL, 7LL, 0LL, 0LL, 0LL, 0LL);
+		var slice = PcmRegions.window(piece, -2LL, -2LL, 10LL, 8LL);
+		PcmRegions.mixSamples(slice, source, 1, 9, -2LL, sliced, 1, 12);
+		if (reference[i] != sliced[i]) { return 111; }
+	}
+	// The last fractional read holds the final recorded frame.
+	if (reference[9] < 3.42f || reference[9] > 3.44f || reference[10] != 0.0f) { return 112; }
+	var inner = PcmRegions.placement(0LL, 4LL, 0LL, 1.0f, 1.0, 0LL, 0LL, 0LL, 4LL, 0LL, 0LL);
+	var nested = PcmRegions.outerFade(inner, 0LL, 0LL, 0LL, 4LL);
+	sliced.fill(0.0f);
+	PcmRegions.mixSamples(nested, source, 1, 9, 0LL, sliced, 1, 4);
+	if (sliced[2] < 1.499f || sliced[2] > 1.501f) { return 113; }
+	try { PcmRegions.window(full, 0LL, -2LL, 10LL); return 114; } catch (string reason) {}
+	try { PcmRegions.window(full, -2LL, -2LL, 9LL); return 115; } catch (string reason) {}
+	try { PcmRegions.window(full, -2LL, -2LL, 10LL, 1LL); return 116; } catch (string reason) {}
+	return 0;
+}
+
+int placements() {
+	Array<float> mono = Array(2);
+	mono[0] = 1.0f;
+	mono[1] = 3.0f;
+	Array<float> stereo = Array(4);
+	var base = PcmRegions.placement(0LL, 2LL, 0LL, 0.5f, 0.5, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL);
+	var weighed = PcmRegions.balance(base, 0.25f, -0.5f);
+	PcmRegions.mixSamples(weighed, mono, 1, 2, 0LL, stereo, 2, 2);
+	if (stereo[0] != 0.125f || stereo[1] != -0.25f || stereo[2] != 0.25f || stereo[3] != -0.5f) { return 61; }
+	if (base.leftScale != 1.0f || base.rightScale != 1.0f) { return 62; }
+	var empty = PcmRegionIndex(0);
+	empty.build();
+	if (empty.query(0LL, 1LL) != 0 || empty.resultAt(0) != -1) { return 51; }
+	var index = PcmRegionIndex(4);
+	long long edge = 4294967296LL;
+	if (index.append(placed(edge, edge + 1LL)) != 0 || index.append(placed(-5LL, edge + 2LL)) != 1) { return 52; }
+	var second = index.region(1);
+	if (second.start != -5LL || second.offset != 17LL || second.ratio != 1.5 || second.gain != 0.75f) { return 53; }
+	index.build();
+	if (index.query(edge, edge + 1LL) != 2 || index.resultAt(0) != 0 || index.resultAt(1) != 1) { return 54; }
+	index.append(placed(edge - 1LL, edge));
+	if (index.query(edge, edge + 1LL) != 0 || index.resultAt(0) != -1) { return 55; }
+	index.build();
+	unsigned long long before = RuntimeCounters.allocations();
+	if (index.query(edge - 1LL, edge) != 2 || index.resultAt(0) != 1 || index.resultAt(1) != 2) { return 56; }
+	if (index.query(edge + 1LL, edge + 2LL) != 1 || index.resultAt(0) != 1 || index.resultAt(1) != -1) { return 57; }
+	if (index.query(edge, edge) != 0 || index.resultAt(0) != -1 || RuntimeCounters.allocationsSince(before) != 0ULL) { return 58; }
+	try { index.append(placed(9007199254740992LL, 9007199254740993LL)); return 59; } catch (string reason) {}
+	return index.count() == 3 ? 0 : 60;
+}
+
+int main() {
+	int result = timeline();
+	if (result == 0) { result = placements(); }
+	if (result == 0) { result = compWindows(); }
+	if (result == 0) { result = densePages(); }
+	if (result == 0) { result = sparsePages(); }
+	if (result == 0) { result = retirement(); }
+	if (result == 0) { result = preparedLanes(); }
+	if (result == 0) { result = workerTurns(); }
+	if (result == 0) { result = independentLanes(); }
+	if (result == 0) { result = overlappingFills(); }
+	return result;
+}

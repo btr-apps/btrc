@@ -16,6 +16,7 @@
 //!     commands.sortByZ();
 //!     if (commands.length != 2 || commands.command(0).kind != UI_COMMAND_SHADOW) { return 1; }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Math;
 import Library.GPU.GPUDamage;
 import Library.UI.Layout.BoundingBox;
@@ -545,11 +546,7 @@ class UIRenderCommandBuffer {
 
 	@alloc(none)
 	private class uint64_t mixBytes(uint64_t hash, unsigned char* data, int length) {
-		for (int i = 0; i < length; i++) {
-			hash ^= (uint64_t)data[i];
-			hash *= 1099511628211ULL;
-		}
-		return hash;
+		return Fnv1a64.appendSpan(hash, Span((const unsigned char*)data, (size_t)length));
 	}
 
 	@alloc(none)
@@ -599,7 +596,7 @@ class UIRenderCommandBuffer {
 	/// without allocating.
 	@alloc(none)
 	public uint64_t contentHash() {
-		uint64_t h = 14695981039346656037ULL;
+		uint64_t h = Fnv1a64.basis();
 		h = UIRenderCommandBuffer.mixInt(h, self._count);
 		for (int i = 0; i < self._count; i++) {
 			UIRenderCommand* c = self._commands + i;

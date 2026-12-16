@@ -19,6 +19,7 @@ struct BankContext {
 void checkContract() {
 	struct BankSwitchStorage* raw = null;
 	Expect.isTrue(!BankSwitches.tryOpen(null), "null output");
+	Expect.isTrue(!BankSwitches.tryOpen(&raw, 1) && raw == null, "publishing requires a spare bank");
 	Expect.isTrue(BankSwitches.tryOpen(&raw) && raw != null, "open");
 	Expect.intEq((long long)BankSwitches.enter(raw), -1LL, "nothing published");
 	Expect.intEq((long long)BankSwitches.stagingBank(raw), 0LL, "bank 0 is staged first");
@@ -62,6 +63,27 @@ void checkContract() {
 	Expect.isTrue(managed.awaitIdle(bank, 0LL), "awaitIdle succeeds at once when idle");
 	managed.close();
 	Expect.intEq((long long)managed.enter(), -1LL, "closed");
+
+	// Two readers pin different generations while the sole writer
+	// publishes from a third bank. No retry or overwrite on saturation.
+	var snapshots = BankSwitch(3);
+	Expect.isTrue(snapshots.tryStage() == 0 && snapshots.enter() == -1);
+	snapshots.publish(0);
+	int a = snapshots.enter();
+	snapshots.publish(snapshots.tryStage());
+	int b = snapshots.enter();
+	snapshots.publish(snapshots.tryStage());
+	int c = snapshots.enter();
+	Expect.isTrue(a == 0 && b == 1 && c == 2 && snapshots.tryStage() == -1);
+	snapshots.leave(b);
+	Expect.isTrue(snapshots.tryStage() == 1);
+	snapshots.publish(1);
+	Expect.isTrue(snapshots.tryStage() == -1 && !snapshots.isIdle(c));
+	snapshots.leave(a);
+	snapshots.leave(c);
+	Expect.isTrue(snapshots.tryStage() == 2);
+	snapshots.close();
+	Expect.isTrue(snapshots.tryStage() == -1);
 }
 
 int main() {

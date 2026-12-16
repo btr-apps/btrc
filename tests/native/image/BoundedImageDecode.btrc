@@ -1,12 +1,16 @@
 import Library.Core.Bytes;
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.ImageCodec;
+import Library.Media.Image.LinearResample;
+import Library.Media.Image.FloatImage;
+import Library.System.Concurrency.Cancellation;
 import Library.Media.Image.JPEG;
 import Library.Media.Image.PNG;
 import Library.Media.Image.Pixels;
 import Library.Media.Image.PortableEncodedImageDecoder;
 import Library.Media.Image.SystemImageDecoder;
 import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.BackgroundJobExecutor;
 import Library.Testing.Expect;
 
 import ./ImageIoSamples.btrc;
@@ -110,20 +114,21 @@ void checkJpeg(Bytes jpeg, EncodedImageDecodeLimits limits) {
 void checkProgressive(EncodedImageDecodeLimits limits) {
 	/* The 23 by 13 grayscale fixture in tests/corpus/stdlib/JPEG.btrc
 	 * has AC refinement and restart markers. Its 3 by 2 padded blocks
-	 * require 384 int coefficients plus six samples at eighth size. */
+	 * need one DC value, a refinement mask and one sample per block. */
 	var encoded = Bytes.fromHex("ffd8ffe000104a46494600010100000100010000ffdb0043000403030403030404040405050405070b07070606070e0a0a080b100e1111100e100f12141a16121318130f10161f17181b1b1d1d1d111620221f1c221a1c1d1cffc2000b08000d001701011100ffc40017000100030000000000000000000000000006050708ffdd00040002ffda00080101000000010ae3ffd06b1dffd1b333d7ffc4001810000301010000000000000000000000000004050203ffda00080101000105025660acc3ffd05a60aa983fffd1e99c248d1b6ddbd7ffc400221000000503040300000000000000000000000103113102041210132132415161ffda0008010100063f028103ffd08d3fffd1b8b9c72d94ea5318762715928a1a76a67c214756fbee3c8fffc4001a100002030101000000000000000000000000110121314151ffda0008010100013f21cce67fffd0acd73fffd1f4df8d647cc2dab0ca1451eb497d62c3ffda00080101000000103fffd07fffd1ff00ffc4001e100100030001050100000000000000000001001121f131415161a1b1ffda0008010100013f10e3a71d3fffd0cfe9e276ff0093ffd1fce1de24eb174d5f463b273ba4d2024e802c82d3ffd9");
 	if (encoded == null) { throw "Bad progressive fixture"; }
 	var decoder = PortableEncodedImageDecoder();
 	var direct = Image(3, 2);
 	direct.fill(RGBA(0, 0, 255));
-	var insufficient = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, 1541LL));
+	long long planeBytes = 6LL * ((long long)sizeof(int) + (long long)sizeof(unsigned long long) + 1LL);
+	var insufficient = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, planeBytes - 1LL));
 	Expect.isTrue(insufficient.status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED && direct.pixel(0, 0).blue == 255);
-	var exact = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, 1542LL));
+	var exact = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, planeBytes));
 	Expect.isTrue(exact.succeeded() && exact.image() == direct && direct.diff(JPEG.decodeScaled(encoded, 2)).exact());
 	/* A 2 by 1 destination needs the same planes and a 24-byte raster. */
 	var fitted = Image(2, 1);
-	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, 1565LL)).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
-	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, 1566LL)).succeeded());
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, planeBytes + 23LL)).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, planeBytes + 24LL)).succeeded());
 	var expected = Image(2, 1);
 	Expect.isTrue(direct.resizeInto(expected) && expected.diff(fitted).exact());
 	/* A 3 by 5 crop-free stretch needs half size on the short axis. */
@@ -185,8 +190,56 @@ ImageDecodeRequest awaitRequest(ImageDecodeQueue queue) {
 	throw "Decode completion timeout";
 }
 
+void sharedCapacity(Bytes jpeg, EncodedImageDecodeLimits limits) {
+	var scheduler = TaskScheduler(1, 0, 2, 1, true);
+	var queue = ImageDecodeQueue(1, 3, scheduler);
+	var request = ImageDecodeRequest(jpeg, limits, 16);
+	Expect.isTrue(queue.submit(request));
+	var previous = awaitRequest(queue).result;
+	Expect.isTrue(previous != null && previous.succeeded());
+	int generation = request.generation;
+	Expect.isTrue(queue.submit(ImageDecodeRequest(jpeg, limits, 16)));
+	Expect.isTrue(queue.submit(ImageDecodeRequest(jpeg, limits, 16)));
+	Expect.isTrue(!queue.submit(request) && request.result == previous && request.task == -1);
+	queue.cancelAll();
+	var dropped = awaitRequest(queue);
+	Expect.isTrue(dropped.cancelled && dropped.generation == generation);
+	Expect.isTrue(awaitRequest(queue).cancelled);
+	Expect.isTrue(queue.submit(request) && awaitRequest(queue) == request);
+	Expect.isTrue(!request.cancelled && request.generation != generation);
+	queue.close();
+	scheduler.close();
+}
+
+void overlappingInteractions(Bytes jpeg, EncodedImageDecodeLimits limits) {
+	var scheduler = TaskScheduler(1, 0, 4, 1, true);
+	var left = ImageDecodeQueue(1, 2, scheduler);
+	var right = ImageDecodeQueue(1, 2, scheduler);
+	var idle = ImageDecodeRequest(jpeg, limits, 16);
+	left.setInteracting(true);
+	right.setInteracting(true);
+	right.setInteracting(true);
+	Expect.isTrue(left.submit(idle, TASK_IDLE));
+	left.setInteracting(false);
+	Expect.isTrue(scheduler.pump() == 0 && scheduler.isPending(idle.task));
+	var visible = ImageDecodeRequest(jpeg, limits, 16);
+	Expect.isTrue(left.submit(visible, TASK_VISIBLE));
+	Expect.isTrue(awaitRequest(left) == visible && scheduler.isPending(idle.task));
+	scheduler.setInteracting(true);
+	right.close();
+	Expect.isTrue(scheduler.pump() == 0 && scheduler.isPending(idle.task));
+	scheduler.setInteracting(false);
+	Expect.isTrue(awaitRequest(left) == idle && !idle.cancelled);
+	left.close();
+	Expect.isTrue(!scheduler.isClosed && scheduler.freeTasks == 4);
+	scheduler.close();
+}
+
 void checkQueue(Bytes jpeg, Bytes png, EncodedImageDecodeLimits limits) {
+	sharedCapacity(jpeg, limits);
+	overlappingInteractions(jpeg, limits);
 	var queue = ImageDecodeQueue(1, 2);
+	Expect.isTrue(queue.scheduler == TaskScheduler.shared());
 	Image shared = Image(16, 8);
 	var later = ImageDecodeRequest(png, limits, 0, shared);
 	var same = ImageDecodeRequest(jpeg, limits, 0, shared);
@@ -219,7 +272,104 @@ void checkQueue(Bytes jpeg, Bytes png, EncodedImageDecodeLimits limits) {
 	Expect.isTrue(!queue.submit(first) && queue.poll() == null && queue.pump() == 0);
 }
 
+// Cross-channel response distinguishes averaging device codes from
+// converting the two original samples before coverage weighting.
+class CrossChannelProfile implements ILinearRGBTransform {
+	public CrossChannelProfile() {}
+
+	public struct LinearRGB decodeRGB(int red, int green, int blue) {
+		struct LinearRGB color;
+		color.red = (float)(red * green) / 65025.0f;
+		color.green = 2.0f * (float)red / 255.0f;
+		color.blue = -(float)green / 255.0f;
+		return color;
+	}
+}
+
+class StopDuringRead implements ICancellationToken {
+	public int samples = 0;
+	public StopDuringRead() {}
+	public bool requested() { self.samples++; return self.samples >= 3; }
+}
+
+void checkDeviceReduction() {
+	var profile = CrossChannelProfile();
+	var source = Image(2, 1);
+	source.setRGBA(0, 0, 255, 0, 0, 255);
+	source.setRGBA(1, 0, 0, 255, 0, 255);
+	var reduced = FloatImage.fromDeviceRGBA8(source, 1, transform=profile);
+	Expect.isTrue(reduced.red(0, 0) == 0.0f && reduced.green(0, 0) == 1.0f && reduced.blue(0, 0) == -0.5f);
+	var display = Image(1, 1);
+	Expect.isTrue(source.resizeLinearInto(display, transform=profile));
+	Expect.isTrue(PNG.decodePreview(PNG.encode(source), 1, transform=profile).diff(display).exact());
+	Expect.isTrue(display.pixel(0, 0).red == 0 && display.pixel(0, 0).green == 255 && display.pixel(0, 0).blue == 0);
+	source.setRGBA(1, 0, 255, 255, 255, 0);
+	reduced = FloatImage.fromDeviceRGBA8(source, 1, transform=profile);
+	Expect.isTrue(reduced.green(0, 0) == 2.0f && reduced.red(0, 0) == 0.0f && reduced.alpha(0, 0) == 0.5f);
+	Expect.isTrue(source.resizeLinearInto(source, transform=profile));
+	Expect.isTrue(source.pixel(1, 0).red == 255 && source.pixel(1, 0).alpha == 0);
+}
+
+void checkDecodeWindows() {
+	var source = Image(79, 53);
+	for (int y = 0; y < source.height; y++) {
+		for (int x = 0; x < source.width; x++) {
+			source.setRGBA(x, y, (x * 31 + y) & 255, (x + 5 * y) & 255, y, (x ^ y) & 255);
+		}
+	}
+	var jpg = JPEG.encode(source, 94);
+	var png = PNG.encode(source);
+	var decoded = JPEG.decode(jpg);
+	var fit = Image(31, 21);
+	Expect.isTrue(source.resizeLinearInto(fit));
+	Expect.isTrue(PNG.decodePreview(png, 31).diff(fit).exact());
+	Expect.isTrue(PNG.decodePreview(png, 0).diff(source).exact());
+	for (int o = 1; o <= 8; o++) {
+		var j = JPEG.decodeRegion(jpg, 13, 31, 19, 14, orientation=o);
+		var p = PNG.decodeRegion(png, 13, 31, 19, 14, orientation=o);
+		Expect.isTrue(j.diff(decoded.oriented(o).crop(13, 31, 19, 14)).exact());
+		Expect.isTrue(p.diff(source.oriented(o).crop(13, 31, 19, 14)).exact());
+	}
+	var cancel = BackgroundJobCancellation();
+	cancel.request();
+	int rejected = 0;
+	try { PNG.decodePreview(png, 8, cancel=cancel); } catch (string message) { rejected++; }
+	try { JPEG.decodeRegion(jpg, 0, 0, 1, 1, cancel=cancel); } catch (string message) { rejected++; }
+	try { PNG.decodeRegion(png, 0, 0, 1, 1, cancel=cancel); } catch (string message) { rejected++; }
+	try { JPEG.decodeRegion(jpg, 0, 0, 1, 1, 1); } catch (string message) { rejected++; }
+	try { PNG.decodeRegion(png, 0, 0, 1, 1, 1); } catch (string message) { rejected++; }
+	try { JPEG.decodeRegion(jpg, 2147483647, 0, 1, 1); } catch (string message) { rejected++; }
+	try { PNG.decodeRegion(png, 0, 52, 1, 2); } catch (string message) { rejected++; }
+	Expect.intEq(rejected, 7);
+	var jpegStop = StopDuringRead();
+	var pngStop = StopDuringRead();
+	try { JPEG.decodeScaled(jpg, 16, cancel=jpegStop); } catch (string message) { rejected++; }
+	try { PNG.decodePreview(png, 16, cancel=pngStop); } catch (string message) { rejected++; }
+	Expect.isTrue(jpegStop.samples >= 3 && pngStop.samples >= 3);
+	Expect.intEq(rejected, 9);
+}
+
+void checkGrayscaleJpeg() {
+	var mask = Image(17, 9);
+	for (int y = 0; y < mask.height; y++) {
+		for (int x = 0; x < mask.width; x++) {
+			mask.setRGBA(x, y, x < 8 ? 16 : 220, 255, 4, 0);
+		}
+	}
+	var encoded = JPEG.encodeGrayscale(mask, 100, 2);
+	Expect.intEq(JPEG.decodeDctBlocks(encoded).components.length, 1);
+	var pixels = JPEG.decode(encoded);
+	Expect.intEq(pixels.width, 17);
+	Expect.intEq(pixels.height, 9);
+	Expect.isTrue(pixels.pixel(0, 0) == RGBA(16, 16, 16, 255));
+	Expect.isTrue(pixels.pixel(16, 8) == RGBA(220, 220, 220, 255));
+	Expect.intEq(JPEG.decodeDctBlocks(JPEG.encode(mask, 100, 2)).components.length, 3);
+}
+
 int main() {
+	checkGrayscaleJpeg();
+	checkDeviceReduction();
+	checkDecodeWindows();
 	var limits = EncodedImageDecodeLimits(1 << 20, 128, 64, 8192LL);
 	Image red = Image(128, 64);
 	red.fill(RGBA(240, 0, 0));

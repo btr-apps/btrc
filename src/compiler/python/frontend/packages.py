@@ -18,6 +18,7 @@ import stat
 import subprocess
 import tempfile
 import tomllib
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -146,6 +147,9 @@ class PackageFileStore:
             separators=(",", ":"),
             sort_keys=True,
         )
+        self.write_text(path, encoded, file_mode=file_mode)
+
+    def write_text(self, path: str, encoded: str, *, file_mode: int | None = None) -> None:
         directory = os.path.dirname(path) or "."
         os.makedirs(directory, exist_ok=True)
         descriptor, temporary_path = tempfile.mkstemp(prefix=".btrc-package-", dir=directory)
@@ -312,6 +316,9 @@ class NativeDeclaration:
     environments: tuple[str, ...] = ()
     auxiliary: NativeAuxiliaryExecutable | None = None
     toolkit: NativeToolkit | None = None
+    abi_atomics: tuple[str, ...] = ()
+    abi_aliases: tuple[str, ...] = ()
+    abi_source: str = ""
 
     @property
     def selector(self) -> TargetSelector:
@@ -594,6 +601,21 @@ class NativeResourceOutputBinding:
 
 
 @dataclass(frozen=True)
+class NativeRecordPropertyBinding:
+    """A selector returning an SDK record with conditionally owned references."""
+
+    alias: str
+    result: str
+    record: str
+    output: str
+    size_parameter: str
+    selector: str
+    owned_flag: str
+    present_flags: tuple[str, ...]
+    present_values: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class NativeRecordSnapshotBinding:
     """Owning values copied from checked field paths of an admitted resource."""
 
@@ -679,6 +701,7 @@ class NativeBinding:
     copied_results: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = ()
     owned_output_resources: tuple[tuple[str, NativeResourceOutputBinding], ...] = ()
     record_snapshots: tuple[NativeRecordSnapshotBinding, ...] = ()
+    record_properties: tuple[NativeRecordPropertyBinding, ...] = ()
     initializers: tuple[NativeInitializerBinding, ...] = ()
     copied_inputs: tuple[tuple[str, str, str], ...] = ()
     environments: tuple[str, ...] = ()
@@ -705,6 +728,29 @@ class NativeBinding:
     enums: tuple[NativeEnumBinding, ...] = ()
     macro_wrappers: tuple[NativeMacroWrapperBinding, ...] = ()
     vtables: tuple[NativeVtableBinding, ...] = ()
+    sdk_projection: str = ""
+
+    @staticmethod
+    def cache_root(environment: Mapping[str, str]) -> str:
+        """Share immutable SDK inputs and validated header sessions with the module store."""
+        return (
+            environment.get("BTRC_MODULE_CACHE_DIR")
+            or environment.get("BTRC_CACHE_DIR")
+            or os.path.join(environment.get("HOME", ""), ".cache", "btrc")
+        )
+
+    def prepare_header(self) -> None:
+        """Only selected bindings materialize their immutable SDK input."""
+        if not self.sdk_projection:
+            return
+        store = PackageFileStore()
+        with suppress(FileNotFoundError):
+            stream = store.open_regular_binary(self.header)
+            if stream is not None:
+                with stream:
+                    if stream.read(len(self.sdk_projection) + 1) == self.sdk_projection.encode("ascii"):
+                        return
+        store.write_text(self.header, self.sdk_projection, file_mode=0o600)
 
     @property
     def selector(self) -> TargetSelector:
@@ -835,7 +881,10 @@ class NativeLinkPlan:
 
     @staticmethod
     def _path_record(item: NativeDeclaration) -> dict[str, str]:
-        return {"package": item.package, "path": item.value}
+        record = {"package": item.package, "path": item.value}
+        if item.kind == "header" and item.detail:
+            record["consumer"] = item.detail
+        return record
 
     @classmethod
     def _name_records(cls, selected: tuple[NativeDeclaration, ...], kind: str) -> list[dict[str, str]]:
@@ -895,7 +944,7 @@ class NativeLinkPlan:
             "frameworks": self._name_records(selected, "framework"),
             "headers": sorted(
                 (self._path_record(item) for item in selected if item.kind == "header"),
-                key=lambda item: (item["package"], item["path"]),
+                key=lambda item: (item["package"], item["path"], item.get("consumer", "")),
             ),
             "include-directories": sorted(
                 (self._path_record(item) for item in selected if item.kind == "include-directory"),
@@ -963,6 +1012,14 @@ class NativeLinkPlan:
             raise IncludeResolutionError("a program must select each toolkit module once")
         if toolkits:
             result["toolkits"] = toolkits
+        headers = sorted(
+            (item for item in selected if item.kind == "abi-header"),
+            key=lambda item: (item.package, item.value),
+        )
+        if headers:
+            result["generated-headers"] = [
+                {"name": item.value, "package": item.package, "source": item.abi_source} for item in headers
+            ]
         if self.generated_units:
             result["generated-units"] = [
                 unit.as_dict() for unit in sorted(self.generated_units, key=lambda unit: unit.name)
@@ -1188,18 +1245,99 @@ class NativeLinkPlan:
                 reached.add(owner.name)
         return frozenset(reached)
 
+    def _project_headers(
+        self,
+        declarations: tuple[NativeDeclaration, ...],
+        reached: frozenset[str],
+    ) -> tuple[list[NativeDeclaration], set[tuple[str, str]]]:
+        """Resolve direct header requests without activating the owner's language or native modules."""
+        requested = sorted(d for d in declarations if d.kind == "header-import" and d.selected_for(self.target))
+        if not requested:
+            return [], set()
+        packages = {p.name: p for p in self.packages}
+        consumers = {
+            d.package for d in declarations if d.kind == "source" and d.language != "rc" and d.selected_for(self.target)
+        }
+        headers: list[NativeDeclaration] = []
+        edges: set[tuple[str, str]] = set()
+        directories: dict[tuple[str, str], set[str]] = {}
+        published = {
+            (d.value if d.kind == "include-directory" else os.path.dirname(d.value)): ""
+            for d in declarations
+            if d.kind in {"header", "include-directory"} and d.selected_for(self.target)
+        }
+        names: set[tuple[str, str]] = set()
+        for request in requested:
+            consumer, alias, relative = request.package, request.detail, request.value
+            context = f"native header '{consumer}:{alias}/{relative}'"
+            owner = packages.get(packages[consumer].dependencies.get(alias, ""))
+            if owner is None:
+                raise ValueError(f"{context} requires a direct package dependency")
+            if consumer not in consumers:
+                raise ValueError(f"{context} requires a selected native source")
+            if (
+                owner.name in reached
+                or owner.dependencies
+                or owner.bindings
+                or owner.exported_modules
+                or any(d.kind != "header" or d.modules for d in owner.native)
+            ):
+                raise ValueError(f"{context} requires a header-only dependency")
+            path = os.path.join(owner.root, *relative.split("/"))
+            if os.path.realpath(path) != path or sum(
+                d.value == path and d.selected_for(self.target) for d in owner.native
+            ) != 1:
+                raise ValueError(f"{context} requires exactly one selected owner declaration")
+            basename = os.path.basename(path)
+            key = basename.lower() if self.target.operating_system in {"windows", "macos", "ios"} else basename
+            directory = os.path.dirname(path)
+            parent = directory
+            while parent != owner.root:
+                if os.path.dirname(parent) == parent or os.path.exists(os.path.join(parent, "btrc.toml")):
+                    raise ValueError(f"{context} crosses a nested package boundary")
+                parent = os.path.dirname(parent)
+            if (consumer, key) in names or published.setdefault(directory, owner.name) != owner.name:
+                raise ValueError(f"{context} has ambiguous ownership")
+            names.add((consumer, key))
+            directories.setdefault((consumer, directory), set()).add(basename)
+            edges.add((consumer, alias))
+            headers.append(NativeDeclaration("header", owner.name, path, consumer))
+        # A scoped include directory must not expose undeclared siblings.
+        for (consumer, directory), allowed in directories.items():
+            if set(os.listdir(directory)) != allowed:
+                raise ValueError(f"native header directory '{directory}' is not isolated for '{consumer}'")
+        return headers, edges
+
     def for_sources(self, sources: Iterable[str]) -> NativeLinkPlan:
         """Project this resolved package graph to loaded source owners."""
 
         sources = tuple(sources)
         source_identities = frozenset(self._source_identity(path) for path in sources)
         reached_packages = self.reached_packages(self.packages, sources)
+        declarations = tuple(
+            declaration
+            for declaration in self.declarations
+            if declaration.package in reached_packages
+            and (
+                not declaration.modules
+                or any(self._source_identity(module) in source_identities for module in declaration.modules)
+            )
+        )
+        try:
+            headers, edges = self._project_headers(declarations, reached_packages)
+        except (OSError, ValueError) as error:
+            raise IncludeResolutionError(str(error)) from error
+        owners = {header.package for header in headers}
 
         packages = tuple(
             PackageNode(
                 package.name,
                 package.root,
-                {alias: target for alias, target in package.dependencies.items() if target in reached_packages},
+                {
+                    alias: target
+                    for alias, target in package.dependencies.items()
+                    if target in reached_packages or (package.name, alias) in edges
+                },
                 package.source,
                 package.manifest_hash,
                 package.native,
@@ -1210,17 +1348,9 @@ class NativeLinkPlan:
                 ),
             )
             for package in self.packages
-            if package.name in reached_packages
+            if package.name in reached_packages or package.name in owners
         )
-        declarations = tuple(
-            declaration
-            for declaration in self.declarations
-            if declaration.package in reached_packages
-            and (
-                not declaration.modules
-                or any(self._source_identity(module) in source_identities for module in declaration.modules)
-            )
-        )
+        declarations = tuple(d for d in declarations if d.kind != "header-import") + tuple(headers)
         return NativeLinkPlan(self.target, packages, declarations, self.generated_units)
 
     STDLIB_PACKAGE_PREFIX = "btrc_stdlib_"
@@ -1228,10 +1358,8 @@ class NativeLinkPlan:
     def with_stdlib(self, stdlib_directory: str, sources: Iterable[str]) -> NativeLinkPlan:
         """Compose compiler-owned native metadata through the ordinary manifest graph.
 
-        The stdlib root manifest names ``btrc_stdlib_runtime`` and depends only
-        on path packages inside the stdlib tree, one per group folder; every
-        package in that graph carries a reserved ``btrc_stdlib_`` identity and
-        keeps its native metadata beside the modules it describes.
+        Each owned package keeps native metadata beside its modules. Only
+        reached packages contribute declarations to the selected plan.
         """
         root = os.path.realpath(stdlib_directory)
         path = os.path.join(root, "btrc.toml")
@@ -1292,77 +1420,29 @@ class NativeLinkPlan:
         )
 
     def _stdlib_packages(self, root: str, path: str, sources: Iterable[str]) -> tuple[PackageNode, ...]:
-        """Load the stdlib root manifest and every path dependency beneath the stdlib root.
-
-        Every manifest is read and its identity and dependencies validated, but
-        native blocks and bindings finish only for packages whose root owns one
-        of the program's sources: ``for_sources`` drops the rest anyway, and the
-        self-hosted compiler finishes them lazily the same way, so a program
-        that never reaches a stdlib group pays for its manifest parse only.
-        """
-        reader = PackageManifestReader()
+        """Finish native metadata only for owners of the program's sources."""
         validator = PackageManifestValidator()
-        packages: list[PackageNode] = []
-        manifests: dict[str, tuple[dict, str, str]] = {}
-        names_by_root: dict[str, str] = {}
-        loading: list[str] = []
-
-        def load(manifest_path: str, alias: str | None) -> str:
-            package_root = os.path.dirname(manifest_path)
-            if package_root in loading:
-                raise ValueError(f"stdlib package dependency cycle through {manifest_path!r}")
-            loading.append(package_root)
-            manifest, encoded = reader.read_document(manifest_path)
-            name = validator.validate_identity(manifest, manifest_path)
-            if alias is None and name != "btrc_stdlib_runtime":
-                raise ValueError("stdlib manifest must declare btrc_stdlib_runtime")
-            if alias is not None and not name.startswith(self.STDLIB_PACKAGE_PREFIX):
-                raise ValueError(f"stdlib group {alias!r} must declare a {self.STDLIB_PACKAGE_PREFIX} package identity")
-            if name in {package.name for package in packages}:
-                raise ValueError(f"duplicate stdlib package identity {name!r}")
-            dependencies: dict[str, str] = {}
-            for dependency_alias, specification in validator.dependencies(manifest, manifest_path).items():
-                if "path" not in specification:
-                    raise ValueError(f"stdlib dependency {dependency_alias!r} must be a path package inside the stdlib")
-                target_root = os.path.realpath(os.path.join(package_root, specification["path"]))
-                if os.path.commonpath((root, target_root)) != root or target_root == root:
-                    raise ValueError(f"stdlib dependency {dependency_alias!r} must stay inside the stdlib tree")
-                target_name = names_by_root.get(target_root) or load(
-                    os.path.join(target_root, "btrc.toml"), dependency_alias
-                )
-                dependencies[dependency_alias] = target_name
-            packages.append(
-                PackageNode(
-                    name,
-                    package_root,
-                    dependencies,
-                    {"path": package_root},
-                    hashlib.sha256(encoded).hexdigest(),
-                    (),
-                    (),
-                )
-            )
-            manifests[name] = (manifest, package_root, manifest_path)
-            names_by_root[package_root] = name
-            loading.pop()
-            return name
-
-        load(path, None)
+        composition = StdlibComposition.load(root)
+        # Direct Library.* lookups also accept nested facades. Their nearest
+        # manifest must be owned, even when discovery used a cached index.
+        if any(group.path == path and "children" in group.manifest["package"] for group in composition):
+            owners = {os.path.normcase(group.path) for group in composition}
+            policy = PackageImportPolicy()
+            prefix = os.path.normcase(root) + os.sep
+            sources = tuple(sources)
+            for source in sources:
+                if self._source_identity(source).startswith(prefix) and policy.manifest_of(source) not in owners:
+                    raise ValueError(f"stdlib source {source!r} belongs to an unowned package")
+        packages = [group.node() for group in composition]
         reached = self.reached_packages(packages, sources)
-        finished: list[PackageNode] = []
-        for package in packages:
-            if package.name not in reached:
-                finished.append(package)
-                continue
-            manifest, package_root, manifest_path = manifests[package.name]
-            finished.append(
-                replace(
-                    package,
-                    native=validator.native(manifest, package_root, package.name, manifest_path),
-                    bindings=validator.bindings(manifest, package_root, package.name, manifest_path),
+        for index, group in enumerate(composition):
+            if group.name in reached:
+                packages[index] = replace(
+                    packages[index],
+                    native=validator.native(group.manifest, group.root, group.name, group.path),
+                    bindings=validator.bindings(group.manifest, group.root, group.name, group.path),
                 )
-            )
-        return tuple(finished)
+        return tuple(packages)
 
 
 @dataclass(frozen=True)
@@ -1638,6 +1718,7 @@ class PackageManifestValidator:
         {
             "sources",
             "headers",
+            "abi-headers",
             "include-directories",
             "defines",
             "frameworks",
@@ -1756,14 +1837,19 @@ class PackageManifestValidator:
             raise ValueError(f"package manifest {path!r} must contain a [package] table")
         self._reject_unknown(
             package,
-            frozenset({"name", "exports", "providers", "prelude", "dsp_only"}),
+            frozenset({"name", "exports", "providers", "prelude", "dsp_only", "children"}),
             f"package manifest {path!r} [package]",
         )
         for build_section in self._BUILD_TOP_LEVEL_FIELDS:
             if build_section in manifest and not isinstance(manifest[build_section], (dict, list)):
                 raise ValueError(f"package manifest {path!r} [{build_section}] must be a table")
-        self.exported_modules(manifest, path)
+        exports = self.exported_modules(manifest, path)
         self.prelude_modules(manifest, path)
+        for child in self.children(manifest, path):
+            child_dir = os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(path)), child)) + os.sep
+            for module in exports or ():
+                if os.path.normcase(module).startswith(child_dir):
+                    raise ValueError(f"package manifest {path!r} cannot export child module {module!r}")
         self.providers(manifest, path)
         is_dsp_only = self.dsp_only(manifest, path)
         name = self._identifier(package.get("name"), f"package manifest {path!r} package.name")
@@ -1774,6 +1860,20 @@ class PackageManifestValidator:
                     f"E_DSP_PACKAGE_NATIVE: package '{name}' has dsp_only = true and cannot declare [native] shims in {path!r}"
                 )
         return name
+
+    def children(self, manifest: Mapping, path: str) -> tuple[str, ...]:
+        """Each child names an immediate package directory. It grants no import access."""
+        values = manifest.get("package", {}).get("children", [])
+        context = f"package manifest {path!r} package.children"
+        if not isinstance(values, list):
+            raise ValueError(f"{context} must be an array of strings")
+        seen = set()
+        for value in values:
+            name = self._identifier(value, context)
+            if name in seen:
+                raise ValueError(f"{context} duplicates child {name!r}")
+            seen.add(name)
+        return tuple(values)
 
     def dsp_only(self, manifest: Mapping, path: str) -> bool:
         package = manifest.get("package", {})
@@ -1938,6 +2038,22 @@ class PackageManifestValidator:
                         environments=selector.environments,
                         auxiliary=NativeAuxiliaryExecutable(entry["kind"], protocol, tuple(sorted(requires))),
                     )
+                elif field == "abi-headers":
+                    self._reject_unknown(entry, predicate_fields | {"name", "source", "atomics", "aliases"}, context)
+                    name = self._identifier(entry.get("name"), f"{context}.name")
+                    source = entry.get("source")
+                    if not isinstance(source, str) or not _MODULE_NAME.fullmatch(source):
+                        raise ValueError(f"{context}.source must name an imported module")
+                    for key in ("atomics", "aliases"):
+                        values = entry.get(key, [])
+                        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                            raise ValueError(f"{context}.{key} must be an array of strings")
+                    declaration = NativeDeclaration(
+                        "abi-header", package, name, source,
+                        operating_systems=operating_systems, architectures=architectures,
+                        modules=modules, environments=selector.environments,
+                        abi_atomics=tuple(entry.get("atomics", ())), abi_aliases=tuple(entry.get("aliases", ())),
+                    )
                 elif field == "toolkits":
                     declaration = self._toolkit(root, package, entry, selector, modules, context)
                 elif field == "sources":
@@ -1961,6 +2077,28 @@ class PackageManifestValidator:
                         value,
                         language=language,
                         standard=standard,
+                        operating_systems=operating_systems,
+                        architectures=architectures,
+                        modules=modules,
+                        environments=selector.environments,
+                    )
+                elif field == "headers" and "dependency" in entry:
+                    self._reject_unknown(entry, predicate_fields | {"path", "dependency"}, context)
+                    alias = self._identifier(entry["dependency"], f"{context}.dependency")
+                    relative = entry.get("path")
+                    if (
+                        not isinstance(relative, str)
+                        or "\\" in relative
+                        or ":" in relative
+                        or any(part in {"", ".", ".."} for part in relative.split("/"))
+                        or not relative.lower().endswith((".h", ".hh", ".hpp", ".hxx", ".inc"))
+                    ):
+                        raise ValueError(f"{context}.path must name a portable dependency header")
+                    declaration = NativeDeclaration(
+                        "header-import",
+                        package,
+                        relative,
+                        alias,
                         operating_systems=operating_systems,
                         architectures=architectures,
                         modules=modules,
@@ -3337,6 +3475,53 @@ class PackageManifestValidator:
             calls.append(NativeVariadicBinding(parameter, constant, tuple(arguments)))
         return tuple(calls)
 
+    def _record_property_bindings(self, values, binding):
+        if not isinstance(values, dict) or (values and binding.language != "c"):
+            raise ValueError("record-properties requires named C projections")
+        names = set(binding.symbols)
+        rows = []
+        required = {"output", "size", "selector", "record", "result", "owned-flag"}
+
+        def path(value, count):
+            parts = value.split(".") if isinstance(value, str) else []
+            if len(parts) != count:
+                raise ValueError("invalid record-properties path")
+            for part in parts:
+                self._identifier(part, "record-properties")
+            return parts
+
+        for alias, row in sorted(values.items()):
+            if not isinstance(row, dict) or not required <= row.keys() <= required | {"present-flags", "present-values"}:
+                raise ValueError("invalid record-properties fields")
+            for name in (alias, row["result"], row["record"], row["size"]):
+                self._identifier(name, "record-properties")
+            if alias in names or row["result"] in names or alias == row["result"] or row["record"] not in binding.symbols:
+                raise ValueError("record-properties requires a selected record and distinct alias and result")
+            names.update((alias, row["result"]))
+            function, output = path(row["output"], 2)
+            selector, constant = path(row["selector"], 2)
+            _, flag = path(row["owned-flag"], 2)
+            if not {function, constant, flag}.issubset(binding.symbols) or len({output, selector, row["size"]}) != 3:
+                raise ValueError("record-properties requires selected constants and distinct SDK parameters")
+            guards = set()
+            for key in ("present-flags", "present-values"):
+                if not isinstance(row.get(key, []), list):
+                    raise ValueError("record-properties presence guards require arrays")
+                for rule in row.get(key, ()):
+                    field, _, guard = path(rule, 3)
+                    if field in guards or guard not in binding.symbols:
+                        raise ValueError("record-properties requires distinct fields and selected guard constants")
+                    guards.add(field)
+            if not guards:
+                raise ValueError("record-properties requires reference presence guards")
+            rows.append(
+                NativeRecordPropertyBinding(
+                    alias, row["result"], row["record"], row["output"], row["size"], row["selector"], row["owned-flag"],
+                    tuple(sorted(row.get("present-flags", ()))), tuple(sorted(row.get("present-values", ()))),
+                )
+            )
+        return tuple(rows)
+
     def _record_snapshot_bindings(self, values, binding, context):
         if not isinstance(values, dict):
             raise ValueError(f"{context}.record-snapshots must be a table")
@@ -3611,6 +3796,8 @@ class PackageManifestValidator:
                     {
                         "module",
                         "header",
+                        "sdk-header",
+                        "constants",
                         "symbols",
                         "language",
                         "standard",
@@ -3622,6 +3809,7 @@ class PackageManifestValidator:
                         "realtime-safe",
                         "owned-records",
                         "record-snapshots",
+                        "record-properties",
                         "record-inputs",
                         "object-fields",
                         "resources",
@@ -3663,8 +3851,21 @@ class PackageManifestValidator:
             (module_path,) = self._module_paths(root, {"modules": [module]}, context)
             selector = self._target_selector(entry, context)
             self._require_platform_directories((module,), selector, context)
-            header = self._inside_path(root, entry.get("header"), f"{context}.header", directory=False)
-            symbols = entry.get("symbols")
+            projection = ""
+            if "sdk-header" in entry:
+                if "header" in entry:
+                    raise ValueError(f"{context} cannot combine header and sdk-header")
+                projection = self._sdk_projection(entry, context)
+                cache = NativeBinding.cache_root(os.environ)
+                key = hashlib.sha256(projection.encode("ascii")).hexdigest()
+                header = os.path.join(os.path.abspath(cache), "native-projections-v1", key + ".h")
+            else:
+                if "constants" in entry:
+                    raise ValueError(f"{context}.constants requires sdk-header")
+                header = self._inside_path(root, entry.get("header"), f"{context}.header", directory=False)
+            symbols = entry.get("symbols", [])
+            if projection and isinstance(symbols, list):
+                symbols = [*symbols, *entry.get("constants", {})]
             if (
                 not isinstance(symbols, list)
                 or not symbols
@@ -3799,7 +4000,12 @@ class PackageManifestValidator:
             for field, parameters in (("resource-parameters", True), ("resource-results", False)):
                 mappings = entry.get(field, {})
                 if not isinstance(mappings, dict) or any(
-                    not isinstance(value, str) or value not in {resource.name for resource in resources}
+                    not isinstance(value, str)
+                    or (
+                        _IDENTIFIER.fullmatch(value) is None
+                        if language == "objective-c"
+                        else value not in {resource.name for resource in resources}
+                    )
                     for value in mappings.values()
                 ):
                     raise ValueError(f"{context}.{field} must map selected native positions to declared resources")
@@ -3957,6 +4163,7 @@ class PackageManifestValidator:
             binding = replace(
                 binding,
                 record_snapshots=self._record_snapshot_bindings(entry.get("record-snapshots", {}), binding, context),
+                record_properties=self._record_property_bindings(entry.get("record-properties", {}), binding),
             )
             binding = replace(
                 binding, initializers=self._initializer_bindings(entry.get("initializers", {}), binding, context)
@@ -4001,6 +4208,7 @@ class PackageManifestValidator:
                 enums=enums,
                 macro_wrappers=macro_wrappers,
                 vtables=vtables,
+                sdk_projection=projection,
             )
             if any(binding.overlaps(previous) for previous in bindings):
                 raise ValueError(f"{context} overlaps a native binding for the same module and target")
@@ -4018,6 +4226,26 @@ class PackageManifestValidator:
                 ),
             )
         )
+
+    @staticmethod
+    def _sdk_projection(entry: dict, context: str) -> str:
+        """Only header names and identifiers cross this boundary, never C expressions."""
+        name = entry["sdk-header"]
+        if not isinstance(name, str) or not all(
+            re.fullmatch(r"[A-Za-z0-9_+.-]+", part) and part not in (".", "..") for part in name.split("/")
+        ):
+            raise ValueError(f"{context}.sdk-header must be a relative SDK include name")
+        constants = entry.get("constants", {})
+        if not isinstance(constants, dict):
+            raise ValueError(f"{context}.constants must be a table")
+        lines = ["#pragma once", f"#include <{name}>"]
+        for alias, value in sorted(constants.items()):
+            parts = value.split(":") if isinstance(value, str) else []
+            if len(parts) != 2 or not all(_IDENTIFIER.fullmatch(key) for key in (alias, *parts)):
+                raise ValueError(f"{context}.constants must map identifiers to TYPE:NAME")
+            # Direct integer macros use symbols and rename, preserving their SDK type.
+            lines.append(f"static const {parts[0]} {alias} = {parts[1]};")
+        return "\n".join(lines) + "\n"
 
     @staticmethod
     def _strip_prefix_binding(entry: dict, context: str, language: str) -> str:
@@ -4281,6 +4509,104 @@ class PackageManifestValidator:
                 )
             )
         return tuple(result)
+
+
+@dataclass(frozen=True)
+class StdlibPackage:
+    """One owned package, with only its actual build dependencies resolved."""
+
+    root: str
+    path: str
+    name: str
+    manifest: dict
+    encoded: bytes
+    dependencies: dict[str, str]
+
+    def node(self) -> PackageNode:
+        return PackageNode(
+            self.name,
+            self.root,
+            self.dependencies,
+            {"path": self.root},
+            hashlib.sha256(self.encoded).hexdigest(),
+            (),
+            (),
+        )
+
+
+class StdlibComposition:
+    """Discover ownership first, then order packages by real dependency edges."""
+
+    @staticmethod
+    def load(root: str, *, require_stdlib: bool = True) -> tuple[StdlibPackage, ...]:
+        root = os.path.realpath(root)
+        reader = PackageManifestReader()
+        validator = PackageManifestValidator()
+        pending = deque([root])
+        packages: dict[str, StdlibPackage] = {}
+        roots: dict[str, str] = {}
+        composed = False
+        while pending:
+            directory = pending.popleft()
+            key = os.path.normcase(directory)
+            if key in packages:
+                if composed:
+                    raise ValueError(f"duplicate stdlib child ownership of {directory!r}")
+                continue
+            path = os.path.join(directory, "btrc.toml")
+            manifest, encoded = reader.read_document(path)
+            name = validator.validate_identity(manifest, path)
+            if directory == root:
+                composed = "children" in manifest["package"]
+                if (composed or require_stdlib) and name != "btrc_stdlib_runtime":
+                    raise ValueError("stdlib manifest must declare btrc_stdlib_runtime")
+            elif (composed or require_stdlib) and not name.startswith(NativeLinkPlan.STDLIB_PACKAGE_PREFIX):
+                raise ValueError(f"stdlib group {directory!r} must declare a btrc_stdlib_ package identity")
+            if name in roots:
+                raise ValueError(f"duplicate stdlib package identity {name!r} in {roots[name]!r} and {directory!r}")
+            roots[name] = directory
+            for child in manifest["package"].get("children", ()):
+                target = os.path.join(directory, child)
+                if os.path.islink(target) or os.path.islink(os.path.join(target, "btrc.toml")):
+                    raise ValueError(f"stdlib child {target!r} must be a direct, non-symlink package")
+                if not os.path.isfile(os.path.join(target, "btrc.toml")):
+                    raise ValueError(f"stdlib child {target!r} is missing btrc.toml")
+                pending.append(target)
+            targets = {}
+            for alias, specification in validator.dependencies(manifest, path).items():
+                if "path" not in specification:
+                    raise ValueError(f"stdlib dependency {alias!r} must be a path package inside the stdlib")
+                target = os.path.realpath(os.path.join(directory, specification["path"]))
+                if os.path.commonpath((root, target)) != root or target == root:
+                    raise ValueError(f"stdlib dependency {alias!r} must stay inside the stdlib tree")
+                targets[alias] = target
+                if not composed:
+                    pending.append(target)
+            packages[key] = StdlibPackage(directory, path, name, manifest, encoded, targets)
+
+        ordered: dict[str, StdlibPackage] = {}
+        visiting: set[str] = set()
+
+        def visit(package: StdlibPackage) -> str:
+            if package.root in visiting:
+                raise ValueError(f"stdlib package dependency cycle through {package.path!r}")
+            if package.root not in ordered:
+                visiting.add(package.root)
+                dependencies = {}
+                for alias, target in package.dependencies.items():
+                    provider = packages.get(os.path.normcase(target))
+                    if provider is None:
+                        raise ValueError(
+                            f"stdlib dependency {alias!r} in {package.path!r} targets unowned package {target!r}"
+                        )
+                    dependencies[alias] = visit(provider)
+                visiting.remove(package.root)
+                ordered[package.root] = replace(package, dependencies=dependencies)
+            return package.name
+
+        for package in packages.values():
+            visit(package)
+        return tuple(ordered.values())
 
 
 class PackageUniverse:
@@ -4701,7 +5027,12 @@ class PackageUniverse:
             refresh=refresh,
         )
         nodes = {node.name: node for node in nodes_by_root.values()}
-        payload = self._strict_lock_payload(root, root_package, nodes)
+        # The stdlib lock inventories all owned packages. Import resolution and
+        # native selection still see only the root's actual dependency closure.
+        lock_nodes = nodes
+        if root_package == "btrc_stdlib_runtime" and "children" in manifest["package"]:
+            lock_nodes = {package.name: package.node() for package in StdlibComposition.load(root)}
+        payload = self._strict_lock_payload(root, root_package, lock_nodes)
         if lock != payload and (os.path.exists(lock_path) or not self._covered_by_enclosing_lock(root)):
             self.file_store.write_json(lock_path, payload, file_mode=0o644)
         root_node = nodes[root_package]

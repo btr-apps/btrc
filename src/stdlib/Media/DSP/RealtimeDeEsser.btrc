@@ -1,0 +1,240 @@
+//! Stereo de-essing with a linked band-pass detector. Split mode applies
+//! reduction only above a fourth-order Linkwitz-Riley crossover. Both
+//! modes use the same detector history, envelope and gain meter.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.RealtimeEq;
+
+struct RealtimeDeEsserParams {
+	int sampleRate;
+	float frequency;
+	struct RealtimeEqParams detector;
+	struct RealtimeEqParams low;
+	struct RealtimeEqParams high;
+	float threshold;
+	float range;
+	float attack;
+	float releasePole;
+	bool split;
+};
+
+struct DeEsserChannel {
+	struct EqHistory low1;
+	struct EqHistory low2;
+	struct EqHistory high1;
+	struct EqHistory high2;
+};
+
+/// Optional crossover memories for channels 2..63 of a wide interleaved
+/// audio block. Allocate only for wide buses. All channels use one key.
+struct RealtimeDeEsserExtras {
+	struct DeEsserChannel channels[62];
+};
+
+struct RealtimeDeEsserState {
+	struct RealtimeDeEsserParams target;
+	struct RealtimeEqState detector;
+	struct RealtimeEqState low;
+	struct RealtimeEqState high;
+	struct DeEsserChannel channels[2];
+	struct EffectRamp split;
+	float threshold;
+	float range;
+	float envelopeDb;
+	float peakReductionDb;
+	bool primed;
+};
+
+class RealtimeDeEsser {
+	class EffectControl studioControl(int index) {
+		if (index == 0) { return EffectControl("freq_hz", "Frequency", "Hz", 4000.0f, 10000.0f, 6800.0f, 12.0f); }
+		if (index == 1) { return EffectControl("threshold_db", "Threshold", "dB", -48.0f, 0.0f, -22.0f, 12.0f); }
+		if (index == 2) { return EffectControl("range_db", "Max Range", "dB", -24.0f, 0.0f, -12.0f, 12.0f); }
+		if (index == 3) { return EffectControl("split_band", "Split-Band", "0:Wide 1:Split", 0.0f, 1.0f, 1.0f, 12.0f, false, 1.0f); }
+		throw "Invalid de-esser control";
+	}
+
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 4; i++) { controls.push(RealtimeDeEsser.studioControl(i)); }
+		return EffectPreset(EffectModels.studioDeEsser(), controls);
+	}
+
+	class struct RealtimeDeEsserParams fromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel(EffectModels.studioDeEsser());
+		return RealtimeDeEsser.params(sampleRate, preset.getParameter("freq_hz"), preset.getParameter("threshold_db"), preset.getParameter("range_db"), preset.getParameter("split_band"));
+	}
+
+	/// Threshold, range and mode automation reuse the prepared filters.
+	@realtime
+	class struct RealtimeDeEsserParams params(int sampleRate, float frequency, float thresholdDb, float rangeDb, float splitBand, struct RealtimeDeEsserParams* previous = null) {
+		struct RealtimeDeEsserParams p = {};
+		if (sampleRate < 8000 || sampleRate > 768000) { return p; }
+		p.sampleRate = sampleRate;
+		p.frequency = Math.fclamp(frequency, 4000.0f, 10000.0f);
+		p.threshold = Math.fclamp(thresholdDb, -48.0f, 0.0f);
+		p.range = -Math.fclamp(rangeDb, -24.0f, 0.0f);
+		p.split = splitBand >= 0.5f;
+		if (previous != null && previous->sampleRate == sampleRate) {
+			p.attack = previous->attack;
+			p.releasePole = previous->releasePole;
+			if (previous->frequency == p.frequency) {
+				p.detector = previous->detector;
+				p.low = previous->low;
+				p.high = previous->high;
+				return p;
+			}
+		} else {
+			p.attack = Math.exp(-1.0f / (0.0008f * (float)sampleRate));
+			p.releasePole = Math.exp(-1.0f / (0.045f * (float)sampleRate));
+		}
+		double rate = (double)sampleRate;
+		double hz = Math.clampDouble((double)p.frequency, 2000.0, rate * 0.44);
+		double crossover = Math.clampDouble(hz * 0.65, 1600.0, rate * 0.40);
+		float pole = EffectControls.smoothingPole(sampleRate, 12.0f);
+		p.detector.model = EQ_STUDIO_LIVE;
+		p.detector.g = (float)Math.tanDouble(Math.PIDouble() * hz / rate);
+		p.detector.k = 1.0f / 2.2f;
+		p.detector.m1 = p.detector.k;
+		p.detector.smoothingPole = pole;
+		p.low.model = EQ_STUDIO_LIVE;
+		p.low.g = (float)Math.tanDouble(Math.PIDouble() * crossover / rate);
+		p.low.k = 1.41421356f;
+		p.low.m2 = 1.0f;
+		p.low.smoothingPole = pole;
+		p.high = p.low;
+		p.high.m0 = 1.0f;
+		p.high.m1 = -p.low.k;
+		p.high.m2 = -1.0f;
+		return p;
+	}
+
+	@realtime
+	private class void clear(struct RealtimeDeEsserState* s, struct RealtimeDeEsserExtras* extra) {
+		struct DeEsserChannel empty = {};
+		s->channels[0] = empty;
+		s->channels[1] = empty;
+		if (extra != null) {
+			for (int i = 0; i < 62; i++) { extra->channels[i] = empty; }
+		}
+		EffectControls.reset(&s->split, s->target.split ? 1.0f : 0.0f);
+		s->threshold = s->target.threshold;
+		s->range = s->target.range;
+		s->envelopeDb = -120.0f;
+		s->peakReductionDb = 0.0f;
+		s->primed = false;
+	}
+
+	@realtime
+	class void reset(struct RealtimeDeEsserState* s, struct RealtimeDeEsserExtras* extra = null) {
+		if (s == null) { return; }
+		RealtimeEq.reset(&s->detector);
+		RealtimeEq.reset(&s->low);
+		RealtimeEq.reset(&s->high);
+		RealtimeDeEsser.clear(s, extra);
+	}
+
+	@realtime
+	class bool prepare(struct RealtimeDeEsserState* s, struct RealtimeDeEsserParams p, struct RealtimeDeEsserExtras* extra = null) {
+		if (s == null || p.sampleRate < 8000 || p.sampleRate > 768000) { return false; }
+		if (!RealtimeEq.prepare(&s->detector, p.detector) || !RealtimeEq.prepare(&s->low, p.low) || !RealtimeEq.prepare(&s->high, p.high)) { return false; }
+		s->target = p;
+		RealtimeDeEsser.clear(s, extra);
+		return true;
+	}
+
+	@realtime
+	class bool setParams(struct RealtimeDeEsserState* s, struct RealtimeDeEsserParams p) {
+		if (s == null || p.sampleRate < 8000 || p.sampleRate > 768000) { return false; }
+		if (!s->primed) { return RealtimeDeEsser.prepare(s, p); }
+		if (!RealtimeEq.setParams(&s->detector, p.detector) || !RealtimeEq.setParams(&s->low, p.low) || !RealtimeEq.setParams(&s->high, p.high)) { return false; }
+		if (p.split != s->target.split) { EffectControls.setTarget(&s->split, p.split ? 1.0f : 0.0f, EffectControls.rampFrames(p.sampleRate)); }
+		s->target = p;
+		return true;
+	}
+
+	// Advance each control once per frame, independent of channel count.
+	@realtime
+	private class float detect(struct RealtimeDeEsserState* s, float left, float right) {
+		struct RealtimeDeEsserParams* p = &s->target;
+		s->primed = true;
+		EffectControls.next(&s->split);
+		RealtimeEq.advance(&s->low);
+		RealtimeEq.advance(&s->high);
+		s->threshold = EffectControls.smooth(s->threshold, p->threshold, p->detector.smoothingPole);
+		s->range = EffectControls.smooth(s->range, p->range, p->detector.smoothingPole);
+		var bp = RealtimeEq.processFrame(&s->detector, left, right);
+		float peak = Math.fmax(dspAbs(bp.left), dspAbs(bp.right));
+		float level = RealtimeEffectMath.levelDb(peak, true);
+		float pole = level > s->envelopeDb ? p->attack : p->releasePole;
+		s->envelopeDb = dspPoleStep(s->envelopeDb, level, pole);
+		float over = s->envelopeDb - s->threshold;
+		float gr = over > 0.0f ? Math.fmin(s->range, over * 0.85f) : 0.0f;
+		if (gr > s->peakReductionDb) { s->peakReductionDb = gr; }
+		return gr > 0.0001f ? RealtimeEffectMath.fastExp2(-gr * DSP_DB_TO_EXP2) : 1.0f;
+	}
+
+	// The two cascaded Butterworth sections on each branch share the
+	// smoothed coefficients and have independent integrators. Keep the
+	// crossover warm during wideband edits so reversals never start cold.
+	@realtime
+	private class float channel(struct RealtimeDeEsserState* s, struct DeEsserChannel* h, float x, float gain) {
+		float lo = RealtimeEq.filterChannel(&s->low, &h->low1, x);
+		lo = RealtimeEq.filterChannel(&s->low, &h->low2, lo);
+		float hi = RealtimeEq.filterChannel(&s->high, &h->high1, x);
+		hi = RealtimeEq.filterChannel(&s->high, &h->high2, hi);
+		float split = lo + hi * gain;
+		if (s->split.value == 1.0f) { return RealtimeEffectMath.studioSample(split, true); }
+		float wide = x * gain;
+		return RealtimeEffectMath.studioSample(wide + (split - wide) * s->split.value, true);
+	}
+
+	/// Consume the first detector pair before touching the output, so the
+	/// same interleaved span can provide the key, input and destination.
+	/// A shorter sidechain feeds silence through the detector's release.
+	@realtime
+	class bool processKeyedInto(struct RealtimeDeEsserState* s, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames, Span<float> detector, int detectorChannels, struct RealtimeDeEsserExtras* extra = null) {
+		if (s == null || s->target.sampleRate <= 0 || detectorChannels <= 0 || !detector.isValid()) { return false; }
+		if (!RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
+		int channels = inputChannels < outputChannels ? inputChannels : outputChannels;
+		if (channels > 64 || (channels > 2 && extra == null)) { return false; }
+		size_t keys = detector.length() / (size_t)detectorChannels;
+		if (keys < (size_t)frames && keys * (size_t)detectorChannels != detector.length()) { return false; }
+		s->peakReductionDb = 0.0f;
+		for (int i = 0; i < frames; i++) {
+			float l = 0.0f;
+			float r = 0.0f;
+			if ((size_t)i < keys) {
+				size_t key = (size_t)i * (size_t)detectorChannels;
+				detector.tryGet(key, &l);
+				if (detectorChannels > 1) { detector.tryGet(key + (size_t)1, &r); }
+				else { r = l; }
+			}
+			float gain = RealtimeDeEsser.detect(s, l, r);
+			size_t src = (size_t)i * (size_t)inputChannels;
+			size_t dst = (size_t)i * (size_t)outputChannels;
+			for (int c = 0; c < channels; c++) {
+				float x = 0.0f;
+				input.tryGet(src + (size_t)c, &x);
+				struct DeEsserChannel* h = c < 2 ? &s->channels[c] : &extra->channels[c - 2];
+				float value = RealtimeDeEsser.channel(s, h, RealtimeEffectMath.studioSample(x, true), gain);
+				output.trySet(dst + (size_t)c, value);
+			}
+		}
+		return true;
+	}
+
+	@realtime
+	class bool processInto(struct RealtimeDeEsserState* s, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames, struct RealtimeDeEsserExtras* extra = null) {
+		return RealtimeDeEsser.processKeyedInto(s, input, inputChannels, output, outputChannels, frames, input, inputChannels, extra);
+	}
+
+	@realtime
+	class bool processBlock(struct RealtimeDeEsserState* s, Span<float> interleaved, int channels, int frames, struct RealtimeDeEsserExtras* extra = null) {
+		return RealtimeDeEsser.processInto(s, interleaved, channels, interleaved, channels, frames, extra);
+	}
+}

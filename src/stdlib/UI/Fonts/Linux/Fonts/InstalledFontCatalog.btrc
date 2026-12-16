@@ -103,37 +103,42 @@ class InstalledFontCatalog {
 		return width * 10000 + (face.italic == italic ? 0 : 4000) + self.weightRank(face.weight, weight);
 	}
 
-	/// Finds an installed font matching the requested family and style.
-	public InstalledFont? match(Vector<string> families, int weight, bool italic, Vector<int> scalars, bool systemTextOnly = false) {
+	/* A caller that accepts only a path cannot request a face index.
+	 * All other callers can select any member of a collection. */
+	private InstalledFont? best(string family, int weight, bool italic, Vector<int> scalars, bool systemTextOnly, InstalledFallback kind = INSTALLED_FALLBACK_NONE) {
 		if (weight < 1 || weight > 1000) { return null; }
-		for requested in families {
-			string needle = requested.toLower();
-			InstalledFont? best = null;
-			int bestScore = 2147483647;
-			for face in self.faces {
-				if (systemTextOnly && (!face.supportedBySystemText || face.faceIndex != 0)) { continue; }
+		string needle = family.toLower();
+		InstalledFont? result = null;
+		int bestScore = 2147483647;
+		for face in self.faces {
+			if (systemTextOnly && !face.supportedBySystemText) { continue; }
+			if (kind != INSTALLED_FALLBACK_NONE && face.fallback != kind) { continue; }
+			if (needle.isEmpty()) {
+				if (kind == INSTALLED_FALLBACK_NONE && (face.width < 1 || face.width > 9 || face.weight < 1 || face.weight > 1000)) { continue; }
+			} else {
 				bool named = false;
 				for alias in face.families { if (alias.toLower() == needle) { named = true; break; } }
-				if (!named || face.width < 1 || face.width > 9 || face.weight < 1 || face.weight > 1000) { continue; }
-				int score = self.faceScore(face, weight, italic);
-				if (score < bestScore && face.covers(scalars)) { best = face; bestScore = score; }
+				if (!named) { continue; }
 			}
-			if (best != null) { return best; }
+			int score = self.faceScore(face, weight, italic);
+			if (score < bestScore && face.covers(scalars)) { result = face; bestScore = score; }
+		}
+		return result;
+	}
+
+	/// Finds an installed font matching the requested family and style.
+	public InstalledFont? match(Vector<string> families, int weight, bool italic, Vector<int> scalars, bool systemTextOnly = false) {
+		for family in families {
+			if (family.isEmpty()) { continue; }
+			var face = self.best(family, weight, italic, scalars, systemTextOnly);
+			if (face != null) { return face; }
 		}
 		return null;
 	}
 
 	/// Fallback selection when no configured family name exists on disk.
 	public InstalledFont? matchAny(int weight, bool italic, Vector<int> scalars, bool systemTextOnly = false) {
-		if (weight < 1 || weight > 1000) { return null; }
-		InstalledFont? best = null;
-		int bestScore = 2147483647;
-		for face in self.faces {
-			if (face.faceIndex != 0 || (systemTextOnly && !face.supportedBySystemText) || face.width < 1 || face.width > 9 || face.weight < 1 || face.weight > 1000) { continue; }
-			int score = self.faceScore(face, weight, italic);
-			if (score < bestScore && face.covers(scalars)) { best = face; bestScore = score; }
-		}
-		return best;
+		return self.best("", weight, italic, scalars, systemTextOnly);
 	}
 
 	/// Finds a face system text can draw that covers every scalar, for
@@ -150,28 +155,13 @@ class InstalledFontCatalog {
 		if (weight < 1 || weight > 1000 || scalars.isEmpty()) { return null; }
 		for (int pass = 0; pass < 2; pass++) {
 			var kind = (color ? pass == 0 : pass == 1) ? INSTALLED_FALLBACK_COLOR : INSTALLED_FALLBACK_OUTLINES;
-			for requested in families {
-				string needle = requested.toLower();
-				InstalledFont? best = null;
-				int bestScore = 2147483647;
-				for face in self.faces {
-					if (face.fallback != kind) { continue; }
-					bool named = false;
-					for alias in face.families { if (alias.toLower() == needle) { named = true; break; } }
-					if (!named) { continue; }
-					int score = self.faceScore(face, weight, false);
-					if (score < bestScore && face.covers(scalars)) { best = face; bestScore = score; }
-				}
-				if (best != null) { return best; }
+			for family in families {
+				if (family.isEmpty()) { continue; }
+				var face = self.best(family, weight, false, scalars, false, kind);
+				if (face != null) { return face; }
 			}
-			InstalledFont? best = null;
-			int bestScore = 2147483647;
-			for face in self.faces {
-				if (face.fallback != kind) { continue; }
-				int score = self.faceScore(face, weight, false);
-				if (score < bestScore && face.covers(scalars)) { best = face; bestScore = score; }
-			}
-			if (best != null) { return best; }
+			var anyFace = self.best("", weight, false, scalars, false, kind);
+			if (anyFace != null) { return anyFace; }
 		}
 		return null;
 	}

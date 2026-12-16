@@ -1,3 +1,4 @@
+import Library.Core.Math;
 import Library.Media.Image;
 import Library.UI.Native.IImageHandle;
 
@@ -11,7 +12,13 @@ interface IMacOSImageHandle {
  * Its field is immutable after construction; the mutex owns publication. */
 class MacOSImagePayload {
 	private NSImage _image;
-	public MacOSImagePayload(NSImage image) { self._image = image; }
+	private long long _bytes;
+	public MacOSImagePayload(NSImage image, long long bytes) {
+		self._image = image;
+		self._bytes = bytes;
+	}
+
+	public long long storageBytes() { return self._bytes; }
 
 	public NSImage image() { return self._image; }
 }
@@ -25,28 +32,56 @@ class MacOSImageHandle implements IImageHandle, IMacOSImageHandle {
 	private int _width;
 	private int _height;
 
-	private MacOSImageHandle(NSImage image, int width, int height) {
-		MacOSImagePayload? payload = MacOSImagePayload(image);
+	private MacOSImageHandle(MacOSImagePayload? payload, int width, int height) {
 		self._payload = Mutex(payload);
 		self._width = width;
 		self._height = height;
 	}
 
 	class MacOSImageHandle create(Image pixels, int maximumPixels = 16777216) {
-		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
-		if (maximumPixels <= 0 || maximumPixels > 16777216 || (long long)pixels.width * (long long)pixels.height > (long long)maximumPixels) { throw "Native artwork exceeds image limits"; }
-		return MacOSImageHandle(MacOSImageHandle.nativeImageOf(pixels), pixels.width, pixels.height);
+		ImagePublication.requirePixels(pixels, maximumPixels);
+		return MacOSImageHandle(MacOSImageHandle.prepare(pixels), pixels.width, pixels.height);
 	}
 
-	/* The provider's one Image to NSImage conversion. The bitmap representation
-	 * copies the bytes it is given, so the decoded Image may be released
-	 * afterwards; the cost stays on the calling thread, never on the view that
-	 * presents the result. Callers own the pixel limits they enforce. */
-	class NSImage nativeImageOf(Image pixels) {
-		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
-		var image = NSImage.btrcImageWithRGBA(pixels.data, pixels.width, pixels.height);
+	// The decoder owns the input. AppKit owns one interleaved straight-alpha
+	// plane, so color channels survive even under a zero alpha. Retag without
+	// converting the samples or borrowing the decoder's storage past this call.
+	private class MacOSImagePayload prepare(Image pixels, double scale = 1.0) {
+		long rowBytes = (long)pixels.width * 4L;
+		var raw = NSBitmapImageRep.initWithBitmapDataPlanes(null, (long)pixels.width, (long)pixels.height,
+			8L, 4L, true, false, NSCalibratedRGBColorSpace, NSBitmapFormatAlphaNonpremultiplied, rowBytes, 32L);
+		if (raw == null || raw.bytesPerRow() != rowBytes || (long long)raw.bytesPerPlane() < pixels.storageBytes()) {
+			throw "Cannot allocate native RGBA plane";
+		}
+		unsigned char* planes[5] = {null, null, null, null, null};
+		raw.getBitmapDataPlanes(&planes[0]);
+		if (planes[0] == null) { throw "Cannot access native RGBA plane"; }
+		memcpy(planes[0], pixels.data, (size_t)pixels.storageBytes());
+		var tagged = raw.bitmapImageRepByRetaggingWithColorSpace(NSColorSpace.sRGBColorSpace());
+		if (tagged == null) { throw "Cannot tag the native bitmap as sRGB"; }
+		var rep = (NSImageRep?)tagged;
+		if (rep == null) { throw "Cannot present the native bitmap"; }
+		CGSize size;
+		size.width = (double)pixels.width / scale;
+		size.height = (double)pixels.height / scale;
+		if (scale != 1.0) { rep.setSize(size); }
+		var image = NSImage.initWithSize(size);
 		if (image == null) { throw "Cannot allocate native image"; }
-		return image;
+		image.addRepresentation(rep);
+		return MacOSImagePayload(image, (long long)tagged.bytesPerPlane());
+	}
+
+	class NSImage nativeImageOf(Image pixels, double scale = 1.0) {
+		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
+		if (!(scale > 0.0) || !Math.isFinite(scale) || !Math.isFinite((double)Math.max(pixels.width, pixels.height) / scale)) {
+			throw "Invalid native image scale";
+		}
+		return MacOSImageHandle.prepare(pixels, scale).image();
+	}
+
+	public long long storageBytes() {
+		var payload = self._payload.get();
+		return payload == null ? 0LL : payload.storageBytes();
 	}
 
 	public int width() { return self._width; }

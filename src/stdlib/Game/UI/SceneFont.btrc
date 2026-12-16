@@ -1,0 +1,739 @@
+//! Native text for embedded scenes. Prepare entire shaped runs before a
+//! frame. Repeated draws change position, scale and tint without shaping,
+//! copying pixels, or uploading another texture.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.TaskSlots;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.Media.Image;
+import Library.Game.Render.SceneLayer;
+import Library.Game.Render.SceneText;
+import Library.UI.Fonts.TextRun;
+import Library.UI.Native.TextCache;
+
+/// One precise text style. The raster dimensions, line spacing and weight
+/// form a lossless key. The owning font provides the face identity.
+class SceneFontStyle {
+	private int _key;
+
+	public SceneFontStyle(double points, double lineHeight, int weight, double scale = 1.0) {
+		int pixels = TextCache.pixelSize(points, scale);
+		if (!Math.isFinite(lineHeight) || lineHeight < points) { throw "Scene line height must cover the text"; }
+		double height = lineHeight * scale;
+		int line = height >= 512.0 ? 512 : (int)Math.floorDouble(height + 0.5);
+		self._key = SceneFontStyle.pack(pixels, line < pixels ? pixels : line, weight);
+	}
+
+	class int pack(int pixels, int line, int weight) {
+		TextRun.validateTypography(pixels, line, weight);
+		return pixels | (line << 9) | (((weight - 400) / 100) << 19);
+	}
+
+	class int pixels(int key) { return key & 511; }
+
+	class int line(int key) { return (key >> 9) & 1023; }
+
+	/// Default line spacing used by scene labels, in backing pixels.
+	class int defaultLine(int pixels) { return (pixels * 5 + 3) / 4; }
+
+	class int weight(int key) { return 400 + (key >> 19) * 100; }
+
+	public int key() { return self._key; }
+}
+
+// The scene atlas is the resident mask cache. Keep only the resolved
+// face on the serial scheduler client, plus one result per pending slot.
+// A cold run never needs a second, full-resolution CPU cache.
+class SceneFontRasterizer {
+	private TextRunRasterizer _render;
+	private TextFont _font;
+	private ITextFontState? _face = null;
+	private int _edge;
+
+	public SceneFontRasterizer(TextRunRasterizer render, TextFont font, int edge) {
+		self._render = render;
+		self._font = font;
+		self._edge = edge;
+	}
+
+	// Packaged data is an immutable snapshot. Comparing its owner avoids
+	// hashing font files or confusing different faces of a collection.
+	public bool matches(TextFont source) {
+		return self._font == source || (source.data() == null && self._font.data() == null && source.family() == self._font.family());
+	}
+
+	public SceneFontRasterizer forFace(TextFont source) { return SceneFontRasterizer(self._render, source, self._edge); }
+
+	public Image coverage(SceneGlyph glyph) {
+		var run = TextRun(glyph.text, SceneFontStyle.pixels(glyph.style), SceneFontStyle.line(glyph.style), SceneFontStyle.weight(glyph.style), self._font);
+		run.fontState = self._face;
+		var request = TextRasterization(run, self._edge);
+		self._render(request);
+		var mask = request.image();
+		self._face = run.fontState;
+		glyph.width = request.layoutWidth();
+		glyph.height = request.layoutHeight();
+		SceneFontRasterizer.measureInk(glyph, mask);
+		return mask;
+	}
+
+	// Measure once while the raster belongs to this worker. Coverage may
+	// have been reduced independently on either axis before atlas packing.
+	private class void measureInk(SceneGlyph glyph, Image mask) {
+		int left = mask.width;
+		int right = 0;
+		int top = mask.height;
+		int bottom = 0;
+		for (int y = 0; y < mask.height; y++) {
+			size_t row = (size_t)y * (size_t)mask.width * (size_t)4 + (size_t)3;
+			int x = 0;
+			while (x < mask.width && mask.data[row + (size_t)x * (size_t)4] == 0) { x++; }
+			if (x == mask.width) { continue; }
+			if (x < left) { left = x; }
+			if (y < top) { top = y; }
+			bottom = y + 1;
+			int last = mask.width - 1;
+			while (last >= right && mask.data[row + (size_t)last * (size_t)4] == 0) { last--; }
+			if (last >= right) { right = last + 1; }
+		}
+		if (right <= left || bottom <= top) { return; }
+		double sx = (double)glyph.width / (double)mask.width;
+		double sy = (double)glyph.height / (double)mask.height;
+		glyph.inkX = (double)left * sx;
+		glyph.inkY = (double)top * sy;
+		glyph.inkWidth = (double)(right - left) * sx;
+		glyph.inkHeight = (double)(bottom - top) * sy;
+	}
+}
+
+/// A fixed, worker-built sheet for a small vocabulary of labels and icons.
+/// Shape with the worker's own provider. Hand the completed sheet to the
+/// owner and publish image() through an existing SceneImage slot.
+class SceneLabelSheet {
+	private SceneText _atlas;
+	private Vector<SceneFontRasterizer> _faces = [];
+	private Image? _published = null;
+
+	public SceneLabelSheet(TextRunRasterizer rasterizer, TextFont source, int capacity, int size = 1024) {
+		if (rasterizer == (TextRunRasterizer)null) { throw "A scene label sheet needs a text provider"; }
+		self._atlas = SceneText(null, size, size, capacity, false);
+		self._faces.push(SceneFontRasterizer(rasterizer, source, size - 2));
+	}
+
+	private SceneGlyph store(SceneGlyph glyph, Image coverage) {
+		if (self._published != null) { throw "Cannot change a published scene label sheet"; }
+		var stored = self._atlas.stage(glyph, coverage);
+		if (stored == null) { throw "The scene labels do not fit their sheet"; }
+		return stored;
+	}
+
+	/// A sheet can mix several fonts supported by its provider. Omit source
+	/// to use the original face. The full run, typography and face identify
+	/// one padded texture region, independent of placement and tint.
+	public SceneGlyph add(string text, SceneFontStyle style, TextFont? source = null) {
+		if (self._published != null || text.isEmpty()) { throw "Cannot add this scene label"; }
+		int face = 0;
+		if (source != null) {
+			while (face < self._faces.length && !self._faces.get(face).matches(source)) { face++; }
+		}
+		var existing = self._atlas.find(text, style.key(), face);
+		if (existing != null) { return existing; }
+		var glyph = SceneGlyph(text, style.key(), face);
+		if (source != null && face == self._faces.length) {
+			// Admit a face only after its first run fits. Repeated failures
+			// cannot grow this worker's table beyond the sheet's capacity.
+			var added = self._faces.get(0).forFace(source);
+			var stored = self.store(glyph, added.coverage(glyph));
+			self._faces.push(added);
+			return stored;
+		}
+		return self.store(glyph, self._faces.get(face).coverage(glyph));
+	}
+
+	public SceneGlyph icon(string key, Image image) {
+		return self.store(SceneGlyph(key), image);
+	}
+
+	/// A tintable quadratic halo centered on an integral backing pixel.
+	public SceneGlyph halo(string key, int radius, double opacity) {
+		if (radius <= 0 || radius > (self._atlas.detachedImage().width - 2) / 2 || !(opacity >= 0.0 && opacity <= 1.0)) {
+			throw "Invalid halo size or opacity";
+		}
+		var mask = Image(radius * 2, radius * 2);
+		for (int y = -radius; y < radius; y++) {
+			for (int x = -radius; x < radius; x++) {
+				double distance = Math.sqrtDouble((double)x * (double)x + (double)y * (double)y);
+				double coverage = 1.0 - distance / (double)radius;
+				if (coverage > 0.0) {
+					mask.setRGBA(x + radius, y + radius, 255, 255, 255, (int)(255.0 * opacity * coverage * coverage + 0.5));
+				}
+			}
+		}
+		return self.icon(key, mask);
+	}
+
+	public int count() { return self._atlas.count(); }
+
+	/// Finish construction and release the worker's resolved faces.
+	public Image image() {
+		var existing = self._published;
+		if (existing != null) { return existing; }
+		var pixels = self._atlas.detachedImage();
+		self._published = pixels;
+		self._faces.clear();
+		return pixels;
+	}
+
+	/// Draw directly from the published slot. Retired sheets cannot
+	/// accidentally draw from a replacement at the old coordinates.
+	public bool centered(SceneLayer layer, SceneImage asset, SceneGlyph glyph, double x, double y, double sx, double sy, RGBA tint) {
+		if (self._published == null || asset.pixels != self._published || !self._atlas.containsDetached(glyph) || !(sx > 0.0 && sy > 0.0)) { return false; }
+		int w = glyph.right - glyph.left - 2;
+		int h = glyph.bottom - glyph.top - 2;
+		return layer.imageRegion(asset, glyph.left + 1, glyph.top + 1, w, h,
+			x - (double)(glyph.width / 2) * sx, y - (double)(glyph.height / 2) * sy,
+			(double)glyph.width * sx, (double)glyph.height * sy, tint=tint);
+	}
+}
+
+class SceneFontWork implements IBackgroundTaskSlotWork {
+	private SceneFontRasterizer _rasterizer;
+	public string text = "";
+	public int key = 0;
+	public double distance = 0.0;
+	public Image? mask = null;
+	public SceneGlyph? glyph = null;
+	// A completed mask can outlive its task while the current display list
+	// pins every rectangle. Its original slot keeps ownership until reset.
+	public bool held = false;
+	public string failure = "";
+
+	public SceneFontWork(SceneFontRasterizer rasterizer) { self._rasterizer = rasterizer; }
+
+	public void shape() {
+		try {
+			var glyph = SceneGlyph(self.text, self.key);
+			self.mask = self._rasterizer.coverage(glyph);
+			self.glyph = glyph;
+		} catch (string error) {
+			self.failure = error.isEmpty() ? "Unable to rasterize scene text" : error;
+		}
+	}
+
+	@blocking(io, threadWait)
+	public void prepare() {
+		self.shape();
+		if (!self.failure.isEmpty()) { throw self.failure; }
+	}
+
+	public void reset() {
+		self.text = "";
+		self.mask = null;
+		self.glyph = null;
+		self.held = false;
+		self.failure = "";
+	}
+
+	// The key and text identify the result until the owner publishes it.
+	public void releaseInput() {}
+}
+
+class SceneFontSlot {
+	public TaskSlot task;
+	public SceneFontWork work;
+
+	public SceneFontSlot(TaskSlotPool pool, SceneFontRasterizer rasterizer) {
+		self.work = SceneFontWork(rasterizer);
+		self.task = pool.addWorker(self.work);
+	}
+}
+
+// Some providers must use their UI executor for shaping. Queue one wake,
+// then choose the closest run when that wake arrives. Only poll admits
+// the result and allows another run, even if a scene is temporarily idle.
+class SceneOwnerText implements IApplicationPublicationHandler {
+	private Vector<SceneFontWork> _slots = [];
+	private CallbackScope _scope = CallbackScope();
+	private IApplicationPublisher _publisher;
+	private long long _sequence = 0LL;
+	private int _count = 0;
+	private SceneFontWork? _ready = null;
+
+	public SceneOwnerText(SceneFontRasterizer rasterizer, int capacity) {
+		for (int i = 0; i < capacity; i++) { self._slots.push(SceneFontWork(rasterizer)); }
+		self._publisher = GUI.createPublisher(1, self, self._scope);
+	}
+
+	private void wake() {
+		self._sequence++;
+		var result = self._publisher.tryPublish(1LL, self._sequence, WORK_SUSPENSION_DEFER, 0LL, 0LL);
+		if (result != PUBLISH_ACCEPTED) { throw "Cannot queue scene text on the UI executor"; }
+	}
+
+	public bool request(string text, int key, double distance) {
+		SceneFontWork? free = null;
+		SceneFontWork? far = null;
+		for slot in self._slots {
+			if (slot.text.isEmpty()) {
+				if (free == null) { free = slot; }
+			} else if (slot.key == key && slot.text == text) {
+				if (distance < slot.distance) { slot.distance = distance; }
+				return true;
+			} else if (slot != self._ready && !slot.held && slot.distance > distance && (far == null || slot.distance > far.distance)) {
+				far = slot;
+			}
+		}
+		var next = free ?? far;
+		if (next == null) { return false; }
+		if (free != null) {
+			if (self._count == 0) { self.wake(); }
+			self._count++;
+		}
+		next.key = key;
+		next.text = text;
+		next.distance = distance;
+		return true;
+	}
+
+	public void deliver(ApplicationPublication publication) {
+		if (publication.sequence != self._sequence || self._ready != null) { return; }
+		SceneFontWork? next = null;
+		for slot in self._slots {
+			if (!slot.held && !slot.text.isEmpty() && (next == null || slot.distance < next.distance)) { next = slot; }
+		}
+		if (next == null) { return; }
+		next.shape();
+		self._ready = next;
+	}
+
+	public bool pending() { return self._count != 0; }
+
+	public SceneFontWork? take() {
+		var work = self._ready;
+		if (work == null) { return null; }
+		if (self._count > 1) { self.wake(); }
+		self._count--;
+		self._ready = null;
+		return work;
+	}
+
+	public void cancel() {
+		if (self._count == 0) { return; }
+		if (self._ready == null) { self._publisher.requestCancel(1LL, self._sequence); }
+		for slot in self._slots { slot.reset(); }
+		self._ready = null;
+		self._count = 0;
+	}
+
+	public bool close() {
+		self.cancel();
+		return self._scope.cancel() == CALLBACK_CANCELLATION_COMPLETE;
+	}
+}
+
+/// One bounded scene atlas. System shaping preserves kerning, ligatures
+/// and font fallback. The GPU samples coverage and applies the final color.
+class SceneFont {
+	private SceneText _atlas;
+	private SceneFontRasterizer? _text = null;
+	private TextFont _font;
+	private int _edge;
+	private SceneOwnerText? _deferred = null;
+	private bool _closing = false;
+	private bool _retry = false;
+	private TaskSlotPool? _pool = null;
+	private TaskLane _lane = TASK_CPU;
+	private Vector<SceneFontSlot> _slots = [];
+	private Vector<SceneFontWork> _held = [];
+	private bool _recycle;
+
+	/// Reserve storage on the scene's overlay layer. Size is in backing pixels.
+	/// By default, request queues one missing run at a time. Reserve more
+	/// slots for a visible window of labels. Zero opts into synchronous
+	/// requests only for asset loading or offline rendering. Close after
+	/// the last frame. A fixed label set can disable recycling to keep
+	/// all prepared handles valid until clear or close.
+	/// With allowWorker disabled or no worker provider, one missing run
+	/// is shaped on a later application turn between polls.
+	public SceneFont(SceneLayer layer, int capacity = 256, int size = 1024, TextFont? font = null, int pendingRuns = 1, bool recycle = true, bool allowWorker = true) {
+		self._font = font ?? TextFont.system();
+		self._atlas = SceneText(layer, size, size, capacity, recycle);
+		self._recycle = recycle;
+		self._edge = size - 2; // One transparent texel on either side.
+		if (pendingRuns <= 0) { return; }
+		if (recycle) { self._held.reserve(pendingRuns); }
+		TextRunRasterizer rasterizer = (TextRunRasterizer)null;
+		if (allowWorker) { rasterizer = GUI.workerTextRasterizer(font); }
+		// Resolving an installed face can require the system font files.
+		if (font != null && !font.family().isEmpty()) { self._lane = TASK_IO; }
+		var pool = TaskSlotPool(rasterizer != (TextRunRasterizer)null);
+		if (!pool.background()) {
+			var owner = SceneFontRasterizer(GUI.rasterizeText, self._font, self._edge);
+			self._text = owner;
+			self._deferred = SceneOwnerText(owner, pendingRuns);
+			return;
+		}
+		var worker = SceneFontRasterizer(rasterizer, self._font, self._edge);
+		for (int i = 0; i < pendingRuns; i++) { self._slots.push(SceneFontSlot(pool, worker)); }
+		self._pool = pool;
+	}
+
+	private class int key(double points, bool bold, double scale) {
+		int pixels = TextCache.pixelSize(points, scale);
+		return SceneFontStyle.pack(pixels, SceneFontStyle.defaultLine(pixels), bold ? 700 : 400);
+	}
+
+	/// Read an already prepared run. A miss never invokes the platform.
+	public SceneGlyph? find(string text, double points, bool bold = false, double scale = 1.0) {
+		return self._atlas.find(text, SceneFont.key(points, bold, scale));
+	}
+
+	public SceneGlyph? findStyled(string text, SceneFontStyle style) {
+		return self._atlas.find(text, style.key());
+	}
+
+	/// Prepare a complete UTF-8 label on the owner thread. A full atlas
+	/// never evicts a run already referenced by this frame.
+	public SceneGlyph? prepare(string text, double points, bool bold = false, double scale = 1.0) {
+		return self.prepareKey(text, SceneFont.key(points, bold, scale));
+	}
+
+	public SceneGlyph? prepareStyled(string text, SceneFontStyle style) {
+		return self.prepareKey(text, style.key());
+	}
+
+	private SceneGlyph? prepareKey(string text, int key) {
+		if (text.isEmpty()) { return null; }
+		var resident = self.resolve(text, key);
+		if (resident != null || self._closing || self._atlas.full()) { return resident; }
+		// Streaming-only fonts never allocate a second face on the owner.
+		var cache = self._text;
+		if (cache == null) {
+			cache = SceneFontRasterizer(GUI.rasterizeText, self._font, self._edge);
+			self._text = cache;
+		}
+		var glyph = SceneGlyph(text, key);
+		var mask = cache.coverage(glyph);
+		var result = self._atlas.stage(glyph, mask);
+		self._atlas.commit();
+		return result;
+	}
+
+	/// Whether misses can be shaped away from the owner.
+	public bool background() { return self._pool != null; }
+
+	/// Whether a request can defer shaping until after presentation.
+	public bool streaming() { return self._pool != null || self._deferred != null; }
+
+	/// Return a resident run or submit it once. Retry misses on the next
+	/// frame. Smaller distances run first when several labels become visible.
+	public SceneGlyph? request(string text, double points, bool bold = false, double scale = 1.0, double distance = 0.0) {
+		return self.requestKey(text, SceneFont.key(points, bold, scale), distance);
+	}
+
+	public SceneGlyph? requestStyled(string text, SceneFontStyle style, double distance = 0.0) {
+		return self.requestKey(text, style.key(), distance);
+	}
+
+	private SceneGlyph? requestKey(string text, int key, double distance) {
+		if (text.isEmpty()) { return null; }
+		var glyph = self.resolve(text, key);
+		if (glyph != null || self._closing || self.full()) { return glyph; }
+		var pool = self._pool;
+		if (pool == null) {
+			var owner = self._deferred;
+			if (owner == null) { return self.prepareKey(text, key); }
+			if (!owner.request(text, key, distance) && !self._held.isEmpty()) {
+				self._held.pop().reset();
+				owner.request(text, key, distance);
+			}
+			return null;
+		}
+		SceneFontSlot? free = null;
+		SceneFontSlot? far = null;
+		for slot in self._slots {
+			if (slot.task.busy()) {
+				if (slot.task.subject >= 0LL && slot.work.key == key && slot.work.text == text) {
+					if (distance < slot.work.distance) {
+						slot.work.distance = distance;
+						pool.promote(slot.task, distance);
+					}
+					return null;
+				}
+				if (slot.task.subject >= 0LL && slot.work.distance > distance && (far == null || slot.work.distance > far.work.distance)) {
+					far = slot;
+				}
+			} else if (!slot.work.held && free == null) { free = slot; }
+		}
+		if (free == null && !self._held.isEmpty()) {
+			var expired = self._held.pop();
+			expired.reset();
+			for slot in self._slots {
+				if (slot.work == expired) { free = slot; break; }
+			}
+		}
+		if (free != null) {
+			free.work.key = key;
+			free.work.text = text;
+			free.work.distance = distance;
+			pool.request(free.task, (long long)free.task.index, TASK_VISIBLE, distance, self._lane);
+			// A saturated scheduler can decline the only request. A paused
+			// scene still needs one turn to retry it, even with no active task.
+			if (!free.task.busy()) { self._retry = true; }
+		} else if (far != null) {
+			// The scheduler owns the slot until the writer returns. Retire
+			// just one distant prefetch and retry after its completion.
+			pool.retire(far.task);
+		}
+		return null;
+	}
+
+	private void admit(SceneFontWork work, bool ready) {
+		try {
+			var mask = work.mask;
+			var glyph = work.glyph;
+			if (!ready || glyph == null || mask == null) { return; }
+			if (self._atlas.stage(glyph, mask) != null || !self._recycle || !self._atlas.full()) { return; }
+			work.held = true;
+			self._held.push(work);
+			for (int i = self._held.length - 1; i > 0 && self._held.get(i - 1).distance > work.distance; i--) {
+				self._held.swap(i - 1, i);
+			}
+		} finally { if (!work.held) { work.reset(); } }
+	}
+
+	// Completed runs blocked by a pinned atlas still own their slots.
+	// Admit only the run requested by this list. A change of song or scale
+	// can make every other result obsolete. Reuse the farthest slot first
+	// when a new request needs space.
+	private SceneGlyph? resolve(string text, int key) {
+		var resident = self._atlas.find(text, key);
+		if (resident != null || self._held.isEmpty() || self._atlas.full()) { return resident; }
+		for (int i = 0; i < self._held.length; i++) {
+			var work = self._held.get(i);
+			if (work.key != key || work.text != text) { continue; }
+			var glyph = work.glyph;
+			var mask = work.mask;
+			if (glyph == null || mask == null) { throw "A deferred scene label lost its coverage"; }
+			resident = self._atlas.stage(glyph, mask);
+			if (resident == null && self._atlas.full()) { return null; }
+			self._held.remove(i);
+			work.reset();
+			self._atlas.commit();
+			return resident;
+		}
+		return null;
+	}
+
+	private void releaseHeld() {
+		for work in self._held { work.reset(); }
+		self._held.clear();
+	}
+
+	/// Publish completed masks on the scene owner, before building a frame.
+	public bool poll() {
+		var owner = self._deferred;
+		if (owner != null) {
+			var result = owner.take();
+			if (result == null) { return false; }
+			string error = result.failure;
+			self.admit(result, error.isEmpty());
+			if (!error.isEmpty()) { throw error; }
+			self._atlas.commit();
+			return true;
+		}
+		var pool = self._pool;
+		if (pool == null || !pool.poll()) { return false; }
+		self._retry = false;
+		string failure = "";
+		for slot in self._slots {
+			if (slot.task.busy()) { continue; }
+			var work = slot.work;
+			if (work.held || work.text.isEmpty()) { continue; }
+			if (slot.task.failed && failure.isEmpty()) {
+				failure = work.failure.isEmpty() ? "Unable to rasterize scene text" : work.failure;
+			}
+			self.admit(work, slot.task.ready);
+		}
+		self._atlas.commit();
+		if (!failure.isEmpty()) { throw failure; }
+		return true;
+	}
+
+	/// Includes queue retries and obsolete runs whose worker has not yet returned.
+	public bool pending() {
+		return self._retry || (self._pool != null && self._pool.pending()) || (self._deferred != null && self._deferred.pending());
+	}
+
+	/// Discard queued requests while keeping the resident atlas.
+	public void cancel() {
+		self._retry = false;
+		self.releaseHeld();
+		if (self._pool != null) { self._pool.cancel(); }
+		if (self._deferred != null) { self._deferred.cancel(); }
+	}
+
+	/// Stop adding runs and retire the shaping resources. Poll until all
+	/// workers return. Already uploaded labels remain drawable until clear.
+	public bool close() {
+		self._closing = true;
+		self._retry = false;
+		self.releaseHeld();
+		var pool = self._pool;
+		if (pool != null && !pool.close()) { return false; }
+		self._pool = null;
+		if (self._deferred != null && !self._deferred.close()) { return false; }
+		self._deferred = null;
+		self._slots.clear();
+		self._text = null;
+		return true;
+	}
+
+	/// Place a prepared run in backing pixels.
+	public bool place(SceneGlyph glyph, double x, double y, double width, double height, RGBA tint, double opacity = 1.0, float outline = 0.0f, float shadow = 0.0f) {
+		return self._atlas.draw(glyph, x, y, width, height, tint, opacity, outline, shadow);
+	}
+
+	/// Fit a centered label with one uniform scale, preserving its aspect ratio.
+	public bool centered(SceneGlyph glyph, double x, double y, double maxWidth, double maxHeight, RGBA tint, double opacity = 1.0, float outline = 0.0f, float shadow = 0.0f) {
+		double scale = Math.minDouble(maxWidth / (double)glyph.width, maxHeight / (double)glyph.height);
+		if (!(scale > 0.0)) { return false; }
+		double width = (double)glyph.width * scale;
+		double height = (double)glyph.height * scale;
+		return self.place(glyph, x - width * 0.5, y - height * 0.5, width, height, tint, opacity, outline, shadow);
+	}
+
+	/// Fit the visible ink of a badge or isolated numeral. Keep the full
+	/// mask for filtering, outline and shadow. Use centered for line layout.
+	public bool centeredInk(SceneGlyph glyph, double x, double y, double maxWidth, double maxHeight, RGBA tint, double opacity = 1.0, float outline = 0.0f, float shadow = 0.0f) {
+		if (!(glyph.inkWidth > 0.0 && glyph.inkHeight > 0.0 && maxWidth > 0.0 && maxHeight > 0.0)) { return false; }
+		double scale = Math.minDouble(maxWidth / glyph.inkWidth, maxHeight / glyph.inkHeight);
+		if (!(scale > 0.0) || !Math.isFinite(scale)) { return false; }
+		return self.place(glyph, x - (glyph.inkX + glyph.inkWidth * 0.5) * scale,
+			y - (glyph.inkY + glyph.inkHeight * 0.5) * scale,
+			(double)glyph.width * scale, (double)glyph.height * scale, tint, opacity, outline, shadow);
+	}
+
+	/// True when a request could not fit alongside the current display list.
+	/// Resetting the owning layer lets the atlas recycle offscreen runs.
+	public bool full() { return self._atlas.full(); }
+
+	/// Release the previous generation between display lists.
+	public void clear() {
+		self.cancel();
+		self._atlas.clear();
+	}
+}
+
+/// A fixed vocabulary of complete labels, such as chart divisions or
+/// instrument markings. Resolve by index during presentation. The atlas
+/// keeps every run until teardown, even while the scene is hidden.
+class SceneLabelSet {
+	public SceneFont font;
+	private Vector<string> _labels = [];
+	private Array<SceneGlyph?> _glyphs;
+	private double _points;
+	private bool _bold;
+	private int _firstPending = 0;
+	private int _window;
+	private bool _closing = false;
+
+	public SceneLabelSet(SceneLayer layer, Vector<string> labels, double points, bool bold = false, TextFont? source = null, int atlasSize = 1024, bool background = true) {
+		if (labels.isEmpty()) { throw "A scene label set needs labels"; }
+		self._points = points;
+		self._bold = bold;
+		self._glyphs = Array(labels.length);
+		self._labels.reserve(labels.length);
+		for label in labels {
+			if (label.isEmpty()) { throw "Empty scene label"; }
+			self._labels.push(label);
+		}
+		// Budget one atlas of temporary coverage, even if every line
+		// spans the texture. Duplicate labels still use their own indices.
+		int row = SceneFontStyle.defaultLine(TextCache.pixelSize(points, 1.0)) + 2;
+		self._window = background ? Math.clamp(atlasSize / row, 1, labels.length) : labels.length;
+		self.font = SceneFont(layer, labels.length, atlasSize, source, background ? self._window : 0, false);
+		self.fill();
+	}
+
+	private void fill() {
+		int end = self._firstPending + Math.min(self._window, self._labels.length - self._firstPending);
+		for (int i = self._firstPending; i < end; i++) {
+			if (self._glyphs.get(i) == null) {
+				var glyph = self.font.request(self._labels.get(i), self._points, self._bold, 1.0, (double)i);
+				if (glyph == null) {
+					if (self.font.full() || !self.font.streaming()) { throw "The fixed scene labels do not fit their atlas"; }
+					continue;
+				}
+				self._glyphs.set(i, glyph);
+			}
+			if (self._firstPending == i) { self._firstPending++; }
+		}
+		if (self._firstPending == self._labels.length) {
+			self._labels.clear();
+			// Every distinct run has been published. Release this scheduler
+			// client instead of reserving it for the full scene lifetime.
+			self.font.close();
+		}
+	}
+
+	/// Collect finished labels and retry any declined work, without waiting.
+	public bool poll() {
+		if (!self.pending() || (self.font.pending() && !self.font.poll())) { return false; }
+		// A whole window of duplicates can resolve from existing coverage
+		// without producing a scheduler completion to advance the cursor.
+		self.fill();
+		return true;
+	}
+
+	public bool pending() { return !self._closing && !self._labels.isEmpty(); }
+
+	/// A pending index has no substitute. Other indices remain usable.
+	public SceneGlyph? at(int index) {
+		if (self._closing || index < 0 || index >= self._glyphs.length) { return null; }
+		return self._glyphs.get(index);
+	}
+
+	public bool close() { self._closing = true; return self.font.close(); }
+}
+
+/// One reusable label in a scene's visible window. Positions and font
+/// sizes are logical points. The font owns all coverage and worker slots.
+/// Place again after polling the font to refine a display-scale change.
+class SceneLabel {
+	private SceneFont _font;
+	private double _points;
+	private bool _bold;
+	private SceneGlyph? _last = null;
+
+	public SceneLabel(SceneFont font, double points, bool bold = false) {
+		self._font = font;
+		self._points = points;
+		self._bold = bold;
+	}
+
+	/// Prepare a static caption at asset load, before the first frame.
+	public bool prepare(string text, double scale = 1.0) {
+		self._last = self._font.prepare(text, self._points, self._bold, scale);
+		return self._last != null;
+	}
+
+	/// Place an exact run or the same label's previous resolution. A
+	/// recycled label never draws another string. Returns false when no
+	/// coverage is available. Offline labels require prepare first.
+	public bool place(string text, double x, double y, double scale, RGBA tint, double opacity = 1.0, double distance = 0.0) {
+		var run = self._font.streaming() ? self._font.request(text, self._points, self._bold, scale, distance) :
+			self._font.find(text, self._points, self._bold, scale);
+		if (run == null) { run = self._last; }
+		if (run == null || run.text != text || run.asset == null) { self._last = null; return false; }
+		if (run != self._last) { self._last = run; }
+		int pixels = SceneFontStyle.pixels(run.style);
+		double ratio = self._points * scale / (double)pixels;
+		return self._font.place(run, x * scale, y * scale, (double)run.width * ratio, (double)run.height * ratio, tint, opacity);
+	}
+}

@@ -39,6 +39,27 @@ void retryRollback() {
 	Expect.isTrue(configuration.close() == AUDIO_DEVICE_OK && resourceOriginal() != 0);
 }
 
+void replacementOwnsRollback() {
+	var configuration = CoreAudioDeviceConfiguration(CoreAudioHardwareDevice(11u), "device-a");
+	var stream = AudioStreamRequest(44100, 256);
+	var settings = AudioEndpointLease("device-a", configuration);
+	Expect.isTrue(configuration.configure(44100, 256) == AUDIO_DEVICE_OK);
+	int writes = resourceWrites();
+	Expect.isTrue(settings.acquire(AudioStreamRequest(48000, 128)) == AUDIO_DEVICE_BUSY);
+	Expect.isTrue(settings.acquire(AudioStreamRequest(44100, 256, true)) == AUDIO_DEVICE_BUSY);
+	// A rejected candidate drops only its own claim.
+	Expect.isTrue(settings.acquire(stream) == AUDIO_DEVICE_OK && settings.close() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceWrites() == writes && configuration.matches(44100, 256));
+	// Once accepted, the new owner outlasts the old session's close.
+	Expect.isTrue(settings.acquire(stream) == AUDIO_DEVICE_OK && settings.close() == AUDIO_DEVICE_OK);
+	Expect.isTrue(resourceWrites() == writes && configuration.matches(44100, 256));
+	resourceScenario(3);
+	Expect.isTrue(settings.close() == AUDIO_DEVICE_BUSY);
+	Expect.isTrue(settings.close() == AUDIO_DEVICE_OK && resourceOriginal() != 0);
+	Expect.isTrue(settings.acquire(stream) == AUDIO_DEVICE_WRONG_STATE);
+	resourceScenario(0);
+}
+
 void replaced(int scenario) {
 	var configuration = CoreAudioDeviceConfiguration(CoreAudioHardwareDevice(11u), "device-a");
 	Expect.isTrue(configuration.configure(44100, 256) == AUDIO_DEVICE_OK);
@@ -191,6 +212,7 @@ int main() {
 	configured(1);
 	configured(2);
 	retryRollback();
+	replacementOwnsRollback();
 	replaced(5);
 	replaced(6);
 	replaced(14);

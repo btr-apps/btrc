@@ -3,6 +3,8 @@ import Library.UI.Native;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.ITextField;
 import Library.UI.Native.MacOS.MacOSWindow;
+import Library.UI.Native.MacOS.MacOSButton;
+import Library.UI.Native.MacOS.MacOSSlider;
 import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.Interop.Callback;
@@ -23,13 +25,54 @@ class KeyboardReceiver implements IWindowKeyHandler {
 	}
 }
 
-void sendKey(MacOSWindow window, unsigned short code, string characters, unsigned long kind = NSEventTypeKeyDown, unsigned long flags = 0UL) {
+NSEvent keyEvent(MacOSWindow window, unsigned short code, string characters, unsigned long kind = NSEventTypeKeyDown, unsigned long flags = 0UL, bool repeated = false) {
 	var location = window.nativeWindow().frame().origin;
 	location.x = 0.0; location.y = 0.0;
 	var text = AppKitText.nativeValue(characters);
-	var event = NSEvent.keyEventWithType(kind, location, flags, 0.0, window.nativeWindow().windowNumber(), null, text, text, false, code);
+	var event = NSEvent.keyEventWithType(kind, location, flags, 0.0, window.nativeWindow().windowNumber(), null, text, text, repeated, code);
 	if (event == null) { throw "Cannot create a synthetic key event"; }
-	NSApplication.sharedApplication().sendEvent(event);
+	return event;
+}
+
+void sendKey(MacOSWindow window, unsigned short code, string characters, unsigned long kind = NSEventTypeKeyDown, unsigned long flags = 0UL) {
+	NSApplication.sharedApplication().sendEvent(keyEvent(window, code, characters, kind, flags));
+}
+
+void focusedControls(MacOSWindow window) {
+	var native = window.nativeWindow();
+	var receiver = KeyboardReceiver();
+	var events = MacOSWindowEvents(null, null);
+	var monitor = MacOSWindowKeys(native, receiver, events);
+	var space = keyEvent(window, kVK_Space, " ");
+	var again = keyEvent(window, kVK_Space, " ", NSEventTypeKeyDown, 0UL, true);
+	var up = keyEvent(window, kVK_Space, " ", NSEventTypeKeyUp);
+	var button = MacOSButton("Count In");
+	button.useToolbarStyle();
+	window.attachRoot(button);
+	Expect.isTrue(native.makeFirstResponder(button.nativeView()));
+	Expect.isTrue(monitor.invoke(space) == space && receiver.calls == 0, "Space activates the focused action without starting playback");
+	Expect.isTrue(native.makeFirstResponder(null));
+	Expect.isTrue(monitor.invoke(again) == again && monitor.invoke(up) == up && receiver.calls == 0, "moving focus cannot redirect the rest of a press");
+	Expect.isTrue(monitor.invoke(space) == null && receiver.calls == 1, "Space on the document reaches the transport");
+	Expect.isTrue(native.makeFirstResponder(button.nativeView()));
+	Expect.isTrue(monitor.invoke(up) == null && receiver.calls == 2 && receiver.action == APP_KEY_RELEASED);
+	var back = keyEvent(window, kVK_Tab, "", NSEventTypeKeyDown, (unsigned long)NSEventModifierFlagShift);
+	Expect.isTrue(monitor.invoke(back) == back && receiver.calls == 2, "reverse Tab stays with native keyboard navigation");
+	var command = keyEvent(window, kVK_Space, " ", NSEventTypeKeyDown, (unsigned long)NSEventModifierFlagCommand);
+	Expect.isTrue(monitor.invoke(command) == null && receiver.calls == 3, "a modified keyboard command still reaches the app");
+	window.detachRoot();
+	button.close();
+
+	var slider = MacOSSlider(0.0, 1.0);
+	window.attachRoot(slider);
+	Expect.isTrue(native.makeFirstResponder(slider.nativeView()));
+	var arrow = keyEvent(window, kVK_LeftArrow, "");
+	Expect.isTrue(monitor.invoke(arrow) == arrow && receiver.calls == 3, "the inspector adjusts without changing the photo");
+	var zoom = keyEvent(window, kVK_LeftArrow, "", NSEventTypeKeyDown, (unsigned long)NSEventModifierFlagCommand);
+	Expect.isTrue(monitor.invoke(zoom) == null && receiver.calls == 4 && receiver.last == APP_KEY_LEFT, "Command-arrow reaches timeline zoom");
+	events.check();
+	window.detachRoot();
+	slider.close();
 }
 
 int main() {
@@ -63,6 +106,7 @@ int main() {
 	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 	sendKey(native, kVK_ANSI_A, "a");
 	Expect.isTrue(receiver.calls == 6);
+	focusedControls(native);
 	var next = CallbackScope();
 	window.onKey(receiver, next);
 	Expect.isTrue(window.close() == CALLBACK_CANCELLATION_COMPLETE);

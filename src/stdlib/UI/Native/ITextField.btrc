@@ -32,6 +32,10 @@ interface ITextField extends IView {
 	string text();
 	/// Replaces the displayed text with the supplied value.
 	void setText(string text);
+	/// Reuse this field for another target, even with the same accepted text.
+	/// Discard the previous draft and queued callbacks. Use setText to refresh
+	/// the current target without interrupting an unchanged edit.
+	void bindText(string text);
 	/// Sets the hint displayed when the field has no text.
 	void setPlaceholder(string text);
 	/// Reports whether the control's model permits interaction.
@@ -48,10 +52,37 @@ interface ITextField extends IView {
 	void focus();
 }
 
+/// A temporary editor must relinquish its place to the readout even
+/// when the user accepts or cancels the original, unchanged text.
+interface IInlineTextEditor extends ITextField {
+	/// Deliver the normal commit or cancel event for focus-only sessions.
+	/// Configure before the first edit. No event is sent on configuration.
+	void finishUnchangedEdits();
+}
+
 /// Receives editable text snapshots from a native text field.
 interface ITextControlEventHandler {
 	/// Receives a native text interaction snapshot.
 	@ui void textEvent(TextControlEvent event);
+}
+
+/// A native secret entry never sends its contents through draft, command
+/// or commit events. Read it once when submitting the form.
+interface ISecureTextField extends IView {
+	/// Return the live value and empty the editor. The caller owns the result.
+	string takeText();
+	/// Discard the current value, including an uncommitted native edit.
+	void clear();
+	/// Allow or prevent further input.
+	void setEnabled(bool enabled);
+	/// Request keyboard focus in the attached window.
+	void focus();
+}
+
+/// Only hosts with a native secure editor implement this capability.
+interface ISecureTextFieldProvider {
+	/// Create an empty editor. Only its hint is supplied by the caller.
+	ISecureTextField createSecureTextField(string placeholder);
 }
 
 /// Optional provider capability for native search controls. Plain text fields
@@ -61,10 +92,16 @@ interface ISearchFieldProvider {
 	ISearchEditor createSearchEditor(string placeholder);
 }
 
+/// An editor that can restore a search query even when it matches the
+/// accepted baseline. A plain field may support this without search chrome.
+interface IQueryEditor extends ITextField {
+	/// Preserves the caret if the live draft already matches. Returns the
+	/// last captured event sequence superseded by this model publication.
+	long long replaceQuery(string text);
+}
+
 /// A text editor with native search decoration, composition and focus.
-interface ISearchEditor extends ITextField {
-	/// Replaces the live query even if the requested text matches the accepted baseline.
-	void replaceQuery(string text);
+interface ISearchEditor extends IQueryEditor {
 	/// Defers the clear action to an independently configurable button.
 	void useSeparateClearButton();
 	/// Lets an explicit custom style own the search and clear icons.

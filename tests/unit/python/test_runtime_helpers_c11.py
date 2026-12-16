@@ -129,7 +129,7 @@ def test_retain_only_string_registry_is_warning_clean(tmp_path: Path):
     helpers = RUNTIME_CATALOG.definitions_for({"__btrc_string_retain"})
     names = {helper.name for helper in helpers}
     assert "__btrc_string_registry" in names
-    assert "__btrc_string_registry_count" not in names
+    assert "__btrc_string_live_count" not in names
 
     runtime = "\n\n".join(helper.c_source for helper in helpers)
     source = tmp_path / "string_retain.c"
@@ -215,9 +215,9 @@ int main(void) {
     node->arc.state = __BTRC_ARC_LIVE;
     __btrc_suspect(node, test_visit, test_destroy);
     __btrc_suspect(node, test_visit, test_destroy);
-    if (__btrc_suspect_count != 1) return 10;
+    if (__btrc_suspect_index.count != 1) return 10;
     __btrc_collect_cycles();
-    if (__btrc_suspect_count != 0 || node->arc.rc != 2
+    if (__btrc_suspect_index.count != 0 || node->arc.rc != 2
             || node->arc.edge_rc != 2
             || node->arc.live_witness != node) return 11;
     free(node);

@@ -1,5 +1,7 @@
 //! Declarative view nodes that mount once onto `Library.UI.Native` controls and patch in O(1).
 
+import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Reactive.StateCell;
 import Library.Core.Text.Strings;
@@ -37,6 +39,17 @@ interface IUIActionNode extends IUINode {
 interface IUIStringItemBuilder {
 	/// Produces the declarative node for `item` at `index`.
 	IUINode build(string item, int index);
+}
+
+/// A fixed row shape that can present any item from its builder. The list
+/// mounts it once per slot. Each bind, including the first, supplies both
+/// the current title and its position. Unbind retires pending input before
+/// the slot moves, changes owners or closes.
+interface IUIReusableItem extends IUINode {
+	/// Update the mounted controls for the current logical item.
+	void bind(string item, int index);
+	/// Release model references and cancel actions from the old item.
+	void unbind();
 }
 
 /// Common presentation modifiers shared across declarative widgets.
@@ -90,6 +103,11 @@ class UINodeStyle {
 	/// Sets the screen-reader accessibility label on the mounted native view.
 	public void setAccessibilityLabel(string label) { self._accessibilityLabel = label; }
 
+	/// True when a replacement item can reuse the default native styling.
+	public bool isPlain() {
+		return self._id.isEmpty() && !self._hasSize && self._pad == 0.0 && self._background == null && self._visibleFn == null && !self._hidden && self._toolTip.isEmpty() && self._accessibilityLabel.isEmpty();
+	}
+
 	/// Applies all configured modifiers, optional padding/background wrappers and reactive visibility.
 	public IView apply(IView inner, UIMountContext context, bool wrapPadding = true, bool wrapBackground = true) {
 		if (self._hasSize) {
@@ -131,6 +149,13 @@ class UINodeStyle {
 	}
 }
 
+/// A label can share a native row when only its text differs. Return null
+/// for a styled or reactive label that must keep its own bindings.
+interface IUIRowLabel extends IUINode {
+	/// Static, unstyled title, or null when the shape depends on the item.
+	string? plainText();
+}
+
 /// Declarative text label with static text or O(1) reactive text evaluation.
 ///
 /// @example Configure a reactive label
@@ -141,7 +166,7 @@ class UINodeStyle {
 /// var label = UI.label(() => f"Volume: {(int)(volume * 100)}%").font(20, bold=true);
 /// if (label.fontSize() != 20.0 || !label.isBold()) { return 1; }
 /// ```
-class UILabel implements IUINode {
+class UILabel implements IUIRowLabel {
 	private IStringProvider? _textFn;
 	private string _text;
 	private bool _hasFont = false;
@@ -215,6 +240,13 @@ class UILabel implements IUINode {
 
 	/// Reports whether bold weight is requested.
 	public bool isBold() { return self._bold; }
+
+	/// Text that can replace another plain label without changing its
+	/// native presentation, identity, style or reactive dependencies.
+	public string? plainText() {
+		if (self._textFn != null || self._hasFont || self._mono || self._secondary || self._color != null || self._hasAlign || self._wrap || !self._style.isPlain()) { return null; }
+		return self._text;
+	}
 
 	/// Mounts one native `ILabel` and subscribes an O(1) reactive text observer when dynamic.
 	public IView mount(UIMountContext context) {
@@ -530,8 +562,7 @@ class UISlider implements IUINode {
 		}
 		if (cell != null || self._onChange != null) {
 			var binding = UISliderBinding(slider, cell, self._onChange, context.stats());
-			slider.onPreview(binding, context.scope());
-			slider.onCommit(binding, context.scope());
+			binding.attach(context.scope());
 			context.track(binding);
 		}
 		IBoolProvider? enabledProvider = self._enabledFn;
@@ -1232,26 +1263,137 @@ class UIWhen implements IUINode {
 	}
 }
 
-/// One retained mounted entry owned by a `UIForEachReconciler`.
-class UIForEachSlot {
-	/// String key identifying this mounted item across updates.
-	public string key;
-	/// Native root view mounted for this item.
-	public IView view;
-	/// Scoped binding lifetime torn down when this item is removed.
-	public UIMountContext context;
-	/// Transient placement flag used during keyed reconciliation.
-	public bool placed = false;
+/// Native text or selection row used by `UI.rows`. A permanent callback
+/// looks up the bound position instead of capturing a position at mount.
+class UIStringRow implements IUIReusableItem, IUIAction {
+	private weak StateCell<Vector<string>>? _items;
+	private IIntHandler? _selection;
+	private weak IButton? _button;
+	private weak ILabel? _label;
+	private int _index = -1;
+	private long long _generation = -1LL;
 
-	/// Records a mounted keyed item slot.
-	public UIForEachSlot(string key, IView view, UIMountContext context) {
-		self.key = key;
-		self.view = view;
-		self.context = context;
+	/// Supplying a selection handler makes this a button.
+	public UIStringRow(StateCell<Vector<string>> items, IIntHandler? selection = null) {
+		self._items = items;
+		self._selection = selection;
+	}
+
+	/// Mount the control and its callback once.
+	public IView mount(UIMountContext context) {
+		if (self._selection == null) {
+			var label = UILabel().mount(context);
+			self._label = (ILabel?)label;
+			return label;
+		}
+		var button = UIButton("", self).mount(context);
+		self._button = (IButton?)button;
+		return button;
+	}
+
+	/// Publish the title and index from the same model generation.
+	public void bind(string item, int index) {
+		var items = self._items;
+		if (items == null) { return; }
+		self._index = index;
+		self._generation = items.generation();
+		var label = self._label;
+		if (label != null) { label.setText(item); }
+		var button = self._button;
+		if (button != null) { button.setTitle(item); }
+	}
+
+	/// Do not deliver a queued press to a replacement row.
+	public void unbind() {
+		self._index = -1;
+		self._generation = -1LL;
+		var button = self._button;
+		if (button != null && button.isOpen()) { button.cancelPendingActions(); }
+	}
+
+	/// A replacement can arrive before the native recycler asks for rows.
+	@ui
+	public void invoke() {
+		var items = self._items;
+		var selection = self._selection;
+		if (items == null || selection == null || self._generation != items.generation() || self._index < 0 || self._index >= items.peek().length) { return; }
+		selection.accept(self._index);
 	}
 }
 
-/// Keyed retained reconciler backing `UI.forEach` without rebuilding unrelated siblings or retained items.
+/// One mounted item. A reusable node owns updates to its shape. Other
+/// builders can vary the subtree or capture a value or index in a closure.
+class UIForEachSlot {
+	/// The key currently shown by this slot.
+	public string key;
+	/// Current position or -1 while pooled.
+	public int index;
+	/// Native root for the lifetime of the subtree.
+	public IView view;
+	/// Child binding lifetime independent of sibling slots.
+	public UIMountContext context;
+	private IUIReusableItem? _content;
+	private ILabel? _plain;
+
+	/// Mount and bind a fresh slot.
+	public UIForEachSlot(string key, int index, IUINode node, UIMountStats stats, UIMountRegistry registry) {
+		self.key = key;
+		self.index = index;
+		self.context = UIMountContext.createChild(stats, registry);
+		self.view = node.mount(self.context);
+		var content = (IUIReusableItem?)node;
+		self._content = content;
+		if (content != null) { content.bind(key, index); }
+		var label = (IUIRowLabel?)node;
+		if (label != null && label.plainText() != null) { self._plain = (ILabel?)self.view; }
+	}
+
+	/// Return a replacement only for an item-specific subtree. Plain text
+	/// builders can format the current index without recreating their label.
+	public IUINode? rebind(string key, int index, IUIStringItemBuilder builder) {
+		var content = self._content;
+		if (content != null) {
+			self.unbind();
+			content.bind(key, index);
+		} else {
+			if (index == self.index && key == self.key) { return null; }
+			var node = builder.build(key, index);
+			var label = (IUIRowLabel?)node;
+			var view = self._plain;
+			if (view == null || label == null) { return node; }
+			var title = label.plainText();
+			if (title == null) { return node; }
+			view.setText(title);
+		}
+		self.key = key;
+		self.index = index;
+		return null;
+	}
+
+	/// Keep the view mounted only when its content can be replaced.
+	public bool unbind() {
+		var content = self._content;
+		if (self.index >= 0) {
+			self.index = -1;
+			self.key = "";
+			if (content != null) { content.unbind(); }
+		}
+		return content != null || self._plain != null;
+	}
+
+	/// Disconnect callbacks before detaching the native root.
+	public void close(IStack parent) {
+		self.unbind();
+		self.context.dispose();
+		if (self.view.isOpen()) {
+			if (parent.isOpen()) { parent.detach(self.view); }
+			self.view.close();
+			self.context.registry().removeClosed();
+		}
+	}
+}
+
+/// Reconciles short `UI.forEach` stacks by key and occurrence.
 class UIForEachReconciler implements IReactiveObserver, IUIDisposable {
 	private IStack? _stack;
 	private StateCell<Vector<string>>? _itemsCell;
@@ -1272,29 +1414,13 @@ class UIForEachReconciler implements IReactiveObserver, IUIDisposable {
 		self._subscriptionId = itemsCell.subscribe(self);
 	}
 
-	/// Mounts the initial list of items into the host stack.
-	public void mountInitial() {
-		IStack? stack = self._stack;
-		StateCell<Vector<string>>? cell = self._itemsCell;
-		IUIStringItemBuilder? builder = self._builder;
-		UIMountStats? stats = self._stats;
-		UIMountRegistry? registry = self._registry;
-		if (stack == null || cell == null || builder == null || stats == null || registry == null) { return; }
-		Vector<string> initialItems = cell.peek();
-		for (int i = 0; i < initialItems.length; i++) {
-			string key = initialItems.get(i);
-			var childCtx = UIMountContext.createChild(stats, registry);
-			IView view = builder.build(key, i).mount(childCtx);
-			stack.attach(view);
-			childCtx.flushPendingArranges();
-			self._slots.push(UIForEachSlot(key, view, childCtx));
-			stats.recordForEachCreated();
-		}
-		stack.layout();
-	}
+	/// Populate the empty stack without counting the initial mount as a patch.
+	public void mountInitial() { self.reconcile(false); }
 
-	/// Reconciles changes in `itemsCell`, recycling matching keys in place and mounting only new items.
-	public void onStateChanged() {
+	/// Reconcile changed keys and positions while retaining live bindings.
+	public void onStateChanged() { self.reconcile(true); }
+
+	private void reconcile(bool changed) {
 		if (self._disposed) { return; }
 		IStack? stack = self._stack;
 		StateCell<Vector<string>>? cell = self._itemsCell;
@@ -1302,64 +1428,41 @@ class UIForEachReconciler implements IReactiveObserver, IUIDisposable {
 		UIMountStats? stats = self._stats;
 		UIMountRegistry? registry = self._registry;
 		if (stack == null || cell == null || builder == null || stats == null || registry == null || !stack.isOpen()) { return; }
-		Vector<string> nextItems = cell.peek();
-		Vector<bool> keepOld = [];
-		for (int i = 0; i < self._slots.length; i++) {
-			keepOld.push(false);
-		}
+		var nextItems = cell.peek();
 		for (int i = 0; i < nextItems.length; i++) {
 			string key = nextItems.get(i);
-			for (int j = 0; j < self._slots.length; j++) {
-				if (!keepOld.get(j) && self._slots.get(j).key == key) {
-					keepOld.set(j, true);
-					break;
+			// Only the unmatched suffix can supply a key, even with duplicates.
+			int found = i;
+			while (found < self._slots.length && self._slots.get(found).key != key) { found++; }
+			IUINode node;
+			if (found < self._slots.length) {
+				var slot = self._slots.get(found);
+				var replacement = slot.rebind(key, i, builder);
+				if (replacement == null) {
+					if (found != i) {
+						stack.move(slot.view, i);
+						self._slots.remove(found);
+						self._slots.insert(i, slot);
+					}
+					stats.recordForEachRecycled();
+					continue;
 				}
-			}
-		}
-		for (int j = self._slots.length - 1; j >= 0; j--) {
-			if (!keepOld.get(j)) {
-				UIForEachSlot removed = self._slots.get(j);
-				removed.context.dispose();
-				stack.detach(removed.view);
-				removed.view.close();
-				self._slots.remove(j);
-			}
-		}
-		for (int targetIndex = 0; targetIndex < nextItems.length; targetIndex++) {
-			string key = nextItems.get(targetIndex);
-			int foundIndex = -1;
-			for (int cur = targetIndex; cur < self._slots.length; cur++) {
-				UIForEachSlot candidate = self._slots.get(cur);
-				if (!candidate.placed && candidate.key == key) {
-					foundIndex = cur;
-					break;
-				}
-			}
-			if (foundIndex >= 0) {
-				UIForEachSlot reused = self._slots.get(foundIndex);
-				reused.placed = true;
-				if (foundIndex != targetIndex) {
-					stack.move(reused.view, targetIndex);
-					self._slots.remove(foundIndex);
-					self._slots.insert(targetIndex, reused);
-				}
-				stats.recordForEachRecycled();
+				// A plain builder may have closed over its original index.
+				slot.close(stack);
+				self._slots.remove(found);
+				node = replacement;
 			} else {
-				var childCtx = UIMountContext.createChild(stats, registry);
-				IView view = builder.build(key, targetIndex).mount(childCtx);
-				stack.insert(view, targetIndex);
-				childCtx.flushPendingArranges();
-				var created = UIForEachSlot(key, view, childCtx);
-				created.placed = true;
-				self._slots.insert(targetIndex, created);
-				stats.recordForEachCreated();
+				node = builder.build(key, i);
 			}
+			var mounted = UIForEachSlot(key, i, node, stats, registry);
+			stats.recordForEachCreated();
+			stack.insert(mounted.view, i);
+			mounted.context.flushPendingArranges();
+			self._slots.insert(i, mounted);
 		}
-		for (int i = 0; i < self._slots.length; i++) {
-			self._slots.get(i).placed = false;
-		}
+		while (self._slots.length > nextItems.length) { self._slots.pop().close(stack); }
 		stack.layout();
-		stats.recordPatch();
+		if (changed) { stats.recordPatch(); }
 	}
 
 	/// Unsubscribes from `itemsCell` and disposes every mounted child slot.
@@ -1371,7 +1474,9 @@ class UIForEachReconciler implements IReactiveObserver, IUIDisposable {
 			self._subscriptionId = 0;
 		}
 		for (int i = self._slots.length - 1; i >= 0; i--) {
-			self._slots.get(i).context.dispose();
+			var slot = self._slots.get(i);
+			slot.unbind();
+			slot.context.dispose();
 		}
 		self._slots = [];
 		self._stack = null;
@@ -1389,35 +1494,29 @@ const int UI_FOREACH_VIRTUALIZE_THRESHOLD = 64;
 class UIForEachRecycledSlot {
 	/// Native column container reused across logical row bindings.
 	public IStack container;
-	/// Currently mounted child view inside `container`, or null when unbound.
-	public IView? childView = null;
-	/// Scoped binding lifetime for `childView`, or null when unbound.
-	public UIMountContext? childContext = null;
-	/// Item value currently bound in this slot.
-	public string boundKey = "";
-	/// Logical row index currently bound in this slot, or -1 when unbound.
-	public int boundIndex = -1;
-	/// Whether this slot has been bound at least once.
-	public bool everBound = false;
+	/// A reusable child stays mounted even when its host is pooled.
+	public UIForEachSlot? child;
 
 	/// Wraps recycled row container `container`.
 	public UIForEachRecycledSlot(IStack container) { self.container = container; }
 }
 
 /// `IRecycledRows` adapter backing virtualized `UIForEach` lists with O(visible) native row slots.
-class UIForEachRecycledRows implements IRecycledRows {
+class UIForEachRecycledRows implements IUniformRecycledRows {
 	private StateCell<Vector<string>> _itemsCell;
 	private IUIStringItemBuilder _builder;
-	private double _rowHeight;
+	private double _stride;
+	private double _gap;
 	private UIMountStats _stats;
 	private UIMountRegistry _registry;
-	private Vector<UIForEachRecycledSlot> _slots = [];
+	private Map<IView, UIForEachRecycledSlot> _slots = {};
 
 	/// Creates a recycled row adapter reading `itemsCell` and building rows via `builder`.
-	public UIForEachRecycledRows(StateCell<Vector<string>> itemsCell, IUIStringItemBuilder builder, double rowHeight, UIMountStats stats, UIMountRegistry registry) {
+	public UIForEachRecycledRows(StateCell<Vector<string>> itemsCell, IUIStringItemBuilder builder, double rowHeight, UIMountStats stats, UIMountRegistry registry, double gap = 0.0) {
 		self._itemsCell = itemsCell;
 		self._builder = builder;
-		self._rowHeight = rowHeight > 0.0 ? rowHeight : 32.0;
+		self._gap = gap > 0.0 ? gap : 0.0;
+		self._stride = (rowHeight > 0.0 ? rowHeight : 32.0) + self._gap;
 		self._stats = stats;
 		self._registry = registry;
 	}
@@ -1428,82 +1527,65 @@ class UIForEachRecycledRows implements IRecycledRows {
 	/// Single homogeneous row kind (`0`).
 	public int kind(int index) { return 0; }
 
-	/// Fixed logical row height in points.
-	public double height(int index) { return self._rowHeight; }
+	/// Distance between neighboring item origins in points.
+	public double height(int index) { return self.uniformHeight(); }
 
-	/// Stable logical row key.
-	public long long key(int index) { return (long long)index; }
+	/// The same stride applies before the first row arrives.
+	public double uniformHeight() { return self._stride; }
+
+	/// Follow an item across insertions. Equal titles prefer their current
+	/// positions, and actions are always rebound to the new index.
+	public long long key(int index) { return (long long)Fnv1a64.text(self._itemsCell.peek().get(index)); }
 
 	/// Allocates one reusable row slot container.
 	public IView create(int kind) {
 		IStack host = GUI.createColumn(0.0);
+		if (self._gap > 0.0) { host.setPadding(0.0, 0.0, self._gap, 0.0); }
 		self._stats.recordNativeControl();
-		self._slots.push(UIForEachRecycledSlot(host));
+		self._slots.put(host, UIForEachRecycledSlot(host));
 		return host;
 	}
 
-	private UIForEachRecycledSlot? slotFor(IView slot) {
-		for (int i = 0; i < self._slots.length; i++) {
-			var entry = self._slots.get(i);
-			if (entry.container == slot) { return entry; }
-		}
-		return null;
-	}
-
 	private void clearSlot(UIForEachRecycledSlot entry) {
-		var childCtx = entry.childContext;
-		entry.childContext = null;
-		if (childCtx != null) { childCtx.dispose(); }
-		var childView = entry.childView;
-		entry.childView = null;
-		if (childView != null) {
-			if (entry.container.isOpen()) { entry.container.detach(childView); }
-			if (childView.isOpen()) { childView.close(); }
-		}
-		entry.boundKey = "";
-		entry.boundIndex = -1;
+		var child = entry.child;
+		entry.child = null;
+		if (child != null) { child.close(entry.container); }
 	}
 
-	/// Binds recycled slot `slot` to logical item `index`.
+	/// A reusable row keeps its native tree, scope and action registration.
 	@ui
 	public void bind(IView slot, int kind, int index) {
-		var entry = self.slotFor(slot);
-		if (entry == null) { return; }
-		Vector<string> items = self._itemsCell.peek();
-		if (index < 0 || index >= items.length) { self.clearSlot(entry); return; }
+		var entry = self._slots.get(slot);
+		var items = self._itemsCell.peek();
+		if (index < 0 || index >= items.length) { self.unbind(slot, kind, index); return; }
 		string key = items.get(index);
-		if (entry.boundIndex == index && entry.boundKey == key && entry.childView != null) { return; }
-		self.clearSlot(entry);
-		var childCtx = UIMountContext.createChild(self._stats, self._registry);
-		IView view = self._builder.build(key, index).mount(childCtx);
-		entry.container.attach(view);
-		childCtx.flushPendingArranges();
-		entry.container.layout();
-		entry.childView = view;
-		entry.childContext = childCtx;
-		entry.boundKey = key;
-		entry.boundIndex = index;
-		if (entry.everBound) {
+		var child = entry.child;
+		IUINode? node = child != null ? child.rebind(key, index, self._builder) : self._builder.build(key, index);
+		if (node == null) {
 			self._stats.recordForEachRecycled();
 		} else {
-			entry.everBound = true;
+			self.clearSlot(entry);
+			var mounted = UIForEachSlot(key, index, node, self._stats, self._registry);
+			entry.child = mounted;
+			entry.container.attach(mounted.view);
+			mounted.context.flushPendingArranges();
 			self._stats.recordForEachCreated();
 		}
+		entry.container.layout();
 	}
 
-	/// Releases the currently bound item in recycled slot `slot`.
+	/// Cancel pending input before the slot can bind a different row.
 	@ui
 	public void unbind(IView slot, int kind, int index) {
-		var entry = self.slotFor(slot);
-		if (entry != null) { self.clearSlot(entry); }
+		var entry = self._slots.get(slot);
+		var child = entry.child;
+		if (child != null && !child.unbind()) { self.clearSlot(entry); }
 	}
 
 	/// Disposes every child context owned by live recycled slots.
 	public void disposeAll() {
-		for (int i = self._slots.length - 1; i >= 0; i--) {
-			self.clearSlot(self._slots.get(i));
-		}
-		self._slots = [];
+		for host, entry in self._slots { self.clearSlot(entry); }
+		self._slots.clear();
 	}
 }
 
@@ -1573,7 +1655,8 @@ class UIForEach implements IUINode {
 	/// Sets logical spacing between rendered items.
 	public UIForEach gap(double spacing) { self._gap = spacing; return self; }
 
-	/// Enables recycled viewport virtualization with fixed `rowHeight` in logical points.
+	/// Recycle native items at a fixed height, or a fixed width for a
+	/// horizontal stack. The gap is separate from that length.
 	public UIForEach virtualized(double rowHeight = 32.0) {
 		self._virtualized = true;
 		self._rowHeight = rowHeight > 0.0 ? rowHeight : 32.0;
@@ -1592,8 +1675,10 @@ class UIForEach implements IUINode {
 	/// Mounts either a `RecycledViewList` (when virtualized or over 64 vertical items) or a keyed `IStack`.
 	public IView mount(UIMountContext context) {
 		if (self.isVirtualized()) {
-			var rows = UIForEachRecycledRows(self._itemsCell, self._builder, self._rowHeight, context.stats(), context.registry());
-			var list = RecycledViewList(rows);
+			double gap = self._gap > 0.0 ? self._gap : 0.0;
+			double stride = self._horizontal ? self._rowHeight + gap : self._rowHeight;
+			var rows = UIForEachRecycledRows(self._itemsCell, self._builder, stride, context.stats(), context.registry(), self._horizontal ? 0.0 : gap);
+			var list = self._horizontal ? RecycledViewList(rows, ScrollViewViewport(true, gap)) : RecycledViewList(rows);
 			var binding = UIForEachRecycledBinding(list, rows, self._itemsCell, context.stats());
 			context.track(binding);
 			context.stats().recordNativeControl();
@@ -1746,13 +1831,9 @@ class UIToggle implements IUIActionNode {
 
 	/// Shares the live action receiver without making another subscription.
 	public IView mountAction(UIMountContext context, IUIActionSink? sink) {
-		StateCell<bool>? cell = self._valueCell;
-		bool start = cell != null ? cell.peek() : self._initialValue;
-		string suffix = start ? "On" : "Off";
-		string title = self._label.isEmpty() ? suffix : f"{self._label}: {suffix}";
-		IButton button = GUI.createButton(title);
+		IButton button = GUI.createButton(self._label);
 		context.stats().recordNativeControl();
-		var binding = UIToggleBinding(button, self._label, cell, self._initialValue, self._onToggle, context.stats());
+		var binding = UIToggleBinding(button, self._label, self._valueCell, self._initialValue, self._onToggle, context.stats());
 		button.onAction(binding, context.scope());
 		if (sink != null) { sink.bindAction(button, binding); }
 		context.track(binding);

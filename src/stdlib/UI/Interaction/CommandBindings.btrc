@@ -1,9 +1,11 @@
-//! Binds menus, shortcuts, `.ui.toml` actions and sliders to commands, so
+//! Binds menus, toolbars, shortcuts, `.ui.toml` actions and sliders to commands, so
 //! every way a person changes the document goes through one `Commands`
 //! dispatcher with one undo history.
 //!
 //! `CommandMenus` adds menu items named after commands, titled, enabled
 //! and checked from their current state, and invokes the one chosen.
+//! A scoped CommandToolbar adds native buttons and toggles from the same
+//! registry. It follows command availability through resize and overflow.
 //! `CommandKeymap` binds key chords to commands, with the platform's undo
 //! and redo shortcuts built in, and reads more from a TOML `[keys]` table.
 //! `CommandBindingSource` lets a declarative template name commands as
@@ -40,9 +42,11 @@ import Library.UI.Native.App;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.ContinuousGesture;
 import Library.UI.Native.ISlider;
+import Library.UI.Native.IToolbar;
 import Library.UI.Native.IView;
 import Library.UI.Native.KeyChords;
 import Library.UI.Native.Menu;
+import Library.UI.Native.SearchField;
 
 /// One command a menu item or shortcut invokes, with fixed arguments.
 class CommandBinding {
@@ -105,11 +109,29 @@ class CommandMenus {
 	/// @returns the menu
 	/// @throws when the command is not registered
 	public Menu item(Menu menu, string name, string shortcut = "", JSONValue? args = null) {
+		return self.append(menu, name, shortcut, null, "", args);
+	}
+
+	/// Uses an existing key binding and optionally a shorter menu title.
+	/// The command still supplies visibility, availability and check state.
+	///
+	/// @param menu the menu
+	/// @param name the command
+	/// @param chord the existing shortcut, or null
+	/// @param title the menu label, or "" for the command title
+	/// @param args the arguments the item invokes it with, or null
+	/// @returns the menu
+	/// @throws when the command is not registered
+	public Menu itemWithChord(Menu menu, string name, KeyChord? chord, string title = "", JSONValue? args = null) {
+		return self.append(menu, name, "", chord, title, args);
+	}
+
+	private Menu append(Menu menu, string name, string shortcut, KeyChord? chord, string title, JSONValue? args) {
 		var state = self.commands.registry.state(name, args);
 		if (!state.visible) { return menu; }
-		KeyChord? chord = shortcut.isEmpty() ? null : KeyChord.parse(shortcut);
-		menu.add(self.id(name, args), state.title, state.enabled, state.checked, chord);
-		return menu;
+		KeyChord? key = shortcut.isEmpty() ? chord : KeyChord.parse(shortcut);
+		string label = title.isEmpty() ? state.title : title;
+		return menu.add(self.id(name, args), label, state.enabled, state.checked, key);
 	}
 
 	/// Appends Undo and Redo with the platform's shortcuts. Built-in history
@@ -119,7 +141,7 @@ class CommandMenus {
 	/// @param menu the Edit menu
 	/// @returns the menu
 	public Menu addUndoRedo(Menu menu) {
-		if (self.commands.delegatesHistory) {
+		if (self.commands.delegatesHistory || !self.commands.pendingUndoJob.isEmpty()) {
 			self.item(menu, "history.undo", "Primary+Z");
 			return self.item(menu, "history.redo", CommandKeymap.redoShortcut());
 		}
@@ -139,6 +161,244 @@ class CommandMenus {
 		if (!self._items.has(id)) { return null; }
 		var binding = self._items.get(id);
 		return self.commands.invoke(binding.name, binding.args, COMMAND_SOURCE_MENU);
+	}
+}
+
+/// State last sent to one native toolbar item. Native toggles change before
+/// their event is delivered, so a refused command may need to restore one.
+class ToolbarCommand {
+	public string id;
+	public string name;
+	public JSONValue? args;
+	public bool toggle;
+	public bool enabled = false;
+	public bool checked = false;
+
+	public ToolbarCommand(string id, string name, JSONValue? args, bool toggle) {
+		self.id = id;
+		self.name = name;
+		self.args = args;
+		self.toggle = toggle;
+	}
+
+	public void sync(IToolbar bar, CommandRegistry registry, bool initial = false) {
+		var state = registry.state(self.name, self.args);
+		// Disabling retires queued clicks. A native toggle may already
+		// show the discarded click while our last published value is current.
+		bool retiring = self.enabled && !state.enabled;
+		if (initial || self.enabled != state.enabled) {
+			bar.setItemEnabled(self.id, state.enabled);
+			self.enabled = state.enabled;
+		}
+		if (self.toggle && (initial || retiring || self.checked != state.checked)) {
+			bar.setItemChecked(self.id, state.checked);
+			self.checked = state.checked;
+		}
+	}
+}
+
+/// Binds a window's native buttons and toggles to the document dispatcher.
+/// Give it the toolbar's scope so closing the window also removes the
+/// command observer. Search fields and menus keep their own handlers.
+class CommandToolbar implements IToolbarHandler, ICommandObserver, ICallbackRegistration {
+	private Commands _commands;
+	private IToolbar _bar;
+	private CallbackScope _events = CallbackScope();
+	private Vector<ToolbarCommand> _items = [];
+	/// The most recent invocation, including a rejection or confirmation.
+	public CommandOutcome? last = null;
+
+	/// Connects an available native toolbar on its owning UI thread.
+	/// @param commands the document commands
+	/// @param toolbar an open native toolbar
+	/// @param owner the lifetime of these bindings
+	public CommandToolbar(Commands commands, IToolbar toolbar, CallbackScope owner) {
+		self._commands = commands;
+		self._bar = toolbar;
+		try {
+			toolbar.onItemPressed(self, self._events);
+			toolbar.onToggleChanged(self, self._events);
+			owner.track(self);
+			commands.observe(self);
+		} catch (string error) {
+			self._events.cancel();
+			throw error;
+		}
+	}
+
+	/// Add a command using its title and checked-state reader. The native
+	/// provider chooses the presentation. Use a distinct ID when several
+	/// buttons invoke the same command with different arguments.
+	///
+	/// @param name the registered command
+	/// @param symbol the native glyph, if any
+	/// @param toolTip button help, defaulting to the command title
+	/// @param args fixed arguments for this item
+	/// @param id the toolbar item ID, defaulting to the command name
+	/// @param caption localized toolbar label, defaulting to the command title
+	public void add(string name, string symbol = "", string toolTip = "", JSONValue? args = null, string id = "", string caption = "") {
+		if (!self.isOpen()) { throw "Toolbar binding is closed"; }
+		var entry = self._commands.registry.entry(name);
+		if (entry == null || entry.command == null) { throw f"Unknown toolbar command '{name}'"; }
+		string key = id.isEmpty() ? name : id;
+		string title = caption.isEmpty() ? entry.spec.title : caption;
+		var check = entry.checker;
+		if (check != null) { self._bar.addToggle(key, title, symbol, check.checked()); }
+		else { self._bar.addButton(key, title, symbol, toolTip.isEmpty() ? title : toolTip); }
+		self.attach(key, entry, args);
+	}
+
+	/// Bind an existing item. The command name defaults to the item ID.
+	/// A command with a checked-state reader requires a native toggle.
+	/// An application may supply its own localized label on the toolbar.
+	///
+	/// @param id an existing toolbar button or toggle
+	/// @param name the command name, if different
+	/// @param args fixed arguments for this item
+	public void bind(string id, string name = "", JSONValue? args = null) {
+		if (!self.isOpen() || !self._bar.hasItem(id)) { throw f"Toolbar item '{id}' is not available"; }
+		for item in self._items {
+			if (item.id == id) { throw f"Toolbar item '{id}' is already bound"; }
+		}
+		string command = name.isEmpty() ? id : name;
+		var entry = self._commands.registry.entry(command);
+		if (entry == null || entry.command == null) { throw f"Unknown toolbar command '{command}'"; }
+		self.attach(id, entry, args);
+	}
+
+	private void attach(string id, CommandEntry entry, JSONValue? args) {
+		var binding = ToolbarCommand(id, entry.spec.name, args ?? JSONValue.makeObject(), entry.checker != null);
+		binding.sync(self._bar, self._commands.registry, true);
+		self._items.push(binding);
+	}
+
+	/// Refresh after a selection or other change outside command dispatch.
+	public void refresh() {
+		if (!self.isOpen()) { return; }
+		for item in self._items { item.sync(self._bar, self._commands.registry); }
+	}
+
+	/// All clients share command state. Reading it never changes the toolbar.
+	public void commandEvent(CommandEvent event) {
+		var entry = self._commands.registry.entry(event.name);
+		if (entry != null && entry.query != null) { return; }
+		self.refresh();
+	}
+
+	/// Presses in the toolbar and its overflow menu have the same item ID.
+	@ui
+	public void toolbarEvent(ToolbarEvent event) {
+		if (!self.isOpen()) { return; }
+		for item in self._items {
+			if (item.id != event.itemId) { continue; }
+			if (item.toggle) { item.checked = event.checked; }
+			var result = self._commands.invoke(item.name, item.args, COMMAND_SOURCE_BUTTON);
+			self.last = result;
+			/* A busy dispatcher may refuse a call before observers run. */
+			if (item.toggle && !result.ok() && self.isOpen()) { item.sync(self._bar, self._commands.registry); }
+			return;
+		}
+	}
+
+	/// Whether the binding can receive toolbar actions.
+	public bool isOpen() { return self._events.isOpen() && self._bar.isOpen(); }
+
+	/// Detach from the dispatcher before ending native event delivery.
+	public CallbackCancellation cancel() {
+		if (self._events.isOpen()) { self._commands.forget(self); }
+		return self._events.cancel();
+	}
+
+	/// Advance cancellation without blocking the UI thread.
+	public CallbackCancellation pollCompletion() { return self._events.pollCompletion(); }
+}
+
+/// One live query for a toolbar search or an inline search prefab. Bind an
+/// empty editor, then sync the initial model value. Typing invokes the same
+/// command as a programmatic search. Echoes preserve the native selection.
+class CommandSearch implements IToolbarHandler, ISearchFieldHandler {
+	private Commands _commands;
+	private string _name;
+	private string _argument;
+	private IToolbar? _bar;
+	private SearchField? _field;
+	private CallbackScope _owner;
+	private string _query = "";
+	private bool _enabled = true;
+
+	/// The toolbar item ID is the command name. Pass exactly one editor.
+	public CommandSearch(Commands commands, string name, CallbackScope owner, IToolbar? toolbar = null, SearchField? field = null, string argument = "query") {
+		if ((toolbar == null) == (field == null)) { throw "Bind one search editor"; }
+		self._commands = commands;
+		self._name = name;
+		self._argument = argument;
+		self._bar = toolbar;
+		self._field = field;
+		self._owner = owner;
+		if (toolbar != null) {
+			if (!toolbar.hasItem(name)) { throw f"Unknown toolbar search '{name}'"; }
+			toolbar.onSearchChanged(self, owner);
+		} else if (field != null) { field.onSearch(self, owner); }
+	}
+
+	/// The latest model query, excluding an outstanding debounce.
+	public string query() { return self._query; }
+
+	/// Replace the model silently, including changes made in another view.
+	public void sync(string query) {
+		if (!self._owner.isOpen() || query == self._query) { return; }
+		if (self._bar != null) { self._bar.setSearchText(self._name, query); }
+		else if (self._field != null) { self._field.setQuery(query); }
+		self._query = query;
+	}
+
+	/// Leaving a workspace retires any undelivered draft. Re-entering it
+	/// restores the last accepted query without reopening the keyboard.
+	public void setEnabled(bool enabled) {
+		if (!self._owner.isOpen() || self._enabled == enabled) { return; }
+		self._enabled = enabled;
+		var bar = self._bar;
+		var field = self._field;
+		if (bar != null) {
+			bar.setItemEnabled(self._name, enabled);
+			if (enabled) { bar.setSearchText(self._name, self._query); }
+		} else if (field != null) {
+			if (field.query() != self._query) { field.setQuery(self._query); }
+			field.setEnabled(enabled);
+		}
+	}
+
+	/// A Find shortcut uses the same live editor as the overflow command.
+	public bool focus() {
+		if (!self._enabled || !self._owner.isOpen()) { return false; }
+		if (self._bar != null) { self._bar.focusSearch(self._name); }
+		else if (self._field != null) { self._field.focus(); }
+		return true;
+	}
+
+	/// Dispatch an explicit query through the same validation as a user edit.
+	public bool submit(string query) {
+		if (!self._enabled || !self._owner.isOpen()) { return false; }
+		var args = JSONValue.makeObject();
+		args.set(self._argument, JSONValue.makeString(query));
+		return self._commands.invoke(self._name, args, COMMAND_SOURCE_BUTTON).ok();
+	}
+
+	/// A rejected change restores the last accepted value unless a command
+	/// already published a different one. A successful echo keeps the caret.
+	public @ui void searchChanged(string query) {
+		if (!self._enabled || !self._owner.isOpen() || self._query == query) { return; }
+		string previous = self._query;
+		self._query = query;
+		if (!self.submit(query) && self._query == query) { self.sync(previous); }
+	}
+
+	/// Return accepts a pending debounced edit exactly once.
+	public @ui void searchSubmitted(string query) { self.searchChanged(query); }
+
+	/// Ignore events from other fields in the same toolbar.
+	public @ui void toolbarEvent(ToolbarEvent event) {
+		if (event.kind == TOOLBAR_SEARCH_CHANGED && event.itemId == self._name) { self.searchChanged(event.text); }
 	}
 }
 
@@ -272,7 +532,10 @@ class CommandBindingSource implements IUITemplateBindingSource, ICommandObserver
 		commands.observe(self);
 	}
 
-	/// The action or command a template names; the application's own
+	/// Stop updating command flags when the template is unmounted.
+	public void dispose() { self.commands.forget(self); }
+
+	/// The action or command a template names. The application's own
 	/// actions come first.
 	///
 	/// @param name the action name
@@ -380,7 +643,8 @@ class CommandBindingSource implements IUITemplateBindingSource, ICommandObserver
 /// previews, letting go commits one undo step, and a cancelled drag leaves
 /// the document as it was. Keyboard and assistive changes that arrive as a
 /// commit alone run as one command.
-class CommandSlider implements ISliderControlEventHandler {
+class CommandSlider implements ISliderControlEventHandler, ISliderGestureHandler, ICommandPreviewCancellation, ICallbackRegistration {
+	private SliderGesture _gesture = SliderGesture();
 	/// The dispatcher.
 	public Commands commands;
 	/// The command.
@@ -390,6 +654,10 @@ class CommandSlider implements ISliderControlEventHandler {
 	/// The command's other arguments.
 	public JSONValue fixed;
 	private CommandSession? _session = null;
+	private weak ISlider? _slider;
+	/// Optional mirror of accepted values and rollbacks, such as a prefab state cell.
+	public weak IDoubleHandler? observer;
+	private bool _promotePreview;
 	/// The outcome of the last commit, or null before one.
 	public CommandOutcome? last = null;
 
@@ -399,8 +667,11 @@ class CommandSlider implements ISliderControlEventHandler {
 	/// @param name the command; it should be an `IPreviewCommand`
 	/// @param argument the argument the value goes in
 	/// @param fixed the other arguments, or null
-	public CommandSlider(Commands commands, string name, string argument, JSONValue? fixed = null) {
+	/// @param promotePreview retain the live preview and its recorded samples
+	/// through a delegated history commit. Failure still cancels the gesture.
+	public CommandSlider(Commands commands, string name, string argument, JSONValue? fixed = null, bool promotePreview = false) {
 		self.commands = commands;
+		self._promotePreview = promotePreview;
 		self.name = name;
 		self.argument = argument;
 		self.fixed = fixed ?? JSONValue.makeObject();
@@ -411,10 +682,24 @@ class CommandSlider implements ISliderControlEventHandler {
 	/// @param slider the slider
 	/// @param owner the scope that owns the subscriptions
 	public void attach(ISlider slider, CallbackScope owner) {
-		slider.onPreview(self, owner);
-		slider.onCommit(self, owner);
-		slider.onCancel(self, owner);
+		self._gesture.attach(slider, self, owner);
+		self._slider = slider;
 	}
+
+	/// Whether this binding still accepts input.
+	public bool isOpen() { return self._gesture.isOpen(); }
+
+	/// Withdraw an unfinished preview without detaching the slider.
+	public bool interrupt() { return self._gesture.interrupt(); }
+
+	/// A model refresh may leave this slider alone during a live edit.
+	public bool previewing() { return self._gesture.previewing(); }
+
+	/// End an unfinished edit even when removal drops the release event.
+	public CallbackCancellation cancel() { return self._gesture.cancel(); }
+
+	/// Drain any in-flight callbacks without waiting.
+	public CallbackCancellation pollCompletion() { return self._gesture.pollCompletion(); }
 
 	private JSONValue args(double value) {
 		var args = JSONValue.parse(self.fixed.stringify());
@@ -422,29 +707,56 @@ class CommandSlider implements ISliderControlEventHandler {
 		return args;
 	}
 
-	/// Routes one slider event.
-	///
-	/// @param event the event
-	public void sliderEvent(SliderControlEvent event) {
+	private void publish(double value) {
+		var observer = self.observer;
+		if (observer != null) { observer.accept(value); }
+	}
+
+	/// Undo and competing commands can end a drag before the release.
+	public void previewCancelled(CommandSession session) {
+		if (session != self._session) { return; }
+		self._session = null;
+		self.interrupt();
+	}
+
+	/// Restore the original value unless another model has replaced it.
+	public void sliderCancelled(double initialValue) {
 		var session = self._session;
-		if (event.phase == CONTROL_PHASE_CANCEL) {
-			if (session != null) { session.cancel(); }
-			self._session = null;
-			return;
-		}
+		self._session = null;
+		if (session != null) { session.cancel(); }
+		var slider = self._slider;
+		self.publish(slider != null && slider.isOpen() ? slider.value() : initialValue);
+	}
+
+	/// Themed controls and native controls take the same command path.
+	public void sliderEvent(SliderControlEvent event) { self._gesture.deliver(self, event); }
+
+	/// Promote the final preview exactly once, or invoke a direct step.
+	public bool sliderChange(SliderControlEvent event, bool first) {
+		var session = self._session;
 		if (event.phase == CONTROL_PHASE_COMMIT) {
-			if (session != null && session.open) {
-				self.last = session.commit(self.args(event.value));
-			} else {
-				self.last = self.commands.invoke(self.name, self.args(event.value), COMMAND_SOURCE_INSPECTOR);
-			}
+			var args = self.args(event.value);
+			var outcome = session == null ? self.commands.invoke(self.name, args, COMMAND_SOURCE_INSPECTOR) : session.commit(args, self._promotePreview);
 			self._session = null;
-			return;
+			self.last = outcome;
+			if (!outcome.ok()) { return false; }
+		} else {
+			if (session == null) {
+				session = self.commands.begin(self.name, COMMAND_SOURCE_INSPECTOR, self);
+				if (session == null) { return false; }
+				self._session = session;
+				var entry = self.commands.registry.entry(self.name);
+				if (entry != null && entry.numberPreview != null) {
+					double initial = self._slider != null ? event.initialValue : event.value;
+					if (!session.prepareNumber(self.args(initial), self.argument)) { return false; }
+				}
+			}
+			if (session.numberPrepared) {
+				if (!session.updateNumber(event.value)) { return false; }
+			} else if (!session.update(self.args(event.value)).ok()) { return false; }
+			if (self._session != session || !session.open) { return false; }
 		}
-		if (session == null || !session.open) {
-			session = self.commands.begin(self.name, COMMAND_SOURCE_INSPECTOR);
-			self._session = session;
-		}
-		if (session != null) { session.update(self.args(event.value)); }
+		self.publish(event.value);
+		return true;
 	}
 }

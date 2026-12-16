@@ -76,7 +76,6 @@ NATIVE_CONTRACT = "a native call-contract record (record_types, result_record), 
 CLASS_INFO = "a ClassInfo member table (a dict) or class-member list, not a StructDecl"
 ACCESS_PATH = "flow analysis AccessPath.fields, the field names along a nullable path"
 IR_RECORD = "an IR record (IRStructDef / IRCompoundLiteral / IRTaggedUnionVariant), already lowered"
-RICH_ENUM_IR = "IR tagged-union variant fields, already lowered"
 PYTHON_ALLOWED = {
     "src/compiler/python/analyzer/declarations.py::DeclarationRegistry._register_class": (1, CLASS_INFO),
     "src/compiler/python/analyzer/declarations.py::InheritanceResolver._merge_parent": (2, CLASS_INFO),
@@ -93,7 +92,6 @@ PYTHON_ALLOWED = {
     "src/compiler/python/analyzer/ownership.py::CallableValueSemantics._is_bound_instance_method": (1, CLASS_INFO),
     "src/compiler/python/analyzer/types.py::TypeSystem.record_declarators": (1, OWNER),
     "src/compiler/python/analyzer/types.py::TypeSystem.record_members": (1, OWNER),
-    "src/compiler/python/application/modules.py::SharedDeclarations._provided": (1, RICH_ENUM_IR),
     "src/compiler/python/application/modules.py::FragmentLocalQualifier.qualify": (
         3,
         "rewrites lowered IR struct fields, tagged union variants and Objective-C ivars",

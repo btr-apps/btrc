@@ -3,6 +3,8 @@ import Library.Media.Image;
 import Library.Testing.Expect;
 import Library.UI.Native;
 import Library.UI.Native.ControlEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.SearchField;
@@ -24,6 +26,74 @@ void dispatchSearch(IMacOSView view) {
 	throw "Search notifications did not settle";
 }
 
+NSView mountedControl(IView control) {
+	var native = (IMacOSView?)control;
+	if (native == null) { throw "Expected an AppKit control"; }
+	return native.nativeView();
+}
+
+void nativeForm(IContainer host) {
+	var field = GUI.createTextField("Room");
+	var select = GUI.createSelect();
+	select.setItems(["Small", "Large"], 0);
+	var action = GUI.createButton("Apply");
+	var secret = GUI.createSecureTextField("Private");
+	if (secret == null) { throw "Missing native secure field"; }
+	host.attach(field);
+	host.attach(select);
+	host.attach(action);
+	host.attach(secret);
+	var view = mountedControl(field);
+	var input = (NSTextField?)view;
+	var popup = (NSPopUpButton?)mountedControl(select);
+	var button = (NSButton?)mountedControl(action);
+	var secure = (NSSecureTextField?)mountedControl(secret);
+	if (input == null || popup == null || button == null || secure == null) { throw "Expected native form controls"; }
+	var original = input.cell();
+	var secureCell = secure.cell();
+	double small = NSFont.systemFontSizeForControlSize(NSControlSizeSmall);
+	double regular = NSFont.systemFontSizeForControlSize(NSControlSizeRegular);
+	field.setFont(small);
+	select.setFont(small);
+	action.setFont(small);
+	Expect.isTrue(input.controlSize() == NSControlSizeSmall && popup.controlSize() == input.controlSize() && button.controlSize() == input.controlSize());
+	field.arrange(0.0, 0.0, 120.0, 60.0);
+	select.arrange(124.0, 0.0, 120.0, 60.0);
+	action.arrange(248.0, 0.0, 80.0, 26.0);
+	secret.arrange(0.0, 60.0, 120.0, 60.0);
+	Expect.isTrue(secureCell != null && secure.cell() == secureCell, "a tall slot retains the native secure cell");
+	var before = view.frame();
+	Expect.isTrue(before.size.height == field.fittingHeight() && before.size.height < 60.0);
+	input.setFocusRingType(NSFocusRingTypeNone);
+	field.setBorderless(true);
+	field.setBorderless(true);
+	Expect.isTrue(input.focusRingType() == NSFocusRingTypeNone && !input.isBordered() && !input.isBezeled() && !input.drawsBackground());
+	field.setBorderless(false);
+	Expect.isTrue(input.focusRingType() == NSFocusRingTypeNone && input.isBezeled());
+	input.setFocusRingType(NSFocusRingTypeExterior);
+	field.setBorderless(true);
+	field.setFont(regular);
+	field.setBorderless(false);
+	Expect.isTrue(input.focusRingType() == NSFocusRingTypeExterior && input.isBezeled() && input.cell() == original);
+	var after = view.frame();
+	Expect.isTrue(before.origin.y + before.size.height * 0.5 == after.origin.y + after.size.height * 0.5, "changing the field bezel keeps the original slot center");
+	select.setFont(regular);
+	double natural = select.fittingHeight();
+	Expect.isTrue(natural > 0.0 && natural < 60.0 && popup.controlSize() == NSControlSizeRegular);
+	select.setFont(20.0);
+	Expect.isTrue(select.fittingHeight() > natural && popup.controlSize() == NSControlSizeLarge);
+	select.setFont(regular);
+	Expect.isTrue(select.fittingHeight() == natural && mountedControl(select).frame().size.height == natural);
+	host.detach(secret);
+	host.detach(action);
+	host.detach(select);
+	host.detach(field);
+	secret.close();
+	action.close();
+	select.close();
+	field.close();
+}
+
 int main() {
 	double minimum = SearchField.minimumWidth(28.0);
 	GUI.initialize();
@@ -31,11 +101,16 @@ int main() {
 	var window = GUI.createWindow("Search", 380.0, 120.0);
 	var host = GUI.createContainer();
 	window.attachRoot(host);
+	nativeForm(host);
 	var search = SearchField("Search photos", owner, 0.2);
 	var listener = SearchRecorder();
 	search.onSearch(listener, owner);
 	var field = search.textField();
+	Expect.isTrue(field.accessibilityLabel() == "Search photos", "the placeholder names the native editor by default");
+	search.setPlaceholder("Filter photos");
+	Expect.isTrue(field.accessibilityLabel() == "Filter photos", "the accessible name follows a localized hint");
 	field.setAccessibilityLabel("Library search");
+	search.setPlaceholder("Search photos");
 	var editor = (IMacOSView?)field;
 	if (editor == null) { throw "Search editor has no native view"; }
 	var view = editor.nativeView();
@@ -59,8 +134,10 @@ int main() {
 	Expect.isTrue(SearchProbe.typeDraft(view), "the active native field editor accepts text");
 	dispatchSearch(editor);
 	Expect.isTrue(search.query() == "ocean" && listener.changes == 0 && search.isClearVisible(), "draft is debounced");
-	search.setFrame(0.0, 0.0, minimum, height + 12.0);
+	search.setFrame(0.0, 0.0, SearchField.minimumWidth(height), height + 12.0);
 	Expect.isTrue(SearchProbe.sameEditor(view), "a taller, narrower row keeps the editor centered at its native height with selection and focus");
+	search.setFrame(0.0, 0.0, search.fittingWidth() + height, height);
+	Expect.isTrue(SearchProbe.sameEditor(view), "growing the field preserves the live draft and selection");
 	Expect.isTrue(SearchProbe.clear(view), "native cancel button clears the draft");
 	dispatchSearch(editor);
 	Expect.isTrue(search.query().isEmpty() && !search.isClearVisible() && listener.changes == 1 && listener.last.isEmpty() && listener.submissions == 0, "clear cancels debounce and reports once");
@@ -77,8 +154,33 @@ int main() {
 	dispatchSearch(editor);
 	search.clear();
 	Expect.isTrue(field.text().isEmpty() && search.query().isEmpty() && listener.changes == 3, "programmatic clear replaces a live draft");
+	// Restore an identical draft before its queued change runs. A no-op
+	// native write must still retire the event without moving the caret.
+	search.setDebounceSeconds(0.0);
+	search.focus();
+	Expect.isTrue(SearchProbe.typeDraft(view));
+	search.setQuery("ocean");
+	dispatchSearch(editor);
+	Expect.isTrue(SearchProbe.sameEditor(view) && listener.changes == 3, "a matching restore preserves focus and selection silently");
+	Expect.isTrue(SearchProbe.command(view, true));
 	search.setQuery("forest");
-	search.clearButton().setToolTip("Clear library search");
+	dispatchSearch(editor);
+	Expect.isTrue(listener.submissions == 1 && search.query() == "forest" && field.text() == "forest", "a queued Return cannot submit the previous query");
+
+	// Switch modes before the next event drain. A draft belonging to the
+	// old mode cannot become a change in the newly enabled field.
+	search.focus();
+	Expect.isTrue(SearchProbe.typeDraft(view));
+	search.setEnabled(false);
+	search.setEnabled(true);
+	dispatchSearch(editor);
+	Expect.isTrue(listener.changes == 3 && search.query() == "forest" && field.text() == "forest", "reopening retains the published query");
+	search.setEnabled(false);
+	var clear = search.clearButton();
+	Expect.isTrue(!field.isEnabled() && !clear.isEnabled(), "a separate clear target inherits the disabled state");
+	search.setEnabled(true);
+	Expect.isTrue(field.isEnabled() && clear.isEnabled());
+	clear.setToolTip("Clear library search");
 	Expect.isTrue(search.isClearVisible() && field.text() == "forest", "a configurable clear button preserves the editor");
 	var ink = RGBA(183, 183, 185);
 	var background = RGBA(20, 22, 24);
@@ -86,6 +188,10 @@ int main() {
 	search.setAppearance(background, ink, ink, ink);
 	Expect.isTrue(field == search.textField() && field.text() == "forest" && search.iconRevision() == 1 && search.isClearVisible());
 	Expect.isTrue(SearchProbe.customStyle(view), "custom chrome reuses the same editor without extra search icons");
+	search.setFrame(0.0, 0.0, 1.0, height);
+	Expect.isTrue(SearchProbe.customStyle(view), "a collapsed row contains its editor, icons and clear target");
+	search.setFrame(0.0, 0.0, search.fittingWidth(), height);
+	Expect.isTrue(SearchProbe.customStyle(view) && field.text() == "forest" && field.accessibilityLabel() == "Library search", "resizing retains the query and accessible name");
 	owner.cancel();
 	window.close();
 	GUI.close();

@@ -308,6 +308,15 @@ int main() {
 	bool unattachedRejected = false;
 	try { view.arrange(20.0, 58.0, 150.0, 32.0); } catch (string error) { unattachedRejected = true; }
 	Expect.isTrue(unattachedRejected);
+	first.setFont(13.0);
+	double regular = first.fittingHeight();
+	first.setFont(10.0);
+	double mini = first.fittingHeight();
+	first.setFont(11.0);
+	double small = first.fittingHeight();
+	Expect.isTrue(mini > 0.0 && mini <= small && small <= regular && mini < regular);
+	first.setFont(13.0);
+	Expect.isTrue(first.fittingHeight() == regular);
 	first.setFont(18.0);
 	second.setFont(18.0);
 	first.setSystemSymbol("folder");

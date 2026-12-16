@@ -164,6 +164,12 @@ struct DspMeterParams {
 	buf[idxR] = DSP_SQRT_HALF * (left - right);
 }
 
+/// One stationary scale per plane, including mono and auxiliary channels.
+@gpu(compute) void dspStudioGain(ElementIndex element, DspShapeParams params, ReadBuffer<float> gains, ReadBuffer<float> input, ReadWriteBuffer<float> output) {
+	int i = element.index;
+	output[i] = dspStudioGainSample(input[i], gains[i / params.frames]);
+}
+
 /// Applies per-sample linearly smoothed stereo gain/pan ramps across all tracks in parallel.
 @gpu(compute) void dspGainPanRamp(ElementIndex element, DspShapeParams params, ReadBuffer<float> trackGains, ReadWriteBuffer<float> signal) {
 	int i = element.index;
@@ -622,14 +628,10 @@ struct DspDynamicsGPUParams {
 	int t = trackIdx.index;
 	int trackBase = t * params.channels * params.frames;
 	float envDb = params.isGate != 0 ? -80.0f : 0.0f;
-	int gateOpen = 0;
-	int holdRemaining = 0;
+	DspGateLatch gate = {0, 0};
 	float minGrDb = 0.0f;
 	float dryMix = 1.0f - params.mix;
-	float safeRatio = max(params.ratio, 1.0f);
-	float negInvSlope = -(1.0f - 1.0f / safeRatio);
-	float halfKnee = 0.5f * max(params.kneeDb, 0.0f);
-	float kneeQuadScale = halfKnee > 1.0e-4f ? (negInvSlope / (2.0f * max(params.kneeDb, 1.0e-4f))) : 0.0f;
+	DspCompressorCurve curve = dspPrepareCompressorCurve(params.ratio, params.kneeDb);
 	if (params.channels <= 2) {
 		float scPrevX0 = 0.0f;
 		float scPrevY0 = 0.0f;
@@ -658,40 +660,12 @@ struct DspDynamicsGPUParams {
 			float levelDb = dspLinearToDb(detectorPeak);
 			float targetGrDb = 0.0f;
 			if (params.isGate != 0) {
-				float closeThresh = params.thresholdDb - params.hysteresisDb;
-				if (gateOpen != 0) {
-					if (levelDb >= closeThresh) {
-						holdRemaining = params.holdSamples;
-					} else if (holdRemaining > 0) {
-						holdRemaining = holdRemaining - 1;
-					} else {
-						gateOpen = 0;
-					}
-				} else if (levelDb >= params.thresholdDb) {
-					gateOpen = 1;
-					holdRemaining = params.holdSamples;
-				}
-				targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
-				float coeff = targetGrDb > envDb ? params.attackCoeff : params.releaseCoeff;
-				envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+				gate = dspGateStep(gate, levelDb, params.thresholdDb, params.thresholdDb - params.hysteresisDb, params.holdSamples);
+				targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
 			} else {
-				float over = levelDb - params.thresholdDb;
-				if (halfKnee > 1.0e-4f) {
-					if (over <= -halfKnee) {
-						targetGrDb = 0.0f;
-					} else if (over < halfKnee) {
-						float kx = over + halfKnee;
-						targetGrDb = kneeQuadScale * (kx * kx);
-					} else {
-						targetGrDb = negInvSlope * over;
-					}
-				} else {
-					targetGrDb = over > 0.0f ? negInvSlope * over : 0.0f;
-				}
-				float coeff = targetGrDb < envDb ? params.attackCoeff : params.releaseCoeff;
-				envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+				targetGrDb = dspPreparedCompressorGainDb(curve, levelDb - params.thresholdDb);
 			}
-			envDb = dspSanitizeSample(envDb);
+			envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, params.isGate, params.attackCoeff, params.releaseCoeff);
 			if (envDb < minGrDb) { minGrDb = envDb; }
 			float gainLin = dspDbToLinear(envDb) * params.makeupLinear;
 			float totalGain = dryMix + gainLin * params.mix;
@@ -727,28 +701,12 @@ struct DspDynamicsGPUParams {
 		float levelDb = dspLinearToDb(detectorPeak);
 		float targetGrDb = 0.0f;
 		if (params.isGate != 0) {
-			float closeThresh = params.thresholdDb - params.hysteresisDb;
-			if (gateOpen != 0) {
-				if (levelDb >= closeThresh) {
-					holdRemaining = params.holdSamples;
-				} else if (holdRemaining > 0) {
-					holdRemaining = holdRemaining - 1;
-				} else {
-					gateOpen = 0;
-				}
-			} else if (levelDb >= params.thresholdDb) {
-				gateOpen = 1;
-				holdRemaining = params.holdSamples;
-			}
-			targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
-			float coeff = targetGrDb > envDb ? params.attackCoeff : params.releaseCoeff;
-			envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+			gate = dspGateStep(gate, levelDb, params.thresholdDb, params.thresholdDb - params.hysteresisDb, params.holdSamples);
+			targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
 		} else {
 			targetGrDb = dspCompressorGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
-			float coeff = targetGrDb < envDb ? params.attackCoeff : params.releaseCoeff;
-			envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
 		}
-		envDb = dspSanitizeSample(envDb);
+		envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, params.isGate, params.attackCoeff, params.releaseCoeff);
 		if (envDb < minGrDb) { minGrDb = envDb; }
 		float gainLin = dspDbToLinear(envDb) * params.makeupLinear;
 		float totalGain = dryMix + gainLin * params.mix;
@@ -925,21 +883,15 @@ struct DspStripFinishParams {
 	float scYR = (params.useState != 0 && isStereo != 0) ? planeState[9 * nPlanes + p1] : 0.0f;
 
 	float envDb = params.isGate != 0 ? -80.0f : 0.0f;
-	int gateOpen = 0;
-	int holdRemaining = 0;
+	DspGateLatch gate = {0, 0};
 	if (params.useState != 0 && trackState[3 * nTracks + t] > 0.5f) {
 		envDb = trackState[0 * nTracks + t];
-		gateOpen = trackState[1 * nTracks + t] > 0.5f ? 1 : 0;
-		holdRemaining = (int)trackState[2 * nTracks + t];
+		gate.isOpen = trackState[1 * nTracks + t] > 0.5f ? 1 : 0;
+		gate.remaining = (int)trackState[2 * nTracks + t];
 	}
 
 	float dryMix = 1.0f - params.mix;
-	float safeRatio = max(params.ratio, 1.0f);
-	float negInvSlope = -(1.0f - 1.0f / safeRatio);
-	float halfKnee = 0.5f * max(params.kneeDb, 0.0f);
-	float kneeQuadScale = halfKnee > 1.0e-4f ? (negInvSlope / (2.0f * max(params.kneeDb, 1.0e-4f))) : 0.0f;
-	float atkCoeff = params.attackCoeff;
-	float relCoeff = params.releaseCoeff;
+	DspCompressorCurve curve = dspPrepareCompressorCurve(params.ratio, params.kneeDb);
 	float scPole = params.scHpPole;
 
 	for (int f = 0; f < params.frames; f++) {
@@ -967,40 +919,12 @@ struct DspStripFinishParams {
 		float levelDb = dspLinearToDb(detectorPeak);
 		float targetGrDb = 0.0f;
 		if (params.isGate != 0) {
-			float closeThresh = params.thresholdDb - params.hysteresisDb;
-			if (gateOpen != 0) {
-				if (levelDb >= closeThresh) {
-					holdRemaining = params.holdSamples;
-				} else if (holdRemaining > 0) {
-					holdRemaining = holdRemaining - 1;
-				} else {
-					gateOpen = 0;
-				}
-			} else if (levelDb >= params.thresholdDb) {
-				gateOpen = 1;
-				holdRemaining = params.holdSamples;
-			}
-			targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
-			float coeff = targetGrDb > envDb ? atkCoeff : relCoeff;
-			envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+			gate = dspGateStep(gate, levelDb, params.thresholdDb, params.thresholdDb - params.hysteresisDb, params.holdSamples);
+			targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, params.thresholdDb, params.ratio, params.kneeDb);
 		} else {
-			float over = levelDb - params.thresholdDb;
-			if (halfKnee > 1.0e-4f) {
-				if (over <= -halfKnee) {
-					targetGrDb = 0.0f;
-				} else if (over < halfKnee) {
-					float kx = over + halfKnee;
-					targetGrDb = kneeQuadScale * (kx * kx);
-				} else {
-					targetGrDb = negInvSlope * over;
-				}
-			} else {
-				targetGrDb = over > 0.0f ? negInvSlope * over : 0.0f;
-			}
-			float coeff = targetGrDb < envDb ? atkCoeff : relCoeff;
-			envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+			targetGrDb = dspPreparedCompressorGainDb(curve, levelDb - params.thresholdDb);
 		}
-		envDb = dspSanitizeSample(envDb);
+		envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, params.isGate, params.attackCoeff, params.releaseCoeff);
 		float gainLin = dspDbToLinear(envDb) * params.makeupLinear;
 		float totalGain = dryMix + gainLin * params.mix;
 		output[ch0Base + f] = yL * totalGain;
@@ -1015,8 +939,8 @@ struct DspStripFinishParams {
 			planeState[9 * nPlanes + p1] = scYR;
 		}
 		trackState[0 * nTracks + t] = envDb;
-		trackState[1 * nTracks + t] = (float)gateOpen;
-		trackState[2 * nTracks + t] = (float)holdRemaining;
+		trackState[1 * nTracks + t] = (float)gate.isOpen;
+		trackState[2 * nTracks + t] = (float)gate.remaining;
 		trackState[3 * nTracks + t] = 1.0f;
 	}
 }
@@ -2245,19 +2169,10 @@ struct DspLufsGPUParams {
 	int base = planeIdx.index * params.frames;
 	DspBiquadCoeffs s1 = params.stage1;
 	DspBiquadCoeffs s2 = params.stage2;
-	float z1a = 0.0f;
-	float z2a = 0.0f;
-	float z1b = 0.0f;
-	float z2b = 0.0f;
+	DspKWeightState state = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 	for (int f = 0; f < params.frames; f++) {
-		float x = input[base + f];
-		float y1 = s1.b0 * x + z1a;
-		z1a = dspSanitizeSample(s1.b1 * x - s1.a1 * y1 + z2a);
-		z2a = dspSanitizeSample(s1.b2 * x - s1.a2 * y1);
-		float y2 = s2.b0 * y1 + z1b;
-		z1b = dspSanitizeSample(s2.b1 * y1 - s2.a1 * y2 + z2b);
-		z2b = dspSanitizeSample(s2.b2 * y1 - s2.a2 * y2);
-		kWeighted[base + f] = y2;
+		state = dspKWeightStep(state, s1, s2, dspLoudnessSample(input[base + f]));
+		kWeighted[base + f] = state.filtered;
 	}
 }
 
@@ -2267,28 +2182,28 @@ struct DspLufsGPUParams {
 	int track = idx / params.chunksPerTrack;
 	int chunk = idx % params.chunksPerTrack;
 	int fStart = chunk * params.chunkFrames;
-	int fEnd = fStart + params.chunkFrames;
-	if (fEnd > params.frames) { fEnd = params.frames; }
+	int fEnd = fStart > params.frames - params.chunkFrames ? params.frames : fStart + params.chunkFrames;
 	int trackBase = track * params.channels * params.frames;
 	DspKahan sumSq = {0.0f, 0.0f};
 	float tp = 0.0f;
 	for (int c = 0; c < params.channels; c++) {
 		int planeBase = trackBase + c * params.frames;
-		float s11 = (fStart - 5 >= 0 && fStart - 5 < params.frames) ? input[planeBase + fStart - 5] : 0.0f;
-		float s10 = (fStart - 4 >= 0 && fStart - 4 < params.frames) ? input[planeBase + fStart - 4] : 0.0f;
-		float s9 = (fStart - 3 >= 0 && fStart - 3 < params.frames) ? input[planeBase + fStart - 3] : 0.0f;
-		float s8 = (fStart - 2 >= 0 && fStart - 2 < params.frames) ? input[planeBase + fStart - 2] : 0.0f;
-		float s7 = (fStart - 1 >= 0 && fStart - 1 < params.frames) ? input[planeBase + fStart - 1] : 0.0f;
-		float s6 = (fStart >= 0 && fStart < params.frames) ? input[planeBase + fStart] : 0.0f;
-		float s5 = (fStart + 1 >= 0 && fStart + 1 < params.frames) ? input[planeBase + fStart + 1] : 0.0f;
-		float s4 = (fStart + 2 >= 0 && fStart + 2 < params.frames) ? input[planeBase + fStart + 2] : 0.0f;
-		float s3 = (fStart + 3 >= 0 && fStart + 3 < params.frames) ? input[planeBase + fStart + 3] : 0.0f;
-		float s2 = (fStart + 4 >= 0 && fStart + 4 < params.frames) ? input[planeBase + fStart + 4] : 0.0f;
-		float s1 = (fStart + 5 >= 0 && fStart + 5 < params.frames) ? input[planeBase + fStart + 5] : 0.0f;
+		int start = planeBase + fStart;
+		float s11 = fStart >= 5 ? dspLoudnessSample(input[start - 5]) : 0.0f;
+		float s10 = fStart >= 4 ? dspLoudnessSample(input[start - 4]) : 0.0f;
+		float s9 = fStart >= 3 ? dspLoudnessSample(input[start - 3]) : 0.0f;
+		float s8 = fStart >= 2 ? dspLoudnessSample(input[start - 2]) : 0.0f;
+		float s7 = fStart >= 1 ? dspLoudnessSample(input[start - 1]) : 0.0f;
+		float s6 = dspLoudnessSample(input[start]);
+		float s5 = fStart < params.frames - 1 ? dspLoudnessSample(input[start + 1]) : 0.0f;
+		float s4 = fStart < params.frames - 2 ? dspLoudnessSample(input[start + 2]) : 0.0f;
+		float s3 = fStart < params.frames - 3 ? dspLoudnessSample(input[start + 3]) : 0.0f;
+		float s2 = fStart < params.frames - 4 ? dspLoudnessSample(input[start + 4]) : 0.0f;
+		float s1 = fStart < params.frames - 5 ? dspLoudnessSample(input[start + 5]) : 0.0f;
 		for (int f = fStart; f < fEnd; f++) {
-			float s0 = (f + 6 < params.frames) ? input[planeBase + f + 6] : 0.0f;
+			float s0 = f < params.frames - 6 ? dspLoudnessSample(input[planeBase + f + 6]) : 0.0f;
 			sumSq = dspKahanAdd(sumSq, s6 * s6);
-			tp = max(tp, max(dspAbs(s6), dspTruePeak4xLocal(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11)));
+			tp = max(tp, dspTruePeak4xLocal(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11));
 			s11 = s10;
 			s10 = s9;
 			s9 = s8;
@@ -2312,8 +2227,7 @@ struct DspLufsGPUParams {
 	int track = idx / params.numSubBlocks;
 	int sb = idx % params.numSubBlocks;
 	int fStart = sb * params.subBlockFrames;
-	int fEnd = fStart + params.subBlockFrames;
-	if (fEnd > params.frames) { fEnd = params.frames; }
+	int fEnd = fStart > params.frames - params.subBlockFrames ? params.frames : fStart + params.subBlockFrames;
 	int count = fEnd - fStart;
 	if (count <= 0) {
 		subBlockEnergy[idx] = 0.0f;

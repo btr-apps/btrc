@@ -201,7 +201,9 @@ class ObjcNativeLowerer:
             return
         native = self._objective_c_unit(declaration)
         if declaration.name in self._analyzed.native_owned_globals:
-            self._emit_objective_c_object_global(declaration, native)
+            self._emit_object_source(
+                declaration, native, f"__btrc_objc_read_{declaration.name}", declaration.type, IRVar(declaration.name)
+            )
             return
         name = f"__btrc_objc_address_{declaration.name}"
         return_type = CType(text=self._types.render(declaration.type) + "*")
@@ -215,11 +217,28 @@ class ObjcNativeLowerer:
         )
         self._session.module.function_decls.append(IRFunctionDecl(name=name, return_type=return_type, params=[]))
 
-    def _emit_objective_c_object_global(self, declaration, native):
+    def emit_factory(self, declaration, name):
+        self._emit_object_source(
+            declaration, self._objective_c_unit(declaration), name, declaration.return_type, IRCall(declaration.name, [])
+        )
+
+    @staticmethod
+    def _forward_resource(native, resource):
+        forward = IRStructForward(name=f"__btrc_native_{resource}")
+        if forward not in native.struct_forwards:
+            native.struct_forwards.append(forward)
+
+    def _emit_object_source(self, declaration, native, name, projected, value):
+        # ARC balances the SDK's +0/+1 result before the pool drains. Export
+        # one retained handle, just as for an ordinary method result.
         module = self._session.module
-        name = f"__btrc_objc_read_{declaration.name}"
         adapter = f"{name}_adapter"
-        result_type = CType(text=self._types.render(declaration.type))
+        result_type = CType(text=self._types.render(projected))
+        factory = isinstance(value, IRCall)
+        if not factory and self._analyzed.class_table[projected.base].native_language == "c":
+            self._forward_resource(native, projected.base)
+        action = "in" if factory else "reading"
+        kind = "call" if factory else "global"
         result = IRVar(name="nativeResult")
         parameters = [IRParam(c_type=CType(text=result_type.text + "*"), name="nativeResult")]
         boundary = IRObjectiveCExceptionBoundary(
@@ -227,7 +246,7 @@ class ObjcNativeLowerer:
                 stmts=[
                     IRAssign(
                         target=IRDeref(expr=result),
-                        value=IRCast(target_type=result_type, expr=IRVar(name=declaration.name), bridge="retain"),
+                        value=IRCast(target_type=result_type, expr=value, bridge="retain"),
                     ),
                     IRReturn(value=IRLiteral(text="0")),
                 ]
@@ -251,7 +270,7 @@ class ObjcNativeLowerer:
                     stmts=[
                         IRExprStmt(
                             expr=self._boundary.throw_call(
-                                IRLiteral(text=json.dumps(f"Objective-C exception reading {declaration.name}"))
+                                IRLiteral(text=json.dumps(f"Objective-C exception {action} {declaration.name}"))
                             )
                         ),
                     ]
@@ -280,9 +299,9 @@ class ObjcNativeLowerer:
                     ),
                 ),
             )
-        if not declaration.type.is_nullable:
+        if not projected.is_nullable:
             statements.append(
-                self._boundary.objective_c_null_guard(result, f"Objective-C global {declaration.name}: null result")
+                self._boundary.objective_c_null_guard(result, f"Objective-C {kind} {declaration.name}: null result")
             )
         statements.append(IRReturn(value=result))
         module.function_decls.append(IRFunctionDecl(name=name, return_type=result_type, params=[], is_static=True))
@@ -334,6 +353,14 @@ class ObjcNativeLowerer:
                 info = self._analyzed.class_table.get(parameter.type.base)
                 if index in callbacks:
                     native_arguments.append(IRLiteral("0"))
+                elif contract.resource_parameters and (resource := contract.resource_parameters[index]):
+                    self._forward_resource(native, resource)
+                    target = contract.toll_free_class(resource)
+                    native_arguments.append(
+                        IRCast(CType(target + "*"), argument, bridge="borrow")
+                        if target
+                        else IRCast(CType(resource), argument)
+                    )
                 elif info is not None and info.native_language:
                     native_arguments.append(
                         IRCast(self._objective_c_object_type(parameter.type.base), argument, bridge="borrow")
@@ -468,11 +495,12 @@ class ObjcNativeLowerer:
             message = IRVar("nativeMessage")
             if contract.error_outputs:
                 statements.append(IRVarDecl(CType("char"), message.name, array_size=IRLiteral("1024")))
-            required = [
-                parameter.name
-                for index, parameter in enumerate(method.params)
-                if index in callbacks or (parameter.type.pointer_depth > 0 and not parameter.type.is_nullable)
-            ]
+            required = []
+            for index, parameter in enumerate(method.params):
+                info = self._analyzed.class_table.get(parameter.type.base)
+                pointer = parameter.type.pointer_depth > 0 or (info is not None and info.native_language)
+                if index in callbacks or (pointer and not parameter.type.is_nullable):
+                    required.append(parameter.name)
             if not class_factory:
                 required.insert(0, "self")
             for parameter in required:

@@ -648,16 +648,11 @@ class OwnershipSemantics {
 	@noreturn
 	public void failOpaqueOperand(Node expression, string operation, bool typedDeclaration) {
 		int line = self.context.sourceLineFor(expression.line);
-		if (typedDeclaration) {
-			fprintf(stderr, "error: opaque C operand at %d:%d precedes an ordered sibling in %s; cast it explicitly or provide a typed declaration\n", line, expression.col, operation);
-		} else {
-			fprintf(stderr, "error: opaque C operand at %d:%d precedes an ordered sibling in %s; cast it explicitly\n", line, expression.col, operation);
-		}
-		exit(1);
+		string remedy = typedDeclaration ? "cast it explicitly or provide a typed declaration" : "cast it explicitly";
+		throw f"error: opaque C operand at {line}:{expression.col} precedes an ordered sibling in {operation}; {remedy}";
 	}
 
 	public void failOpaqueCallCleanup(Node call) {
-		fprintf(stderr, "error: opaque C call result at %d:%d cannot cross an ownership cleanup boundary; provide a typed declaration or exact hosted ABI contract\n", self.context.sourceLineFor(call.line), call.col);
-		exit(1);
+		throw f"error: opaque C call result at {self.context.sourceLineFor(call.line)}:{call.col} cannot cross an ownership cleanup boundary; provide a typed declaration or exact hosted ABI contract";
 	}
 }

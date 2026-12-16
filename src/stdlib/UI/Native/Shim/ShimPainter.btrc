@@ -7,7 +7,7 @@ import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSampler;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
-import Library.UI.Native.GPUFrameStream;
+import Library.GPU.GPUFrameStream;
 import Library.UI.Native.Shim.ShimContext;
 import Library.UI.Native.Shim.ShimPainterShaders;
 import Library.UI.Native.Shim.ShimControls;

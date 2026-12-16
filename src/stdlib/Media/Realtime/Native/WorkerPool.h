@@ -89,9 +89,13 @@ int btrcRealtimePoolRunTimed(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int
 void btrcRealtimePoolBeginPeriod(BtrcRealtimePool pool);
 void btrcRealtimePoolEndPeriod(BtrcRealtimePool pool);
 long long btrcRealtimeNowNanoseconds(void);
+/* Clock identifiers and CPU accounting records belong to the target ABI. */
+long long btrcRealtimeMonotonicNanoseconds(void);
+long long btrcRealtimeCpuNanoseconds(int process);
 
 /* Any thread. */
 int btrcRealtimePromoteCurrentThread(long long periodNanoseconds);
+int btrcRealtimeDemoteCurrentThread(void);
 int btrcRealtimePerformanceCores(void);
 
 #endif

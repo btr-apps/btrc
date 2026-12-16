@@ -240,6 +240,7 @@ void repeatsCoalesce() {
 		commands.invoke("note.rename", args(f"{{\"id\": \"n1\", \"text\": \"{text}\"}}"));
 	}
 	Expect.intEq(commands.history.undoCount, 3, "typing into one note is one step");
+	Expect.isTrue(commands.history.sizeBytes == 9LL, "typing retains each before and after string once per edit");
 	commands.history.clock += 0.2;
 	commands.invoke("note.rename", args("{\"id\": \"n2\", \"text\": \"dog\"}"));
 	Expect.intEq(commands.history.undoCount, 4, "another note is another step");
@@ -271,6 +272,7 @@ void sessionsAreOneStep() {
 	var done = drag.commit(args("{\"weight\": 5}"));
 	Expect.isTrue(done.ok() && notes.weight == 5.0 && weight.shown == -1.0, "commit performs once");
 	Expect.intEq(commands.history.undoCount, 1, "one history step");
+	Expect.isTrue(commands.history.sizeBytes == 16LL, "a snapshot step holds its two endpoints");
 	commands.undo();
 	Expect.isTrue(notes.weight == 1.0, "the snapshot edit restores the weight");
 	CommandSession cancelled = session(commands);
@@ -287,6 +289,20 @@ void sessionsAreOneStep() {
 	Expect.isTrue(weight.shown == -1.0 && notes.weight == 1.0 && commands.history.undoCount == 0);
 }
 
+class PublishNotes implements IHistoryCommit {
+	private Notes _notes;
+	public int count = 0;
+	public int rows = -1;
+	public bool busy = true;
+
+	public PublishNotes(Notes notes) { self._notes = notes; }
+	public void commitHistory() {
+		self.count++;
+		self.rows = self._notes.ids.length;
+		if (self.busy) { throw "queue full"; }
+	}
+}
+
 void transactionsAreAtomic() {
 	var notes = Notes();
 	var commands = make(notes, SetWeight(notes));
@@ -301,8 +317,22 @@ void transactionsAreAtomic() {
 	var thrown = commands.transaction("Paste Notes", ThrowingBody());
 	Expect.isTrue(!thrown.ok() && notes.digest() == after && commands.history.undoCount == 1, "a throwing body rolls back too");
 	Expect.isTrue(thrown.reason.contains("the clipboard went away"), "and says why");
-	commands.undo();
+	var publish = PublishNotes(notes);
+	var revision = commands.revision;
+	Expect.isFalse(commands.undo(COMMAND_SOURCE_INTERNAL, publish).ok());
+	Expect.isTrue(publish.count == 1 && publish.rows == 0 && notes.digest() == after);
+	Expect.isTrue(commands.revision == revision && commands.canUndo && !commands.canRedo);
+	publish.busy = false;
+	Expect.isTrue(commands.undo(COMMAND_SOURCE_INTERNAL, publish).ok());
 	Expect.intEq(notes.ids.length, 0, "the successful paste undoes as one");
+	revision = commands.revision;
+	publish.busy = true;
+	Expect.isFalse(commands.redo(COMMAND_SOURCE_INTERNAL, publish).ok());
+	Expect.isTrue(publish.count == 3 && publish.rows == 3 && notes.ids.length == 0);
+	Expect.isTrue(commands.revision == revision && !commands.canUndo && commands.canRedo);
+	publish.busy = false;
+	Expect.isTrue(commands.redo(COMMAND_SOURCE_INTERNAL, publish).ok() && notes.digest() == after);
+	Expect.intEq(publish.count, 4, "one publication attempt per complete replay");
 }
 
 void savePointDecidesDirty() {
@@ -379,6 +409,32 @@ void queriesAndOutsideChanges() {
 		threw = true;
 	}
 	Expect.isTrue(threw, "strict mode throws");
+}
+
+void retainedHistoryBoundary() {
+	var notes = Notes();
+	var commands = make(notes, SetWeight(notes));
+	var history = commands.history;
+	history.limit = 2;
+	for text in ["a", "b", "c", "d"] { commands.invoke("note.add", args(f"{{\"text\": \"{text}\"}}")); }
+	Expect.isTrue(commands.undo().ok() && commands.undo().ok());
+	Expect.isTrue(notes.ids.length == 2 && history.position == 2LL && history.isDirty, "evicted edits still affect the document");
+	Expect.isTrue(history.sizeBytes == 2LL && history.redoCount == 2);
+	history.markSaved();
+	Expect.isTrue(commands.redo().ok() && history.isDirty);
+	Expect.isTrue(commands.undo().ok() && !history.isDirty, "the saved boundary is reachable");
+	Expect.isTrue(!commands.invoke("note.rename", args("{\"id\": \"missing\", \"text\": \"x\"}")).ok());
+	Expect.isTrue(history.redoCount == 2 && !history.isDirty, "refused edit preserves the future");
+	commands.invoke("note.add", args("{\"text\": \"branch\"}"));
+	Expect.isTrue(history.sizeBytes == 6LL && !history.canRedo && history.isDirty);
+	history.limit = 3;
+	for text in ["x", "y", "z"] { commands.invoke("note.add", args(f"{{\"text\": \"{text}\"}}")); }
+	Expect.isTrue(history.undoCount == 3 && history.sizeBytes == 3LL);
+	history.limit = 0;
+	commands.invoke("note.add", args("{\"text\": \"no history\"}"));
+	Expect.isTrue(!history.canUndo && history.isDirty && history.sizeBytes == 0LL);
+	history.clear();
+	Expect.isTrue(!history.isDirty && !history.canRedo && history.position == 0LL);
 }
 
 void limitsAndJournal() {
@@ -510,6 +566,8 @@ class ProjectPreview implements INumberPreviewCommand {
 	public CommandArguments? seed = null;
 	public Commands? reenter = null;
 
+	public IDeferredEdit? staged = null;
+
 	public ProjectPreview(ProjectHistory project) { self._project = project; }
 
 	public CommandAvailability availability(CommandArguments? args) {
@@ -535,18 +593,81 @@ class ProjectPreview implements INumberPreviewCommand {
 		return self.mode != 3;
 	}
 
-	public void preview(CommandArguments args, CommandContext context) { self.live = args.number("weight"); }
+	public void preview(CommandArguments args, CommandContext context) {
+		self.live = args.number("weight");
+		if (self.mode == 6) { throw "partial preview"; }
+	}
 
-	public void cancelPreview(CommandContext context) { self.live = self.committed; self.restores++; }
+	public void cancelPreview(CommandContext context) {
+		self.live = self.committed;
+		self.restores++;
+		if (self.mode == 7) { throw "partial rollback"; }
+	}
 
 	public CommandResult perform(CommandArguments args, CommandContext context) {
 		self.atCommit = self.live;
+		var staged = self.staged;
+		if (staged != null) { return CommandResult.deferred(staged, cancelOnUndo=true); }
 		if (self._project.refuse) { return CommandResult.refuse("the target moved"); }
 		if (self._project.fail) { throw "session closed"; }
 		self.committed = args.number("weight");
 		self.live = self.committed;
 		return self._project.perform(args, context);
 	}
+}
+
+class PreviewControl implements ICommandPreviewCancellation {
+	public ProjectPreview model;
+	public int cancelled = 0;
+
+	public PreviewControl(ProjectPreview model) { self.model = model; }
+
+	public void previewCancelled(CommandSession session) {
+		Expect.isTrue(!session.open && self.model.live == self.model.committed, "model restores before its control");
+		self.cancelled++;
+		session.cancel();
+	}
+}
+
+void reversiblePreviews() {
+	var project = ProjectHistory();
+	var commands = Commands(project, project);
+	var handler = ProjectPreview(project);
+	var control = PreviewControl(handler);
+	commands.registry.addNumberPreview(CommandSpec.edit("note.weight", "Set Weight").argument(ArgumentSpec.number("weight")), handler);
+	commands.registry.add(CommandSpec.edit("project.add", "Add"), project);
+	var value = args("{\"weight\":4}");
+	for attempt in [0, 1, 2, 3, 4, 5] {
+		var drag = commands.begin("note.weight", COMMAND_SOURCE_GESTURE, control);
+		if (drag == null) { throw "Cannot start preview"; }
+		handler.mode = attempt == 0 ? 6 : 0;
+		if (attempt == 5) {
+			Expect.isTrue(drag.prepareNumber(value, "weight") && drag.updateNumber(3.0));
+			Expect.isTrue(commands.invoke("project.add").ok());
+		} else {
+			var update = drag.update(value);
+			if (attempt == 0) { Expect.isTrue(update.kind == OUTCOME_FAILED); }
+			else { Expect.isTrue(update.ok() && handler.live == 4.0); }
+			if (attempt == 1) { Expect.isTrue(commands.undo().ok() && project.undos == 0); }
+			if (attempt == 2) {
+				handler.mode = 5;
+				Expect.isTrue(drag.commit(value, true).kind == OUTCOME_REJECTED);
+			}
+			if (attempt == 3) {
+				handler.mode = 7;
+				Expect.isTrue(drag.commit(value).kind == OUTCOME_FAILED);
+			}
+			if (attempt == 4) { Expect.isTrue(commands.invoke("project.add").ok()); }
+		}
+		drag.cancel();
+		Expect.isTrue(!drag.open && !drag.commit(value, true).ok(), "a late release cannot edit");
+		Expect.isTrue(control.cancelled == attempt + 1 && handler.restores == control.cancelled, "one rollback per gesture");
+	}
+	Expect.isTrue(commands.revision == 2LL && project.depth == 3 && commands.history.undoCount == 0);
+	var success = commands.begin("note.weight", COMMAND_SOURCE_GESTURE, control);
+	if (success == null) { throw "Cannot start final preview"; }
+	Expect.isTrue(success.update(value).ok() && success.commit(value).ok());
+	Expect.isTrue(control.cancelled == 6 && handler.committed == 4.0 && project.depth == 4, "successful commit never rolls back its control");
 }
 
 void previewPromotion() {
@@ -783,6 +904,7 @@ void preparedJournal(Vector<string> lines) {
 	var project = ProjectHistory();
 	var staged = StagedHistory(project);
 	var commands = Commands(project, project, staged);
+	commands.addHistoryAlias("project.undo", false);
 	staged.dispatcher = commands;
 	var journal = CommandJournal(commands);
 	bool cancelled = false;
@@ -831,6 +953,7 @@ void preparedHistory() {
 	Expect.isTrue(journal.at(0).get("job").asString() == job && journal.at(0).get("outcome").asString() == "pending");
 	Expect.isTrue(journal.at(journal.length - 1).get("outcome").asString() == "done");
 	preparedJournal(channel.journal.lines);
+	preparedJournal(["{\"name\":\"project.undo\"}"]);
 	var again = channel.answer("redo", JSONValue.makeObject());
 	if (again == null) { throw "missing pending redo"; }
 	string redoJob = again.get("job").asString();
@@ -888,7 +1011,354 @@ void preparedHistory() {
 	staged.dispatcher = null;
 }
 
+/* Control delivery explicitly. A second invocation gets its own captured
+ * value even when the caller reuses the same JSON argument object. */
+class StageWeight implements ICommand {
+	public Notes notes;
+	public ProjectHistory? project = null;
+	public weak Commands? dispatcher = null;
+	public string mode = "";
+	public int started = 0;
+	public int adopted = 0;
+	public int discarded = 0;
+	public bool cancelOnUndo = false;
+	public bool sawReservation = false;
+	public bool sawRedoRestored = false;
+	public int guardedDiscards = 0;
+
+	public StageWeight(Notes notes, Commands dispatcher) {
+		self.notes = notes;
+		self.dispatcher = dispatcher;
+	}
+
+	public CommandAvailability availability(CommandArguments? args) {
+		return self.mode == "unavailable" ? CommandAvailability.disabled("target closed") : CommandAvailability.enabled();
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		if (self.mode == "action") { return CommandResult.pending("export"); }
+		return CommandResult.deferred(WeightPlan(self, args.has("weight") ? args.number("weight") : 2.0), cancelOnUndo=self.cancelOnUndo);
+	}
+}
+
+class WeightPlan implements IDeferredEdit {
+	private StageWeight _owner;
+	private double _value;
+	private string _job = "";
+
+	public WeightPlan(StageWeight owner, double value) {
+		self._owner = owner;
+		self._value = value;
+	}
+
+	public void prepare(string job) {
+		self._job = job;
+		self._owner.started++;
+		var commands = self._owner.dispatcher;
+		if (self._owner.cancelOnUndo && commands != null) {
+			self._owner.sawReservation = commands.pendingUndoJob == job && commands.canUndo && !commands.canRedo;
+		}
+		if (self._owner.mode == "busy") { throw "no worker"; }
+	}
+
+	public CommandResult adopt() {
+		var dispatcher = self._owner.dispatcher;
+		if (dispatcher == null) { throw "missing dispatcher"; }
+		Expect.isTrue(dispatcher.finishEdit(self._job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+		Expect.isTrue(dispatcher.undo().kind == OUTCOME_REJECTED);
+		self._owner.adopted++;
+		if (self._owner.mode == "refuse") { return CommandResult.refuse("selection changed"); }
+		self._owner.notes.weight = self._value;
+		if (self._owner.mode == "throw") { throw "could not publish"; }
+		var project = self._owner.project;
+		if (project != null) {
+			project.depth++;
+			project.future = 0;
+		}
+		var value = JSONValue.makeObject();
+		value.set("weight", JSONValue.makeFloat(self._value));
+		return CommandResult.done(null, value).selecting(JSONValue.makeString("target"));
+	}
+
+	public void discard() {
+		self._owner.discarded++;
+		var commands = self._owner.dispatcher;
+		if (!self._owner.cancelOnUndo || commands == null) { return; }
+		self._owner.sawRedoRestored = commands.canRedo;
+		if (commands.pendingUndoJob != self._job && commands.undo().kind == OUTCOME_REJECTED &&
+			commands.invoke("history.redo").kind == OUTCOME_REJECTED &&
+			commands.finishEdit(self._job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED) {
+			self._owner.guardedDiscards++;
+		}
+	}
+}
+
+class StageInTransaction implements ITransactionBody {
+	public void run(Commands commands) { commands.invoke("note.prepare", args("{\"weight\":3}")); }
+}
+
+void argumentSnapshots() {
+	var ids = JSONValue.makeArray();
+	var input = JSONValue.makeObject();
+	input.set("ids", ids);
+	var empty = input.snapshot();
+	ids.push(JSONValue.makeString("one"));
+	var first = input.snapshot();
+	ids.push(JSONValue.makeString("two"));
+	var detached = first.get("ids");
+	detached.push(JSONValue.makeInt(3));
+	Expect.isTrue(empty.get("ids").isStringArray() && empty.get("ids").length == 0);
+	Expect.isTrue(ids.isStringArray() && ids.at(1).asString() == "two");
+	Expect.isTrue(!detached.isStringArray() && detached.at(1).asInt() == 3);
+	var list = ArgumentSpec.list("ids", ArgumentSpec.text("id"));
+	Expect.isTrue(list.check(ids) == null && list.check(detached) == "ids[1]: id must be a string");
+	Expect.isTrue(list.upTo(1).check(ids) != null);
+	Expect.isTrue(ArgumentSpec.list("ids", ArgumentSpec.text("id").longest(2)).check(ids) != null);
+	var nested = JSONValue.makeArray();
+	nested.push(input);
+	var saved = nested.snapshot();
+	input.set("ids", JSONValue.makeNull());
+	Expect.isTrue(saved.at(0).get("ids").length == 2);
+}
+
+void deferredEdits() {
+	var notes = Notes();
+	var commands = make(notes, SetWeight(notes));
+	var handler = StageWeight(notes, commands);
+	var spec = CommandSpec.edit("note.prepare", "Prepare").argument(ArgumentSpec.number("weight")).argument(ArgumentSpec.list("ids", ArgumentSpec.text("id")).optional()).snapshots(WeightSource(notes)).coalesce(["weight"]);
+	commands.registry.add(spec, handler);
+	commands.registry.add(CommandSpec.action("note.export", "Export"), handler);
+	var channel = CommandChannel(commands);
+	var server = MCPServer(commands, "notes", "1");
+	var input = args("{\"weight\":3,\"ids\":[\"one\"]}");
+	var accepted = commands.invoke("note.prepare", input, COMMAND_SOURCE_SCRIPT);
+	string job = accepted.job;
+	Expect.isTrue(accepted.kind == OUTCOME_PENDING && !job.isEmpty() && accepted.revision == 0LL && accepted.position == 0LL);
+	Expect.isTrue(notes.weight == 1.0 && !commands.isDirty && !commands.canUndo && handler.started == 1);
+	input.set("weight", JSONValue.makeInt(9));
+	input.get("ids").push(JSONValue.makeString("two"));
+	accepted.job = "mutated";
+	Expect.isTrue(historyTool(server, "commands.status", job).get("result").get("status").asString() == "pending");
+	var stale = commands.invoke("note.prepare", input);
+	var done = commands.finishEdit(job, HISTORY_PREPARATION_READY);
+	Expect.isTrue(done.kind == OUTCOME_DONE && done.revision == 1LL && done.position == 1LL && done.job == job);
+	Expect.isTrue(notes.weight == 3.0 && commands.history.undoCount == 1 && handler.adopted == 1);
+	var logged = channel.journal.since(0).at(2);
+	Expect.isTrue(logged.get("args").get("weight").asInt() == 3 && logged.get("source").asString() == "SCRIPT");
+	Expect.isTrue(logged.get("args").get("ids").length == 1);
+	logged.get("args").get("ids").push(JSONValue.makeString("three"));
+	var lines = channel.journal.lines;
+	Expect.isTrue(JSONValue.parse(lines.get(0)).get("args").get("ids").length == 1);
+	Expect.isTrue(JSONValue.parse(lines.get(1)).get("args").get("ids").length == 2);
+	Expect.isTrue(JSONValue.parse(lines.get(2)).get("args").get("ids").length == 1);
+	var query = args("{\"name\":\"commands.status\",\"arguments\":{}}");
+	query.get("arguments").set("job", JSONValue.makeString(job));
+	var status = channel.answer("query", query);
+	Expect.isTrue(status != null && status.get("result").stringify() == done.toJSON().stringify());
+	done.result.set("weight", JSONValue.makeInt(10));
+	var receipt = commands.editStatus(job);
+	receipt.set("status", JSONValue.makeString("changed"));
+	var finalReceipt = historyTool(server, "commands.status", job).get("result");
+	Expect.isTrue(finalReceipt.get("status").asString() == "done" && finalReceipt.get("result").get("weight").asInt() == 3);
+	Expect.isTrue(finalReceipt.get("selection").asString() == "target");
+	Expect.isTrue(commands.finishEdit(job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED && handler.adopted == 1);
+	Expect.isTrue(commands.finishEdit(stale.job, HISTORY_PREPARATION_READY).kind == OUTCOME_STALE && notes.weight == 3.0);
+	Expect.isTrue(commands.undo().ok() && notes.weight == 1.0 && commands.canRedo);
+	long long revision = commands.revision;
+	for mode in ["cancel", "fail", "unavailable", "refuse", "throw"] {
+		var pending = commands.invoke("note.prepare", input);
+		Expect.isTrue(pending.kind == OUTCOME_PENDING && commands.canRedo && !commands.canUndo);
+		handler.mode = mode;
+		var completion = mode == "cancel" ? HISTORY_PREPARATION_CANCELLED : (mode == "fail" ? HISTORY_PREPARATION_FAILED : HISTORY_PREPARATION_READY);
+		var outcome = commands.finishEdit(pending.job, completion, "stopped");
+		string expected = mode == "cancel" ? "cancelled" : (mode == "fail" || mode == "throw" ? "failed" : "rejected");
+		Expect.isTrue(outcome.status() == expected && commands.editStatus(pending.job).get("status").asString() == expected);
+		Expect.isTrue(commands.finishEdit(pending.job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+		Expect.isTrue(notes.weight == 1.0 && commands.revision == revision && !commands.canUndo && commands.canRedo);
+		handler.mode = "";
+	}
+	handler.mode = "busy";
+	Expect.isTrue(commands.invoke("note.prepare", input).kind == OUTCOME_FAILED && handler.started == handler.discarded + 1);
+	handler.mode = "action";
+	Expect.isTrue(commands.invoke("note.export").kind == OUTCOME_PENDING && commands.invoke("note.prepare", input).kind == OUTCOME_REJECTED);
+	handler.mode = "";
+	int starts = handler.started;
+	Expect.isTrue(!commands.transaction("group", StageInTransaction()).ok() && handler.started == starts);
+	Expect.isTrue(commands.revision == revision && commands.redo().ok() && notes.weight == 3.0);
+	bool interrupted = false;
+	try { CommandJournal.replay(commands, [logged.stringify()]); }
+	catch (string error) { interrupted = error.contains("synchronous edits"); }
+	Expect.isTrue(interrupted && handler.started == handler.discarded + 1 && notes.weight == 3.0);
+	var external = commands.invoke("note.prepare", input);
+	notes.weight = 7.0;
+	commands.resetDigest();
+	Expect.isTrue(commands.finishEdit(external.job, HISTORY_PREPARATION_READY).kind == OUTCOME_STALE && notes.weight == 7.0);
+	var abandoned = commands.invoke("note.prepare", input);
+	commands.reset();
+	Expect.isTrue(commands.editStatus(abandoned.job).get("status").asString() == "cancelled");
+	Expect.isTrue(commands.finishEdit(abandoned.job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+	var last = commands.invoke("note.prepare", input);
+	commands.close();
+	Expect.isTrue(handler.started == handler.discarded + 1 && commands.finishEdit(last.job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+}
+
+void undoPreparation() {
+	var notes = Notes();
+	var commands = make(notes, SetWeight(notes));
+	Expect.isTrue(commands.invoke("note.weight", args("{\"weight\":4}")).ok() && commands.undo().ok());
+	long long revision = commands.revision;
+	string branch = commands.history.toJSON().stringify();
+	var channel = CommandChannel(commands);
+	var paste = StageWeight(notes, commands);
+	paste.cancelOnUndo = true;
+	var background = StageWeight(notes, commands);
+	commands.registry.add(CommandSpec.edit("note.paste", "Paste").snapshots(WeightSource(notes)), paste);
+	commands.registry.add(CommandSpec.edit("note.stage", "Stage").snapshots(WeightSource(notes)), background);
+	commands.addHistoryAlias("note.undo", false);
+	commands.addHistoryAlias("note.redo", true);
+
+	var accepted = commands.invoke("note.paste");
+	string job = accepted.job;
+	accepted.job = "overwritten";
+	var other = commands.invoke("note.stage");
+	Expect.isTrue(!job.isEmpty() && paste.sawReservation && commands.pendingUndoJob == job && other.kind == OUTCOME_PENDING);
+	Expect.isTrue(commands.invoke("note.paste").kind == OUTCOME_REJECTED && paste.started == 1, "a second reservation cannot steal Undo");
+	Expect.isTrue(commands.registry.state("note.undo").enabled && commands.registry.state("history.undo").enabled);
+	Expect.isTrue(!commands.registry.state("note.redo").enabled && !commands.registry.state("history.redo").enabled);
+	var listed = channel.answer("history", JSONValue.makeObject());
+	Expect.isTrue(listed != null && listed.get("pendingUndoJob").asString() == job && listed.get("canUndo").asBool() && !listed.get("canRedo").asBool());
+	Expect.isTrue(commands.invoke("note.undo", null, COMMAND_SOURCE_SCRIPT, revision - 1LL).kind == OUTCOME_STALE);
+	Expect.isTrue(commands.invoke("note.redo").kind == OUTCOME_REJECTED && paste.discarded == 0 && notes.weight == 1.0);
+	var target = JSONValue.makeObject();
+	target.set("job", JSONValue.makeString(other.job));
+	Expect.isFalse(commands.registry.state("note.undo", target).enabled);
+	var wrong = channel.answer("undo", target);
+	Expect.isTrue(wrong != null && wrong.get("outcome").asString() == "stale" && paste.discarded == 0);
+	target.set("job", JSONValue.makeString(job));
+	var drag = session(commands);
+	Expect.isTrue(drag.update(args("{\"weight\":6}")).ok());
+	Expect.isFalse(commands.registry.state("note.undo", target).enabled);
+	Expect.isTrue(commands.invoke("note.undo", target).kind == OUTCOME_STALE && drag.open);
+	Expect.isTrue(commands.redo().kind == OUTCOME_REJECTED && drag.open);
+	Expect.isTrue(commands.undo().ok() && !drag.open && commands.pendingUndoJob == job && paste.discarded == 0);
+	Expect.isTrue(commands.registry.state("note.undo", target).enabled);
+	var undone = channel.answer("undo", target);
+	Expect.isTrue(undone != null && undone.get("outcome").asString() == "done" && undone.get("job").asString() == job);
+	Expect.isTrue(commands.pendingUndoJob.isEmpty() && !commands.canUndo && commands.canRedo && paste.sawRedoRestored);
+	Expect.isTrue(paste.guardedDiscards == 1 && paste.discarded == 1 && paste.adopted == 0);
+	Expect.isTrue(commands.editStatus(job).get("status").asString() == "cancelled" && commands.editStatus(other.job).get("status").asString() == "pending");
+	Expect.isTrue(commands.finishEdit(job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+	Expect.isTrue(commands.finishEdit(other.job, HISTORY_PREPARATION_CANCELLED).kind == OUTCOME_CANCELLED);
+	Expect.isTrue(commands.history.toJSON().stringify() == branch && commands.revision == revision);
+	Expect.intEq(CommandJournal.replay(Commands(), channel.journal.lines), 0, "cancelled preparation does not journal a history move");
+
+	paste.mode = "busy";
+	Expect.isTrue(commands.invoke("note.paste").kind == OUTCOME_FAILED);
+	Expect.isTrue(commands.pendingUndoJob.isEmpty() && commands.canRedo && paste.guardedDiscards == 2);
+	Expect.isTrue(commands.invoke("note.redo").ok() && notes.weight == 4.0, "the original Redo branch remains usable");
+}
+
+void delegatedUndoPreparation() {
+	var project = ProjectHistory();
+	project.future = 1;
+	var history = StagedHistory(project);
+	var commands = Commands(project, project, history);
+	history.dispatcher = commands;
+	var paste = StageWeight(Notes(), commands);
+	paste.project = project;
+	paste.cancelOnUndo = true;
+	commands.registry.add(CommandSpec.edit("project.paste", "Paste"), paste);
+	commands.registry.add(CommandSpec.edit("project.add", "Add"), project);
+	commands.addHistoryAlias("project.undo", false);
+	commands.addHistoryAlias("project.redo", true);
+	var server = MCPServer(commands, "project", "1");
+	for name in ["history.undo", "project.undo"] {
+		var pending = historyTool(server, "project.paste");
+		string job = pending.get("job").asString();
+		var state = historyTool(server, "history.list").get("result");
+		Expect.isTrue(state.get("pendingUndoJob").asString() == job && !state.get("canRedo").asBool());
+		var undone = historyTool(server, name);
+		Expect.isTrue(undone.get("status").asString() == "done" && undone.get("job").asString() == job);
+		var receipt = historyTool(server, "commands.status", job).get("result");
+		Expect.isTrue(receipt.get("status").asString() == "cancelled" && receipt.get("revision").asInt() == 0 && receipt.get("position").asInt() == 1);
+		Expect.isTrue(commands.canRedo && project.depth == 1 && project.future == 1 && project.undos == 0 && history.rejections == 0);
+	}
+
+	var retired = commands.invoke("project.paste");
+	Expect.isTrue(commands.undo().job == retired.job);
+	var stale = commands.invoke("project.paste");
+	var oldTarget = JSONValue.makeObject();
+	oldTarget.set("job", JSONValue.makeString(retired.job));
+	Expect.isTrue(commands.invoke("project.undo", oldTarget, COMMAND_SOURCE_DRIVER, commands.revision).kind == OUTCOME_STALE);
+	Expect.isTrue(commands.pendingUndoJob == stale.job && project.undos == 0, "a delayed job-specific Undo cannot cancel its replacement");
+	history.version++;
+	Expect.isTrue(!commands.canUndo && !commands.registry.state("project.undo").enabled);
+	Expect.isTrue(commands.undo().kind == OUTCOME_STALE && commands.pendingUndoJob == stale.job && paste.discarded == 3);
+	Expect.isTrue(commands.finishEdit(stale.job, HISTORY_PREPARATION_READY).kind == OUTCOME_STALE);
+	var older = commands.invoke("project.paste");
+	Expect.isTrue(commands.invoke("project.add").ok() && commands.pendingUndoJob.isEmpty());
+	var newer = commands.invoke("project.paste");
+	Expect.isTrue(commands.finishEdit(older.job, HISTORY_PREPARATION_READY).kind == OUTCOME_STALE);
+	Expect.isTrue(commands.pendingUndoJob == newer.job && commands.undo().job == newer.job && commands.revision == 1LL);
+	Expect.isTrue(paste.guardedDiscards == paste.discarded && paste.adopted == 0 && project.depth == 2);
+	var ready = commands.invoke("project.paste");
+	Expect.isTrue(commands.finishEdit(ready.job, HISTORY_PREPARATION_READY).ok() && commands.pendingUndoJob.isEmpty());
+	Expect.isTrue(commands.invoke("project.undo").kind == OUTCOME_PENDING && history.rejections == 1);
+	Expect.isTrue(commands.finishHistory(commands.pendingHistoryJob, HISTORY_PREPARATION_READY).ok() && project.depth == 2);
+	history.dispatcher = null;
+}
+
+void delegatedDeferredEdit() {
+	var project = ProjectHistory();
+	var history = StagedHistory(project);
+	var commands = Commands(project, project, history);
+	var handler = StageWeight(Notes(), commands);
+	handler.project = project;
+	commands.registry.add(CommandSpec.edit("project.prepare", "Apply"), handler);
+	var preview = ProjectPreview(project);
+	commands.registry.addPreview(CommandSpec.edit("note.weight", "Set Weight").argument(ArgumentSpec.number("weight")), preview);
+	var server = MCPServer(commands, "project", "1");
+	var loading = historyTool(server, "project.prepare");
+	var drag = session(commands);
+	Expect.isTrue(drag.update(args("{\"weight\":5}")).ok());
+	Expect.isTrue(commands.finishEdit(loading.get("job").asString(), HISTORY_PREPARATION_READY).kind == OUTCOME_STALE);
+	Expect.isTrue(drag.open && preview.live == 5.0 && handler.adopted == 0 && project.depth == 1, "late preparation cannot interrupt a newer preview");
+	drag.cancel();
+	Expect.isTrue(preview.live == 1.0 && commands.revision == 0LL);
+	var accepted = historyTool(server, "project.prepare");
+	Expect.isTrue(accepted.get("status").asString() == "pending" && project.depth == 1);
+	history.version++;
+	Expect.isTrue(commands.finishEdit(accepted.get("job").asString(), HISTORY_PREPARATION_READY).kind == OUTCOME_STALE);
+	Expect.isTrue(handler.adopted == 0 && project.depth == 1 && commands.revision == 0LL);
+	var next = historyTool(server, "project.prepare");
+	var done = commands.finishEdit(next.get("job").asString(), HISTORY_PREPARATION_READY);
+	Expect.isTrue(done.kind == OUTCOME_DONE && done.revision == 1LL && done.position == 2LL);
+	Expect.isTrue(handler.adopted == 1 && project.depth == 2 && commands.history.undoCount == 0 && project.digests == 0);
+	preview.staged = WeightPlan(handler, 7.0);
+	var release = session(commands);
+	var target = args("{\"weight\":7}");
+	Expect.isTrue(release.update(target).ok());
+	var pending = release.commit(target, true);
+	Expect.isTrue(pending.kind == OUTCOME_PENDING && !release.open && commands.pendingUndoJob == pending.job);
+	Expect.isTrue(preview.live == 7.0 && project.depth == 2 && commands.revision == 1LL);
+	Expect.isTrue(commands.undo().ok() && commands.pendingUndoJob.isEmpty());
+	Expect.isTrue(commands.finishEdit(pending.job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED && project.depth == 2);
+	preview.staged = WeightPlan(handler, 8.0);
+	var acceptedDrag = session(commands);
+	var changed = args("{\"weight\":8}");
+	Expect.isTrue(acceptedDrag.update(changed).ok());
+	var job = acceptedDrag.commit(changed, true);
+	Expect.isTrue(job.kind == OUTCOME_PENDING && commands.finishEdit(job.job, HISTORY_PREPARATION_READY).kind == OUTCOME_DONE);
+	Expect.isTrue(project.depth == 3 && handler.adopted == 2 && commands.revision == 2LL);
+
+}
+
 int main() {
+	argumentSnapshots();
+	deferredEdits();
+	undoPreparation();
+	delegatedUndoPreparation();
+	delegatedDeferredEdit();
 	numberPreviews();
 	preparedHistory();
 	undoRestoresExactly();
@@ -898,10 +1368,12 @@ int main() {
 	savePointDecidesDirty();
 	confirmationsAndStale();
 	queriesAndOutsideChanges();
+	retainedHistoryBoundary();
 	limitsAndJournal();
 	observersComeAndGo();
 	projectHistory();
 	previewPromotion();
+	reversiblePreviews();
 	printf("PASS: commands\n");
 	return 0;
 }

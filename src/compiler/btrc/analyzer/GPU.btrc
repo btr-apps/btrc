@@ -559,8 +559,8 @@ class GpuValueSemantics {
 	/* The built-in vector or matrix type a CPU type is, or null. */
 	public GpuType? valueType(Node? typeExpr) {
 		Node? resolved = self.plain(typeExpr);
-		if (resolved == null || !self.catalog.isVectorOrMatrixName(resolved.base)) { return null; }
-		return self.catalog.valueType(resolved.base);
+		if (resolved == null) { return null; }
+		return self.catalog.cpuValueType(resolved.base);
 	}
 
 	/* Float16 or BFloat16: read as float, stored from float. */
@@ -647,8 +647,60 @@ class GpuValueSemantics {
 		return self.catalog.cpuBuiltin(name, operands);
 	}
 
+	class bool cpuIntrinsic(string name) {
+		return name == "loadFloat4" || name == "storeFloat4" || name == "shuffleFloat4" ||
+			name == "loadFloat8" || name == "storeFloat8" || name == "shuffleFloat8" ||
+			name == "simdFloatWidth" || name == "simdFusedWidth" || name == "simdArchitecture";
+	}
+
+	class string cpuResult(string name) {
+		if (name.startsWith("simd")) { return "int"; }
+		if (name.startsWith("store")) { return "void"; }
+		return name.endsWith("8") ? "Float8" : "Float4";
+	}
+
+	/* Return the required signature or the empty string for a valid operation. */
+	public string cpuMismatch(string name, Vector<Node> argumentTypes, Vector<Node> arguments) {
+		if (name.startsWith("simd")) { return arguments.length == 0 ? "" : "()"; }
+		int width = name.endsWith("8") ? 8 : 4;
+		string vector = width == 8 ? "Float8" : "Float4";
+		if (name.startsWith("shuffle")) {
+			string count = width == 8 ? "eight" : "four";
+			string required = "two " + vector + " values and " + count + " integer literal lanes from 0 to " + Strings.fromInt(width * 2 - 1);
+			if (arguments.length != width + 2) { return required; }
+			for (int i = 0; i < 2; i++) {
+				Node? operand = self.plain(argumentTypes.get(i));
+				if (operand == null || operand.base != vector) { return required; }
+			}
+			for (int i = 2; i < arguments.length; i++) {
+				Node selector = arguments.get(i);
+				if (selector.kind != NK_INT_LITERAL) { return required; }
+				/* Large literals may have a zero placeholder in valueInt. */
+				IntegerLiteralInfo literal = IntegerLiteral(selector.raw).details();
+				if (!literal.valid || literal.magnitude >= (unsigned long long)(2 * width)) { return required; }
+			}
+			return "";
+		}
+		/* Access ordinary float-aligned storage. The caller owns its extent. */
+		bool store = name.startsWith("store");
+		string expected = store ? "(float*, " + vector + ")" : "(const float*)";
+		if (argumentTypes.length != (store ? 2 : 1)) { return expected; }
+		Node? pointer = SemanticTypeSystem.resolveTypedefType(argumentTypes.get(0), self.typedefs);
+		if (pointer == null || pointer.base != "float" || pointer.pointerDepth != 1 || pointer.isArray ||
+			pointer.arrayPointerDepth != 0 || pointer.isNullable || pointer.isVolatile ||
+			pointer.genericArgs().length != 0 || (store && pointer.isConst)) { return expected; }
+		if (store) {
+			Node? value = self.plain(argumentTypes.get(1));
+			if (value == null || value.base != vector) { return expected; }
+		}
+		return "";
+	}
+
 	/* Whether a bare call to `name` can be a constructor or a built-in at all, before typing its arguments. */
-	public bool mayBeValueCall(string name, bool declared) { return self.catalog.isCpuValueName(name) || (!declared && self.catalog.builtinFunction(name) != null); }
+	public bool mayBeValueCall(string name, bool declared) {
+		return self.catalog.isCpuValueName(name) ||
+			(!declared && (GpuValueSemantics.cpuIntrinsic(name) || self.catalog.builtinFunction(name) != null));
+	}
 
 	/* What a bare call to `name` is on the CPU (section 2.4, "Resolution"):
 	 * "construct" for a built-in value type; "builtin" for a built-in
@@ -658,6 +710,7 @@ class GpuValueSemantics {
 	 * truncate a float or reinterpret a uint. */
 	public string callForm(string name, Vector<Node> argumentTypes, bool declared, bool hosted) {
 		if (self.catalog.isCpuValueName(name)) { return "construct"; }
+		if (!declared && GpuValueSemantics.cpuIntrinsic(name)) { return "simd"; }
 		if (declared || self.catalog.builtinFunction(name) == null) { return ""; }
 		if (hosted) {
 			bool vectors = false;

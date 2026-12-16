@@ -30,11 +30,12 @@ class CycleCollector {
 
 	/// Collects garbage cycles now unless a display frame is running.
 	///
-	/// A positive budget lets the scan pause every 32 objects. The next call
-	/// or frame end resumes it. Visiting one large container, deciding which
-	/// objects to free and running destructors can take longer than the budget.
+	/// A positive budget lets the scan and destructor queue pause between
+	/// batches. The owning thread resumes its queue at a later frame end or
+	/// idle call. A single container visit, graph commit or destructor can
+	/// still exceed the budget.
 	///
 	/// @param budgetMicros target time in microseconds, or 0 for no limit
-	/// @returns the number of collection candidates still waiting
+	/// @returns pending candidates plus suspended destructors on this thread, capped at the largest int
 	class int collect(int budgetMicros = 0) { return __btrc_arc_collect_idle(budgetMicros); }
 }

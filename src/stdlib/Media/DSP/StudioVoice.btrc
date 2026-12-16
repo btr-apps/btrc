@@ -1,0 +1,710 @@
+//! One live studio effect shared by successive graph publications. A control
+//! thread fills an inactive bank while the audio thread owns the other.
+//! The host pins a bank for the callback and retains the owner until every
+//! published view has retired. Rendering and reset have a single writer.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.ImpulseVoice;
+import Library.Media.DSP.RealtimeCompressor;
+import Library.Media.DSP.RealtimeDeEsser;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeGate;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeNeuralAmp;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.DSP.Sidechain;
+import Library.Media.DSP.StudioAutomation;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+enum StudioVoiceKind {
+	STUDIO_VOICE_EQ,
+	STUDIO_VOICE_COMPRESSOR,
+	STUDIO_VOICE_GATE,
+	STUDIO_VOICE_LIMITER,
+	STUDIO_VOICE_DRIVE,
+	STUDIO_VOICE_DELAY,
+	STUDIO_VOICE_MODULATION,
+	STUDIO_VOICE_REVERB,
+	STUDIO_VOICE_GAIN_PAN,
+	STUDIO_VOICE_NEURAL_AMP,
+	STUDIO_VOICE_TAPE,
+	STUDIO_VOICE_DE_ESSER
+};
+
+// The eight-band EQ has the widest StudioAutomation layout.
+const int STUDIO_VOICE_FIELDS = STUDIO_EQ_CONTROLS;
+
+// The same history sizes and tap limits must be used for a live insert
+// and a separate render of its score.
+const int STUDIO_DELAY_PLANE_FRAMES = 131072;
+const int STUDIO_DELAY_MAX_TAP = STUDIO_DELAY_PLANE_FRAMES - 4;
+const int STUDIO_MODULATION_PLANE_FRAMES = 4096;
+const int STUDIO_MODULATION_MAX_TAP = 3800;
+const int STUDIO_REVERB_PRE_CAPACITY = 16384;
+const int STUDIO_REVERB_DIFFUSER_CAPACITY = 1024;
+const int STUDIO_REVERB_LINE_CAPACITY = 8192;
+
+// Keep the clamped controls with the coefficients that they produced.
+// Two independently published banks must never consult each other's cache.
+struct StudioEqPlan {
+	struct RealtimeEqParams bands[STUDIO_EQ_BANDS];
+	float values[STUDIO_EQ_CONTROLS];
+};
+
+struct StudioVoicePlan {
+	union {
+		struct StudioEqPlan eq;
+		struct RealtimeCompressorParams compressor;
+		struct RealtimeDeEsserParams deEsser;
+		struct RealtimeGateParams gate;
+		struct RealtimeLimiterParams limiter;
+		struct RealtimeDriveParams drive;
+		struct RealtimeGainPanParams gainPan;
+		struct RealtimeNeuralAmpParams neuralAmp;
+		struct RealtimeTapeParams tape;
+		struct StudioDelayParams delay;
+		struct RealtimeModulationParams modulation;
+		struct StudioReverbPreset reverb;
+	};
+};
+
+struct StudioVoiceBank {
+	int rate;
+	struct StudioVoicePlan preset;
+	struct StudioVoicePlan working;
+	float tempoTap;
+	bool automated;
+	bool pending;
+};
+
+struct StudioVoiceState {
+	StudioVoiceKind kind;
+	bool keyed;
+	int fields;
+	float minimum[STUDIO_VOICE_FIELDS];
+	float maximum[STUDIO_VOICE_FIELDS];
+	int maxTap;
+	struct StudioVoiceBank banks[2];
+	int currentBank;
+	union {
+		struct RealtimeEqState bands[STUDIO_EQ_BANDS];
+		struct RealtimeCompressorState compressor;
+		struct RealtimeDeEsserState deEsser;
+		struct RealtimeGateState gate;
+		struct RealtimeLimiterState limiter;
+		struct RealtimeDriveState drive;
+		struct RealtimeGainPanState gainPan;
+		struct RealtimeNeuralAmpState neuralAmp;
+		struct RealtimeTapeState tape;
+		struct StudioDelayState delay;
+		struct RealtimeModulationState modulation;
+		struct StudioReverbState reverb;
+	};
+};
+
+/// Borrowed, opaque reference to one prepared voice. A zero-initialized
+/// view is inert. Never retain it past the owner's lifetime.
+struct StudioVoiceView {
+	struct OwnedBufferStorage _voice;
+};
+
+/// A stable, prefaulted history and two independent coefficient banks.
+/// Ring sizes are in samples. A delay or modulation voice reserves two
+/// planes. Reverb adds the prepared impulse taps and histories to its
+/// three tank capacities. Other models need no extra sample storage.
+class StudioVoice {
+	private RealtimeVoice<struct StudioVoiceState> _owner;
+	private ImpulseVoice? _custom = null;
+	private int _rate;
+
+	/// Only these models have an independent detector input. The host can
+	/// offer routes before constructing a voice or allocating its delay.
+	class bool acceptsSidechain(string model) {
+		return model == EffectModels.studioCompressor() || model == EffectModels.studioGate() || model == EffectModels.studioDelay() || model == EffectModels.studioDeEsser();
+	}
+
+	private class StudioVoiceKind kind(string model) {
+		if (model == EffectModels.studioEq()) { return STUDIO_VOICE_EQ; }
+		if (model == EffectModels.studioCompressor()) { return STUDIO_VOICE_COMPRESSOR; }
+		if (model == EffectModels.studioGate()) { return STUDIO_VOICE_GATE; }
+		if (model == EffectModels.studioDeEsser()) { return STUDIO_VOICE_DE_ESSER; }
+		if (model == EffectModels.studioLimiter()) { return STUDIO_VOICE_LIMITER; }
+		if (model == EffectModels.studioDrive()) { return STUDIO_VOICE_DRIVE; }
+		if (model == EffectModels.studioGainPan()) { return STUDIO_VOICE_GAIN_PAN; }
+		if (model == EffectModels.studioNeuralAmp()) { return STUDIO_VOICE_NEURAL_AMP; }
+		if (model == EffectModels.studioTape()) { return STUDIO_VOICE_TAPE; }
+		if (model == EffectModels.studioDelay()) { return STUDIO_VOICE_DELAY; }
+		if (model == EffectModels.studioModulation()) { return STUDIO_VOICE_MODULATION; }
+		if (model == EffectModels.studioReverb()) { return STUDIO_VOICE_REVERB; }
+		throw f"Unsupported studio voice {model}";
+	}
+
+	/// Construct one independent insert with the standard studio history.
+	/// Use the explicit constructor to choose another storage budget.
+	class StudioVoice standard(string model, int rate, StudioImpulse? impulse = null) {
+		if (model == EffectModels.studioDelay()) {
+			return StudioVoice(model, rate, STUDIO_DELAY_PLANE_FRAMES, STUDIO_DELAY_MAX_TAP, impulse = impulse);
+		}
+		if (model == EffectModels.studioModulation()) {
+			return StudioVoice(model, rate, STUDIO_MODULATION_PLANE_FRAMES, STUDIO_MODULATION_MAX_TAP, impulse = impulse);
+		}
+		if (model == EffectModels.studioReverb()) {
+			return StudioVoice(model, rate, 0, 0, STUDIO_REVERB_PRE_CAPACITY, STUDIO_REVERB_DIFFUSER_CAPACITY, STUDIO_REVERB_LINE_CAPACITY, impulse);
+		}
+		return StudioVoice(model, rate, impulse = impulse);
+	}
+
+	public StudioVoice(string model, int sampleRate, int planeFrames = 0, int maxTap = 0, int preCapacity = 0, int diffuserCapacity = 0, int lineCapacity = 0, StudioImpulse? impulse = null) {
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid studio voice sample rate"; }
+		var kind = StudioVoice.kind(model);
+		if (impulse != null && kind != STUDIO_VOICE_REVERB) { throw "Only studio reverb accepts an impulse"; }
+		var preset = EffectCatalog.preset(model, true);
+		var fields = StudioAutomation.fields(model);
+		if (fields.length > STUDIO_VOICE_FIELDS || fields.length != preset.controlCount()) { throw "Invalid studio voice layout"; }
+		int planes = 0;
+		if (kind == STUDIO_VOICE_DELAY || kind == STUDIO_VOICE_MODULATION) {
+			if (planeFrames < 4) { throw "Missing studio delay planes"; }
+			if (maxTap == 0) { maxTap = planeFrames - 2; }
+			if (maxTap < 2 || maxTap > planeFrames - 2) { throw "Invalid studio tap limit"; }
+			planes = 2;
+		} else if (planeFrames != 0 || maxTap != 0) { throw "Unexpected studio delay planes"; }
+		if (kind == STUDIO_VOICE_REVERB) {
+			planeFrames = StudioReverb.requiredSamples(preCapacity, diffuserCapacity, lineCapacity);
+			if (planeFrames == 0 || preCapacity <= 2 || diffuserCapacity <= 4 || lineCapacity < 40) { throw "Invalid studio tank capacities"; }
+			if (planeFrames > 2147483647 - STUDIO_IR_SAMPLES) { throw "Studio reverb storage exceeds the frame range"; }
+			planeFrames += STUDIO_IR_SAMPLES;
+			planes = 1;
+		} else if (preCapacity != 0 || diffuserCapacity != 0 || lineCapacity != 0) { throw "Unexpected studio tank capacities"; }
+		self._rate = sampleRate;
+		self._owner = new RealtimeVoice<struct StudioVoiceState>(1, planeFrames, planes);
+		var s = self._owner.state();
+		s->currentBank = -1;
+		s->kind = kind;
+		s->keyed = StudioVoice.acceptsSidechain(model);
+		s->maxTap = maxTap;
+		s->fields = fields.length;
+		for (int i = 0; i < fields.length; i++) {
+			var control = preset.controlAt(preset.indexOf(fields.get(i)));
+			s->minimum[i] = control.minimum;
+			s->maximum[i] = control.maximum;
+		}
+		// Bind once, before publication. The first installed plan replaces
+		// these initial controls without a glide or a ring clear.
+		if (kind == STUDIO_VOICE_REVERB) {
+			if (!StudioReverb.bind(&s->reverb, self._owner.plane(), planeFrames, preCapacity, diffuserCapacity, lineCapacity, REVERB_BLOCK_MOTION)) { throw "Cannot bind studio tank"; }
+			int offset = planeFrames - STUDIO_IR_SAMPLES;
+			StudioImpulse.prepare(Span(self._owner.plane() + offset, (size_t)STUDIO_IR_SAMPLES));
+			s->reverb.impulseOffset = offset;
+			if (impulse != null) { self.setImpulse(impulse); }
+		} else if (kind == STUDIO_VOICE_NEURAL_AMP) {
+			RealtimeNeuralAmp.prepare(&s->neuralAmp, RealtimeNeuralAmp.fromPreset(sampleRate, preset));
+		} else if (kind == STUDIO_VOICE_DELAY) {
+			var initial = StudioDelay.fromPreset(sampleRate, preset, 2.0f, true);
+			if (!StudioDelay.bind(&s->delay, self._owner.plane(), self._owner.plane(1), planeFrames, initial)) { throw "Cannot bind studio delay"; }
+		} else if (kind == STUDIO_VOICE_MODULATION) {
+			var initial = RealtimeModulation.fromPreset(sampleRate, preset, true, maxTap);
+			if (!RealtimeModulation.bind(&s->modulation, self._owner.plane(), self._owner.plane(1), planeFrames, initial)) { throw "Cannot bind studio modulation"; }
+		}
+	}
+
+	/// Replace a response only while the voice is idle. In an active graph
+	/// prepare a separate owner and retire the old one after readers drain.
+	/// The algorithmic tank, pre-delay and wet/dry smoother stay attached.
+	public void setImpulse(StudioImpulse? impulse) {
+		var state = self._owner.state();
+		if (state == null || state->kind != STUDIO_VOICE_REVERB) { throw "Expected an open studio reverb voice"; }
+		if (impulse != null) {
+			var renderer = impulse.renderer();
+			state->reverb.custom = renderer.view();
+			self._custom = renderer;
+		} else {
+			struct ImpulseVoiceView empty = {};
+			state->reverb.custom = empty;
+			self._custom = null;
+		}
+		state->reverb.impulseWritten = 0;
+		state->reverb.impulseSilent = STUDIO_IR_HALL;
+		if (state->currentBank >= 0) { state->banks[state->currentBank].pending = true; }
+	}
+
+	public struct StudioVoiceView view() {
+		struct StudioVoiceView result = {};
+		var state = self._owner.state();
+		if (state != null) {
+			result._voice.values = (unsigned char*)state;
+			result._voice.count = (size_t)1;
+			result._voice.valueSize = sizeof(struct StudioVoiceState);
+		}
+		return result;
+	}
+
+	/// Supply a complete inactive bank in StudioAutomation.fields order.
+	/// A zero rate chooses the construction rate. The selected effect
+	/// applies its normal rate-change policy to the existing history.
+	public void prepareBank(int bank, Vector<float> values, float beatMs = 500.0f, int sampleRate = 0) {
+		if (values == null || values.length > STUDIO_VOICE_FIELDS) { throw "Invalid studio voice controls"; }
+		float data[STUDIO_VOICE_FIELDS];
+		for (int i = 0; i < values.length; i++) { data[i] = values.get(i); }
+		int rate = sampleRate == 0 ? self._rate : sampleRate;
+		if (!StudioVoices.prepare(self.view(), bank, Span(data, (size_t)values.length), beatMs, rate)) { throw "Invalid studio voice bank"; }
+	}
+
+	/// Only after readers of both banks have retired. Safe to repeat.
+	public void close() {
+		self._owner.close();
+		self._custom = null;
+	}
+}
+
+/// Process a borrowed voice on a single render thread. Bank publication
+/// and retirement stay with the host's graph, outside these operations.
+class StudioVoices {
+	@realtime
+	private class struct StudioVoiceState* borrow(struct StudioVoiceView view) {
+		return (struct StudioVoiceState*)OwnedBuffers.borrow(&view._voice, sizeof(struct StudioVoiceState));
+	}
+
+	@realtime
+	private class bool compile(struct StudioVoiceState* s, struct StudioVoicePlan* plan, int rate, Span<float> values, float beatMs, struct StudioVoicePlan* previous) {
+		int count = s->fields;
+		if (count < 1 || count > STUDIO_VOICE_FIELDS || rate < 8000 || rate > 768000 || !values.isValid() || values.length != (size_t)count) { return false; }
+		if (s->kind == STUDIO_VOICE_DELAY && (!(beatMs > 0.0f) || !Math.isFiniteFloat(beatMs))) { return false; }
+		float v[STUDIO_VOICE_FIELDS];
+		for (int i = 0; i < count; i++) {
+			float x = 0.0f;
+			if (!values.tryGet((size_t)i, &x) || !Math.isFiniteFloat(x)) { return false; }
+			v[i] = Math.fclamp(x, s->minimum[i], s->maximum[i]);
+		}
+		if (s->kind == STUDIO_VOICE_EQ) {
+			// Seed the first automation edit from this bank's immutable
+			// preset. Subsequent edits update the working plan in place.
+			if (previous != null && previous != plan) { plan->eq = previous->eq; }
+			int changes = 0;
+			for (int i = 0; i < STUDIO_EQ_CONTROLS; i++) {
+				if (previous != null && plan->eq.values[i] == v[i]) { continue; }
+				plan->eq.values[i] = v[i];
+				changes |= 1 << i;
+			}
+			if (changes != 0) { StudioAutomation.eq(rate, v, &plan->eq.bands[0], changes); }
+		} else if (s->kind == STUDIO_VOICE_COMPRESSOR) { plan->compressor = StudioAutomation.compressor(rate, v); }
+		else if (s->kind == STUDIO_VOICE_GATE) { plan->gate = StudioAutomation.gate(rate, v); }
+		else if (s->kind == STUDIO_VOICE_DE_ESSER) {
+			struct RealtimeDeEsserParams* prior = previous == null ? null : &previous->deEsser;
+			plan->deEsser = StudioAutomation.deEsser(rate, v, prior);
+		}
+		else if (s->kind == STUDIO_VOICE_LIMITER) { plan->limiter = StudioAutomation.limiter(rate, v); }
+		else if (s->kind == STUDIO_VOICE_DRIVE) { plan->drive = StudioAutomation.drive(rate, v); }
+		else if (s->kind == STUDIO_VOICE_GAIN_PAN) { plan->gainPan = StudioAutomation.gainPan(rate, v); }
+		else if (s->kind == STUDIO_VOICE_NEURAL_AMP) {
+			struct RealtimeNeuralAmpParams* prior = previous == null ? null : &previous->neuralAmp;
+			plan->neuralAmp = StudioAutomation.neuralAmp(rate, v, prior);
+		}
+		else if (s->kind == STUDIO_VOICE_TAPE) { plan->tape = StudioAutomation.tape(rate, v); }
+		else if (s->kind == STUDIO_VOICE_DELAY) { plan->delay = StudioAutomation.delay(rate, v, beatMs, s->maxTap); }
+		else if (s->kind == STUDIO_VOICE_MODULATION) { plan->modulation = StudioAutomation.modulation(rate, v, s->maxTap); }
+		else if (s->kind == STUDIO_VOICE_REVERB) {
+			// Capacities are immutable. Leave interpolation guard samples
+			// around the diffuser, modulated tap and pre-delay.
+			struct StudioReverbPreset* prior = previous == null ? null : &previous->reverb;
+			var tank = StudioAutomation.prepareReverb(rate, v, s->reverb.diffuserCapacity - 4, s->reverb.lineCapacity - 32, s->reverb.preCapacity - 2, prior);
+			// A rate change can exceed a small tank's tap excursion. Reject
+			// it before replacing the last renderable bank.
+			if (tank.plan.model != REVERB_IMPULSE) {
+				for (int i = 0; i < 8; i++) {
+					if (tank.plan.depth >= tank.plan.delay[i]) { return false; }
+				}
+			}
+			plan->reverb = tank;
+		} else { return false; }
+		return true;
+	}
+
+	/// Fill the inactive bank from a bounded control span. Never call on
+	/// a bank pinned by another thread. Failure leaves its old plan intact.
+	@realtime
+	class bool prepare(struct StudioVoiceView view, int bank, Span<float> values, float beatMs, int sampleRate) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || bank < 0 || bank > 1) { return false; }
+		struct StudioVoiceBank* b = &s->banks[bank];
+		struct StudioVoicePlan* previous = b->rate == sampleRate ? &b->preset : null;
+		if (!StudioVoices.compile(s, &b->preset, sampleRate, values, beatMs, previous)) { return false; }
+		b->rate = sampleRate;
+		b->tempoTap = 0.0f;
+		b->automated = false;
+		b->pending = true;
+		return true;
+	}
+
+	/// Replace the working coefficients for the pinned bank. The prepared
+	/// preset remains immutable throughout rendering.
+	@realtime
+	class bool automate(struct StudioVoiceView view, int bank, Span<float> values, float beatMs = 500.0f) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || bank < 0 || bank > 1) { return false; }
+		struct StudioVoiceBank* b = &s->banks[bank];
+		struct StudioVoicePlan* previous = b->automated ? &b->working : &b->preset;
+		if (!StudioVoices.compile(s, &b->working, b->rate, values, beatMs, previous)) { return false; }
+		b->tempoTap = 0.0f;
+		b->automated = true;
+		b->pending = true;
+		return true;
+	}
+
+	/// Same as automate for a plane that lives across callbacks.
+	@realtime
+	class bool automatePlane(struct StudioVoiceView view, int bank, struct SamplePlane values, float beatMs = 500.0f) {
+		return StudioVoices.automate(view, bank, RealtimeSamples.span(values), beatMs);
+	}
+
+	/// Remove automation on the next render without resetting any effect.
+	@realtime
+	class bool restore(struct StudioVoiceView view, int bank) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || bank < 0 || bank > 1 || s->banks[bank].rate == 0) { return false; }
+		if (s->banks[bank].automated) {
+			s->banks[bank].automated = false;
+			s->banks[bank].tempoTap = 0.0f;
+			s->banks[bank].pending = true;
+		}
+		return true;
+	}
+
+	/// Apply the tempo after automation and before rendering this slice.
+	/// Pass zero when the tempo map is removed to use the beat duration
+	/// of the current automated or preset plan without losing its controls.
+	/// Keep the preset immutable. Only a changed synchronized tap triggers
+	/// the delay glide. A fresh voice starts directly at the selected tap.
+	@realtime
+	class bool syncTempo(struct StudioVoiceView view, int bank, float beatMs) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || s->kind != STUDIO_VOICE_DELAY || bank < 0 || bank > 1 || beatMs < 0.0f || !Math.isFiniteFloat(beatMs)) { return false; }
+		struct StudioVoiceBank* b = &s->banks[bank];
+		if (b->rate <= 0) { return false; }
+		struct StudioVoicePlan* plan = b->automated ? &b->working : &b->preset;
+		int division = plan->delay.syncDivision;
+		if (division <= 0) { return false; }
+		float next = beatMs == 0.0f ? plan->delay.frames : StudioDelay.resolvedFrames(b->rate, 0.0f, division, beatMs, s->maxTap);
+		float previous = b->tempoTap > 0.0f ? b->tempoTap : plan->delay.frames;
+		if (next == previous) { return false; }
+		b->tempoTap = next == plan->delay.frames ? 0.0f : next;
+		b->pending = true;
+		return true;
+	}
+
+	/// Invalidate history and meters on a seek. The next block starts
+	/// directly at its selected plan, including any post-seek automation.
+	@realtime
+	class void reset(struct StudioVoiceView view) {
+		var s = StudioVoices.borrow(view);
+		if (s != null) { s->currentBank = -1; }
+	}
+
+	@realtime
+	private class bool install(struct StudioVoiceState* s, struct StudioVoicePlan* p, bool fresh, float tempoTap) {
+		if (s->kind == STUDIO_VOICE_EQ) {
+			for (int i = 0; i < STUDIO_EQ_BANDS; i++) {
+				if (fresh) {
+					if (!RealtimeEq.prepare(&s->bands[i], p->eq.bands[i])) { return false; }
+				} else if (!RealtimeEq.setParams(&s->bands[i], p->eq.bands[i])) { return false; }
+			}
+			return true;
+		}
+		if (s->kind == STUDIO_VOICE_COMPRESSOR) {
+			return fresh ? RealtimeCompressor.prepare(&s->compressor, p->compressor) : RealtimeCompressor.setParams(&s->compressor, p->compressor);
+		}
+		if (s->kind == STUDIO_VOICE_GATE) {
+			return fresh ? RealtimeGate.prepare(&s->gate, p->gate) : RealtimeGate.setParams(&s->gate, p->gate);
+		}
+		if (s->kind == STUDIO_VOICE_DE_ESSER) {
+			return fresh ? RealtimeDeEsser.prepare(&s->deEsser, p->deEsser) : RealtimeDeEsser.setParams(&s->deEsser, p->deEsser);
+		}
+		if (s->kind == STUDIO_VOICE_LIMITER) {
+			return fresh ? RealtimeLimiter.prepare(&s->limiter, p->limiter) : RealtimeLimiter.setParams(&s->limiter, p->limiter);
+		}
+		if (s->kind == STUDIO_VOICE_GAIN_PAN) {
+			if (fresh) { RealtimeGainPan.prepare(&s->gainPan, p->gainPan); }
+			else { RealtimeGainPan.setParams(&s->gainPan, p->gainPan); }
+			return true;
+		}
+		if (s->kind == STUDIO_VOICE_NEURAL_AMP) {
+			RealtimeNeuralAmp.setParams(&s->neuralAmp, p->neuralAmp);
+			if (fresh) { RealtimeNeuralAmp.reset(&s->neuralAmp); }
+			return true;
+		}
+		if (s->kind == STUDIO_VOICE_TAPE) {
+			if (fresh) { RealtimeTape.prepare(&s->tape, p->tape); }
+			else { RealtimeTape.setParams(&s->tape, p->tape); }
+			return true;
+		}
+		if (s->kind == STUDIO_VOICE_DRIVE) {
+			if (fresh) { RealtimeDrive.prepare(&s->drive, p->drive); }
+			else { RealtimeDrive.setParams(&s->drive, p->drive); }
+			return true;
+		}
+		if (s->kind == STUDIO_VOICE_DELAY) {
+			if (fresh) { StudioDelay.reset(&s->delay); }
+			struct StudioDelayParams params = p->delay;
+			if (tempoTap > 0.0f) { params.frames = tempoTap; }
+			return StudioDelay.setParams(&s->delay, params);
+		}
+		if (s->kind == STUDIO_VOICE_MODULATION) {
+			if (fresh) { RealtimeModulation.reset(&s->modulation); }
+			return RealtimeModulation.setParams(&s->modulation, p->modulation);
+		}
+		if (s->kind == STUDIO_VOICE_REVERB) {
+			if (fresh) { StudioReverb.reset(&s->reverb); }
+			return StudioReverb.setParams(&s->reverb, p->reverb.plan);
+		}
+		return false;
+	}
+
+	@realtime
+	private class bool selectBank(struct StudioVoiceState* s, int bank, bool fresh, bool changed) {
+		if (s == null || bank < 0 || bank > 1) { return false; }
+		struct StudioVoiceBank* b = &s->banks[bank];
+		if (b->rate == 0) { return false; }
+		if (fresh || changed || b->pending || s->currentBank != bank) {
+			struct StudioVoicePlan* plan = b->automated ? &b->working : &b->preset;
+			if (!StudioVoices.install(s, plan, fresh || s->currentBank < 0, b->tempoTap)) { return false; }
+			b->pending = false;
+			s->currentBank = bank;
+		}
+		return true;
+	}
+
+	/// Validate an entire batch before consuming any of its samples.
+	@realtime
+	class bool prepared(struct StudioVoiceView view, int bank, int rate) {
+		var s = StudioVoices.borrow(view);
+		return s != null && bank >= 0 && bank < 2 && rate > 0 && s->banks[bank].rate == rate;
+	}
+
+	/// Select controls without advancing a sample. A single scale per plane
+	/// is exact only while the three independent smoothers are stationary.
+	@realtime
+	class bool settledGain(struct StudioVoiceView view, int bank, struct RealtimeGainPanParams* gains) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || s->kind != STUDIO_VOICE_GAIN_PAN || gains == null || !StudioVoices.selectBank(s, bank, false, false)) { return false; }
+		struct RealtimeGainPanParams p = s->gainPan.target;
+		if (s->gainPan.left != p.left || s->gainPan.right != p.right || s->gainPan.mono != p.mono) { return false; }
+		*gains = p;
+		return true;
+	}
+
+	@realtime
+	private class bool validBlock(Span<float> slice, int channels, int frames) {
+		return (channels == 1 || channels == 2) && frames >= 0 && slice.isValid() && (size_t)frames * (size_t)channels <= slice.length;
+	}
+
+	/// Apply one bank at this sample boundary. A fresh voice discards its
+	/// history. A changed voice retains filters, envelopes, delay and tails.
+	/// A bank edit or an automation event is also detected internally.
+	@realtime
+	class bool processBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, int channels, int frames) {
+		var s = StudioVoices.borrow(view);
+		if (!StudioVoices.validBlock(slice, channels, frames) || !StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
+		if (s->kind == STUDIO_VOICE_EQ) { return StudioVoices.equalize(s, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_COMPRESSOR) { return RealtimeCompressor.processBlock(&s->compressor, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_GATE) { return RealtimeGate.processBlock(&s->gate, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_DE_ESSER) { return RealtimeDeEsser.processBlock(&s->deEsser, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_LIMITER) { return RealtimeLimiter.processBlock(&s->limiter, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_DRIVE) { return RealtimeDrive.processBlock(&s->drive, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_GAIN_PAN) { return RealtimeGainPan.processBlock(&s->gainPan, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_NEURAL_AMP) { return RealtimeNeuralAmp.processBlock(&s->neuralAmp, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_TAPE) { return RealtimeTape.processBlock(&s->tape, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_DELAY) { return StudioDelay.processBlock(&s->delay, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_MODULATION) { return RealtimeModulation.processBlock(&s->modulation, slice, channels, frames); }
+		if (s->kind == STUDIO_VOICE_REVERB) { return StudioReverb.processBlock(&s->reverb, slice, channels, frames); }
+		return false;
+	}
+
+	/// Render a stereo insert with an aligned key from the current graph.
+	/// The destination owns its delay and scratch. A missing publication
+	/// clocks silence into the delay and still renders the insert. When
+	/// splitting at a control boundary, first is this part's frame offset
+	/// in the original key publication. Pass fresh only to the first part.
+	@realtime
+	class bool processSidechainBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, struct SidechainBusView bus, int lane, long long sequence, struct SidechainDelayView delay, int frames, int first = 0) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || !s->keyed || first < 0 || !StudioVoices.validBlock(slice, 2, frames)) { return false; }
+		size_t samples = (size_t)frames * (size_t)2;
+		Span<float> scratch = RealtimeSamples.span(delay._scratch);
+		if (scratch.length == (size_t)0 || delay._state.values == null) { return false; }
+		bool valid = false;
+		Span<float> detector = scratch.trySlice((size_t)0, samples, &valid);
+		if (!valid) { return false; }
+		bool clearDelay = fresh || s->currentBank < 0;
+		if (!StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
+		if (clearDelay) { Sidechains.reset(delay); }
+		if (frames > 0) { Sidechains.readRange(bus, lane, sequence, delay, detector, first); }
+		return StudioVoices.renderKeyed(s, slice, detector, 2, frames, 2);
+	}
+
+	/// An independent mono or stereo detector drives the same processor and
+	/// meter as processBlock. A short key contributes silence once it ends.
+	/// The compressor receives an empty key then, leaving its HPF untouched.
+	@realtime
+	class bool processKeyedBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, Span<float> detector, int channels, int frames, int detectorChannels = 2) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || !s->keyed) { return false; }
+		if (!StudioVoices.validBlock(slice, channels, frames) || !StudioVoices.validBlock(detector, detectorChannels, 0)) { return false; }
+		if (detectorChannels == 2 && (detector.length & (size_t)1) != (size_t)0) { return false; }
+		if (!StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
+		return StudioVoices.renderKeyed(s, slice, detector, channels, frames, detectorChannels);
+	}
+
+	@realtime
+	private class bool renderKeyed(struct StudioVoiceState* s, Span<float> slice, Span<float> detector, int channels, int frames, int detectorChannels) {
+		if (s->kind == STUDIO_VOICE_DE_ESSER) {
+			return RealtimeDeEsser.processKeyedInto(&s->deEsser, slice, channels, slice, channels, frames, detector, detectorChannels);
+		}
+		if (s->kind == STUDIO_VOICE_COMPRESSOR) { RealtimeCompressor.beginBlock(&s->compressor); }
+		if (s->kind == STUDIO_VOICE_GATE) { RealtimeGate.beginBlock(&s->gate); }
+		for (int i = 0; i < frames; i++) {
+			size_t pos = (size_t)i * (size_t)channels;
+			size_t keyPos = (size_t)i * (size_t)detectorChannels;
+			float left = 0.0f;
+			slice.tryGet(pos, &left);
+			float right = left;
+			if (channels == 2) { slice.tryGet(pos + (size_t)1, &right); }
+			float keyL = 0.0f;
+			float keyR = 0.0f;
+			if (keyPos < detector.length) {
+				detector.tryGet(keyPos, &keyL);
+				if (detectorChannels == 2) { detector.tryGet(keyPos + (size_t)1, &keyR); }
+			}
+			struct EffectStereoFrame out = {};
+			if (s->kind == STUDIO_VOICE_COMPRESSOR) {
+				struct CompressorKey key = {};
+				if (keyPos < detector.length) {
+					RealtimeCompressor.addKey(&s->compressor, &key, keyL);
+					if (detectorChannels == 2) { RealtimeCompressor.addKey(&s->compressor, &key, keyR); }
+				}
+				RealtimeCompressor.advance(&s->compressor, key);
+				out.left = RealtimeCompressor.applyChannel(&s->compressor, 0, left);
+				if (channels == 2) { out.right = RealtimeCompressor.applyChannel(&s->compressor, 1, right); }
+			} else {
+				float l = Math.fabs(RealtimeEffectMath.studioSample(keyL, false));
+				float r = Math.fabs(RealtimeEffectMath.studioSample(keyR, false));
+				float peak = l > r ? l : r;
+				if (s->kind == STUDIO_VOICE_GATE) { out = RealtimeGate.processFrame(&s->gate, left, right, peak); }
+				else { out = StudioDelay.processFrame(&s->delay, left, right, peak); }
+			}
+			slice.trySet(pos, out.left);
+			if (channels == 2) { slice.trySet(pos + (size_t)1, out.right); }
+		}
+		return true;
+	}
+
+	// The one-frame and interleaved paths deliberately share the mix
+	// smoother, input conditioning, pre-delay, tank and oscillator clock.
+	@realtime
+	private class struct EffectStereoFrame reverbSample(struct StudioVoiceView view, int bank, float left, float right, bool preDelayOnly) {
+		struct EffectStereoFrame result = {left, right};
+		var s = StudioVoices.borrow(view);
+		if (s == null || s->kind != STUDIO_VOICE_REVERB || !StudioVoices.selectBank(s, bank, false, false)) { return result; }
+		float pair[2] = {left, right};
+		if (StudioReverb.processBlock(&s->reverb, Span(pair), 2, 1, preDelayOnly)) {
+			result.left = pair[0];
+			result.right = pair[1];
+		}
+		return result;
+	}
+
+	/// Render a mixed stereo sample from the current plan. An invalid or
+	/// unprepared voice returns the input without advancing history.
+	@realtime
+	class struct EffectStereoFrame reverbFrame(struct StudioVoiceView view, int bank, float left, float right) {
+		return StudioVoices.reverbSample(view, bank, left, right, false);
+	}
+
+	/// Feed an external impulse renderer instead of the built-in response.
+	/// Read reverbMix after this call to blend that renderer's output.
+	@realtime
+	class struct EffectStereoFrame reverbPreDelay(struct StudioVoiceView view, int bank, float left, float right) {
+		return StudioVoices.reverbSample(view, bank, left, right, true);
+	}
+
+	/// Wet output of the final built-in sample, before the wet/dry mix.
+	@realtime
+	class struct EffectStereoFrame reverbWet(struct StudioVoiceView view) {
+		struct EffectStereoFrame silence = {};
+		var s = StudioVoices.borrow(view);
+		return s != null && s->kind == STUDIO_VOICE_REVERB && s->currentBank >= 0 ? s->reverb.wet : silence;
+	}
+
+	@realtime
+	class float reverbMix(struct StudioVoiceView view) {
+		var s = StudioVoices.borrow(view);
+		return s != null && s->kind == STUDIO_VOICE_REVERB && s->currentBank >= 0 && s->reverb.primed ? s->reverb.mix : 0.0f;
+	}
+
+	/// Gate follower at the end of the most recent block.
+	@realtime
+	class bool gateOpen(struct StudioVoiceView view) {
+		var s = StudioVoices.borrow(view);
+		return s != null && s->currentBank >= 0 && s->kind == STUDIO_VOICE_GATE && s->gate.follower.open;
+	}
+
+	@realtime
+	class float compressorInputDb(struct StudioVoiceView view) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || s->currentBank < 0 || s->kind != STUDIO_VOICE_COMPRESSOR) { return -96.0f; }
+		return s->compressor.peakInputDb;
+	}
+
+	/// Greatest attenuation in positive dB over the last processed block.
+	@realtime
+	class float reductionDb(struct StudioVoiceView view) {
+		var s = StudioVoices.borrow(view);
+		if (s == null || s->currentBank < 0) { return 0.0f; }
+		if (s->kind == STUDIO_VOICE_COMPRESSOR) { return s->compressor.peakReductionDb; }
+		if (s->kind == STUDIO_VOICE_GATE) { return s->gate.peakReductionDb; }
+		if (s->kind == STUDIO_VOICE_DE_ESSER) { return s->deEsser.peakReductionDb; }
+		if (s->kind == STUDIO_VOICE_LIMITER) { return RealtimeLimiter.reductionDb(&s->limiter); }
+		return 0.0f;
+	}
+
+	// Prime inactive unity bands so that later edits glide. Keep headroom
+	// between active bands and advance each glide once per stereo frame.
+	@realtime
+	private class bool equalize(struct StudioVoiceState* s, Span<float> slice, int channels, int frames) {
+		if (frames == 0) { return true; }
+		int active[STUDIO_EQ_BANDS];
+		int running = 0;
+		for (int i = 0; i < STUDIO_EQ_BANDS; i++) {
+			struct RealtimeEqState* band = &s->bands[i];
+			if (band->moving || band->target.m0 != 1.0f || band->target.m1 != 0.0f || band->target.m2 != 0.0f) {
+				active[running] = i;
+				running++;
+			} else if (!band->primed) { RealtimeEq.advance(band); }
+		}
+		for (int f = 0; f < frames; f++) {
+			size_t offset = (size_t)f * (size_t)channels;
+			float left = 0.0f;
+			float right = 0.0f;
+			slice.tryGet(offset, &left);
+			if (channels == 2) { slice.tryGet(offset + (size_t)1, &right); }
+			left = RealtimeEffectMath.studioSample(left, true);
+			right = channels == 2 ? RealtimeEffectMath.studioSample(right, true) : left;
+			for (int i = 0; i < running; i++) {
+				struct RealtimeEqState* band = &s->bands[active[i]];
+				if (band->moving || !band->primed) { RealtimeEq.advance(band); }
+				left = RealtimeEq.filterChannel(band, &band->left, left, f + 1 == frames);
+				right = RealtimeEq.filterChannel(band, &band->right, right, f + 1 == frames);
+			}
+			slice.trySet(offset, RealtimeEffectMath.studioSample(left, true));
+			if (channels == 2) { slice.trySet(offset + (size_t)1, RealtimeEffectMath.studioSample(right, true)); }
+		}
+		return true;
+	}
+}

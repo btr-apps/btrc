@@ -84,9 +84,16 @@ int main() {
 
 	// The hidden cursor and a pixel cursor drawn at two pixels per point.
 	panel.setCursor(VIEW_CURSOR_NONE);
+	panel.setCursor(VIEW_CURSOR_POINTER);
 	var arrow = Image(64, 64);
 	Expect.isTrue(panel.setPixelCursor(CursorImage(arrow, 8, 8, 2.0)), "a 64 pixel cursor at scale 2 is accepted");
+	Expect.isFalse(panel.setPixelCursor(CursorImage(Image(257, 1))), "an oversized cursor is refused");
 	Expect.isTrue(panel.setPixelCursor(null), "the pixel cursor is cleared");
+	panel.setCursor(VIEW_CURSOR_POINTER);
+	var container = GUI.createContainer();
+	Expect.isTrue(container.setPixelCursor(CursorImage(arrow, 2, 4, 2.0)));
+	Expect.isTrue(container.setPixelCursor(null));
+	container.close();
 	panel.setCursor(VIEW_CURSOR_DEFAULT);
 	bool refused = false;
 	try { CursorImage(arrow, 0, 0, 0.0); } catch (string error) { refused = true; }

@@ -6,7 +6,7 @@ import hashlib
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -19,13 +19,15 @@ from src.compiler.python.backend.gpu_shaders import GpuShaderEmitters, GpuTarget
 from src.compiler.python.backend.runtime_state import RuntimeUnitState
 from src.compiler.python.ir.lowering.lowerer import IRLowerer
 from src.compiler.python.ir.lowering.session import ModuleLoweringFacts
+from src.compiler.python.ir.lowering.translation_unit import TupleShapeSelector
 from src.compiler.python.ir.lowering.types import CodegenError
 
 from ..abi.freestanding import FreestandingRuntime
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.analyzer import SemanticAnalyzer
 from ..analyzer.exports import ExportAnalyzer
-from ..backend.c_emitter import CEmitter
+from ..backend.abi_header import AbiHeader
+from ..backend.c_emitter import CEmitter, FunctionBatch
 from ..frontend.imports import FrontendVisibilityError
 from ..frontend.native.models import NativeGeneratedSource, NativeHeaderSource
 from ..frontend.packages import (
@@ -45,6 +47,7 @@ from ..frontend.sources import (
     StdlibRepository,
 )
 from ..frontend.stage import FrontendParseResult, FrontendStage
+from ..ir.bootstrap import prepare_bootstrap_provider
 from ..ir.nodes import IRHelperDecl, IRInclude, IRMacroDef
 from ..ir.optimization.optimizer import HostedAvailabilityError, IROptimizer, Stage5TranslationValidator
 from ..ir.verifier import IRVerifier
@@ -55,6 +58,8 @@ from ..syntax.ast.generated import Program
 from .modular import ModularCompiler, PrebuiltStdlib
 from .modules import (
     ForkedFunctionMap,
+    ForkedSourceScans,
+    ForkedVerificationChecks,
     ModuleUnitCompiler,
     ModuleUnitStore,
     PrebuiltMiss,
@@ -150,7 +155,7 @@ class StdlibArchiveAdapter:
                     "__btrc_string_registry_lock",
                     "__btrc_string_registry_hash",
                     "__btrc_string_registry_slot",
-                    "__btrc_string_registry_count",
+                    "__btrc_string_batch_state",
                     "__btrc_string_registry_resize",
                     "__btrc_string_live_count",
                 }
@@ -927,7 +932,9 @@ class CompilationPipeline:
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
     ) -> ResolvedSource:
-        return self.frontend.resolve(
+        if options.isolated_profile:
+            return SourceResolver.bootstrap(source, source_path, PackageTarget.parse(options.target), options.isolated_profile)
+        resolved = self.frontend.resolve(
             source,
             source_path,
             include_stdlib=options.include_stdlib,
@@ -938,7 +945,49 @@ class CompilationPipeline:
             resolve_natives=options.parses_program,
             target=options.target,
             profile=profile,
+            source_scans=ForkedSourceScans(options.module_jobs, profile) if options.module_jobs > 1 else None,
         )
+
+        return self._project_headers(resolved)
+
+    def _project_headers(self, resolved: ResolvedSource) -> ResolvedSource:
+        """Project only imported, conditioned source from this resolution snapshot."""
+        plan = resolved.native_plan
+        selected = [d for d in plan.declarations if d.kind == "abi-header" and d.selected_for(plan.target)]
+        if not selected:
+            return resolved
+        if not resolved.strict_imports:
+            raise IncludeResolutionError("native.abi-headers requires strict imports")
+        roots = {p.name: p.root for p in plan.packages}
+        inputs = {}
+        for item in selected:
+            parts = item.detail.split(".")
+            if parts[0] == "Library":
+                path = Path(self.frontend.stdlib.directory(), *parts[1:]).with_suffix(".btrc")
+            else:
+                root = Path(roots[item.package])
+                path = (root / "src").joinpath(*parts).with_suffix(".btrc")
+                if not path.is_file():
+                    path = root.joinpath(*parts).with_suffix(".btrc")
+            inputs[item] = os.path.normcase(os.path.realpath(path))
+        fragments = {path: [] for path in inputs.values()}
+        positions = resolved.source_positions
+        for text, (path, _) in zip(resolved.user_source.split("\n"), positions, strict=False):
+            lines = fragments.get(os.path.normcase(path))
+            if lines is not None:
+                lines.append(text)
+        projected = {}
+        for item, path in inputs.items():
+            if not fragments[path]:
+                raise IncludeResolutionError(f"native ABI module '{item.detail}' must be imported")
+            try:
+                module = Parser(Lexer("\n".join(fragments[path]), path).tokenize()).parse()
+                header = AbiHeader().emit(module.declarations, item.abi_atomics, item.abi_aliases)
+            except (LexerError, ParseError, CodegenError) as error:
+                raise IncludeResolutionError(f"invalid native ABI module '{item.detail}': {error}") from error
+            projected[item] = replace(item, abi_source=header)
+        declarations = tuple(projected.get(d, d) if d.kind == "abi-header" else d for d in plan.declarations)
+        return replace(resolved, native_plan=replace(plan, declarations=declarations))
 
     def parse(
         self,
@@ -985,6 +1034,7 @@ class CompilationPipeline:
         external_realtime_witnesses=None,
         external_diverges=None,
         external_borrow_only=None,
+        verification_runner: ForkedVerificationChecks | None = None,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -1006,6 +1056,7 @@ class CompilationPipeline:
             external_realtime_witnesses=external_realtime_witnesses,
             external_diverges=external_diverges,
             external_borrow_only=external_borrow_only,
+            verification_runner=verification_runner,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1025,16 +1076,41 @@ class CompilationPipeline:
         )
         start = time.perf_counter()
         module = self._lower_session(
-            analyzed, filename, options, source_map, native_defines=source.native_plan.preprocessor_definitions()
+            analyzed,
+            filename,
+            options,
+            source_map,
+            native_defines=source.native_plan.preprocessor_definitions(),
+            shape_selector=self._shape_selector(options.module_jobs, profile),
         )
         self._timed(profile, "lower", start)
         return module
 
-    def _lower_session(self, analyzed, filename, options, source_map, *args, **kwargs):
+    def _lower_session(self, analyzed, filename, options, source_map, *args, shape_selector=None, **kwargs):
         """Lower one session and record the native calls realtime code may make."""
-        module = self._lowerer(analyzed, filename, options, source_map, *args, **kwargs).lower()
+        lowerer = self._lowerer(analyzed, filename, options, source_map, *args, **kwargs)
+        module = lowerer.lower(shape_selector=shape_selector) if shape_selector is not None else lowerer.lower()
         self._add_native_realtime_externals(module, analyzed)
         return module
+
+    @staticmethod
+    def _shape_selector(jobs: int, profile: dict[str, float] | None) -> TupleShapeSelector | None:
+        if jobs <= 1:
+            return None
+
+        def select(count: int, needs_layout: Callable[[int], bool]) -> list[int] | None:
+            def discover(first: int, end: int) -> list[int]:
+                return [i for i in range(first, end) if needs_layout(i)]
+
+            try:
+                owners = CompilationPipeline._ordered_ranges(count, jobs, profile, "lower-layout", discover)
+                return [index for batch in owners for index in batch]
+            except Exception:
+                # Speculation can fail after an earlier declaration that
+                # diagnoses during registration. Replay in serial order.
+                return None
+
+        return select
 
     def _prepare_program_facts(self, analyzed, filename, options, source_map, groups, facts, *, native_defines=()):
         """Prepare program lowering facts, cycle visitor names, and native sidecars without a declarations session."""
@@ -1079,6 +1155,7 @@ class CompilationPipeline:
             debug=options.debug,
             source_file=filename,
             freestanding=options.freestanding,
+            bootstrap_runtime=options.bootstrap_runtime,
             batch_runtime=options.batch_runtime,
             source_map=source_map,
             type_identity=self.type_identity,
@@ -1148,12 +1225,17 @@ class CompilationPipeline:
             runtime_catalog=self.runtime_catalog,
             freestanding_runtime=self.freestanding_runtime,
             for_archive=for_archive,
-            function_map=ForkedFunctionMap(options.module_jobs) if options.module_jobs > 1 else None,
+            function_map=ForkedFunctionMap(options.module_jobs, profile) if options.module_jobs > 1 else None,
         )
         optimized = optimizer.optimize()
         if validator is not None:
             validator.verify_after(optimized, self.runtime_catalog, for_archive=for_archive)
-        self._finalize_optimized_ir(optimized)
+        if options.bootstrap_runtime:
+            IROptimizer.refresh_type_declarations(optimized)
+            prepare_bootstrap_provider(optimized, options.runtime_imports)
+            IRVerifier(optimized).validate()
+        else:
+            self._finalize_optimized_ir(optimized)
         if target is not None:
             optimizer.refuse_unavailable_hosted(target)
         self._timed(profile, "optimize", start)
@@ -1169,9 +1251,36 @@ class CompilationPipeline:
     def _finalize_module_unit_ir(self, module) -> None:
         self._finalize_optimized_ir(module, canonical=True)
 
-    def emit(self, module, profile: dict[str, float] | None = None, *, validated: bool = False) -> str:
+    @staticmethod
+    def _ordered_ranges[Result](
+        count: int, jobs: int, profile: dict[str, float] | None, phase: str, render: Callable[[int, int], Result]
+    ) -> Iterator[Result]:
+        # Keep several independent ranges per worker to absorb differences
+        # in body size. The ordered dispatcher bounds outstanding results.
+        width = 1 + (count - 1) // (jobs * 4)
+        starts = tuple(str(first) for first in range(0, count, width))
+
+        def run(start: str) -> Result:
+            first = int(start)
+            return render(first, min(count, first + width))
+
+        yield from ProgramInterface.render_groups(starts, run, jobs, profile, phase)
+
+    @staticmethod
+    def _program_emitter(jobs: int, profile: dict[str, float] | None) -> CEmitter:
+        if jobs <= 1:
+            return CEmitter()
+
+        def batches(count: int, render: Callable[[int, int], FunctionBatch]) -> Iterator[FunctionBatch]:
+            yield from CompilationPipeline._ordered_ranges(count, jobs, profile, "emit-function", render)
+
+        return CEmitter(function_renderer=batches)
+
+    def emit(
+        self, module, profile: dict[str, float] | None = None, *, validated: bool = False, jobs: int = 1
+    ) -> str:
         start = time.perf_counter()
-        c_source = CEmitter().emit(module, validated=validated)
+        c_source = self._program_emitter(jobs, profile).emit(module, validated=validated)
         self._timed(profile, "emit", start)
         return c_source
 
@@ -1230,7 +1339,7 @@ class CompilationPipeline:
         if module_roots is not None:
             native_plan = replace(native_plan, module_roots=module_roots)
         if analyzed is not None:
-            exports = ExportAnalyzer.program_symbols(analyzed.function_table.values())
+            exports = ExportAnalyzer.program_symbols(analyzed.program.declarations)
             if exports:
                 native_plan = replace(native_plan, exports=exports)
         return CompilerResult(
@@ -1253,6 +1362,7 @@ class CompilationPipeline:
         summary_identity: str = "",
         allow_prebuilt: bool = True,
         retry_groups: frozenset[str] = frozenset(),
+        retry_receipts: dict[str, str] | None = None,
         source_reachability: bool = False,
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
@@ -1341,31 +1451,36 @@ class CompilationPipeline:
             and not options.debug
             and options.summaries_dir is None
         ):
-            prebuilt = PrebuiltStdlib(source, self.frontend, require_reachability=require_reachability)
+            prebuilt = PrebuiltStdlib(
+                source,
+                self.frontend,
+                require_reachability=require_reachability,
+                scan=modular.input_scan if modular is not None else None,
+                jobs=options.module_jobs,
+                profile=profile,
+            )
             if modular is not None and module_store is not None:
                 started = time.perf_counter()
                 select_seed = getattr(module_store, "with_module_seed", None)
                 if select_seed is not None:
                     module_store = select_seed(self.frontend.stdlib.directory())
-                # A closed stdlib group cannot depend on app-only DSP roots.
-                # Generation lookup and live analysis still use every root.
+                # Source reachability disables checked owners, but has no
+                # effect on complete syntax. Keep the SDK seed key for that
+                # case. Only DSP roots outside the stdlib can be left out.
                 seed_context = modular_context
-                if source.dsp_only_roots and not prebuilt.covered_by_dsp_root(source.dsp_only_roots):
-                    seed_context = ModularCompiler.context_digest(
-                        options,
-                        source.native_plan.target.label,
-                        source.native_plan.preprocessor_definitions(),
-                        (),
-                        require_reachability=require_reachability,
-                    )
+                if require_reachability or source.dsp_only_roots:
+                    seed_context = prebuilt.syntax_context(options)
                 prebuilt.index_packages(source, modular_context)
-                prebuilt.prepare(module_store, seed_context, input_path, allow_prebuilt, retry_groups)
+                prebuilt.prepare(module_store, seed_context, input_path, allow_prebuilt, retry_groups, retry_receipts)
                 prebuilt_time = time.perf_counter() - started
 
         original_source = source
 
         def retry_from_source(
-            verified: frozenset[str] = frozenset(), *, reachable_only: bool = False
+            verified: frozenset[str] = frozenset(),
+            *,
+            reachable_only: bool = False,
+            receipts: dict[str, str] | None = None,
         ) -> CompilerResult:
             return self.compile_resolved(
                 original_source,
@@ -1378,6 +1493,7 @@ class CompilationPipeline:
                 allow_prebuilt=False,
                 # At most one selective retry. Any further miss starts clean.
                 retry_groups=verified if allow_prebuilt else frozenset(),
+                retry_receipts=receipts if allow_prebuilt else None,
                 source_reachability=reachable_only,
             )
 
@@ -1428,7 +1544,11 @@ class CompilationPipeline:
             if not isinstance(getattr(decl, "source_file", None), (NativeHeaderSource, NativeGeneratedSource))
         ]
         prepared_modular_interfaces = (
-            ModularCompiler.prepare_whole_program_interfaces(source, source_declarations) if modular is not None else {}
+            ModularCompiler.prepare_whole_program_interfaces(
+                source, source_declarations, options.module_jobs, profile, prebuilt
+            )
+            if modular is not None
+            else {}
         )
         if prebuilt is not None:
             prebuilt.select(source_declarations, {} if source.qualified_names else prepared_modular_interfaces)
@@ -1452,6 +1572,8 @@ class CompilationPipeline:
                     store=module_store,
                     input_path=input_path,
                     capture_files=bool(summary_identity),
+                    profile=profile,
+                    inputs=prebuilt.scan.unit_inputs(source) if prebuilt is not None else None,
                 )
                 if summary_identity and summaries is not None and module_store is not None:
                     summaries.prepare_borrows(program, source, interfaces, interface_digest, module_store, input_path)
@@ -1467,17 +1589,18 @@ class CompilationPipeline:
                 program,
                 profile,
                 source.native_plan.target,
+                verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
                 prune_stdlib=options.dce and not options.stdlib_strict and not uses_archive,
                 report_ui_escapes=options.report_ui_escapes,
                 warn_unmarked_blocking=options.warn_unmarked_blocking,
                 error_unmarked_blocking=options.error_unmarked_blocking,
                 exported_package_files=source.exported_package_files,
                 dsp_only_roots=source.dsp_only_roots,
-                external_blocking_effects=prebuilt.blocking if prebuilt else archive_blocking_effects,
+                external_blocking_effects=prebuilt.effects.blocking if prebuilt else archive_blocking_effects,
                 elided_bodies=prebuilt.elided if prebuilt else None,
-                external_realtime_witnesses=prebuilt.realtime if prebuilt else None,
-                external_diverges=prebuilt.diverges if prebuilt else None,
-                external_borrow_only=prebuilt.borrow if prebuilt else None,
+                external_realtime_witnesses=prebuilt.effects.realtime if prebuilt else None,
+                external_diverges=prebuilt.effects.diverges if prebuilt else None,
+                external_borrow_only=prebuilt.effects.borrow if prebuilt else None,
                 warn_nullable=options.warn_nullable,
                 summarize=options.summaries_dir is not None or modular is not None,
                 summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
@@ -1490,7 +1613,7 @@ class CompilationPipeline:
                     else None
                 ),
             )
-        except RecursionError as error:
+        except (CodegenError, RecursionError) as error:
             return self._result(
                 source,
                 options,
@@ -1523,10 +1646,17 @@ class CompilationPipeline:
                 return retry_from_source()
             return self._result(source, options, profile, **common)
 
+        if options.abi_header:
+            try:
+                header = AbiHeader().emit(source_declarations, options.abi_atomics, options.abi_aliases)
+            except CodegenError as error:
+                return self._result(source, options, profile, failure=self.failure_for(error), **common)
+            return self._result(source, options, profile, c_source=header, **common)
+
         if prebuilt and prebuilt.records and not prebuilt.verify(analyzed, prepared_modular_interfaces):
             if profile is not None:
                 profile["prebuilt-stdlib-miss=dependency"] = prebuilt_time
-            return retry_from_source(prebuilt.retry_groups)
+            return retry_from_source(prebuilt.retry_groups, receipts=prebuilt.retry_receipts)
 
         if module_units_active:
             if not source.strict_imports:
@@ -1574,7 +1704,12 @@ class CompilationPipeline:
                     return retry_from_source()
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
             if profile is not None and prebuilt and prebuilt.records:
-                profile[f"prebuilt-stdlib={len(prebuilt.records)}"] = prebuilt_time
+                package_owners = len(prebuilt.records.keys() & prebuilt.package_keys.keys())
+                stdlib_hits = len(prebuilt.records) - package_owners
+                if stdlib_hits:
+                    profile[f"prebuilt-stdlib={stdlib_hits}"] = prebuilt_time
+                if package_owners:
+                    profile[f"prebuilt-package={package_owners}"] = prebuilt_time
             if profile is not None and prebuilt and prebuilt.interfaces:
                 stdlib_hits = len(prebuilt.interfaces) - prebuilt.package_hits
                 if stdlib_hits:
@@ -1583,7 +1718,7 @@ class CompilationPipeline:
                     profile[f"prebuilt-package-interfaces={prebuilt.package_hits}"] = prebuilt_time
             summary_files = {}
             if summaries is not None:
-                groups = source.graph.compilation_groups(source.root_source_path)
+                groups = interfaces.inputs.groups
                 start = time.perf_counter() if profile is not None else 0.0
                 summary_files = summaries.files(
                     analyzed, groups, interfaces, module_store if summary_identity else None, input_path
@@ -1627,7 +1762,10 @@ class CompilationPipeline:
                     result.native_plan,
                     prepared_interfaces=prepared_modular_interfaces,
                     prebuilt=prebuilt,
+                    profile=profile,
                 )
+                if profile is not None:
+                    result = replace(result, profile=CompilerResult.profile_snapshot(profile))
             return result
 
         try:
@@ -1692,7 +1830,7 @@ class CompilationPipeline:
             c_units: tuple[str, ...] = ()
             if options.units_prefix is not None:
                 start = time.perf_counter()
-                units = CEmitter().emit_units(
+                units = self._program_emitter(options.module_jobs, profile).emit_units(
                     module,
                     int(os.environ.get("BTRC_UNIT_LINES", "40000")),
                     NativeLinkPlan.output_prefix(options.units_prefix),
@@ -1703,7 +1841,7 @@ class CompilationPipeline:
             else:
                 # Both routes here end in _finalize_optimized_ir, which ran the
                 # complete verification the emitter would repeat.
-                c_source = self.emit(module, profile, validated=True)
+                c_source = self.emit(module, profile, validated=True, jobs=options.module_jobs)
         except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
             return self._result(source, options, profile, failure=self.failure_for(error), **common)
         return self._result(

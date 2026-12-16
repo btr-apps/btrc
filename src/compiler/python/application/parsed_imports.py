@@ -9,6 +9,7 @@ from ..frontend.sources import ResolvedSource
 from ..parser.parser import Parser
 from ..syntax.ast.binary import AstBinaryReader, AstBinaryWriter
 from ..syntax.ast.generated import FunctionDecl, ImportDecl, Program, TypedefDecl
+from ..syntax.ast.interface_file import VERSION as AST_VERSION
 from ..syntax.ast.interface_file import InterfaceFile
 from ..syntax.tokens import TokenKind
 from .modules import ModuleUnitCompiler, ModuleUnitStore, ProgramInterface
@@ -58,7 +59,9 @@ class ParsedImports:
             if size > 262144:
                 return 0
             ModuleUnitCompiler._append_source_line(digest, file, line, text)
-        self.key = ProgramInterface.cache_key(self.INPUT, source.root_source_path, digest.hexdigest())
+        self.key = ProgramInterface.cache_key(
+            f"{self.INPUT};ast={AST_VERSION}", source.root_source_path, digest.hexdigest()
+        )
         return index
 
     @staticmethod
@@ -84,7 +87,7 @@ class ParsedImports:
             return None
         data = ProgramInterface.load_binary(self.store, self.FILE, self.key, digest, self.MAX_FILE, self.input_path)
         version, sections = InterfaceFile.sections(data, b"BTRP")
-        if version != 1 or len(sections) != 4 or sections[0] != self.key.encode("ascii"):
+        if version != AST_VERSION or len(sections) != 4 or sections[0] != self.key.encode("ascii"):
             return None
         reader = AstBinaryReader(*sections[1:], strict_text=True)
         prefix = reader.decode()
@@ -124,7 +127,7 @@ class ParsedImports:
                         bytes(writer.nodes),
                         bytes(writer.positions),
                     )
-                    data = InterfaceFile.container(b"BTRP", 1, sections)
+                    data = InterfaceFile.container(b"BTRP", AST_VERSION, sections)
                     if len(data) <= self.MAX_FILE:
                         self.pending = data
                 except ValueError, RecursionError, OverflowError:

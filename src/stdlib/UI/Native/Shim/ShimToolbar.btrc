@@ -77,6 +77,9 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 		return session;
 	}
 
+	/// This provider attaches a fixed menu when the item is created.
+	public bool setItemMenu(string id, Menu menu) { self.control(); self._items.number(id); return false; }
+
 	public void addSearch(string id, string placeholder) { var control = self.control(); btrcShimToolbarAddSearch(control, self._items.add(id), placeholder); }
 
 	/// Replaces the search value without a user edit.
@@ -85,6 +88,16 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 		if (!ShimToolkits.has("toolbarSearch")) { throw "This toolkit cannot restore a toolbar search"; }
 		btrcShimToolbarSetSearchText(control, self._items.number(id), text);
 	}
+
+	/// Focuses the original search input.
+	public void focusSearch(string id) {
+		var control = self.control();
+		if (!ShimToolkits.has("toolbarFocus")) { throw "This toolkit cannot focus a toolbar search"; }
+		btrcShimToolbarFocusSearch(control, self._items.number(id));
+	}
+
+	/// A fixed-order bar keeps every item in insertion order.
+	public void setItemNavigation(string id, bool navigation) { self.control(); self._items.number(id); }
 
 	/// A fixed-order bar keeps every item in insertion order.
 	public void setItemPriority(string id, ToolbarItemPriority priority) { self.control(); self._items.number(id); }

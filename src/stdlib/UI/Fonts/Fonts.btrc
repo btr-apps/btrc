@@ -3,6 +3,7 @@
 import Library.Core.Bytes;
 import Library.UI.Fonts.Font;
 
+import ./OpenType/FontContainer.btrc;
 import ./OpenType/FontLoader.btrc;
 
 /// First-party font loader behind the Library.UI.Fonts contract.
@@ -25,7 +26,7 @@ class Fonts {
 	/// @param file the whole font file as read from disk
 	/// @returns the bytes to keep and pass to `loadBytes`
 	/// @throws when the file is too short or its container is malformed
-	class Bytes unpack(Bytes file) { return FontLoader.unpack(file); }
+	class Bytes unpack(Bytes file) { return FontContainer(file).bytes; }
 
 	/// Loads a face at a pixel size from bytes `unpack` returned. It does no
 	/// file input or decompression, so it can run on a frame path.

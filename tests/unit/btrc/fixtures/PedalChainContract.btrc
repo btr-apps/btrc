@@ -1,0 +1,1682 @@
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.PedalChain;
+import Library.Media.DSP.PedalChainPreset;
+import Library.Media.DSP.PedalVoice;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.Realtime.RealtimeVoice;
+
+EffectPreset oneFrame() {
+	var tap = EffectCatalog.preset("pedal.delay");
+	tap.setParameter("delay_ms", 0.0f);
+	tap.setParameter("feedback_permille", 0.0f);
+	tap.setParameter("mix_permille", 1000.0f);
+	return tap;
+}
+
+int repeatedDelay() {
+	var echo = oneFrame();
+	Vector<EffectPreset> stages = [echo, echo];
+	var saved = PedalChain.toJson(stages);
+	var recalled = PedalChain.fromJson(JSONValue.parse(saved.stringify()), 2);
+	try { PedalChain.fromJson(saved, 1); return 1; } catch (string reason) {}
+	try { PedalChain(48000, recalled, 7); return 2; } catch (string reason) {}
+	var owner = PedalChain(48000, recalled, 8);
+	var voice = owner.view();
+	if (voice->stageCount != 2 || voice->sampleRate != 48000 || voice->sampleFloats != 8) { return 3; }
+	// Control edits after preparation leave the borrowed render plan intact.
+	var edited = recalled.get(0);
+	edited.bypassed = true;
+	recalled.get(1).setParameter("mix_permille", 0.0f);
+	var impulse = PedalChain.processFrame(voice, 1.0f, -0.25f);
+	float shortBlock[3] = {};
+	if (PedalChain.processBlock(voice, Span(shortBlock), 2, 2)) { return 4; }
+	var first = PedalChain.processFrame(voice, 0.0f, 0.0f);
+	var second = PedalChain.processFrame(voice, 0.0f, 0.0f);
+	if (impulse.left != 0.0f || impulse.right != 0.0f || first.left != 0.0f || first.right != 0.0f) { return 5; }
+	if (second.left != 1.0f || second.right != -0.25f) { return 6; }
+	PedalChain.processFrame(voice, -1.0f, 0.5f);
+	PedalChain.reset(voice);
+	for (int i = 0; i < 3; i++) {
+		var silence = PedalChain.processFrame(voice, 0.0f, 0.0f);
+		if (silence.left != 0.0f || silence.right != 0.0f) { return 7; }
+	}
+	if (PedalChain.setBypassed(voice, -1, true, 0) || PedalChain.setBypassed(voice, 2, true, 0) || PedalChain.setBypassed(voice, 0, true, -1)) { return 8; }
+	if (!PedalChain.setBypassed(voice, 0, true, 0) || !PedalChain.setBypassed(voice, 1, true, 2)) { return 9; }
+	float fade[2] = {1.0f, -1.0f};
+	if (!PedalChain.processBlock(voice, Span(fade), 1, 2) || fade[0] != 0.5f || fade[1] != -1.0f) { return 10; }
+	PedalChain.setBypassed(voice, 1, false, 0);
+	var resumed = PedalChain.processMono(voice, 0.0f);
+	if (resumed.left != 0.0f || resumed.right != 0.0f) { return 11; }
+	var studio = EffectCatalog.preset("studio.delay");
+	studio.bypassed = true;
+	try { PedalChain(48000, [studio]); return 12; } catch (string reason) {}
+	try { PedalChain.toJson([studio]); return 13; } catch (string reason) {}
+	saved.get("stages").push(EffectCatalog.toJson(studio));
+	try { PedalChain.fromJson(saved); return 14; } catch (string reason) {}
+	var future = PedalChain.toJson(stages);
+	future.set("pedalChainVersion", JSONValue.makeInt(PEDAL_CHAIN_VERSION + 1));
+	try { PedalChain.fromJson(future); return 15; } catch (string reason) {}
+	future.set("pedalChainVersion", JSONValue.parse("4294967297"));
+	try { PedalChain.fromJson(future); return 167; } catch (string reason) {}
+	future.set("pedalChainVersion", JSONValue.makeInt(PEDAL_CHAIN_VERSION));
+	future.get("stages").at(0).set("effectVersion", JSONValue.parse("4294967297"));
+	try { PedalChain.fromJson(future); return 168; } catch (string reason) {}
+	return 0;
+}
+
+int insertControls() {
+	var echo = oneFrame();
+	var saved = PedalChain.toJson([echo, echo]);
+	try { PedalChainPreset(saved, 1); return 77; } catch (string reason) {}
+	var insert = PedalChainPreset(saved, 2);
+	if (insert.stageCount() != 2 || insert.controlCount() != 2 * (echo.controlCount() + 1)) { return 78; }
+	if (insert.stageId(0) != 0 || insert.stageId(1) != 1 || insert.latencyFrames(8000) != 0) { return 92; }
+	string first = "stage.0.pedal.delay.delay_ms";
+	string second = "stage.1.pedal.delay.delay_ms";
+	int index = insert.indexOf(second);
+	if (index < 0 || insert.stageIndex(index) != 1 || insert.indexOf(first) == index) { return 79; }
+	var time = insert.controlAt(index);
+	if (time.id != second || time.unit != "ms" || time.step != 1.0f) { return 80; }
+	time.id = "changed";
+	if (insert.controlAt(index).id != second) { return 81; }
+	try { insert.setParameter("stage.1.pedal.reverb.mix_permille", 0.0f); return 82; } catch (string reason) {}
+	echo.setPosition("delay_ms", 1.0f);
+	int reserve = 2 * EffectCatalog.describe(echo, 8000).sampleFloats;
+	try { insert.prepare(8000, reserve - 1); return 83; } catch (string reason) {}
+	var owner = insert.prepare(8000, reserve);
+	var voice = owner.view();
+	if (voice->sampleFloats != reserve || insert.setParameter(second, 1.25f) != 1 || insert.getParameter(first) != 0.0f) { return 84; }
+	string bypass = "stage.0.pedal.delay.bypassed";
+	var toggle = insert.controlAt(echo.controlCount());
+	if (toggle.id != bypass || toggle.minimum != 0.0f || toggle.maximum != 1.0f || toggle.step != 1.0f) { return 93; }
+	if (insert.setParameter(bypass, 0.49f) != 0 || insert.getParameter(bypass) != 0.0f) { return 94; }
+	if (insert.setParameter(bypass, 0.5f) != 0 || insert.getParameter(bypass) != 1.0f) { return 95; }
+	var edit = PedalChain.prepareEdit(8000, insert.stageAt(1));
+	var undo = PedalChainPreset(saved);
+	var copy = PedalChainPreset(JSONValue.parse(insert.toJson().stringify()));
+	if (undo.stageAt(0).bypassed || undo.getParameter(second) != 0.0f || !copy.stageAt(0).bypassed || copy.getParameter(second) != 1.25f) { return 85; }
+	var recalled = PedalChain(8000, PedalChain.fromJson(copy.toJson()));
+	var reference = recalled.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	// The editor has changed. Its first prepared voice still has two one-frame echoes.
+	for (int i = 0; i < 3; i++) {
+		var frame = PedalChain.processMono(voice, i == 0 ? 1.0f : 0.0f);
+		if (frame.left != (i == 2 ? 1.0f : 0.0f)) { return 86; }
+	}
+	if (!PedalChain.applyEdit(voice, 1, &edit, 0) || !PedalChain.setBypassed(voice, 0, true, 0)) { return 87; }
+	PedalChain.reset(voice);
+	for (int i = 0; i < 16; i++) {
+		float input = i == 0 ? 1.0f : 0.0f;
+		var a = PedalChain.processFrame(voice, input, -input);
+		var b = PedalChain.processFrame(reference, input, -input);
+		if (a.left != b.left || a.right != b.right || a.left != (i == 8 ? 1.0f : 0.0f)) { return 88; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 89;
+}
+
+// Validate the entire bank before changing the first stage. Repeated
+// publication must leave a bypass and gain ramp on the same deadline.
+@realtime
+int bankBoundary(struct PedalChainState* chain, struct PedalEdit* fresh, struct PedalEdit* stale) {
+	if (PedalChain.applySnapshot(chain, fresh, 1, 4) || PedalChain.applySnapshot(chain, fresh, 2, -1)) { return 96; }
+	if (PedalChain.applySnapshot(chain, stale, 2, 4)) { return 97; }
+	if (PedalChain.processMono(chain, 1.0f).left != 0.5f) { return 98; }
+	for (int i = 0; i < 4; i++) {
+		if (!PedalChain.applySnapshot(chain, fresh, 2, 4)) { return 99; }
+		var frame = PedalChain.processFrame(chain, 1.0f, -0.5f);
+		float delta = (float)(i + 1) * 0.125f;
+		float expected = (0.5f + delta) * (1.0f - delta);
+		if (frame.left != expected || frame.right != -0.5f * expected) { return 100; }
+	}
+	return 0;
+}
+
+int snapshotEdits() {
+	if (PedalChain.rampFrames(44100) != 529 || PedalChain.rampFrames(48000) != 576 || PedalChain.rampFrames(0) >= 0) { return 111; }
+	var first = EffectCatalog.preset("pedal.tremolo");
+	var second = EffectCatalog.preset("pedal.tremolo");
+	first.setParameter("depth_permille", 0.0f);
+	second.setParameter("depth_permille", 0.0f);
+	first.setParameter("level_permille", 500.0f);
+	var saved = PedalChain.toJson([first, second]);
+	var stages = saved.get("stages");
+	stages.at(0).set("stageId", JSONValue.makeInt(1));
+	try { PedalChainPreset(saved); return 101; } catch (string reason) {}
+	stages.at(0).set("stageId", JSONValue.makeFloat(1.5));
+	try { PedalChainPreset(saved); return 102; } catch (string reason) {}
+	stages.at(0).set("stageId", JSONValue.makeInt(-1));
+	try { PedalChainPreset(saved); return 103; } catch (string reason) {}
+	stages.at(0).set("stageId", JSONValue.makeInt(17));
+	stages.at(1).set("stageId", JSONValue.makeInt(9));
+	var editor = PedalChainPreset(saved);
+	var owner = editor.prepare(48000, 0);
+	var chain = owner.view();
+	if (editor.setParameter("stage.17.pedal.tremolo.bypassed", 1.0f) != 0) { return 104; }
+	if (editor.setParameter("stage.9.pedal.tremolo.level_permille", 500.0f) != 1) { return 105; }
+	var reordered = editor.toJson();
+	var order = JSONValue.makeArray();
+	order.push(reordered.get("stages").at(1));
+	order.push(reordered.get("stages").at(0));
+	reordered.set("stages", order);
+	var moved = PedalChainPreset(reordered);
+	if (moved.stageId(1) != 17 || moved.setParameter("stage.17.pedal.tremolo.bypassed", 0.0f) != 1) { return 106; }
+	var storage = new RealtimeVoice<struct PedalEdit>(2 * editor.stageCount());
+	var fresh = storage.state(0);
+	var stale = storage.state(editor.stageCount());
+	try { editor.prepareSnapshot(48000, fresh, 1); return 112; } catch (string reason) {}
+	editor.prepareSnapshot(48000, fresh, editor.stageCount());
+	stale[0] = fresh[0];
+	stale[1] = moved.prepareStage(48000, 1);
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = bankBoundary(chain, fresh, stale);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 107; }
+	if (result != 0) { return result; }
+	stale[1] = editor.prepareStage(8000, 1);
+	if (PedalChain.applySnapshot(chain, stale, 2, 0)) { return 108; }
+	editor.setParameter("stage.17.pedal.tremolo.bypassed", 0.0f);
+	fresh[0] = editor.prepareStage(48000, 0);
+	if (!PedalChain.applySnapshot(chain, fresh, 2, 8)) { return 109; }
+	PedalChain.reset(chain);
+	if (PedalChain.processMono(chain, 1.0f).left != 0.25f) { return 110; }
+	return 0;
+}
+
+// Two one-frame echoes. Bank 1 bypasses only the first. A seek installs
+// automation before rendering the first sample without changing either bank.
+@realtime
+int renderPedalBanks(struct PedalVoiceView voice, struct PedalSnapshotView lanes, struct PedalSnapshotView stale, int bypass) {
+	struct PedalVoiceView empty = {};
+	var both = PedalVoices.snapshot(voice, 0);
+	var second = PedalVoices.snapshot(voice, 1);
+	if (PedalVoices.stageCount(empty) != 0 || PedalVoices.stageCount(voice) != 2) { return 120; }
+	if (PedalVoices.apply(empty, both, true) || PedalVoices.apply(voice, PedalVoices.snapshot(voice, 2), true)) { return 121; }
+	if (PedalVoices.automate(second, 1, bypass, 1.0f) || PedalVoices.automate(lanes, 2, bypass, 1.0f)) { return 122; }
+	if (PedalVoices.automate(lanes, -1, bypass, 1.0f) || PedalVoices.automate(lanes, 1, bypass + 1, 1.0f)) { return 123; }
+	if (PedalVoices.automate(lanes, 1, bypass, uintBitsToFloat(0x7fc00000u))) { return 124; }
+	if (!PedalVoices.apply(voice, both, true)) { return 125; }
+	float pcm[6] = {1.0f, -0.5f, 0.0f, 0.0f, 0.0f, 0.0f};
+	if (PedalVoices.processBlock(voice, Span(pcm), 2, 4) || !PedalVoices.processBlock(voice, Span(pcm), 2, 3)) { return 126; }
+	if (pcm[0] != 0.0f || pcm[1] != 0.0f || pcm[2] != 0.0f || pcm[3] != 0.0f || pcm[4] != 1.0f || pcm[5] != -0.5f) { return 127; }
+	if (!PedalVoices.apply(voice, second, true) || PedalVoices.processFrame(voice, 0.5f, -0.25f).left != 0.0f) { return 128; }
+	// A rejected seek must leave the pending echo intact.
+	if (PedalVoices.apply(voice, stale, true) || PedalVoices.apply(voice, both, false, -2)) { return 129; }
+	var echo = PedalVoices.processFrame(voice, 0.0f, 0.0f);
+	if (echo.left != 0.5f || echo.right != -0.25f) { return 130; }
+	if (!PedalVoices.automate(lanes, 0, bypass, 1.0f) || !PedalVoices.automate(lanes, 1, bypass, 0.5f)) { return 131; }
+	if (!PedalVoices.apply(voice, lanes, false, 2) || PedalVoices.processMono(voice, 1.0f).left != 0.5f) { return 132; }
+	if (!PedalVoices.apply(voice, lanes, false) || PedalVoices.processMono(voice, -1.0f).left != -1.0f) { return 133; }
+	if (!PedalVoices.apply(voice, second, true) || PedalVoices.processMono(voice, 1.0f).left != 0.0f) { return 134; }
+	PedalVoices.reset(voice);
+	if (PedalVoices.processMono(voice, 0.0f).left != 0.0f) { return 135; }
+	// A one-frame stereo echo crosses a change to a mono source. Bad
+	// shapes must leave both the pending echo and the output untouched.
+	float source[2] = {0.25f, -0.75f};
+	float mono[2] = {0.5f, 0.0f};
+	float stereo[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	if (!PedalVoices.processInto(voice, Span(source), 2, Span(mono), 1, 1) || mono[0] != 0.0f || mono[1] != 0.0f) { return 117; }
+	mono[0] = 0.5f;
+	if (PedalVoices.processInto(voice, Span(mono), 1, Span(source), 2, 2) || PedalVoices.processInto(voice, Span(mono), 2, Span(stereo), 2, 2)) { return 118; }
+	if (source[0] != 0.25f || source[1] != -0.75f || stereo[0] != 1.0f || !PedalVoices.processInto(voice, Span(mono), 1, Span(stereo), 2, 2)) { return 119; }
+	if (stereo[0] != 0.25f || stereo[1] != -0.75f || stereo[2] != 0.5f || stereo[3] != 0.5f || mono[0] != 0.5f) { return 178; }
+	float wide[6] = {1.0f, -1.0f, 0.75f, 0.0f, 0.0f, -0.5f};
+	PedalVoices.reset(voice);
+	if (!PedalVoices.processInto(voice, Span(wide), 3, Span(wide), 3, 2)) { return 183; }
+	if (wide[0] != 0.0f || wide[1] != 0.0f || wide[2] != 0.75f || wide[3] != 1.0f || wide[4] != -1.0f || wide[5] != -0.5f) { return 184; }
+	return 0;
+}
+
+int typedPedalBanks() {
+	var editor = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
+	try { PedalVoice(editor, 8000, 0); return 136; } catch (string reason) {}
+	var owner = PedalVoice(editor, 8000);
+	var voice = owner.view();
+	try { owner.prepareBank(-1); return 137; } catch (string reason) {}
+	var lanes = PedalSnapshot(editor, 8000);
+	var wrong = editor.toJson();
+	wrong.get("stages").at(1).set("stageId", JSONValue.makeInt(17));
+	var stale = PedalSnapshot(PedalChainPreset(wrong), 8000);
+	int bypass = editor.localIndex(editor.indexOf("stage.1.pedal.delay.bypassed"));
+	editor.setParameter("stage.0.pedal.delay.bypassed", 1.0f);
+	owner.prepareBank(1);
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = renderPedalBanks(voice, lanes.view(), stale.view(), bypass);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 138; }
+	lanes.prepare();
+	if (!PedalVoices.apply(voice, lanes.view(), true)) { return 139; }
+	if (PedalVoices.processMono(voice, 1.0f).left != 0.0f || PedalVoices.processMono(voice, 0.0f).left != 1.0f) { return 140; }
+	return 0;
+}
+
+// The authored writer, flat editor and simple vector reader must all keep
+// one identity and unsnapped value for each occurrence of a repeated model.
+int twinDriveRecall() {
+	var drive = EffectCatalog.preset("pedal.drive");
+	drive.setParameter("drive_permille", 317.25f);
+	var fresh = PedalChain.toJson([drive, drive]);
+	var entries = fresh.get("stages");
+	if (drive.stageId() != -1 || !entries.at(0).has("stageId") || entries.at(0).get("stageId").asInt() != 0 || entries.at(1).get("stageId").asInt() != 1) { return 141; }
+	var legacy = JSONValue.makeObject();
+	legacy.set("pedalChainVersion", JSONValue.makeInt(PEDAL_CHAIN_VERSION));
+	var bare = JSONValue.makeArray();
+	bare.push(EffectCatalog.toJson(drive));
+	bare.push(EffectCatalog.toJson(drive));
+	legacy.set("stages", bare);
+	if (PedalChain.toJson(PedalChain.fromJson(legacy)).stringify() != fresh.stringify()) { return 142; }
+	entries.at(0).set("stageId", JSONValue.makeInt(73));
+	entries.at(1).set("stageId", JSONValue.makeInt(19));
+	var stages = PedalChain.fromJson(JSONValue.parse(fresh.stringify()));
+	var first = stages.get(0);
+	var second = stages.get(1);
+	if (first.stageId() != 73 || second.stageId() != 19 || PedalChain.prepareEdit(48000, second).stageId != 19) { return 143; }
+	try { second.bindStage(73); return 144; } catch (string reason) {}
+	try { PedalChain.toJson([first, first]); return 145; } catch (string reason) {}
+	try { PedalChain(48000, [first, first]); return 146; } catch (string reason) {}
+	var editor = PedalChainPreset(PedalChain.toJson(stages));
+	var live = PedalVoice(editor, 48000);
+	var lanes = PedalSnapshot(editor, 48000);
+	string level = "stage.19.pedal.drive.drive_permille";
+	string bypass = "stage.73.pedal.drive.bypassed";
+	int gainIndex = editor.indexOf(level);
+	int switchIndex = editor.indexOf(bypass);
+	if (gainIndex < 0 || switchIndex < 0 || editor.stageIndex(gainIndex) != 1 || editor.stageIndex(switchIndex) != 0) { return 147; }
+	if (!PedalVoices.automate(lanes.view(), 1, editor.localIndex(gainIndex), 1234.75f)) { return 148; }
+	if (!PedalVoices.automate(lanes.view(), 0, editor.localIndex(switchIndex), 1.0f)) { return 149; }
+	if (!PedalVoices.apply(live.view(), lanes.view(), true)) { return 150; }
+	// Commit the editor values separately from the renderer-owned lanes.
+	if (editor.getParameter(level) != 317.25f || editor.setParameter(level, 1234.75f) != 1 || editor.setParameter(bypass, 1.0f) != 0) { return 151; }
+	string saved = editor.toJson().stringify();
+	try { editor.setParameter(level, uintBitsToFloat(0x7fc00000u)); return 152; } catch (string reason) {}
+	if (editor.toJson().stringify() != saved) { return 153; }
+	var read = PedalChain.fromJson(JSONValue.parse(saved));
+	if (read.get(0).getParameter("drive_permille") != 317.25f || !read.get(0).bypassed || read.get(1).bypassed) { return 154; }
+	if (read.get(1).getParameter("drive_permille") != 1234.75f || read.get(1).integer("drive_permille") != 1235) { return 155; }
+	var reordered = PedalChainPreset(PedalChain.toJson([read.get(1), read.get(0)]));
+	if (reordered.stageIndex(reordered.indexOf(level)) != 0 || reordered.getParameter(level) != 1234.75f || reordered.getParameter(bypass) != 1.0f) { return 156; }
+	var stale = PedalSnapshot(reordered, 48000);
+	if (PedalVoices.apply(live.view(), stale.view(), true)) { return 157; }
+	entries.at(1).set("stageId", JSONValue.makeInt(73));
+	try { PedalChain.fromJson(fresh); return 158; } catch (string reason) {}
+	entries.at(1).set("stageId", JSONValue.parse("2147483648"));
+	try { PedalChain.fromJson(fresh); return 159; } catch (string reason) {}
+	var reopened = PedalChainPreset(PedalChain.toJson(read));
+	if (reopened.toJson().stringify() != saved) { return 160; }
+	var bounce = PedalVoice(reopened, 48000);
+	var a = live.view();
+	var b = bounce.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	bool audible = false;
+	for (int i = 0; i < 257; i++) {
+		float x = 0.075f * sinf((float)i * 0.07f);
+		var l = PedalVoices.processMono(a, x);
+		var r = PedalVoices.processMono(b, x);
+		if (l.left != r.left || l.right != r.right) { return 161; }
+		if (l.left != 0.0f) { audible = true; }
+	}
+	if (!audible || RuntimeCounters.allocationsSince(before) != 0ULL) { return 162; }
+	return 0;
+}
+
+int pedalCommands() {
+	var drive = EffectCatalog.preset("pedal.drive");
+	var saved = PedalChain.toJson([drive, drive]);
+	var direct = PedalChainPreset.fromStages([drive, drive], 2);
+	if (drive.stageId() != -1 || direct.toJson().stringify() != saved.stringify()) { return 187; }
+	direct.stageAt(0).bypassed = true;
+	if (direct.stageAt(1).bypassed || drive.bypassed) { return 194; }
+	try { PedalChainPreset.fromStages([direct.stageAt(0), direct.stageAt(0)]); return 201; } catch (string reason) {}
+	try { PedalChainPreset.fromStages([drive, drive], 1); return 69; } catch (string reason) {}
+	saved.get("stages").at(0).set("stageId", JSONValue.makeInt(73));
+	saved.get("stages").at(1).set("stageId", JSONValue.makeInt(19));
+	var original = PedalChainPreset(saved, 3);
+	string before = original.toJson().stringify();
+	string gain = original.controlId(19, "drive_permille");
+	string bypass = original.controlId(73, "bypassed");
+	var edited = original.withParameter(19, "drive_permille", 1234.75f).withBypass(73, true);
+	var moved = edited.moveStage(19, 0);
+	if (!original.sameStages(edited) || moved.sameStages(edited) || !moved.sameStages(edited, false)) { return 202; }
+	if (moved.positionOf(19) != 0 || moved.positionOf(73) != 1 || moved.positionOf(0) != -1) { return 203; }
+	if (moved.controlId(19, "drive_permille") != gain || moved.controlId(73, "bypassed") != bypass) { return 204; }
+	var values = moved.values();
+	if (values.length != moved.controlCount() || values.get(gain) != 1234.75f || values.get(bypass) != 1.0f) { return 205; }
+	// Reapply a sparse command in a different order, without rounding or
+	// changing the source editor on either success or failure.
+	Map<string, float> group = {};
+	group.put(gain, values.get(gain));
+	group.put(bypass, values.get(bypass));
+	if (original.withValues(group).toJson().stringify() != edited.toJson().stringify()) { return 75; }
+	group.put(bypass, 1.5f);
+	try { original.withValues(group); return 89; } catch (string reason) {}
+	group.put(bypass, 0.0f);
+	group.put("stage.0.pedal.drive.drive_permille", 1.0f);
+	try { original.withValues(group); return 255; } catch (string reason) {}
+	var board = moved.duplicateStage(19, 1);
+	int id = board.stageId(1);
+	if (board.stageCount() != 3 || id == 19 || id == 73 || board.stageId(0) != 19 || board.stageId(2) != 73) { return 206; }
+	string copy = board.controlId(id, "drive_permille");
+	if (board.getParameter(copy) != 1234.75f || board.sameStages(moved, false)) { return 207; }
+	board.setParameter(copy, 55.125f);
+	board.setParameter(bypass, 0.0f);
+	if (board.getParameter(gain) != 1234.75f || moved.getParameter(bypass) != 1.0f || !edited.stageAt(0).bypassed) { return 208; }
+	var recalled = PedalChainPreset(JSONValue.parse(board.toJson().stringify()));
+	if (!recalled.sameStages(board) || recalled.getParameter(copy) != 55.125f || recalled.getParameter(gain) != 1234.75f) { return 209; }
+	// Remove the highest identity and edit the surviving stages. Neither a
+	// same-model insertion nor a copy may acquire the orphaned control.
+	var removed = board.removeStage(id).moveStage(73, 0).withValues(edited.values()).withBypass(19, true);
+	if (removed.indexOf(copy) != -1 || removed.nextStageId() <= id || removed.getParameter(gain) != 1234.75f) { return 302; }
+	var loaded = PedalChainPreset(JSONValue.parse(removed.toJson().stringify()), 3);
+	if (!loaded.sameStages(original) || loaded.sameIdentityHistory(original) || !loaded.sameIdentityHistory(removed) || loaded.sameIdentityHistory(null)) { return 318; }
+	var inserted = loaded.insertStage("pedal.drive", 1);
+	if (inserted.stageId(1) != removed.nextStageId() || inserted.indexOf(copy) != -1 || inserted.positionOf(19) != 2) { return 303; }
+	if (loaded.duplicateStage(19, 0).indexOf(copy) != -1 || loaded.stageCount() != 2) { return 304; }
+	// Branch with a knob move, then send the board to a second editor.
+	// Neither that export nor a subsequent copy can reuse the undone ID.
+	var branch = moved.reservingIds(loaded.idLimit()).withBypass(19, true).moveStage(19, 1);
+	var exported = PedalChainPreset(JSONValue.parse(branch.toJson().stringify()));
+	var duplicate = exported.duplicateStage(19, 0);
+	if (moved.idLimit() != (long long)id || exported.idLimit() != loaded.idLimit() ||
+		duplicate.indexOf(copy) != -1 || duplicate.stageId(0) != loaded.nextStageId() || !duplicate.stageAt(0).bypassed) { return 340; }
+	var independent = loaded.reservingIds(0LL);
+	independent.setParameter(gain, 1.0f);
+	if (independent.idLimit() != loaded.idLimit() || loaded.getParameter(gain) != 1234.75f) { return 341; }
+	try { moved.reservingIds(-1LL); return 342; } catch (string reason) {}
+	try { moved.reservingIds(2147483649LL); return 343; } catch (string reason) {}
+	var full = moved.reservingIds(2147483648LL);
+	if (PedalChainPreset(full.toJson()).idLimit() != 2147483648LL) { return 344; }
+	try { full.duplicateStage(19, 0); return 345; } catch (string reason) {}
+	if (PedalChainPreset.stagePrefix(19) != "stage.19." || !gain.startsWith(PedalChainPreset.stagePrefix(19))) { return 305; }
+	Map<string, float> stale = {};
+	stale.put(copy, 100.0f);
+	try { inserted.withValues(stale); return 306; } catch (string reason) {}
+	try { loaded.insertStage("pedal.drive", 1, id); return 307; } catch (string reason) {}
+	try { loaded.insertStage(EffectModels.studioDrive(), 0); return 308; } catch (string reason) {}
+	try { loaded.insertStage("pedal.drive", 3); return 309; } catch (string reason) {}
+	try { loaded.removeStage(id); return 310; } catch (string reason) {}
+	try { inserted.insertStage("pedal.drive", 0); return 311; } catch (string reason) {}
+	var empty = loaded.removeStage(19).removeStage(73);
+	if (empty.stageCount() != 0 || empty.nextStageId() != loaded.nextStageId()) { return 312; }
+	for model in EffectCatalog.pedalModels() {
+		var fresh = empty.insertStage(model, 0);
+		if (fresh.stageAt(0).model() != model || EffectCatalog.displayName(model).isEmpty()) { return 313; }
+	}
+	var exhausted = empty.insertStage("pedal.drive", 0, 2147483647).removeStage(2147483647);
+	var recovered = PedalChainPreset(JSONValue.parse(exhausted.toJson().stringify()));
+	try { recovered.insertStage("pedal.drive", 0); return 314; } catch (string reason) {}
+	var invalid = loaded.toJson();
+	invalid.set("nextStageId", JSONValue.makeInt(73));
+	try { PedalChainPreset(invalid); return 315; } catch (string reason) {}
+	invalid.set("nextStageId", JSONValue.makeFloat(128.5));
+	try { PedalChainPreset(invalid); return 316; } catch (string reason) {}
+	invalid.set("nextStageId", JSONValue.parse("2147483649"));
+	try { PedalChainPreset(invalid); return 317; } catch (string reason) {}
+	try { board.duplicateStage(id, 0); return 210; } catch (string reason) {}
+	try { original.moveStage(19, 2); return 211; } catch (string reason) {}
+	try { original.withBypass(1, true); return 212; } catch (string reason) {}
+	try { original.withParameter(19, gain, 0.0f); return 213; } catch (string reason) {}
+	try { original.withParameter(19, "drive_permille", -10000.0f); return 214; } catch (string reason) {}
+	try { original.withParameter(19, "drive_permille", uintBitsToFloat(0x7fc00000u)); return 215; } catch (string reason) {}
+	try { original.withParameter(19, "drive_permille", 2000.000001); return 229; } catch (string reason) {}
+	saved.get("stages").at(1).get("params").set("drive_permille", JSONValue.makeFloat(2000.000001));
+	try { PedalChainPreset(saved); return 230; } catch (string reason) {}
+	if (original.toJson().stringify() != before || edited.moveStage(73, 1).toJson().stringify() != moved.toJson().stringify()) { return 216; }
+	return 0;
+}
+
+// The first delay holds a stereo impulse, the second holds silence.
+// Moving the first delay to the output must expose its echo immediately.
+@realtime
+int renderMovedDelay(struct PedalVoiceView voice, struct PedalSnapshotView moved, int bypass) {
+	var original = PedalVoices.snapshot(voice, 0);
+	var reordered = PedalVoices.snapshot(voice, 1);
+	if (!PedalVoices.apply(voice, original, true)) { return 217; }
+	if (PedalVoices.processFrame(voice, 1.0f, -0.25f).left != 0.0f) { return 218; }
+	if (PedalVoices.apply(voice, moved, true, bank=0) || PedalVoices.apply(voice, reordered, true, bank=0)) { return 219; }
+	if (!PedalVoices.apply(voice, moved, false, bank=1)) { return 220; }
+	var echo = PedalVoices.processFrame(voice, 0.0f, 0.0f);
+	if (echo.left != 1.0f || echo.right != -0.25f || PedalVoices.processMono(voice, 0.0f).left != 0.0f) { return 221; }
+	if (!PedalVoices.automate(moved, 0, bypass, 1.0f) || !PedalVoices.apply(voice, moved, false, 0, 1)) { return 222; }
+	if (PedalVoices.processMono(voice, 0.75f).left != 0.0f) { return 223; }
+	if (!PedalVoices.apply(voice, original, false, 0)) { return 224; }
+	if (PedalVoices.processMono(voice, 0.0f).left != 0.0f || PedalVoices.processMono(voice, 0.0f).left != 0.75f) { return 225; }
+	if (!PedalVoices.apply(voice, reordered, true) || PedalVoices.processMono(voice, 0.0f).left != 0.0f) { return 226; }
+	return 0;
+}
+
+int movedDelay() {
+	var program = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
+	var moved = program.moveStage(1, 0);
+	var owner = PedalVoice(program, 8000);
+	owner.prepareBank(1, moved);
+	var lanes = PedalSnapshot(moved, 8000);
+	var other = PedalChainPreset(PedalChain.toJson([oneFrame(), EffectCatalog.preset("pedal.drive")]));
+	try { owner.prepareBank(1, other); return 227; } catch (string reason) {}
+	int bypass = moved.localIndex(moved.indexOf(moved.controlId(1, "bypassed")));
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = renderMovedDelay(owner.view(), lanes.view(), bypass);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 228; }
+	return result;
+}
+
+@realtime
+int linkedEdits(struct PedalVoiceView voice, struct PedalSnapshotView original, struct PedalSnapshotView moved, struct PedalSnapshotView bypassed) {
+	if (!PedalVoices.apply(voice, original, true)) { return 251; }
+	if (PedalVoices.processFrame(voice, 1.0f, -0.25f).left != 0.0f) { return 252; }
+	// The rejected bank override must neither discard the echo nor write
+	// through a snapshot shared with the undo history.
+	if (PedalVoices.apply(voice, moved, true, bank=0) || PedalVoices.automate(moved, 1, 0, 1.0f)) { return 253; }
+	if (!PedalVoices.apply(voice, moved, false, 40)) { return 254; }
+	var echo = PedalVoices.processFrame(voice, 0.0f, 0.0f);
+	if (echo.left != 1.0f || echo.right != -0.25f) { return 255; }
+	if (!PedalVoices.apply(voice, bypassed, false, 0)) { return 256; }
+	if (PedalVoices.processDepartureFrame(voice, 0.5f, -1.0f, 0.25f).left != 0.0f) { return 257; }
+	var tail = PedalVoices.processDepartureFrame(voice, 1.0f, 1.0f, 0.0f);
+	if (tail.left != 0.125f || tail.right != -0.25f) { return 258; }
+	if (!PedalVoices.apply(voice, original, true)) { return 259; }
+	if (PedalVoices.processMono(voice, 0.5f).left != 0.0f || PedalVoices.processMono(voice, 0.0f).left != 0.0f) { return 260; }
+	return PedalVoices.processMono(voice, 0.0f).left == 0.5f ? 0 : 261;
+}
+
+int linkedPrograms() {
+	var editor = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
+	var reversed = editor.moveStage(1, 0);
+	var owner = PedalVoice(editor, 8000);
+	var original = PedalSnapshot(editor, 8000, owner);
+	var moved = PedalSnapshot(reversed, 8000, owner);
+	var bypassed = PedalSnapshot(reversed.withBypass(1, true), 8000, owner);
+	try { moved.prepare(); return 262; } catch (string reason) {}
+	try { PedalSnapshot(editor, 16000, owner); return 263; } catch (string reason) {}
+	try { PedalSnapshot(reversed.duplicateStage(0, 2), 8000, owner); return 264; } catch (string reason) {}
+	var wrong = PedalVoice(reversed, 8000);
+	if (PedalVoices.apply(wrong.view(), moved.view(), true)) { return 265; }
+	// Overwrite both ordinary banks. Each program must still resolve
+	// the stage IDs it was prepared with, independently of those banks.
+	owner.prepareBank(0, reversed);
+	owner.prepareBank(1, editor);
+	var chain = owner.chain();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = linkedEdits(owner.view(), original.view(), moved.view(), bypassed.view());
+	if (result != 0) { return result; }
+	if (PedalChain.processDeparture(chain.view(), 0.5f, 1.0f).left != 0.0f) { return 266; }
+	if (PedalChain.processSpillover(chain.view()).left != 0.0f || PedalChain.processSpillover(chain.view()).left != 0.5f) { return 267; }
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 268;
+}
+
+// The first delay is retained. The second holds an older, different
+// echo and must forget it when Undo brings the pedal back.
+@realtime
+int switchLayouts(struct PedalVoiceView original, struct PedalVoiceView single, struct PedalVoiceView inserted, struct PedalVoiceView independent) {
+	if (!PedalVoices.related(original, inserted) || PedalVoices.related(original, independent)) { return 269; }
+	var two = PedalVoices.snapshot(original, 0);
+	var one = PedalVoices.snapshot(single, 0);
+	var added = PedalVoices.snapshot(inserted, 0);
+	if (!PedalVoices.apply(original, two, true)) { return 270; }
+	PedalVoices.processFrame(original, -0.5f, 0.75f);
+	PedalVoices.processFrame(original, 1.0f, -0.25f);
+	// A rejected seek cannot take over a sibling's live histories.
+	if (PedalVoices.apply(single, two, true) || !PedalVoices.apply(single, one, false)) { return 271; }
+	float stale[2] = {0.5f, 0.25f};
+	if (PedalVoices.processBlock(original, Span(stale), 2, 1) || stale[0] != 0.5f) { return 272; }
+	PedalVoices.reset(original);
+	var untouched = PedalVoices.processFrame(independent, 0.0f, 0.0f);
+	if (untouched.left != 0.0f || untouched.right != 0.0f) { return 273; }
+	var kept = PedalVoices.processFrame(single, 0.5f, -1.0f);
+	if (kept.left != 1.0f || kept.right != -0.25f) { return 274; }
+	if (!PedalVoices.apply(original, two, false, 0)) { return 275; }
+	var old = PedalVoices.processFrame(original, 0.0f, 0.0f);
+	if (old.left != 0.0f || old.right != 0.0f) { return 276; }
+	var second = PedalVoices.processFrame(original, 0.0f, 0.0f);
+	if (second.left != 0.5f || second.right != -1.0f) { return 277; }
+
+	// A new one-sample echo after the existing one fades in, including
+	// when the handoff falls on the last sample in a callback.
+	if (!PedalVoices.apply(single, one, true)) { return 278; }
+	PedalVoices.processFrame(single, 1.0f, -0.5f);
+	if (!PedalVoices.apply(inserted, added, false, 4)) { return 279; }
+	float first[2] = {};
+	float rest[6] = {};
+	if (!PedalVoices.processBlock(inserted, Span(first), 2, 1) || !PedalVoices.processBlock(inserted, Span(rest), 2, 3)) { return 280; }
+	if (first[0] != 0.75f || first[1] != -0.375f || rest[0] != 0.5f || rest[1] != -0.25f) { return 281; }
+
+	// Seek on a smaller layout. Returning to a retired delay may
+	// neither recall its frozen tail nor resuscitate a shared one.
+	PedalVoices.processMono(inserted, 1.0f);
+	PedalVoices.processMono(inserted, 0.25f);
+	if (!PedalVoices.apply(single, one, true) || !PedalVoices.apply(inserted, added, false, 0)) { return 282; }
+	if (PedalVoices.processMono(inserted, 0.0f).left != 0.0f || PedalVoices.processMono(inserted, 0.0f).left != 0.0f) { return 283; }
+	return 0;
+}
+
+PedalVoice survivingLayout(PedalChainPreset base, PedalChainPreset smaller) {
+	var source = PedalVoice(base, 8000);
+	var next = source.fork(smaller, 0);
+	// Preparation sees no history. The active voice keeps rendering
+	// right up to release of its final lease.
+	PedalVoices.processFrame(source.view(), -0.25f, 0.75f);
+	return next;
+}
+
+int structuralPedals() {
+	var board = PedalChainPreset.fromStages([oneFrame(), oneFrame()]);
+	var smaller = board.removeStage(1);
+	var expanded = smaller.duplicateStage(0, 1);
+	var changed = PedalChainPreset.fromStages([EffectCatalog.preset("pedal.drive")]);
+	if (!smaller.sharesStage(expanded) || smaller.sharesStage(changed) || smaller.sharesStage(null)) { return 284; }
+	var owner = PedalVoice(board, 8000);
+	var oldChain = owner.chain();
+	int samples = PedalChain.requiredSampleFloats(8000, [oneFrame()], reserveAutomation=true);
+	if (owner.additionalSampleFloats(smaller) != 0) { return 285; }
+	var one = owner.fork(smaller, 0);
+	if (one.additionalSampleFloats(expanded) != samples) { return 286; }
+	try { one.fork(expanded, samples - 1); return 287; } catch (string why) {}
+	try { PedalVoice(expanded, 16000, samples, one); return 288; } catch (string why) {}
+	var two = one.fork(expanded, samples);
+	var other = PedalVoice(smaller, 8000);
+	var different = one.fork(changed, 0);
+	if (PedalVoices.related(different.view(), one.view())) { return 289; }
+	var budget = PedalSampleSet();
+	budget.add(one);
+	if (budget.tryAdd(owner, 2 * samples - 1) || budget.samples() != samples) { return 296; }
+	if (!budget.tryAdd(owner, 2 * samples) || budget.samples() != 2 * samples) { return 297; }
+	if (!budget.tryAdd(one, 2 * samples) || budget.tryAdd(one, samples)) { return 298; }
+	if (budget.tryAdd(two, 2 * samples) || !budget.tryAdd(two, 3 * samples)) { return 299; }
+	budget.add(one);
+	if (budget.samples() != 3 * samples) { return 290; }
+	budget.add(other);
+	if (budget.samples() != 4 * samples) { return 291; }
+	var newChain = two.chain();
+	if (PedalChain.stageAt(oldChain.view(), 0) != PedalChain.stageAt(newChain.view(), 0) ||
+		PedalChain.stageAt(oldChain.view(), 1) == PedalChain.stageAt(newChain.view(), 1) ||
+		PedalChain.stageAt(newChain.view(), 2) != null) { return 292; }
+	unsigned long long before = RuntimeCounters.allocations();
+	int rc = switchLayouts(owner.view(), one.view(), two.view(), other.view());
+	if (rc != 0) { return rc; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 293; }
+	var child = survivingLayout(board, smaller);
+	var view = child.view();
+	if (!PedalVoices.apply(view, PedalVoices.snapshot(view, 0), false)) { return 294; }
+	var echo = PedalVoices.processFrame(view, 0.0f, 0.0f);
+	if (echo.left != -0.25f || echo.right != 0.75f) { return 295; }
+	return 0;
+}
+
+int serialDrain() {
+	var editor = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
+	if (editor.tailFrames(8000) != 2 || editor.latencyFrames(8000) != 0) { return 163; }
+	editor.setParameter("stage.0.pedal.delay.bypassed", 1.0f);
+	if (editor.tailFrames(8000) != 1) { return 164; }
+	editor.setParameter("stage.1.pedal.delay.feedback_permille", 400.0f);
+	if (editor.tailFrames(8000) != -1) { return 165; }
+	editor.setParameter("stage.1.pedal.delay.bypassed", 1.0f);
+	if (editor.tailFrames(8000) != 0) { return 166; }
+	return 0;
+}
+
+int retainedEcho() {
+	var gain = EffectCatalog.preset("pedal.tremolo");
+	gain.setParameter("depth_permille", 0.0f);
+	var editor = PedalChainPreset(PedalChain.toJson([gain, oneFrame()]));
+	var owner = editor.prepare(8000, 2147483647);
+	var voice = owner.view();
+	editor.setParameter("stage.0.pedal.tremolo.level_permille", 500.0f);
+	struct PedalEdit edits[2] = {};
+	editor.prepareSnapshot(8000, &edits[0], 2);
+	// An invalid final tap must not apply the preceding gain edit.
+	edits[1].delay.frames = 0;
+	if (PedalChain.applySnapshot(voice, &edits[0], 2, 0)) { return 113; }
+	PedalChain.processMono(voice, 1.0f);
+	edits[1] = editor.prepareStage(8000, 1);
+	if (!PedalChain.applySnapshot(voice, &edits[0], 2, 0)) { return 114; }
+	if (PedalChain.processMono(voice, 1.0f).left != 1.0f) { return 115; }
+	if (PedalChain.processMono(voice, 0.0f).left != 0.5f) { return 116; }
+	return 0;
+}
+
+int ordering() {
+	Vector<EffectPreset> empty = [];
+	var clean = PedalChain(48000, empty, 0);
+	var bounded = PedalChain.processMono(clean.view(), 5.0f);
+	if (bounded.left != 4.0f || bounded.right != 4.0f) { return 30; }
+	var gain = EffectCatalog.preset("pedal.tremolo");
+	gain.setParameter("level_permille", 500.0f);
+	gain.setParameter("depth_permille", 0.0f);
+	var limiter = EffectCatalog.preset("pedal.limiter");
+	limiter.setParameter("ceiling_permille", 600.0f);
+	var first = PedalChain(48000, [gain, limiter], 0);
+	var last = PedalChain(48000, [limiter, gain], 0);
+	var a = PedalChain.processMono(first.view(), 1.0f);
+	var b = PedalChain.processMono(last.view(), 1.0f);
+	if (a.left != 0.5f || b.left < 0.29999f || b.left > 0.30001f) { return 16; }
+	gain.bypassed = true;
+	var disabled = PedalChain(48000, PedalChain.fromJson(PedalChain.toJson([gain])));
+	var voice = disabled.view();
+	if (PedalChain.processMono(voice, 1.0f).left != 1.0f) { return 17; }
+	PedalChain.setBypassed(voice, 0, false, 2);
+	if (PedalChain.processMono(voice, 1.0f).left != 0.75f) { return 18; }
+	PedalChain.setBypassed(voice, 0, true, 2);
+	if (PedalChain.processMono(voice, 1.0f).left != 0.875f) { return 19; }
+	PedalChain.reset(voice);
+	if (PedalChain.processMono(voice, 1.0f).left != 1.0f) { return 20; }
+	return 0;
+}
+
+// One renderer works frame by frame, another receives short callbacks
+// and repeated notifications. The third applies each move instantly.
+@realtime
+int movingLimiter(struct PedalVoiceView single, struct PedalVoiceView split, struct PedalVoiceView instant, int window, struct PedalSnapshotView bypass) {
+	float data[14] = {};
+	for (int i = 0; i < 4; i++) {
+		if (PedalVoices.processFrame(single, 1.0f, -1.0f).left != 0.5f) { return 231; }
+		PedalVoices.processFrame(split, 1.0f, -1.0f);
+		PedalVoices.processFrame(instant, 1.0f, -1.0f);
+	}
+	float last = 0.5f;
+	for (int change = 0; change < 4; change++) {
+		int bank = 1 - (change & 1);
+		// Reverse twice within the first ramp, then let both orders settle.
+		int frames = change == 0 ? 2 : (change == 1 ? 1 : window + 3);
+		if (!PedalVoices.apply(single, PedalVoices.snapshot(single, bank), false)) { return 232; }
+		if (!PedalVoices.apply(instant, PedalVoices.snapshot(instant, bank), false, 0)) { return 233; }
+		var snapshot = PedalVoices.snapshot(split, bank);
+		int start = 0;
+		// Every nonempty callback consumes at least one frame.
+		for (int part = 0; part < frames; part++) {
+			if (start == frames) { break; }
+			if (!PedalVoices.apply(split, snapshot, false)) { return 234; }
+			if (PedalVoices.apply(split, snapshot, true, -1, 1 - bank)) { return 235; }
+			if (!PedalVoices.processBlock(split, Span(data), 2, 0)) { return 236; }
+			int count = (part & 1) == 0 ? 1 : 7;
+			if (count > frames - start) { count = frames - start; }
+			for (int i = 0; i < count; i++) {
+				data[2 * i] = 1.0f;
+				data[2 * i + 1] = -1.0f;
+			}
+			if (!PedalVoices.processBlock(split, Span(data), 2, count)) { return 237; }
+			for (int i = 0; i < count; i++) {
+				var frame = PedalVoices.processFrame(single, 1.0f, -1.0f);
+				var raw = PedalVoices.processFrame(instant, 1.0f, -1.0f);
+				if (data[2 * i] != frame.left || data[2 * i + 1] != frame.right || frame.right != -frame.left) { return 238; }
+				if (change == 0 && i + start == 0 && (frame.left < 0.49f || raw.left > 0.30001f)) { return 239; }
+				if (frame.left > 0.5f || frame.left < 0.29999f || fabsf(frame.left - last) > 0.06f) { return 240; }
+				if (start + i >= window - 1 && (frame.left != raw.left || frame.right != raw.right)) { return 241; }
+				last = frame.left;
+			}
+			start += count;
+		}
+	}
+	// A seek during a move clears its output correction and DSP histories.
+	var moved = PedalVoices.snapshot(single, 1);
+	if (!PedalVoices.apply(single, moved, false)) { return 242; }
+	PedalVoices.processMono(single, 1.0f);
+	if (!PedalVoices.apply(single, moved, true) || PedalVoices.processMono(single, 0.0f).left != 0.0f) { return 243; }
+	// The first transient after silence starts at full gain on both channels.
+	if (!PedalVoices.apply(single, PedalVoices.snapshot(single, 0), false)) { return 244; }
+	var attack = PedalVoices.processFrame(single, 1.0f, -0.25f);
+	if (attack.left != 0.5f || attack.right != -0.125f) { return 245; }
+	// A sustained left channel needs correction at the same instant a new
+	// right-channel transient must pass through the new order untouched.
+	PedalVoices.processFrame(single, 1.0f, 0.0f);
+	PedalVoices.processFrame(single, 1.0f, 0.0f);
+	if (!PedalVoices.apply(single, moved, false)) { return 252; }
+	var stereo = PedalVoices.processFrame(single, 1.0f, -1.0f);
+	if (stereo.left < 0.49f || fabsf(stereo.right + 0.3f) > 0.00001f) { return 253; }
+	// The correction for the left channel is still audible. Switching
+	// every pedal off must return exact dry from this sample onward.
+	if (!PedalVoices.apply(single, bypass, false, 0)) { return 346; }
+	var dry = PedalVoices.processFrame(single, 0.0f, -0.25f);
+	if (dry.left != 0.0f || dry.right != -0.25f) { return 347; }
+	if (!PedalVoices.apply(single, moved, false, 0) || PedalVoices.processMono(single, 0.0f).left != 0.0f) { return 348; }
+	PedalVoices.reset(single);
+	var silence = PedalVoices.processFrame(single, 0.0f, 0.0f);
+	if (silence.left != 0.0f || silence.right != 0.0f) { return 254; }
+	return 0;
+}
+
+int orderTransition(int rate) {
+	var gain = EffectCatalog.preset("pedal.tremolo");
+	gain.setParameter("level_permille", 500.0f);
+	gain.setParameter("depth_permille", 0.0f);
+	var limiter = EffectCatalog.preset("pedal.limiter");
+	limiter.setParameter("ceiling_permille", 600.0f);
+	limiter.setParameter("release_ms", 0.0f);
+	var editor = PedalChainPreset(PedalChain.toJson([gain, limiter]));
+	var reversed = editor.moveStage(1, 0);
+	var single = PedalVoice(editor, rate);
+	var split = PedalVoice(editor, rate);
+	var instant = PedalVoice(editor, rate);
+	single.prepareBank(1, reversed);
+	split.prepareBank(1, reversed);
+	instant.prepareBank(1, reversed);
+	var bypass = PedalSnapshot(reversed.withBypass(0, true).withBypass(1, true), rate, single);
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = movingLimiter(single.view(), split.view(), instant.view(), (rate + 500) / 1000, bypass.view());
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 246; }
+	return result;
+}
+
+int poolSizing() {
+	var disabled = oneFrame();
+	disabled.bypassed = true;
+	var vibrato = EffectCatalog.preset("pedal.vibrato");
+	Vector<EffectPreset> stages = [disabled, oneFrame(), vibrato, EffectCatalog.preset("pedal.reverb"), EffectCatalog.preset("pedal.drive")];
+	int fixed = PedalChain.requiredSampleFloats(44100, stages, true);
+	int live = PedalChain.requiredSampleFloats(44100, stages);
+	int reserved = PedalChain.requiredSampleFloats(44100, stages, reserveAutomation=true);
+	if (fixed + 4 != live || live >= reserved) { return 247; }
+	var song = PedalChain(44100, stages, fixed, true);
+	var editable = PedalChain(44100, stages, reserved, reserveAutomation=true);
+	var board = song.view();
+	var automated = editable.view();
+	if (board->sampleFloats != fixed || board->omittedStages != 0 || automated->sampleFloats != reserved) { return 248; }
+	try { PedalChain(44100, stages, live - 1); return 249; } catch (string reason) {}
+	try { PedalChain.requiredSampleFloats(44100, [EffectCatalog.preset("studio.eq")]); return 250; } catch (string reason) {}
+	disabled.bindStage(12);
+	try { PedalChain.requiredSampleFloats(44100, [disabled, disabled], true); return 251; } catch (string reason) {}
+	return 0;
+}
+
+int fixedSlots() {
+	var disabled = oneFrame();
+	disabled.bypassed = true;
+	var large = EffectCatalog.preset("pedal.delay");
+	var vibrato = EffectCatalog.preset("pedal.vibrato");
+	vibrato.setParameter("depth_permille", 0.0f);
+	var trim = EffectCatalog.preset("pedal.tremolo");
+	trim.setParameter("depth_permille", 0.0f);
+	trim.setParameter("level_permille", 500.0f);
+	var program = PedalChain(48000, [disabled, large, oneFrame(), vibrato, trim], 4, true);
+	var voice = program.view();
+	if (voice->stageCount != 5 || voice->sampleFloats != 4 || voice->omittedStages != 2) { return 31; }
+	if (PedalChain.stageAvailable(voice, -1) || PedalChain.stageAvailable(voice, 0) || PedalChain.stageAvailable(voice, 1)) { return 32; }
+	if (!PedalChain.stageAvailable(voice, 2) || PedalChain.stageAvailable(voice, 3) || !PedalChain.stageAvailable(voice, 4)) { return 33; }
+	if (PedalChain.setBypassed(voice, 0, false, 0) || PedalChain.setBypassed(voice, 1, false, 1)) { return 34; }
+	var edit = PedalChain.prepareEdit(48000, oneFrame());
+	if (PedalChain.applyEdit(voice, 1, &edit, 0)) { return 35; }
+	PedalChain.processMono(voice, 1.0f);
+	if (PedalChain.processMono(voice, 0.0f).left != 0.5f) { return 36; }
+	var inert = PedalChain(48000, [large], 0, true);
+	if (PedalChain.hasSpillover(inert.view()) || PedalChain.processMono(inert.view(), -8.0f).right != -4.0f) { return 37; }
+	var soft = PedalChain(48000, [disabled], 4);
+	var reserved = soft.view();
+	if (reserved->sampleFloats != 4 || !PedalChain.stageAvailable(reserved, 0) || PedalChain.hasSpillover(reserved)) { return 38; }
+	if (!PedalChain.setBypassed(reserved, 0, false, 0) || !PedalChain.hasSpillover(reserved)) { return 39; }
+	return 0;
+}
+
+int spillover() {
+	var mute = EffectCatalog.preset("pedal.tremolo");
+	mute.setParameter("level_permille", 0.0f);
+	var ordered = PedalChain(8000, [oneFrame(), mute, oneFrame()]);
+	var voice = ordered.view();
+	if (!PedalChain.hasSpillover(voice)) { return 40; }
+	unsigned long long before = RuntimeCounters.allocations();
+	PedalChain.processFrame(voice, 0.5f, -1.0f);
+	PedalChain.resetDry(voice);
+	var first = PedalChain.processSpillover(voice);
+	var second = PedalChain.processSpillover(voice);
+	if (first.left != 0.0f || first.right != 0.0f || second.left != 0.5f || second.right != -1.0f) { return 41; }
+	PedalChain.setBypassed(voice, 0, true, 0);
+	PedalChain.setBypassed(voice, 2, true, 1);
+	if (!PedalChain.hasSpillover(voice)) { return 42; }
+	PedalChain.processSpillover(voice);
+	if (PedalChain.hasSpillover(voice) || RuntimeCounters.allocationsSince(before) != 0ULL) { return 43; }
+
+	// A bypass already in progress when only the delay remains audible
+	// must reach dry on schedule. The first new attack enters at full gain.
+	var parked = PedalChain(8000, [mute, oneFrame()]);
+	var returning = parked.view();
+	if (!PedalChain.setBypassed(returning, 0, true, 2)) { return 349; }
+	PedalChain.processSpillover(returning);
+	PedalChain.processSpillover(returning);
+	PedalChain.processMono(returning, 0.75f);
+	if (PedalChain.processMono(returning, 0.0f).left != 0.75f) { return 350; }
+
+	// The first echo is already audible and must not be faded a second
+	// time. The following input sees only half the original send gain.
+	var tap = PedalChain(8000, [oneFrame()]);
+	var live = tap.view();
+	if (PedalChain.processDeparture(live, 0.5f, 1.0f).left != 0.0f) { return 269; }
+	if (PedalChain.processDeparture(live, 0.75f, 0.5f).left != 0.5f) { return 270; }
+	if (PedalChain.processDeparture(live, 1.0f, 0.0f).left != 0.375f || PedalChain.processSpillover(live).left != 0.0f) { return 271; }
+	if (!PedalChain.setBypassed(live, 0, true, 0) || PedalChain.processDeparture(live, 0.5f, 0.5f).left != 0.25f) { return 272; }
+
+	// A muted processor between delays fades to pass-through, then the
+	// two delays continue in series, each advanced once per input sample.
+	var serial = PedalChain(8000, [oneFrame(), mute, oneFrame()]);
+	var path = serial.view();
+	PedalChain.processMono(path, 1.0f);
+	if (PedalChain.processDeparture(path, 0.5f, 0.5f).left != 0.0f) { return 273; }
+	if (PedalChain.processDeparture(path, 1.0f, 0.0f).left != 0.5f) { return 274; }
+	if (PedalChain.processSpillover(path).left != 0.25f || PedalChain.processSpillover(path).left != 0.0f) { return 275; }
+
+	var room = EffectCatalog.preset("pedal.reverb");
+	room.setParameter("mix_permille", 1000.0f);
+	var original = PedalChain(8000, [room]);
+	var departing = PedalChain(8000, [room]);
+	var a = original.view();
+	var b = departing.view();
+	PedalChain.processMono(a, 1.0f);
+	PedalChain.processMono(b, 1.0f);
+	PedalChain.resetDry(b);
+	bool audible = false;
+	for (int i = 0; i < 2048; i++) {
+		var normal = PedalChain.processFrame(a, 0.0f, 0.0f);
+		var tail = i < 1024 ? PedalChain.processDeparture(b, 0.0f, 1.0f - (float)i / 1024.0f) : PedalChain.processSpillover(b);
+		if (tail.left != normal.left || tail.right != normal.right) { return 44; }
+		if (tail.left != 0.0f || tail.right != 0.0f) { audible = true; }
+	}
+	if (!audible) { return 45; }
+	return 0;
+}
+
+// A returning board can still have a live echo while its inaudible
+// modulation taps have already drained. The oscillator stays in phase.
+int modulationReturn(string model, int rate) {
+	var effect = EffectCatalog.preset(model);
+	effect.setParameter("mix_permille", 1000.0f);
+	var owner = PedalChain(rate, [oneFrame(), effect]);
+	var voice = owner.view();
+	var pedal = PedalChain.stageAt(voice, 1);
+	if (pedal == null || pedal->sampleFloats == 0) { return 276; }
+	int capacity = pedal->sampleFloats >> 1;
+	unsigned long long before = RuntimeCounters.allocations();
+	PedalChain.processFrame(voice, 0.5f, -0.25f);
+	PedalChain.processFrame(voice, -0.25f, 0.5f);
+	bool sweep = pedal->kind == PEDAL_STAGE_SWEEP;
+	int cursor = sweep ? pedal->sweep.voice.line.cursor : pedal->motion.line.cursor;
+	double phase = sweep ? (pedal->sweep.target.mode == 0 ? (double)pedal->sweep.voice.phase : pedal->sweep.voice.sine) : pedal->motion.sine;
+	var echo = PedalChain.processSpillover(voice);
+	if (echo.left != -0.25f || echo.right != 0.5f) { return 277; }
+	int next = sweep ? pedal->sweep.voice.line.cursor : pedal->motion.line.cursor;
+	if (next != cursor + 1) { return 278; }
+	for (int i = 1; i < capacity; i++) {
+		var tail = PedalChain.processSpillover(voice);
+		if (tail.left != 0.0f || tail.right != 0.0f) { return 279; }
+	}
+	int written = sweep ? pedal->sweep.voice.line.written : pedal->motion.line.written;
+	double still = sweep ? (pedal->sweep.target.mode == 0 ? (double)pedal->sweep.voice.phase : pedal->sweep.voice.sine) : pedal->motion.sine;
+	if (written != 0 || phase != still) { return 280; }
+	PedalChain.resetDry(voice);
+	for (int i = 0; i < capacity; i++) {
+		var sample = PedalChain.processFrame(voice, 0.0f, 0.0f);
+		if (sample.left != 0.0f || sample.right != 0.0f) { return 281; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 282;
+}
+
+int reentry() {
+	var safety = EffectCatalog.preset("pedal.limiter");
+	safety.setParameter("ceiling_permille", 250.0f);
+	var owner = PedalChain(48000, [safety]);
+	var voice = owner.view();
+	PedalChain.processFrame(voice, 1.0f, -1.0f);
+	PedalChain.resetDry(voice);
+	var quiet = PedalChain.processFrame(voice, 0.125f, -0.125f);
+	if (quiet.left != 0.125f || quiet.right != -0.125f) { return 46; }
+	var tremolo = EffectCatalog.preset("pedal.tremolo");
+	var first = PedalChain(8000, [tremolo]);
+	var second = PedalChain(8000, [tremolo]);
+	var a = first.view();
+	var b = second.view();
+	for (int i = 0; i < 512; i++) {
+		PedalChain.processMono(a, 1.0f);
+		PedalChain.processMono(b, 1.0f);
+	}
+	PedalChain.resetDry(a);
+	if (PedalChain.hasSpillover(a) || PedalChain.processSpillover(a).left != 0.0f) { return 47; }
+	if (PedalChain.processMono(a, 1.0f).left != PedalChain.processMono(b, 1.0f).left) { return 48; }
+	return 0;
+}
+
+@realtime
+int automate(struct PedalChainState* voice, struct PedalEdit* mute, struct PedalEdit* unity) {
+	if (!PedalChain.applyEdit(voice, 0, mute, 4)) { return 49; }
+	float block[4] = {0.25f, -0.5f, 0.25f, -0.5f};
+	if (!PedalChain.processBlock(voice, Span(block), 2, 2)) { return 50; }
+	if (block[0] != 0.1875f || block[1] != -0.375f || block[2] != 0.125f || block[3] != -0.25f) { return 51; }
+	if (!PedalChain.applyEdit(voice, 0, unity, 2)) { return 52; }
+	PedalChain.resetDry(voice);
+	if (PedalChain.processMono(voice, 0.25f).left != 0.1875f) { return 53; }
+	if (!PedalChain.applyEdit(voice, 0, unity, 2) || PedalChain.processMono(voice, 0.25f).left != 0.25f) { return 64; }
+	PedalChain.applyEdit(voice, 0, mute, 4);
+	PedalChain.processMono(voice, 0.25f);
+	PedalChain.reset(voice);
+	if (PedalChain.processMono(voice, 0.25f).left != 0.0f) { return 54; }
+	PedalChain.applyEdit(voice, 0, unity, 0);
+	PedalChain.setBypassed(voice, 0, true, 0);
+	if (!PedalChain.applyEdit(voice, 0, mute, 8) || PedalChain.processMono(voice, 0.25f).left != 0.25f) { return 55; }
+	PedalChain.setBypassed(voice, 0, false, 0);
+	if (PedalChain.processMono(voice, 0.25f).left != 0.0f) { return 56; }
+	return 0;
+}
+
+int edits() {
+	var compressor = EffectCatalog.preset("pedal.compressor");
+	var paired = PedalChain(8000, [compressor]);
+	var voice = paired.view();
+	var unity = PedalChain.prepareEdit(8000, compressor);
+	compressor.setParameter("makeup_permille", 0.0f);
+	var mute = PedalChain.prepareEdit(8000, compressor);
+	var wrongRate = PedalChain.prepareEdit(48000, compressor);
+	if (PedalChain.applyEdit(voice, 0, &wrongRate, 0) || PedalChain.applyEdit(voice, 0, &mute, -1)) { return 57; }
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = automate(voice, &mute, &unity);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 58; }
+	var tap = oneFrame();
+	var wet = PedalChain.prepareEdit(8000, tap);
+	tap.setParameter("mix_permille", 0.0f);
+	var echo = PedalChain(8000, [tap]);
+	var delay = echo.view();
+	var longer = PedalChain.prepareEdit(8000, EffectCatalog.preset("pedal.delay"));
+	PedalChain.processMono(delay, 1.0f);
+	if (!PedalChain.applyEdit(delay, 0, &wet, 2)) { return 59; }
+	if (PedalChain.applyEdit(delay, 0, &longer, 0) || PedalChain.applyEdit(delay, 0, &unity, 0)) { return 60; }
+	if (PedalChain.processMono(delay, 0.0f).left != 0.5f) { return 61; }
+	var motion = PedalChain(8000, [EffectCatalog.preset("pedal.phaser"), EffectCatalog.preset("pedal.chorus")]);
+	var tremolo = PedalChain.prepareEdit(8000, EffectCatalog.preset("pedal.tremolo"));
+	var flanger = PedalChain.prepareEdit(8000, EffectCatalog.preset("pedal.flanger"));
+	if (PedalChain.applyEdit(motion.view(), 0, &tremolo, 0) || PedalChain.applyEdit(motion.view(), 1, &flanger, 0)) { return 62; }
+	return 0;
+}
+
+// Both reference followers run from the first sample. The pickup can
+// share a follower until the chorus creates distinct taps.
+int pickup() {
+	var chorus = EffectCatalog.preset("pedal.chorus");
+	chorus.setParameter("mix_permille", 500.0f);
+	var limiter = EffectCatalog.preset("pedal.limiter");
+	limiter.setParameter("ceiling_permille", 200.0f);
+	var taps = PedalChain(8000, [chorus]);
+	var full = PedalChain(8000, [chorus, limiter]);
+	var a = taps.view();
+	var b = full.view();
+	struct LimiterFollower left = {};
+	struct LimiterFollower right = {};
+	RealtimeLimiter.resetFollower(&left);
+	RealtimeLimiter.resetFollower(&right);
+	var params = RealtimeLimiter.pedal(8000, 200, 50);
+	bool stereo = false;
+	for (int i = 0; i < 1024; i++) {
+		if (i == 512) {
+			PedalChain.setBypassed(a, 0, true, 8);
+			PedalChain.setBypassed(b, 0, true, 8);
+		}
+		float input = sinf((float)i * 0.17f);
+		var wet = PedalChain.processMono(a, input);
+		float l = RealtimeLimiter.processChannel(&left, &params, wet.left);
+		float r = RealtimeLimiter.processChannel(&right, &params, wet.right);
+		if (wet.left != wet.right) { stereo = true; }
+		var out = PedalChain.processMono(b, input);
+		if (l != out.left || r != out.right) { return 21; }
+	}
+	if (!stereo) { return 22; }
+	return 0;
+}
+
+// The pickup supplies one sample at a time. The DAW insert receives the
+// same signal on both channels in uneven stereo blocks.
+@realtime
+int pickupRun(struct PedalChainState* board, struct PedalVoiceView insert, int blocks, bool expectStereo) {
+	float signal[31];
+	float packed[62];
+	int position = 0;
+	bool stereo = false;
+	for (int part = 0; part < blocks; part++) {
+		int count = (part & 1) == 0 ? 31 : 1;
+		for (int i = 0; i < count; i++) {
+			float x = 0.65f * sinf((float)(position + i) * 0.071f) + 0.125f;
+			signal[i] = x;
+			packed[2 * i] = x;
+			packed[2 * i + 1] = x;
+		}
+		if (!PedalVoices.processBlock(insert, Span(packed), 2, count)) { return 185; }
+		for (int i = 0; i < count; i++) {
+			var sample = PedalChain.processMono(board, signal[i]);
+			if (sample.left != packed[2 * i] || sample.right != packed[2 * i + 1]) { return 186; }
+			if (sample.left != sample.right) { stereo = true; }
+		}
+		position += count;
+	}
+	return stereo == expectStereo ? 0 : 187;
+}
+
+int pickupAutomation(int rate) {
+	var chorus = EffectCatalog.preset("pedal.chorus");
+	chorus.setParameter("depth_permille", 1000.0f);
+	var compressor = EffectCatalog.preset("pedal.compressor");
+	compressor.setParameter("threshold_permille", 125.0f);
+	var eq = EffectCatalog.preset("pedal.eq");
+	eq.setParameter("mid_gain_millidecibels", 3000.0f);
+	Vector<EffectPreset> stages = [chorus, EffectCatalog.preset("pedal.gate"), compressor, EffectCatalog.preset("pedal.drive"),
+		EffectCatalog.preset("pedal.cabinet"), eq, EffectCatalog.preset("pedal.limiter")];
+	var board = PedalChain(rate, stages, 2147483647, true);
+	var editor = PedalChainPreset(JSONValue.parse(PedalChain.toJson(stages).stringify()));
+	var owner = PedalVoice(editor, rate);
+	editor.setParameter("stage.3.pedal.drive.model", 3.0f);
+	editor.setParameter("stage.4.pedal.cabinet.model", 4.0f);
+	var drive = editor.prepareStage(rate, 3);
+	var cabinet = editor.prepareStage(rate, 4);
+	var modelChange = PedalSnapshot(editor, rate);
+	editor.setParameter("stage.0.pedal.chorus.mix_permille", 750.0f);
+	var wet = editor.prepareStage(rate, 0);
+	var spread = PedalSnapshot(editor, rate);
+	editor.setParameter("stage.0.pedal.chorus.bypassed", 1.0f);
+	var bypass = PedalSnapshot(editor, rate);
+	var a = board.view();
+	var b = owner.view();
+	// Each 31 + 1 pair of callbacks advances 32 frames. Warm both taps
+	// for 25 ms, beyond the chorus's longest 20 ms delay.
+	int warmup = 2 * ((rate / 40 + 31) / 32);
+	unsigned long long before = RuntimeCounters.allocations();
+	// Keep the delay taps warm under a fully dry mix.
+	int result = pickupRun(a, b, warmup, false);
+	if (result != 0) { return result; }
+	if (a->stages[3].channelHistory != PEDAL_HISTORY_MONO) { return 188; }
+	if (!PedalChain.applyEdit(a, 3, &drive, 96) || !PedalChain.applyEdit(a, 4, &cabinet, 96) || !PedalVoices.apply(b, modelChange.view(), false, 96)) { return 189; }
+	result = pickupRun(a, b, 2, false);
+	if (result != 0) { return result; }
+	// The first stereo frame arrives one third of the way into both fades.
+	if (!PedalChain.applyEdit(a, 0, &wet, 8) || !PedalVoices.apply(b, spread.view(), false, 8)) { return 190; }
+	result = pickupRun(a, b, 9, true);
+	if (result != 0) { return result; }
+	if (!PedalChain.setBypassed(a, 0, true, 8) || !PedalVoices.apply(b, bypass.view(), false, 8)) { return 191; }
+	result = pickupRun(a, b, 5, true);
+	if (result != 0) { return result; }
+	if (a->stages[3].channelHistory != PEDAL_HISTORY_STEREO) { return 192; }
+	PedalChain.resetDry(a);
+	PedalVoices.reset(b);
+	result = pickupRun(a, b, 5, false);
+	if (result != 0) { return result; }
+	if (a->stages[3].channelHistory != PEDAL_HISTORY_MONO) { return 193; }
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 194;
+}
+
+// Feed the departing tone silence while an insert processes identical
+// automation in short host blocks. Continuous edits must leave the tail
+// audible long after the first 12 ms transition.
+@realtime
+int roomSweep(struct PedalChainState* board, struct PedalEdit* edit, struct PedalVoiceView insert, struct PedalSnapshotView bank, int room, int ticks) {
+	int ramp = PedalChain.rampFrames(board->sampleRate);
+	int written = board->stages[0].reverb.written;
+	float energy = 0.0f;
+	float audio[62];
+	for (int tick = 0; tick < ticks; tick++) {
+		float size = (float)((tick * 13) & 511);
+		if (!PedalChain.automate(edit, room, size) || !PedalVoices.automate(bank, 0, room, size)) { return 195; }
+		if (!PedalChain.applyEdit(board, 0, edit, ramp) || !PedalVoices.apply(insert, bank, false)) { return 196; }
+		for (int part = 0; part < 2; part++) {
+			int n = part == 0 ? 1 : 31;
+			for (int i = 0; i < 62; i++) { audio[i] = 0.0f; }
+			if (!PedalVoices.processBlock(insert, Span(audio), 2, n)) { return 197; }
+			for (int i = 0; i < n; i++) {
+				var sample = PedalChain.processSpillover(board);
+				if (sample.left != audio[2 * i] || sample.right != audio[2 * i + 1]) { return 198; }
+				if (tick > (ticks >> 1)) { energy += sample.left * sample.left + sample.right * sample.right; }
+			}
+		}
+	}
+	if (!(energy > 0.0f) || board->stages[0].reverb.written != written + ticks * 32) { return 199; }
+	PedalChain.reset(board);
+	PedalVoices.reset(insert);
+	int silence = board->sampleRate >> 3;
+	for (int i = 0; i < silence; i++) {
+		var a = PedalChain.processMono(board, 0.0f);
+		var b = PedalVoices.processFrame(insert, 0.0f, 0.0f);
+		if (a.left != 0.0f || a.right != 0.0f || b.left != 0.0f || b.right != 0.0f) { return 200; }
+	}
+	return 0;
+}
+
+int roomAutomation(int rate) {
+	var reverb = EffectCatalog.preset("pedal.reverb");
+	reverb.setParameter("room_permille", 650.0f);
+	reverb.setParameter("mix_permille", 1000.0f);
+	var tone = PedalChain(rate, [reverb], fixedBypass=true);
+	var editor = PedalChainPreset(PedalChain.toJson([reverb]));
+	var voice = PedalVoice(editor, rate);
+	var pending = PedalSnapshot(editor, rate);
+	var edit = editor.prepareStage(rate, 0);
+	int room = editor.localIndex(editor.indexOf("stage.0.pedal.reverb.room_permille"));
+	var board = tone.view();
+	var insert = voice.view();
+	var bank = pending.view();
+	int ticks = rate >> 8;
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = pickupRun(board, insert, 2 * ticks, true);
+	if (result != 0) { return result; }
+	PedalChain.resetDry(board);
+	result = roomSweep(board, &edit, insert, bank, room, ticks);
+	if (result != 0) { return result; }
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 201;
+}
+
+@realtime
+int compareBlocks(struct PedalChainState* direct, struct PedalChainState* recalled) {
+	float audio[62] = {};
+	int position = 0;
+	bool audible = false;
+	int slot = 0;
+	for (int part = 0; part < 600; part++) {
+		int n = slot == 0 ? 1 : (slot == 1 ? 17 : 31);
+		slot = slot == 2 ? 0 : slot + 1;
+		for (int i = 0; i < n; i++) {
+			audio[2 * i] = sinf((float)(position + i) * 0.051f);
+			audio[2 * i + 1] = 0.5f * cosf((float)(position + i) * 0.037f);
+		}
+		if (!PedalChain.processBlock(recalled, Span(audio), 2, n)) { return 23; }
+		for (int i = 0; i < n; i++) {
+			var frame = PedalChain.processFrame(direct, sinf((float)(position + i) * 0.051f), 0.5f * cosf((float)(position + i) * 0.037f));
+			if (frame.left != audio[2 * i] || frame.right != audio[2 * i + 1]) { return 24; }
+			if (!(frame.left >= -1.0f && frame.left <= 1.0f && frame.right >= -1.0f && frame.right <= 1.0f)) { return 25; }
+			if (frame.left != 0.0f && frame.right != 0.0f) { audible = true; }
+		}
+		position += n;
+	}
+	if (!audible) { return 26; }
+	PedalChain.reset(recalled);
+	for (int i = 0; i < 2048; i++) {
+		var silence = PedalChain.processFrame(recalled, 0.0f, 0.0f);
+		if (silence.left != 0.0f || silence.right != 0.0f) { return 27; }
+	}
+	return 0;
+}
+
+int complete(int rate) {
+	Vector<string> keys = ["pedal.gate", "pedal.compressor", "pedal.drive", "pedal.eq", "pedal.cabinet", "pedal.tremolo", "pedal.phaser", "pedal.vibrato", "pedal.rotary", "pedal.chorus", "pedal.flanger", "pedal.delay", "pedal.reverb", "pedal.limiter"];
+	Vector<EffectPreset> stages = [];
+	int capacity = 0;
+	for key in keys {
+		var pedal = EffectCatalog.preset(key);
+		if (key == "pedal.delay") { pedal.setParameter("delay_ms", 2.0f); }
+		if (key == "pedal.chorus" || key == "pedal.reverb" || key == "pedal.delay") { pedal.setParameter("mix_permille", 500.0f); }
+		capacity += EffectCatalog.describe(pedal, rate).sampleFloats;
+		stages.push(pedal);
+	}
+	var original = PedalChain(rate, stages, capacity);
+	var editor = PedalChainPreset(JSONValue.parse(PedalChain.toJson(stages).stringify()));
+	var recalled = editor.prepare(rate, 2147483647);
+	var a = original.view();
+	var b = recalled.view();
+	if (a->sampleFloats != capacity || b->sampleFloats <= capacity || b->stageCount != keys.length) { return 28; }
+	for (int i = 0; i < stages.length; i++) {
+		var edit = PedalChain.prepareEdit(rate, stages.get(i));
+		if (!PedalChain.applyEdit(a, i, &edit, 0)) { return 63; }
+	}
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = compareBlocks(a, b);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 29; }
+	if (result != 0) { return result; }
+	// Raise every storage-dependent control together, including slow vibrato
+	// at full mix. This must fit without rebinding any stage.
+	for (int i = 0; i < editor.controlCount(); i++) {
+		var control = editor.controlAt(i);
+		int slot = editor.setParameter(control.id, control.maximum);
+		if (slot != editor.stageIndex(i)) { return 90; }
+	}
+	var bank = new RealtimeVoice<struct PedalEdit>(editor.stageCount());
+	var edits = bank.state();
+	for (int i = 0; i < editor.stageCount(); i++) {
+		var stage = editor.stageAt(i);
+		stage.bypassed = false;
+		if (stage.model() == "pedal.vibrato") { stage.setPosition("rate_millihz", 0.0f); }
+	}
+	editor.prepareSnapshot(rate, edits, editor.stageCount());
+	if (!PedalChain.applySnapshot(b, edits, editor.stageCount(), 8)) { return 91; }
+	return 0;
+}
+
+// A reversal returns to the old path with both channel histories intact.
+// A seek during a different fade lands directly on the latest queued model.
+int modelFade(string model) {
+	var a = EffectCatalog.preset(model);
+	var b = EffectCatalog.preset(model);
+	b.setParameter("model", 3.0f);
+	if (model == "pedal.cabinet") {
+		// A different first section needs a fully independent filter path.
+		b.setParameter("low_cut_hz", 70.0f);
+		b.setParameter("cutoff_hz", 1800.0f);
+	}
+	var c = EffectCatalog.preset(model);
+	c.setParameter("model", model == "pedal.cabinet" ? 5.0f : 1.0f);
+	var first = PedalChain(48000, [a]);
+	var second = PedalChain(48000, [b]);
+	var last = PedalChain(48000, [c]);
+	var live = PedalChain(48000, [a]);
+	var x = first.view();
+	var y = second.view();
+	var z = last.view();
+	var s = live.view();
+	var original = PedalChain.prepareEdit(48000, a);
+	var dark = PedalChain.prepareEdit(48000, b);
+	var clean = PedalChain.prepareEdit(48000, c);
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int i = 0; i < 32; i++) {
+		PedalChain.processFrame(s, 1.0f, 0.5f);
+		PedalChain.processFrame(x, 1.0f, 0.5f);
+	}
+	float weights[4] = {0.25f, 0.5f, 0.25f, 0.0f};
+	for (int i = 0; i < 4; i++) {
+		if (i < 2 && !PedalChain.applyEdit(s, 0, &dark, 4)) { return 65; }
+		if (i == 2 && !PedalChain.applyEdit(s, 0, &original, 2)) { return 66; }
+		var old = PedalChain.processFrame(x, 0.5f, -0.25f);
+		var fresh = PedalChain.processFrame(y, 0.5f, -0.25f);
+		var heard = PedalChain.processFrame(s, 0.5f, -0.25f);
+		float l = old.left + (fresh.left - old.left) * weights[i];
+		float r = old.right + (fresh.right - old.right) * weights[i];
+		if (fabsf(heard.left - l) > 0.000001f || fabsf(heard.right - r) > 0.000001f) { return 67; }
+	}
+	PedalChain.applyEdit(s, 0, &dark, 4);
+	PedalChain.processMono(s, 0.5f);
+	PedalChain.resetDry(s);
+	var silent = PedalChain.processFrame(s, 0.0f, 0.0f);
+	if (silent.left != 0.0f || silent.right != 0.0f) { return 181; }
+	PedalChain.applyEdit(s, 0, &clean, 4);
+	PedalChain.reset(s);
+	for (int i = 0; i < 32; i++) {
+		if (PedalChain.processMono(s, 1.0f).left != PedalChain.processMono(z, 1.0f).left) { return 68; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 69;
+}
+
+// A biased input settles to silence behind the cabinet's low cut. Changing
+// the high cut must not expose that bias again, even on the first frame of
+// a pending transition or an instantaneous edit. A seek must start cold.
+int cabinetAutomation(int rate) {
+	var speaker = EffectCatalog.preset("pedal.cabinet");
+	speaker.setParameter("low_cut_hz", 350.0f);
+	var editor = PedalChainPreset(PedalChain.toJson([speaker]));
+	var owner = PedalVoice(editor, rate);
+	var snapshot = PedalSnapshot(editor, rate);
+	int cutoff = editor.localIndex(editor.indexOf("stage.0.pedal.cabinet.cutoff_hz"));
+	var voice = owner.view();
+	var edits = snapshot.view();
+	speaker.setParameter("cutoff_hz", 2900.0f);
+	var queued = PedalChain(rate, [speaker]);
+	var settled = queued.view();
+	speaker.setParameter("cutoff_hz", 4300.0f);
+	var cold = PedalChain(rate, [speaker]);
+	var reference = cold.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int i = 0; i < 4096; i++) {
+		PedalVoices.processFrame(voice, 0.5f, -0.25f);
+		PedalChain.processFrame(settled, 0.5f, -0.25f);
+	}
+	int sizes[6] = {1, 2, 5, 3, 2, 3};
+	float hz[6] = {1800.0f, 6000.0f, 2900.0f, 2900.0f, 2900.0f, 2900.0f};
+	float block[10] = {};
+	for (int part = 0; part < 6; part++) {
+		if (!PedalVoices.automate(edits, 0, cutoff, hz[part])) { return 361; }
+		if (!PedalVoices.apply(voice, edits, false, 8)) { return 362; }
+		for (int i = 0; i < sizes[part]; i++) {
+			block[2 * i] = 0.5f;
+			block[2 * i + 1] = -0.25f;
+		}
+		if (!PedalVoices.processBlock(voice, Span(block), 2, sizes[part])) { return 363; }
+		for (int i = 0; i < sizes[part] * 2; i++) {
+			if (!(fabsf(block[i]) < 0.001f)) { return 364; }
+		}
+	}
+	// After two eight-frame ramps the latest queued cutoff must be audible.
+	for (int i = 0; i < 32; i++) {
+		var heard = PedalVoices.processFrame(voice, 0.125f, -0.75f);
+		var expected = PedalChain.processFrame(settled, 0.125f, -0.75f);
+		if (fabsf(heard.left - expected.left) > 0.001f || fabsf(heard.right - expected.right) > 0.001f) { return 368; }
+	}
+	for (int i = 0; i < 4096; i++) { PedalVoices.processFrame(voice, 0.5f, -0.25f); }
+	if (!PedalVoices.automate(edits, 0, cutoff, 4300.0f) || !PedalVoices.apply(voice, edits, false, 0)) { return 369; }
+	for (int i = 0; i < 16; i++) {
+		var quiet = PedalVoices.processFrame(voice, 0.5f, -0.25f);
+		if (fabsf(quiet.left) > 0.001f || fabsf(quiet.right) > 0.001f) { return 370; }
+	}
+	if (!PedalVoices.apply(voice, edits, true)) { return 365; }
+	for (int i = 0; i < 32; i++) {
+		var heard = PedalVoices.processFrame(voice, 0.5f, -0.25f);
+		var expected = PedalChain.processFrame(reference, 0.5f, -0.25f);
+		if (heard.left != expected.left || heard.right != expected.right) { return 366; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 367;
+}
+
+// A recorded model edit and a level edit on the incoming model travel
+// through the same typed snapshots as a DAW insert. Compare short blocks
+// with two independent fixed programs processed a frame at a time.
+int driveAutomation(int rate) {
+	var clean = EffectCatalog.preset("pedal.drive");
+	clean.setParameter("model", 1.0f);
+	var lead = EffectCatalog.preset("pedal.drive");
+	lead.setParameter("model", 3.0f);
+	var editor = PedalChainPreset(PedalChain.toJson([clean]));
+	var owner = PedalVoice(editor, rate);
+	var lanes = PedalSnapshot(editor, rate);
+	int model = editor.localIndex(editor.indexOf("stage.0.pedal.drive.model"));
+	int level = editor.localIndex(editor.indexOf("stage.0.pedal.drive.level_permille"));
+	var a = PedalChain(rate, [clean], 0, true);
+	var b = PedalChain(rate, [lead], 0, true);
+	lead.setParameter("level_permille", 250.0f);
+	var quieter = PedalChain.prepareEdit(rate, lead);
+	lead.setParameter("model", 4.0f);
+	var bass = PedalChain(rate, [lead], 0, true);
+	var x = a.view();
+	var y = b.view();
+	var z = bass.view();
+	var voice = owner.view();
+	var edits = lanes.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int i = 0; i < 32; i++) {
+		PedalChain.processFrame(x, 0.5f, -0.25f);
+		PedalVoices.processFrame(voice, 0.5f, -0.25f);
+	}
+	if (!PedalVoices.automate(edits, 0, model, 2.75f)) { return 169; }
+	int sizes[5] = {3, 1, 2, 7, 5};
+	int sample = 0;
+	float block[14];
+	for (int part = 0; part < 5; part++) {
+		if (part == 1) {
+			if (!PedalVoices.automate(edits, 0, level, 250.0f) || !PedalChain.applyEdit(y, 0, &quieter, 8)) { return 170; }
+		}
+		if (!PedalVoices.apply(voice, edits, false, 8)) { return 171; }
+		for (int i = 0; i < sizes[part]; i++) {
+			block[2 * i] = -0.25f;
+			block[2 * i + 1] = 0.125f;
+		}
+		if (!PedalVoices.processBlock(voice, Span(block), 2, sizes[part])) { return 172; }
+		for (int i = 0; i < sizes[part]; i++) {
+			var old = PedalChain.processFrame(x, -0.25f, 0.125f);
+			var next = PedalChain.processFrame(y, -0.25f, 0.125f);
+			sample++;
+			float t = sample < 8 ? (float)sample / 8.0f : 1.0f;
+			float l = old.left + (next.left - old.left) * t;
+			float r = old.right + (next.right - old.right) * t;
+			if (fabsf(block[2 * i] - l) > 1.0e-6f || fabsf(block[2 * i + 1] - r) > 1.0e-6f) { return 173; }
+		}
+	}
+	if (!PedalVoices.automate(edits, 0, model, 1.0f) || !PedalVoices.apply(voice, edits, false, 4)) { return 174; }
+	PedalVoices.processFrame(voice, 0.5f, -0.25f);
+	if (!PedalVoices.automate(edits, 0, model, 2.0f) || !PedalVoices.apply(voice, edits, false, 2)) { return 182; }
+	if (!PedalVoices.automate(edits, 0, model, 4.0f) || !PedalVoices.apply(voice, edits, false, 2)) { return 175; }
+	// Finish the clean fade. Only the latest queued model should then run.
+	for (int i = 0; i < 3; i++) { PedalVoices.processFrame(voice, 0.5f, -0.25f); }
+	for (int i = 0; i < 32; i++) {
+		var heard = PedalVoices.processFrame(voice, 0.5f, -0.25f);
+		var expected = PedalChain.processFrame(z, 0.5f, -0.25f);
+		if (i > 0 && (heard.left != expected.left || heard.right != expected.right)) { return 183; }
+	}
+	if (!PedalVoices.automate(edits, 0, model, 1.0f) || !PedalVoices.apply(voice, edits, false, 4)) { return 184; }
+	PedalVoices.processFrame(voice, 0.5f, -0.25f);
+	if (!PedalVoices.automate(edits, 0, model, 3.0f) || !PedalVoices.apply(voice, edits, true)) { return 176; }
+	PedalChain.reset(y);
+	for (int i = 0; i < 32; i++) {
+		var heard = PedalVoices.processMono(voice, 0.5f);
+		var sought = PedalChain.processMono(y, 0.5f);
+		if (heard.left != sought.left || heard.right != sought.right) { return 177; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 178;
+}
+
+@realtime
+bool firstKnobArrived(struct PedalStage* s, struct PedalEdit* goal) {
+	if (s->kind == PEDAL_STAGE_EQ) { return s->pair.params.eq.m0 == goal->pair.eq.m0; }
+	if (s->kind == PEDAL_STAGE_DRIVE) { return s->pair.params.drive.outputGain == goal->pair.drive.outputGain; }
+	if (s->kind == PEDAL_STAGE_GATE) {
+		return s->pair.params.gate.openThreshold == goal->pair.gate.openThreshold && s->pair.params.gate.closeThreshold == goal->pair.gate.closeThreshold;
+	}
+	if (s->kind == PEDAL_STAGE_LIMITER) { return s->pair.params.limiter.ceiling == goal->pair.limiter.ceiling; }
+	if (s->kind == PEDAL_STAGE_COMPRESSOR) { return s->pair.params.compressor.makeup == goal->pair.compressor.makeup; }
+	if (s->kind == PEDAL_STAGE_MOTION) {
+		return s->motion.params.ds == goal->motion.ds && s->motion.params.dc == goal->motion.dc && s->motion.params.drumDs == goal->motion.drumDs;
+	}
+	return s->sweep.voice.params.phaseStep == goal->sweep.phaseStep && s->sweep.voice.params.rotationSine == goal->sweep.rotationSine;
+}
+
+// The DAW republishes complete stage snapshots at short buffer boundaries.
+// The pedal renderer sees only the two gestures. The second starts three
+// frames later and must not move the first gesture's eight-frame deadline.
+int overlappingKnobs(string model, string first, float destination, string second, float other) {
+	var preset = EffectCatalog.preset(model);
+	var editor = PedalChainPreset(PedalChain.toJson([preset]));
+	var owner = PedalVoice(editor, 48000);
+	var snapshot = PedalSnapshot(editor, 48000);
+	var reference = PedalChain(48000, [preset], 2147483647, false, true);
+	int a = preset.indexOf(first);
+	int b = preset.indexOf(second);
+	float original = preset.getParameter(first);
+	preset.setParameter(first, destination);
+	var one = PedalChain.prepareEdit(48000, preset);
+	preset.setParameter(second, other);
+	var both = PedalChain.prepareEdit(48000, preset);
+	var voice = owner.view();
+	var edits = snapshot.view();
+	var chain = owner.chain();
+	var s = PedalChain.stageAt(chain.view(), 0);
+	var board = reference.view();
+	int sizes[5] = {3, 2, 3, 2, 1};
+	float data[6];
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!PedalVoices.automate(edits, 0, a, destination) || !PedalChain.applyEdit(board, 0, &one, 8)) { return 381; }
+	for (int part = 0; part < 5; part++) {
+		if (part == 1 && (!PedalVoices.automate(edits, 0, b, other) || !PedalChain.applyEdit(board, 0, &both, 8))) { return 382; }
+		if (!PedalVoices.apply(voice, edits, false, 8)) { return 383; }
+		for (int i = 0; i < sizes[part]; i++) { data[2 * i] = 0.25f; data[2 * i + 1] = -0.5f; }
+		if (!PedalVoices.processBlock(voice, Span(data), 2, sizes[part])) { return 384; }
+		for (int i = 0; i < sizes[part]; i++) {
+			var out = PedalChain.processFrame(board, 0.25f, -0.5f);
+			if (data[2 * i] != out.left || data[2 * i + 1] != out.right) { return 385; }
+		}
+		if (firstKnobArrived(s, &one) != (part >= 2)) { return 386; }
+		if (s->kind == PEDAL_STAGE_EQ && (s->pair.params.eq.m1 == both.pair.eq.m1) != (part == 4)) { return 387; }
+		if (s->kind == PEDAL_STAGE_SWEEP && (s->sweep.voice.mix == both.sweep.mix) != (part == 4)) { return 388; }
+	}
+	if (!PedalVoices.automate(edits, 0, a, original) || !PedalVoices.apply(voice, edits, false, 8)) { return 389; }
+	PedalVoices.processMono(voice, 0.125f);
+	if (firstKnobArrived(s, &one) || !PedalVoices.automate(edits, 0, a, destination)) { return 390; }
+	if (!PedalVoices.apply(voice, edits, true) || !firstKnobArrived(s, &both)) { return 391; }
+	PedalChain.reset(board);
+	for (int i = 0; i < 16; i++) {
+		var x = PedalVoices.processFrame(voice, 0.25f, -0.5f);
+		var y = PedalChain.processFrame(board, 0.25f, -0.5f);
+		if (x.left != y.left || x.right != y.right) { return 392; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 393;
+}
+
+// A native chorus mix glide keeps its pole while rate changes explicitly.
+int nativeChorusMix() {
+	var chorus = EffectCatalog.preset("pedal.chorus");
+	var owner = PedalChain(48000, [chorus]);
+	var reference = PedalChain(48000, [chorus]);
+	chorus.setParameter("mix_permille", 1000.0f);
+	var wet = PedalChain.prepareEdit(48000, chorus);
+	chorus.setParameter("rate_millihz", 10000.0f);
+	var fast = PedalChain.prepareEdit(48000, chorus);
+	var a = owner.view();
+	var b = reference.view();
+	PedalChain.processMono(a, 0.5f);
+	PedalChain.processMono(b, 0.5f);
+	if (!PedalChain.applyEdit(a, 0, &wet, 0) || !PedalChain.applyEdit(b, 0, &wet, 0)) { return 394; }
+	for (int i = 0; i < 32; i++) {
+		if (i == 3 && !PedalChain.applyEdit(a, 0, &fast, 8)) { return 395; }
+		// Taps are still empty, so any output difference is a gain error.
+		if (PedalChain.processMono(a, 0.5f).left != PedalChain.processMono(b, 0.5f).left) { return 396; }
+	}
+	return 0;
+}
+
+int snappedEq() {
+	var eq = EffectCatalog.preset("pedal.eq");
+	string key = "low_gain_millidecibels";
+	int index = eq.indexOf(key);
+	var edit = PedalChain.prepareEdit(48000, eq);
+	float values[4] = {uintBitsToFloat(0x3effffffu), 0.5f, -0.5f, uintBitsToFloat(0xbf000001u)};
+	int expected[4] = {0, 1, 0, -1};
+	for (int i = 0; i < 4; i++) {
+		eq.setParameter(key, values[i]);
+		var recalled = EffectCatalog.fromJson(EffectCatalog.toJson(eq));
+		if (recalled.getParameter(key) != values[i] || recalled.integer(key) != expected[i]) { return 179; }
+		if (!PedalChain.automate(&edit, index, values[i]) || edit.values[index] != expected[i]) { return 180; }
+	}
+	return 0;
+}
+
+int motionFade(string model) {
+	var first = EffectCatalog.preset(model);
+	first.setParameter("depth_permille", 1000.0f);
+	first.setParameter("rate_millihz", 10.0f);
+	first.setParameter("mix_permille", 1000.0f);
+	var last = EffectCatalog.preset(model);
+	last.setParameter("rate_millihz", 20000.0f);
+	last.setParameter("depth_permille", 0.0f);
+	last.setParameter("mix_permille", 0.0f);
+	if (last.indexOf("level_permille") >= 0) { last.setParameter("level_permille", 500.0f); }
+	var down = PedalChain.prepareEdit(8000, last);
+	var up = PedalChain.prepareEdit(8000, first);
+	var live = PedalChain(8000, [first]);
+	var reference = PedalChain(8000, [last]);
+	var s = live.view();
+	var fresh = reference.view();
+	bool sweep = model == "pedal.flanger" || model == "pedal.chorus";
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!PedalChain.applyEdit(s, 0, &down, 4)) { return 70; }
+	for (int i = 0; i < 4; i++) {
+		if (i == 1 && !PedalChain.applyEdit(s, 0, &down, 4)) { return 71; }
+		var step = PedalChain.processFrame(s, 1.0f, -0.5f);
+		// Both sweep taps are still silent. Only the fading dry path is audible.
+		if (sweep && (step.left != 0.25f * (float)(i + 1) || step.right != -0.5f * step.left)) { return 72; }
+	}
+	for (int i = 0; i < 1024; i++) {
+		if (i % 32 == 0) { PedalChain.applyEdit(s, 0, &up, 63); }
+		if (i % 32 == 16) { PedalChain.applyEdit(s, 0, &down, 63); }
+		var frame = PedalChain.processFrame(s, 0.5f, -0.25f);
+		if (!(frame.left >= -4.0f && frame.left <= 4.0f && frame.right >= -4.0f && frame.right <= 4.0f)) { return 73; }
+	}
+	PedalChain.reset(s);
+	for (int i = 0; i < 128; i++) {
+		var a = PedalChain.processFrame(s, 0.25f, -0.5f);
+		var b = PedalChain.processFrame(fresh, 0.25f, -0.5f);
+		if (a.left != b.left || a.right != b.right) { return 74; }
+	}
+	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 75;
+}
+
+int vibratoDirect() {
+	var wet = EffectCatalog.preset("pedal.vibrato");
+	var dry = EffectCatalog.preset("pedal.vibrato");
+	dry.setParameter("depth_permille", 0.0f);
+	var owner = PedalChain(8000, [wet]);
+	var s = owner.view();
+	var idle = PedalChain.prepareEdit(8000, dry);
+	var moving = PedalChain.prepareEdit(8000, wet);
+	PedalChain.applyEdit(s, 0, &idle, 0);
+	for (int i = 0; i < 64; i++) { PedalChain.processMono(s, 1.0f); }
+	PedalChain.applyEdit(s, 0, &moving, 4);
+	for (int i = 0; i < 4; i++) {
+		var step = PedalChain.processMono(s, -1.0f);
+		if (fabsf(step.left - (-1.0f + 0.5f * (float)(i + 1))) > 0.00001f) { return 76; }
+	}
+	return 0;
+}
+
+int main() {
+	int result = repeatedDelay();
+	if (result != 0) { return result; }
+	result = insertControls();
+	if (result != 0) { return result; }
+	result = snapshotEdits();
+	if (result != 0) { return result; }
+	result = typedPedalBanks();
+	if (result != 0) { return result; }
+	result = twinDriveRecall();
+	if (result != 0) { return result; }
+	result = pedalCommands();
+	if (result != 0) { return result; }
+	result = movedDelay();
+	if (result != 0) { return result; }
+	result = linkedPrograms();
+	if (result != 0) { return result; }
+	result = structuralPedals();
+	if (result != 0) { return result; }
+	result = serialDrain();
+	if (result != 0) { return result; }
+	result = retainedEcho();
+	if (result != 0) { return result; }
+	result = ordering();
+	if (result != 0) { return result; }
+	result = orderTransition(8000);
+	if (result != 0) { return result; }
+	result = orderTransition(44100);
+	if (result != 0) { return result; }
+	result = orderTransition(96000);
+	if (result != 0) { return result; }
+	result = poolSizing();
+	if (result != 0) { return result; }
+	result = fixedSlots();
+	if (result != 0) { return result; }
+	result = spillover();
+	if (result != 0) { return result; }
+	Vector<string> delayed = ["pedal.chorus", "pedal.flanger", "pedal.rotary", "pedal.vibrato"];
+	for key in delayed {
+		result = modulationReturn(key, 8000);
+		if (result != 0) { return result; }
+		result = modulationReturn(key, 48000);
+		if (result != 0) { return result; }
+	}
+	result = reentry();
+	if (result != 0) { return result; }
+	result = edits();
+	if (result != 0) { return result; }
+	result = modelFade("pedal.cabinet");
+	if (result != 0) { return result; }
+	result = cabinetAutomation(44100);
+	if (result != 0) { return result; }
+	result = cabinetAutomation(96000);
+	if (result != 0) { return result; }
+	result = modelFade("pedal.drive");
+	if (result != 0) { return result; }
+	result = driveAutomation(44100);
+	if (result != 0) { return result; }
+	result = driveAutomation(96000);
+	if (result != 0) { return result; }
+	result = snappedEq();
+	if (result != 0) { return result; }
+	result = overlappingKnobs("pedal.eq", "low_gain_millidecibels", 9000.0f, "mid_gain_millidecibels", -6000.0f);
+	if (result != 0) { return result; }
+	result = overlappingKnobs("pedal.drive", "level_permille", 250.0f, "tone_permille", 1250.0f);
+	if (result != 0) { return result; }
+	result = overlappingKnobs("pedal.gate", "threshold_permille", 300.0f, "attack_ms", 25.0f);
+	if (result != 0) { return result; }
+	result = overlappingKnobs("pedal.limiter", "ceiling_permille", 500.0f, "release_ms", 25.0f);
+	if (result != 0) { return result; }
+	result = overlappingKnobs("pedal.compressor", "makeup_permille", 250.0f, "attack_ms", 25.0f);
+	if (result != 0) { return result; }
+	result = nativeChorusMix();
+	if (result != 0) { return result; }
+	result = vibratoDirect();
+	if (result != 0) { return result; }
+	Vector<string> motion = ["pedal.chorus", "pedal.flanger", "pedal.phaser", "pedal.tremolo", "pedal.rotary", "pedal.vibrato"];
+	for key in motion {
+		result = motionFade(key);
+		if (result != 0) { return result; }
+		result = overlappingKnobs(key, "rate_millihz", 10000.0f, "mix_permille", 750.0f);
+		if (result != 0) { return result; }
+	}
+	result = pickup();
+	if (result != 0) { return result; }
+	result = pickupAutomation(44100);
+	if (result != 0) { return result; }
+	result = pickupAutomation(96000);
+	if (result != 0) { return result; }
+	result = roomAutomation(44100);
+	if (result != 0) { return result; }
+	result = roomAutomation(96000);
+	if (result != 0) { return result; }
+	result = complete(8000);
+	if (result != 0) { return result; }
+	result = complete(48000);
+	if (result != 0) { return result; }
+	return complete(96000);
+}

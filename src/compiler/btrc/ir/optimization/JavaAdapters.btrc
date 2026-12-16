@@ -67,10 +67,7 @@ class JavaAdapterValidator {
 
 	public void validate() {
 		string problem = self.check();
-		if (!problem.isEmpty()) {
-			fprintf(stderr, "internal compiler error: %s\n", problem);
-			exit(1);
-		}
+		if (!problem.isEmpty()) { throw "internal compiler error: " + problem; }
 	}
 
 	/* The first rule 2 violation among the module's JNI adapters, or "". */

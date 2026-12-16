@@ -1,4 +1,5 @@
 import Library.Core.Compression.ZlibReader;
+import Library.Core.Memory.BufferPool;
 import Library.Testing;
 
 void expectFailure(Bytes input, int start, int end, int count, string message) {
@@ -11,7 +12,58 @@ void expectFailure(Bytes input, int start, int end, int count, string message) {
 	Expect.fail("inflate accepted invalid input");
 }
 
+void rejectsBlock(ZlibBlocks reader, int start, int end, Bytes output, int offset, int count) {
+	try { reader.readInto(start, end, output, offset, count); }
+	catch (string message) { return; }
+	Expect.fail("Block decoder accepted an invalid member");
+}
+
+void blockReuse() {
+	var first = Bytes.fromHex("789ccb48cdc9c957c840905c0040b50687");
+	var second = Bytes.fromHex("789cedc7470d00201000304d6c3dc7f22f011d24edaf31d73e37e5525b1f21222222222222222222222222bfe7010405826a");
+	var empty = Bytes.fromHex("789c030000000001");
+	var binary = Bytes.fromHex("789c6348cacc4b2caafccf00000fa20385");
+	if (first == null || second == null || empty == null || binary == null) { throw "Invalid block fixture"; }
+	var input = Bytes.fromString("abc");
+	input.appendBytes(first);
+	int middle = input.length;
+	input.appendBytes(second);
+	int blank = input.length;
+	input.appendBytes(empty);
+	int tail = input.length;
+	input.appendBytes(binary);
+	var pool = BufferPool(1048576L, 4, 65536);
+	var blocks = ZlibBlocks(input, pool);
+	var expected = Bytes();
+	for (int i = 0; i < 512; i++) { expected.appendBytes(Bytes.fromString("abcdef1234567")); }
+	if (Bytes.tryZeros(expected.length, expected.length - 1) != null) { throw "Output limit was ignored"; }
+	var destination = Bytes.tryZeros(expected.length + 2);
+	if (destination == null) { throw "Could not allocate block destination"; }
+	destination.set(0, 31);
+	destination.set(destination.length - 1, 97);
+	for (int round = 0; round < 3; round++) {
+		rejectsBlock(blocks, 3, middle + 1, destination, 1, 18);
+		rejectsBlock(blocks, 3, middle - 1, destination, 1, 18);
+		rejectsBlock(blocks, 3, middle, destination, 1, 17);
+		rejectsBlock(blocks, 3, middle, destination, 1, 19);
+		rejectsBlock(blocks, 3, middle, destination, 1, -1);
+		rejectsBlock(blocks, 3, middle, destination, destination.length - 17, 18);
+		rejectsBlock(blocks, middle, blank, destination, 1, 0);
+		blocks.readInto(middle, blank, destination, 1, expected.length);
+		if (!destination.slice(1, 1 + expected.length).equals(expected)) { throw "Reused Huffman table decoded the wrong bytes"; }
+		blocks.readInto(3, middle, destination, 1, 18);
+		Expect.strEq(destination.slice(1, 19).toString(), "hello hello hello\n");
+		blocks.readInto(blank, tail, destination, destination.length, 0);
+		blocks.readInto(tail, input.length, destination, 1, 9);
+		Expect.strEq(destination.slice(1, 10).toHex(), "0062696e617279ff00");
+		Expect.intEq(destination.get(0), 31);
+		Expect.intEq(destination.get(destination.length - 1), 97);
+	}
+	blocks.releaseBuffers();
+}
+
 int main() {
+	blockReuse();
 	var tile = Bytes.fromHex("ff78da4b4c4a4e042300113d03730000");
 	if (tile == null) { throw "invalid fixture"; }
 	Expect.strEq(ZlibReader.inflate(tile, 1, tile.length, 9).toString(), "abcabcabc");

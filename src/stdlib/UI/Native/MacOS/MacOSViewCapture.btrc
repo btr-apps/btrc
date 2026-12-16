@@ -1,6 +1,6 @@
 import Library.Core.Math;
 import Library.Core.Bytes;
-import Library.Media.Realtime.OwnedBuffer;
+import Library.UI.Native.MacOS.AppKitBitmap;
 
 /* AppKit-drawn content, independent of desktop visibility or screen locking.
  * The returned TIFF owns its bytes. GPU children require matching renderer
@@ -21,13 +21,6 @@ class MacOSViewCapture {
 		long bitmapHeight = bitmap.pixelsHigh();
 		if (bitmapWidth <= 0L || bitmapHeight <= 0L || bitmapWidth > (long)maximumPixels || bitmapHeight > (long)maximumPixels || bitmapWidth * bitmapHeight > (long)maximumPixels) { throw "Native bitmap exceeds capture pixel limit"; }
 		view.btrcCacheDisplayInRect(bounds, bitmap);
-		var data = bitmap.TIFFRepresentation();
-		if (data == null) { throw "Cannot encode native capture"; }
-		unsigned long length = data.length();
-		if (length == 0UL || length > (unsigned long)maximumBytes) { throw "Native capture exceeds encoded byte limit"; }
-		var buffer = new OwnedBuffer<char>((size_t)length);
-		if (!buffer.opened()) { throw "Cannot allocate native capture bytes"; }
-		data.getBytes(buffer.borrow(), length);
-		return Bytes.fromRaw(buffer.borrow(), (int)length);
+		return AppKitBitmap.tiff(bitmap, maximumBytes);
 	}
 }

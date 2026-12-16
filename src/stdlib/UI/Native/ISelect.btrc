@@ -55,6 +55,9 @@ interface ISelect extends IView {
 	bool isItemEnabled(int index);
 	/// Selects an option by its position in the current model.
 	void setSelectedIndex(int index);
+	/// Bind a different model target. Close its predecessor's menu and retire
+	/// queued highlights, commits and cancellations, even at the same index.
+	void bindSelectedIndex(int index);
 	/// Returns the displayed title of the current selection.
 	string selectedTitle();
 	/// Sets whether the control can accept user interaction.

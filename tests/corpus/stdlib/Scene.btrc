@@ -1,0 +1,82 @@
+import Library.Core.Memory.RuntimeCounters;
+import Library.Game.Scene.Camera;
+import Library.Game.Scene.Scene;
+import Library.Game.Scene.Transform;
+import Library.Testing.Expect;
+
+class StageLight {
+	public float intensity;
+	public StageLight(float intensity) { self.intensity = intensity; }
+}
+
+bool near(float actual, float expected) {
+	return Math.absDouble((double)actual - (double)expected) < 0.00001;
+}
+
+int main() {
+	var scene = Scene();
+	var stage = scene.create("Stage");
+	var eye = scene.create("Camera", stage);
+	Expect.isTrue(scene.count == 2 && scene.objectAt(1) == eye);
+	Expect.isTrue(eye.getComponent<Camera>() == null);
+	var camera = eye.addComponent(Camera(eye.transform));
+	Expect.isTrue(camera.transform == eye.transform && eye.isVisible());
+	var attached = scene.componentRevision;
+	var visibility = scene.visibilityRevision;
+	stage.visible = true;
+	Expect.isTrue(scene.visibilityRevision == visibility);
+	stage.visible = false;
+	Expect.isTrue(scene.visibilityRevision != visibility && scene.componentRevision == attached);
+	Expect.isTrue(eye.visible && !eye.isVisible());
+	eye.visible = false;
+	stage.visible = true;
+	Expect.isFalse(eye.isVisible());
+	eye.visible = true;
+	var light = eye.addComponent(StageLight(0.25f));
+	Expect.isTrue(scene.componentRevision != attached);
+	attached = scene.componentRevision;
+	Expect.isTrue(eye.getComponent<StageLight>() == light && eye.getComponent<Camera>() == camera);
+	Expect.isTrue(stage.getComponent<StageLight>() == null);
+	bool duplicate = false;
+	try { eye.addComponent(StageLight(1.0f)); } catch (string error) { duplicate = true; }
+	Expect.isTrue(duplicate && eye.getComponent<StageLight>() == light);
+	Expect.isTrue(scene.componentRevision == attached);
+	Expect.isTrue(eye.removeComponent<StageLight>() && !eye.removeComponent<StageLight>());
+	Expect.isTrue(scene.componentRevision != attached);
+	attached = scene.componentRevision;
+	Expect.isTrue(eye.getComponent<StageLight>() == null && eye.getComponent<Camera>() == camera);
+	var other = Scene();
+	Expect.isTrue(other.create("Camera").getComponent<Camera>() == null);
+	bool crossed = false;
+	try { other.create("Wrong scene", stage); } catch (string error) { crossed = true; }
+	Expect.isTrue(crossed && other.count == 1);
+
+	stage.transform.setPosition(1.0f, 2.0f, 3.0f);
+	stage.transform.setRotation(0.0f, 0.0f, 1.57079633f);
+	stage.transform.setScale(2.0f, 3.0f, 1.0f);
+	eye.transform.setPosition(1.0f, 2.0f, 0.0f);
+	Float3 world = eye.transform.worldPosition();
+	Expect.isTrue(near(world.x, -5.0f) && near(world.y, 4.0f) && near(world.z, 3.0f));
+	Float2 point = camera.project(eye.transform.transformPoint(Float3(2.0f, 1.0f, 4.0f)));
+	Expect.isTrue(near(point.x, 0.5f) && near(point.y, 0.25f));
+
+	stage.transform.setPosition(0.0f, 0.0f, 0.0f);
+	stage.transform.setRotation(0.0f, 0.0f, 0.0f);
+	stage.transform.setScale(1.0f, 1.0f, 1.0f);
+	eye.transform.setPosition(0.0f, 0.86f, -0.5f);
+	Float3 lens = camera.lens();
+	Float2 strike = sceneProject(lens, Float2(0.75f, -0.8f), 0.0f);
+	Float2 far = sceneProject(lens, Float2(0.75f, -0.8f), 1.0f);
+	Expect.isTrue(near(strike.x, 0.75f) && near(strike.y, -0.8f));
+	Expect.isTrue(near(far.x, 0.25f) && near(far.y, 0.86f - 1.66f / 3.0f));
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int i = 0; i < 32; i++) {
+		stage.transform.setPosition((float)i, 0.0f, 0.0f);
+		var current = eye.getComponent<Camera>();
+		if (current == null || !near(current.lens().x, (float)i)) { return 1; }
+	}
+	if (RuntimeCounters.allocations() != before) { return 2; }
+	Expect.isTrue(scene.componentRevision == attached);
+	print("PASS: scene");
+	return 0;
+}

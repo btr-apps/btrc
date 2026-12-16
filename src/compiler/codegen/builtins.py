@@ -10,14 +10,14 @@ from types import MappingProxyType
 
 from src.compiler.python.analyzer.types import STRING_METHODS
 from src.compiler.python.frontend.packages import (
+    IncludeResolutionError,
     PackageImportPolicy,
-    PackageManifestReader,
-    PackageManifestValidator,
 )
 from src.compiler.python.frontend.sources import (
     ConditionalEnvironment,
     PreprocessorConditionalError,
     SourceConditionals,
+    StdlibRepository,
 )
 from src.compiler.python.lexer.lexer import Lexer, LexerError
 from src.compiler.python.parser.parser import ParseError, Parser
@@ -399,13 +399,7 @@ class BuiltinStdlibScanner:
         return selected
 
     def _exported_modules(self) -> list[Path]:
-        """The catalog is the stdlib's public API: every module its manifests export.
-
-        The root manifest exports the prelude and names each group folder as a
-        path dependency (src/stdlib/README.md); group manifests export their own
-        public modules and keep private providers beside them, so the manifest
-        graph, not the directory listing, decides visibility.
-        """
+        """Index the same public modules as the compiler, including nested packages."""
         root_manifest = self._stdlib_directory / "btrc.toml"
         policy = PackageImportPolicy()
         if not root_manifest.is_file():
@@ -414,30 +408,11 @@ class BuiltinStdlibScanner:
                 for path in sorted(self._stdlib_directory.rglob("*.btrc"))
                 if not policy.executable_entry(str(path))
             ]
-        reader = PackageManifestReader()
-        validator = PackageManifestValidator()
-        exported: list[Path] = []
-        pending = [root_manifest]
-        seen: set[Path] = set()
-        while pending:
-            manifest_path = pending.pop(0)
-            if manifest_path in seen:
-                continue
-            seen.add(manifest_path)
-            try:
-                manifest = reader.read(str(manifest_path))
-                modules = validator.exported_modules(manifest, str(manifest_path))
-                dependencies = validator.dependencies(manifest, str(manifest_path))
-            except (OSError, ValueError) as error:
-                raise BuiltinCatalogGenerationError(f"cannot read stdlib manifest {manifest_path}: {error}") from error
-            if modules is None:
-                exported.extend(sorted(manifest_path.parent.rglob("*.btrc")))
-            else:
-                exported.extend(Path(path) for path in modules)
-            for specification in dependencies.values():
-                if "path" in specification:
-                    pending.append((manifest_path.parent / specification["path"] / "btrc.toml").resolve())
-        return [path for path in exported if not policy.executable_entry(str(path))]
+        try:
+            library = StdlibRepository(directory=str(self._stdlib_directory))
+            return [self._stdlib_directory / name for name in library.discover_files()]
+        except (IncludeResolutionError, OSError, ValueError) as error:
+            raise BuiltinCatalogGenerationError(str(error)) from error
 
     @staticmethod
     def _source_order_key(source_path: PurePath) -> str:

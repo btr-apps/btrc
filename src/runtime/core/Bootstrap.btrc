@@ -1,0 +1,544 @@
+//! Leaf operations for the freestanding runtime. These signatures are the
+//! target ABI. None may allocate, build a managed value or call a host library.
+
+@noThrow
+void* memset(void* dest, int value, size_t count) {
+	unsigned char* bytes = (unsigned char*)dest;
+	for (size_t i = 0; i < count; i++) { bytes[i] = (unsigned char)value; }
+	return dest;
+}
+
+@noThrow
+void* memcpy(void* dest, const void* source, size_t count) {
+	unsigned char* out = (unsigned char*)dest;
+	const unsigned char* input = (const unsigned char*)source;
+	for (size_t i = 0; i < count; i++) { out[i] = input[i]; }
+	return dest;
+}
+
+@noThrow
+void* memmove(void* dest, const void* source, size_t count) {
+	unsigned char* out = (unsigned char*)dest;
+	const unsigned char* input = (const unsigned char*)source;
+	uintptr_t target = (uintptr_t)dest;
+	uintptr_t start = (uintptr_t)source;
+	if (target > start && target - start < (uintptr_t)count) {
+		while (count != (size_t)0) {
+			count--;
+			out[count] = input[count];
+		}
+	} else {
+		for (size_t i = 0; i < count; i++) { out[i] = input[i]; }
+	}
+	return dest;
+}
+
+@noThrow
+int memcmp(const void* left, const void* right, size_t count) {
+	const unsigned char* a = (const unsigned char*)left;
+	const unsigned char* b = (const unsigned char*)right;
+	for (size_t i = 0; i < count; i++) {
+		if (a[i] != b[i]) { return (int)a[i] - (int)b[i]; }
+	}
+	return 0;
+}
+
+@noThrow
+size_t strlen(const char* value) {
+	size_t length = 0;
+	while (value[length] != '\0') { length++; }
+	return length;
+}
+
+@noThrow
+int strcmp(const char* left, const char* right) {
+	size_t i = 0;
+	while (left[i] != '\0' && left[i] == right[i]) { i++; }
+	return (int)(unsigned char)left[i] - (int)(unsigned char)right[i];
+}
+
+@noThrow
+int strncmp(const char* left, const char* right, size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		if (left[i] != right[i]) { return (int)(unsigned char)left[i] - (int)(unsigned char)right[i]; }
+		if (left[i] == '\0') { break; }
+	}
+	return 0;
+}
+
+@noThrow
+char* strcpy(char* dest, const char* source) {
+	size_t i = 0;
+	while (source[i] != '\0') {
+		dest[i] = source[i];
+		i++;
+	}
+	dest[i] = '\0';
+	return dest;
+}
+
+@noThrow
+char* strncpy(char* dest, const char* source, size_t count) {
+	size_t i = 0;
+	while (i < count && source[i] != '\0') {
+		dest[i] = source[i];
+		i++;
+	}
+	while (i < count) {
+		dest[i] = '\0';
+		i++;
+	}
+	return dest;
+}
+
+@noThrow
+char* strchr(const char* value, int needle) {
+	size_t i = 0;
+	while (value[i] != (char)needle) {
+		if (value[i] == '\0') { return (char*)0; }
+		i++;
+	}
+	return (char*)(value + i);
+}
+
+@noThrow
+char* strstr(const char* haystack, const char* needle) {
+	if (needle[(size_t)0] == '\0') { return (char*)haystack; }
+	for (size_t i = 0; haystack[i] != '\0'; i++) {
+		size_t j = 0;
+		while (needle[j] != '\0' && haystack[i + j] == needle[j]) { j++; }
+		if (needle[j] == '\0') { return (char*)(haystack + i); }
+	}
+	return (char*)0;
+}
+
+@noThrow
+int isspace(int value) { return value == ' ' || (value >= 9 && value <= 13) ? 1 : 0; }
+
+@noThrow
+int isdigit(int value) { return value >= '0' && value <= '9' ? 1 : 0; }
+
+@noThrow
+int isalpha(int value) {
+	return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ? 1 : 0;
+}
+
+@noThrow
+int tolower(int value) { return value >= 'A' && value <= 'Z' ? value + 32 : value; }
+
+@noThrow
+int toupper(int value) { return value >= 'a' && value <= 'z' ? value - 32 : value; }
+
+/// Try count times width within a byte budget without division or
+/// overflow. On failure the caller's previous result stays intact.
+@noThrow
+bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result) {
+	size_t zero = (size_t)0;
+	// A product of two half-width values fits in size_t. Most allocation
+	// requests take this path, including single objects and array growth.
+	size_t halfBits = sizeof(size_t) * (size_t)4;
+	if (((count | size) >> halfBits) == zero) {
+		size_t product = count * size;
+		if (product > available) { return false; }
+		*result = product;
+		return true;
+	}
+	// Accumulate the array size within the remaining capacity. Division
+	// could require a hosted helper before even the first allocation.
+	size_t one = (size_t)1;
+	size_t bytes = zero;
+	while (count != zero) {
+		if ((count & one) != zero) {
+			if (size > available - bytes) { return false; }
+			bytes += size;
+		}
+		count = count >> one;
+		if (count == zero) { break; }
+		if (size > available || size > available - size) { return false; }
+		size += size;
+	}
+	*result = bytes;
+	return true;
+}
+
+/// Reserve an aligned payload in caller-owned storage. Keep the size in
+/// the preceding header. A failed reservation never advances the cursor.
+@noThrow
+void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, size_t count, size_t size, int clear) {
+	size_t zero = (size_t)0;
+	if (alignment == zero || header < sizeof(size_t) || *cursor > capacity || header > capacity - *cursor) { return (void*)0; }
+	size_t available = capacity - *cursor - header;
+	size_t bytes = zero;
+	if (!btrcBoundedSize(count, size, available, &bytes)) { return (void*)0; }
+	size_t one = (size_t)1;
+	size_t mask = alignment - one;
+	if ((alignment & mask) != zero) { return (void*)0; }
+	size_t padding = (zero - bytes) & mask;
+	if (padding > available - bytes) { return (void*)0; }
+	unsigned char* block = arena + *cursor;
+	*cursor += header + bytes + padding;
+	memcpy(block, &bytes, sizeof(size_t));
+	unsigned char* result = block + header;
+	if (clear != 0) { memset(result, 0, bytes); }
+	return result;
+}
+
+/// The old block remains valid if the arena has no room for the new size.
+@noThrow
+void* btrcArenaResize(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, void* previous, size_t size) {
+	void* result = btrcArenaReserve(arena, capacity, cursor, alignment, header, (size_t)1, size, 0);
+	if (previous != (void*)0 && result != (void*)0) {
+		size_t oldSize = (size_t)0;
+		memcpy(&oldSize, (unsigned char*)previous - header, sizeof(size_t));
+		memcpy(result, previous, oldSize < size ? oldSize : size);
+	}
+	return result;
+}
+
+/// The target supplies its maximum finite long double. An incomplete
+/// exponent is left for the caller, just like any other trailing input.
+@noThrow
+long double btrcParseReal(const char* text, char** endPointer, long double maximum) {
+	const char* start = text;
+	while (isspace((unsigned char)*text) != 0) { text++; }
+	bool negative = *text == '-';
+	if (negative || *text == '+') { text++; }
+	long double value = 0;
+	bool any = false;
+	while (isdigit((unsigned char)*text) != 0) {
+		long double digit = (long double)(*text - '0');
+		value = value > (maximum - digit) / 10 ? maximum : value * 10 + digit;
+		any = true;
+		text++;
+	}
+	if (*text == '.') {
+		text++;
+		const char* firstDigit = text;
+		while (isdigit((unsigned char)*text) != 0) { text++; }
+		// Work from the low digit back. Form 7.5 / 10 for .75, avoiding
+		// the rounding error of 7 * .1 + 5 * .01 and any scale overflow.
+		const char* cursor = text;
+		long double fraction = 0;
+		while (cursor != firstDigit) {
+			cursor--;
+			fraction = ((long double)(*cursor - '0') + fraction) / 10;
+		}
+		if (value < maximum) { value += fraction; }
+		any = any || text != firstDigit;
+	}
+	if (any && (*text == 'e' || *text == 'E')) {
+		const char* marker = text;
+		text++;
+		bool divide = *text == '-';
+		if (divide || *text == '+') { text++; }
+		const char* first = text;
+		int exponent = 0;
+		while (isdigit((unsigned char)*text) != 0) {
+			exponent = exponent <= 999 ? exponent * 10 + (*text - '0') : 10000;
+			text++;
+		}
+		if (text == first) { text = marker; }
+		for (int i = 0; i < exponent && value != 0; i++) {
+			if (divide) { value /= 10; }
+			else if (value > maximum / 10) { value = maximum; break; }
+			else { value *= 10; }
+		}
+	}
+	if (endPointer != (char**)0) { *endPointer = (char*)(any ? text : start); }
+	return any && negative ? -value : value;
+}
+
+/// A null buffer measures the required length. Count truncated characters
+/// without touching the byte reserved for the terminating zero.
+struct BtrcFormatSink {
+	char* out;
+	size_t cap;
+	size_t pos;
+};
+
+@noThrow
+void btrcPut(struct BtrcFormatSink* sink, char ch) {
+	if (sink->out != (char*)0 && sink->pos + (size_t)1 < sink->cap) { sink->out[sink->pos] = ch; }
+	sink->pos++;
+}
+
+@noThrow
+void btrcPad(struct BtrcFormatSink* sink, char ch, int count) {
+	if (count <= 0) { return; }
+	if (sink->out != (char*)0 && sink->pos < sink->cap) {
+		size_t room = sink->cap - sink->pos - (size_t)1;
+		size_t used = room < (size_t)count ? room : (size_t)count;
+		memset(sink->out + sink->pos, ch, used);
+	}
+	sink->pos += (size_t)count;
+}
+
+/// A provider parses one conversion at a time. The host extracts only
+/// the arguments that need its variadic calling convention.
+struct BtrcFormatField {
+	char spec;
+	int length;
+	int width;
+	int precision;
+	bool readWidth;
+	bool readPrecision;
+	bool left;
+	bool plus;
+	bool space;
+	bool alternate;
+	bool zero;
+};
+
+@noThrow
+int btrcReadDecimal(const char** cursor, int maximum) {
+	int result = 0;
+	const char* text = *cursor;
+	while (*text >= '0' && *text <= '9') {
+		int digit = *text - '0';
+		result = result > (maximum - digit) / 10 ? maximum : result * 10 + digit;
+		text++;
+	}
+	*cursor = text;
+	return result;
+}
+
+@noThrow
+const char* btrcNextField(struct BtrcFormatSink* sink, const char* text, struct BtrcFormatField* field, int maximum) {
+	while (*text != '\0' && *text != '%') { btrcPut(sink, *text); text++; }
+	if (*text == '\0') { return (const char*)0; }
+	text++;
+	struct BtrcFormatField blank = {};
+	*field = blank;
+	while (*text != '\0') {
+		if (*text == '-') { field->left = true; }
+		else if (*text == '+') { field->plus = true; }
+		else if (*text == ' ') { field->space = true; }
+		else if (*text == '#') { field->alternate = true; }
+		else if (*text == '0') { field->zero = true; }
+		else { break; }
+		text++;
+	}
+	field->readWidth = *text == '*';
+	if (field->readWidth) { text++; }
+	else { field->width = btrcReadDecimal(&text, maximum); }
+	field->precision = -1;
+	if (*text == '.') {
+		text++;
+		field->readPrecision = *text == '*';
+		if (field->readPrecision) { text++; }
+		else { field->precision = btrcReadDecimal(&text, maximum); }
+	}
+	if (*text == 'h' || *text == 'l') {
+		char size = *text;
+		text++;
+		field->length = size == 'h' ? -1 : 1;
+		if (*text == size) { field->length *= 2; text++; }
+	} else if (*text == 'j') { field->length = 3; text++; }
+	else if (*text == 'z') { field->length = 4; text++; }
+	else if (*text == 't') { field->length = 5; text++; }
+	else if (*text == 'L') { field->length = 6; text++; }
+	field->spec = *text;
+	return *text == '\0' ? (const char*)0 : text + 1;
+}
+
+@noThrow
+void btrcResolveWidth(struct BtrcFormatField* field, int width, int maximum) {
+	if (width < 0) {
+		field->left = true;
+		width = width < -maximum ? maximum : -width;
+	}
+	field->width = width;
+}
+
+/// A precision-limited string need not have a terminating null byte.
+@noThrow
+void btrcEmitText(struct BtrcFormatSink* sink, struct BtrcFormatField* field, const char* text) {
+	size_t length = (size_t)1;
+	if (field->spec != 'c') {
+		length = (size_t)0;
+		while ((field->precision < 0 || length < (size_t)field->precision) && text[length] != '\0') { length++; }
+	}
+	int padding = length < (size_t)field->width ? field->width - (int)length : 0;
+	if (!field->left) { btrcPad(sink, ' ', padding); }
+	for (size_t i = 0; i < length; i++) { btrcPut(sink, text[i]); }
+	if (field->left) { btrcPad(sink, ' ', padding); }
+}
+
+@noThrow
+size_t btrcFinishFormat(struct BtrcFormatSink* sink) {
+	if (sink->out != (char*)0 && sink->cap != (size_t)0) {
+		size_t end = sink->pos < sink->cap ? sink->pos : sink->cap - (size_t)1;
+		sink->out[end] = '\0';
+	}
+	return sink->pos;
+}
+
+@noThrow
+int btrcDigits(char* reversed, unsigned long long value, unsigned int base, bool upper) {
+	int length = 0;
+	while (length == 0 || value != (unsigned long long)0) {
+		unsigned long long quotient = base == 10u ? value / 10ULL : (value >> (base == 8u ? 3ULL : 4ULL));
+		int digit = (int)(value - quotient * (unsigned long long)base);
+		reversed[length] = (char)(digit < 10 ? '0' + digit : (upper ? 'A' : 'a') + digit - 10);
+		length++;
+		value = quotient;
+	}
+	return length;
+}
+
+@noThrow
+void btrcEmitInteger(struct BtrcFormatSink* sink, struct BtrcFormatField* field, unsigned long long value, bool negative) {
+	char spec = field->spec;
+	bool signedField = spec == 'd' || spec == 'i';
+	bool upper = spec == 'X';
+	bool alternate = field->alternate || spec == 'p';
+	unsigned int base = spec == 'o' ? 8u : (spec == 'x' || upper || spec == 'p' ? 16u : 10u);
+	int width = field->width;
+	int precision = field->precision;
+	bool zero = field->zero;
+	bool left = field->left;
+	bool plus = signedField && field->plus;
+	bool space = signedField && field->space;
+	char reversed[64];
+	int digits = value == (unsigned long long)0 && precision == 0 ? 0 : btrcDigits(reversed, value, base, upper);
+	char sign = negative ? '-' : (plus ? '+' : (space ? ' ' : '\0'));
+	bool hex = alternate && value != (unsigned long long)0 && base == 16u;
+	bool octal = alternate && base == 8u && precision <= digits && (digits == 0 || reversed[digits - 1] != '0');
+	int prefix = (sign != '\0' ? 1 : 0) + (hex ? 2 : (octal ? 1 : 0));
+	int leading = precision > digits ? precision - digits : 0;
+	int padding = width - (leading + digits);
+	padding = padding > prefix ? padding - prefix : 0;
+	if (!left && (!zero || precision >= 0)) { btrcPad(sink, ' ', padding); }
+	if (sign != '\0') { btrcPut(sink, sign); }
+	if (hex || octal) { btrcPut(sink, '0'); }
+	if (hex) { btrcPut(sink, upper ? 'X' : 'x'); }
+	if (!left && zero && precision < 0) { btrcPad(sink, '0', padding); }
+	btrcPad(sink, '0', leading);
+	while (digits > 0) { digits--; btrcPut(sink, reversed[digits]); }
+	if (left) { btrcPad(sink, ' ', padding); }
+}
+
+/// Normalize finite absolute values into one digit before the decimal point.
+@noThrow
+int btrcNormalize(long double* value) {
+	if (*value == 0) { return 0; }
+	int exponent = 0;
+	while (*value >= 10) { *value /= 10; exponent++; }
+	while (*value < 1) { *value *= 10; exponent--; }
+	return exponent;
+}
+
+@noThrow
+int btrcNextDigit(long double* value) {
+	int digit = (int)*value;
+	if (digit < 0) { digit = 0; }
+	if (digit > 9) { digit = 9; }
+	*value = (*value - (long double)digit) * 10;
+	if (*value < 0) { *value = 0; }
+	return digit;
+}
+
+@noThrow
+int btrcSignificantDigits(long double value, int count, unsigned char* digits) {
+	int exponent = btrcNormalize(&value);
+	if (value != 0) {
+		long double rounding = (long double)1 / 2;
+		for (int i = 1; i < count; i++) { rounding /= 10; }
+		value += rounding;
+		if (value >= 10) { value /= 10; exponent++; }
+	}
+	for (int i = 0; i < count; i++) { digits[i] = (unsigned char)btrcNextDigit(&value); }
+	return exponent;
+}
+
+@noThrow
+void btrcEmitExponent(struct BtrcFormatSink* sink, int exponent, bool upper) {
+	btrcPut(sink, upper ? 'E' : 'e');
+	btrcPut(sink, exponent < 0 ? '-' : '+');
+	if (exponent < 0) { exponent = -exponent; }
+	char reversed[16];
+	int length = btrcDigits(reversed, (unsigned long long)exponent, 10u, false);
+	if (length < 2) { btrcPut(sink, '0'); }
+	while (length > 0) { length--; btrcPut(sink, reversed[length]); }
+}
+
+@noThrow
+void btrcEmitFixed(struct BtrcFormatSink* sink, long double value, int precision, bool alternate) {
+	long double rounding = (long double)1 / 2;
+	for (int i = 0; i < precision; i++) { rounding /= 10; }
+	long double rounded = value + rounding;
+	if (rounded + rounded != rounded) { value = rounded; }
+	int exponent = btrcNormalize(&value);
+	if (exponent < 0) { btrcPut(sink, '0'); }
+	for (int place = exponent; place >= 0; place--) {
+		btrcPut(sink, (char)('0' + btrcNextDigit(&value)));
+	}
+	if (precision > 0 || alternate) { btrcPut(sink, '.'); }
+	for (int place = -1; place >= -precision; place--) {
+		int digit = place > exponent ? 0 : btrcNextDigit(&value);
+		btrcPut(sink, (char)('0' + digit));
+	}
+}
+
+@noThrow
+void btrcEmitMagnitude(struct BtrcFormatSink* sink, long double value, char spec, int precision, bool alternate) {
+	bool upper = spec == 'F' || spec == 'E' || spec == 'G';
+	if (value != value || (value != 0 && value + value == value)) {
+		bool nan = value != value;
+		btrcPut(sink, nan ? (upper ? 'N' : 'n') : (upper ? 'I' : 'i'));
+		btrcPut(sink, nan ? (upper ? 'A' : 'a') : (upper ? 'N' : 'n'));
+		btrcPut(sink, nan ? (upper ? 'N' : 'n') : (upper ? 'F' : 'f'));
+		return;
+	}
+	if (spec == 'f' || spec == 'F') {
+		btrcEmitFixed(sink, value, precision, alternate);
+		return;
+	}
+	bool scientific = spec == 'e' || spec == 'E';
+	int count = scientific ? precision + 1 : precision;
+	unsigned char digits[19];
+	int exponent = btrcSignificantDigits(value, count, digits);
+	int last = count - 1;
+	if (!scientific && !alternate) {
+		while (last > 0 && digits[last] == 0) { last--; }
+	}
+	bool useExponent = scientific || exponent < -4 || exponent >= count;
+	int point = useExponent ? 0 : exponent;
+	int first = point < 0 ? point : 0;
+	int end = point > last ? point : last;
+	for (int i = first; i <= end; i++) {
+		int digit = i >= 0 && i <= last ? (int)digits[i] : 0;
+		btrcPut(sink, (char)('0' + digit));
+		if (i == point && (last > point || alternate)) { btrcPut(sink, '.'); }
+	}
+	if (useExponent) { btrcEmitExponent(sink, exponent, upper); }
+}
+
+@noThrow
+void btrcEmitReal(struct BtrcFormatSink* sink, struct BtrcFormatField* field, long double value) {
+	char spec = field->spec;
+	int width = field->width;
+	int precision = field->precision;
+	bool zero = field->zero;
+	bool left = field->left;
+	bool plus = field->plus;
+	bool space = field->space;
+	bool alternate = field->alternate;
+	if (precision < 0) { precision = 6; }
+	if (precision > 18) { precision = 18; }
+	if ((spec == 'g' || spec == 'G') && precision == 0) { precision = 1; }
+	bool negative = value < 0;
+	if (negative) { value = -value; }
+	char sign = negative ? '-' : (plus ? '+' : (space ? ' ' : '\0'));
+	int padding = 0;
+	if (width > 0) {
+		struct BtrcFormatSink count = {};
+		btrcEmitMagnitude(&count, value, spec, precision, alternate);
+		padding = width - (int)count.pos - (sign != '\0' ? 1 : 0);
+	}
+	if (!left && !zero) { btrcPad(sink, ' ', padding); }
+	if (sign != '\0') { btrcPut(sink, sign); }
+	if (!left && zero) { btrcPad(sink, '0', padding); }
+	btrcEmitMagnitude(sink, value, spec, precision, alternate);
+	if (left) { btrcPad(sink, ' ', padding); }
+}

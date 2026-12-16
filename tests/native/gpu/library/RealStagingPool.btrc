@@ -82,6 +82,31 @@ int main() {
 		if (backLayer.data[i] != img.data[i]) { return 13; }
 	}
 
+	/* The dirty box starts inside a larger image, so its row stride is
+	 * wider than the upload. Pixels outside the box must not be replaced. */
+	var patch = Image(4, 4);
+	patch.fill(RGBA(227, 17, 88));
+	var change = GPUCommandBatch.begin(device);
+	if (!pool.tryStageTextureRegion(change, rgbaTex, patch, 1, 1, 2, 2)) { return 14; }
+	if (!pool.tryStageTextureRegion(change, bgraTex, patch, 1, 1, 2, 2)) { return 15; }
+	var complete = change.submit();
+	pool.markSubmitted(complete);
+	complete.wait(10000);
+	pool.reclaim();
+	complete.close();
+	change.close();
+	backRgba = rgbaTex.readbackImage(10000L);
+	backBgra = bgraTex.readbackImage(10000L);
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++) {
+			bool inside = x >= 1 && x < 3 && y >= 1 && y < 3;
+			for (int c = 0; c < 4; c++) {
+				int index = (y * 4 + x) * 4 + c;
+				int expected = inside ? (int)patch.data[index] : (int)img.data[index];
+				if ((int)backRgba.data[index] != expected || (int)backBgra.data[index] != expected) { return 16; }
+			}
+		}
+	}
 	pool.close();
 	arrTex.close();
 	bgraTex.close();

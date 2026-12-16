@@ -8,7 +8,7 @@ during IR generation. The emitter just formats.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import ClassVar
@@ -88,9 +88,9 @@ from .gpu_shaders import GpuEmissionError, GpuShaderEmitters, GpuShaderPayload, 
 from .runtime_state import RuntimeUnitState
 
 _INLINE_EXPRESSION_LIMIT = 1000
-# What marks an @export function visible outside a shared library: the build
+# What marks an @export symbol visible outside a shared library: the build
 # hides every other symbol (a version script or exported-symbol list), and
-# Windows exports only the functions marked dllexport.
+# Windows exports only the symbols marked dllexport.
 EXPORT_MACRO = (
     "#if defined(_WIN32)",
     "#define __BTRC_EXPORT __declspec(dllexport)",
@@ -283,10 +283,16 @@ class _BinaryGroup:
     left_width: int = 0
 
 
+type FunctionBatch = list[tuple[int, str]]
+type FunctionRenderer = Callable[[int, Callable[[int, int], FunctionBatch]], Iterable[FunctionBatch]]
+
+
 class CEmitter:
     """Emits C source text from an IRModule."""
 
-    def __init__(self):
+    def __init__(self, *, function_renderer: FunctionRenderer | None = None):
+        self._function_renderer = function_renderer
+        self._avx2_body = False
         self._lines: list[str] = []
         self._indent: int = 0
         self._module = None  # set by emit(); archive header/impl paths leave None
@@ -321,6 +327,15 @@ class CEmitter:
         """Validate the complete optimizer-prepared IR input."""
 
         IRVerifier(module).validate()
+
+    @staticmethod
+    def _export_symbols(module: IRModule) -> frozenset[str]:
+        return frozenset(
+            item.name
+            for declarations in (module.function_defs, module.global_decls)
+            for item in declarations
+            if item.c_export
+        )
 
     def emit(self, module: IRModule, *, validated: bool = False) -> str:
         """Emit the entire IR module as C source text.
@@ -508,14 +523,14 @@ class CEmitter:
     ) -> FragmentPayload:
         """Emit one template fragment (base, class instance, or method instance).
 
-        Shared declarations already owned by ``SharedDeclarations`` are skipped;
-        unit-local declarations/definitions are keyed for deterministic shard-level
-        deduplication, and fragment-owned definitions are emitted verbatim.
+        Skip declarations supplied by modular headers. Deduplicate unit-local
+        declarations and definitions by key within the shard, and emit
+        fragment-owned definitions verbatim.
         """
         self._prepare_module(module)
         self._line_filenames = {}
         self._module = module
-        self._exported = frozenset(function.name for function in module.function_defs if function.c_export)
+        self._exported = self._export_symbols(module)
         self._shared_linkage = False
         self._declarations_only = False
         self._include_once = True
@@ -717,6 +732,29 @@ class CEmitter:
         self._line_filenames = {}
         return self._emit_unit(module, -1, 0, len(module.function_defs), runtime_definitions=True)
 
+    def _render_definitions(self, module: IRModule) -> Iterable[tuple[int, str]]:
+        """Non-debug C definitions are independent of the final file and line offsets."""
+
+        def render(first: int, end: int) -> FunctionBatch:
+            emitter = CEmitter()
+            emitter._module = module
+            emitter._shared_linkage = self._shared_linkage
+            emitter._exported = self._exported
+            batch = []
+            for index in range(first, end):
+                emitter._reset_lines()
+                emitter._emit_function(module.function_defs[index])
+                # Leave the final newline to the surrounding unit's line join.
+                batch.append((len(emitter._lines), "\n".join(emitter._lines)))
+            return batch
+
+        count = len(module.function_defs)
+        if self._function_renderer is None or count < 2:
+            yield from render(0, count)
+        else:
+            for batch in self._function_renderer(count, render):
+                yield from batch
+
     def emit_units(
         self, module: IRModule, target_lines: int, units_prefix: str | None = None, *, validated: bool = False
     ) -> list[str]:
@@ -734,16 +772,30 @@ class CEmitter:
         self._module = module
         self._shared_linkage = True
         self._debug_cfile = module.debug_cfile
-        sizes = []
-        for func in module.function_defs:
-            self._reset_lines()
-            self._indent = 0
-            self._emit_function(func)
-            sizes.append(len(self._lines))
+        self._exported = self._export_symbols(module)
+        sizes: list[int] = []
+        definitions: list[str] | None = None
+        if module.debug:
+            # The line map depends on its final secondary filename and offset.
+            for func in module.function_defs:
+                self._reset_lines()
+                self._indent = 0
+                self._emit_function(func)
+                sizes.append(len(self._lines))
+        else:
+            definitions = []
+            for size, text in self._render_definitions(module):
+                sizes.append(size)
+                definitions.append(text)
         starts = self._unit_starts(module, sizes, target_lines)
         return [
             self._emit_unit(
-                module, unit, first, starts[unit + 1] if unit + 1 < len(starts) else len(sizes), units_prefix
+                module,
+                unit,
+                first,
+                starts[unit + 1] if unit + 1 < len(starts) else len(sizes),
+                units_prefix,
+                definitions=definitions,
             )
             for unit, first in enumerate(starts)
         ]
@@ -781,6 +833,7 @@ class CEmitter:
         end: int,
         units_prefix: str | None = None,
         *,
+        definitions: list[str] | None = None,
         runtime_definitions: bool | None = None,
         unit_path: str = "",
         extra_exported: frozenset[str] = frozenset(),
@@ -796,9 +849,7 @@ class CEmitter:
         self._reset_lines()
         self._indent = 0
         self._module = module
-        self._exported = (
-            frozenset(function.name for function in module.function_defs if function.c_export) | extra_exported
-        )
+        self._exported = self._export_symbols(module) | extra_exported
         self._shared_linkage = unit_index >= 0
         self._declarations_only = unit_index > 0
         self._include_once = runtime_definitions is not None
@@ -918,9 +969,25 @@ class CEmitter:
             for declaration in module.objective_c_classes:
                 self._emit_objective_c_implementation(declaration)
 
-            # Function definitions
-            for func in module.function_defs[first:end]:
-                self._emit_function(func)
+            # Split definitions have already been checked and sized. Release
+            # each run as soon as the corresponding unit takes ownership.
+            if definitions is not None:
+                for index in range(first, end):
+                    self._lines.append(definitions[index])
+                    definitions[index] = ""
+            elif (
+                self._function_renderer is not None
+                and not module.debug
+                and module.language == "c"
+                and not module.objective_c_classes
+                and runtime_definitions is None
+                and unit_index < 0
+                and len(module.function_defs) > 1
+            ):
+                self._lines.extend(text for _, text in self._render_definitions(module))
+            else:
+                for func in module.function_defs[first:end]:
+                    self._emit_function(func)
 
             # Fill in the reserved include slot now that the body is complete.
             preprocessor_lines = self._build_preprocessor_lines(module)
@@ -1072,6 +1139,10 @@ class CEmitter:
 
         self._line(self._include_text(IRInclude(header=header_include, is_system=False)))
         self._line("")
+        self._exported = self._export_symbols(module)
+        if self._exported:
+            for line in EXPORT_MACRO:
+                self._line(line)
 
         private_declarations = [declaration for declaration in module.function_decls if declaration.is_static]
         for declaration in private_declarations:
@@ -1111,7 +1182,7 @@ class CEmitter:
 
         Runtime requirements are materialized from structured IR before this
         formatting pass; the emitter never scans generated C to infer them."""
-        if module.freestanding:
+        if module.freestanding and not module.bootstrap_runtime:
             if any(
                 isinstance(declaration, IRInclude) and declaration.is_system
                 for declaration in module.preprocessor_decls
@@ -1136,7 +1207,39 @@ class CEmitter:
 
     # --- Function emission ---
 
+    @staticmethod
+    def _wide_kernel(func: IRFunctionDef) -> bool:
+        # Clone only self-contained realtime code. Duplicating a static local
+        # would split its identity, and volatile formals cannot be read twice.
+        if not func.is_realtime or func.body is None or func.c_linkage or func.role:
+            return False
+        if any(not param.name or param.is_volatile or str(param.c_type) == "..." for param in func.params):
+            return False
+        uses_wide = False
+        for node in func.body.walk():
+            if isinstance(node, IRVarDecl) and node.is_static:
+                return False
+            if isinstance(node, IRVar) and node.name == "__func__":
+                return False
+            if isinstance(node, IRCall) and isinstance(node.callee, str) and node.callee.startswith("__btrc_simd8_"):
+                uses_wide = True
+        return uses_wide
+
     def _emit_function(self, func: IRFunctionDef):
+        wide = self._wide_kernel(func)
+        if wide:
+            # The public entry and all function pointers keep the portable ABI.
+            # One startup-cached feature flag guards the complete native body.
+            fast = "__btrc_avx2_kernel_" + func.name
+            self._line("#ifdef __BTRC_TARGET_AVX2")
+            self._line(f"static __BTRC_TARGET_AVX2 {func.return_type} {fast}({self._parameter_list(func)}) {{")
+            self._avx2_body = True
+            self._indent += 1
+            self._emit_block_contents(func.body)
+            self._indent -= 1
+            self._avx2_body = False
+            self._line("}")
+            self._line("#endif")
         # LLDB uses the signature for a function lookup. Keep unmarked
         # prologues, generated helpers and closing braces in generated code.
         self._dbg_enabled = getattr(self._module, "debug", False)
@@ -1145,6 +1248,12 @@ class CEmitter:
         self._dbg_loc = None
         if func.body:
             self._indent += 1
+            if wide:
+                call = fast + "(" + ", ".join(param.name for param in func.params) + ")"
+                action = f"{call}; return;" if str(func.return_type) == "void" else f"return {call};"
+                self._line("#ifdef __BTRC_TARGET_AVX2")
+                self._line(f"if (__btrc_avx2_ready) {{ {action} }}")
+                self._line("#endif")
             self._emit_block_contents(func.body)
             self._indent -= 1
         self._line("}")
@@ -1389,6 +1498,8 @@ class CEmitter:
                 ")",
             )
             callee = expression.callee if isinstance(expression.callee, str) else self._expr(expression.callee)
+            if self._avx2_body and isinstance(expression.callee, str) and callee.startswith("__btrc_simd8_"):
+                callee = "__btrc_avx2_" + callee.removeprefix("__btrc_simd8_")
             # A call through a struct member is parenthesized: a function-like macro of
             # the same name (the Windows POSIX layer defines open(...)) would otherwise
             # capture `obj->open(` while leaving the member declaration alone.
@@ -1526,6 +1637,8 @@ class CEmitter:
             raise ValueError(f"IR global {declaration.name!r} is both static and extern")
         if self._declarations_only or declaration.is_extern:
             storage = "extern "
+        elif declaration.c_export:
+            storage = "__BTRC_EXPORT "
         elif declaration.is_static and not self._shared_linkage:
             storage = "static "
         else:
@@ -1965,9 +2078,10 @@ class CEmitter:
             return
         self._line(f"typedef {declaration.return_type} (*{declaration.name})({parameters});")
 
-    def _function_signature(self, declaration: IRFunctionDecl) -> str:
+    @staticmethod
+    def _parameter_list(declaration: IRFunctionDecl | IRFunctionDef) -> str:
         # An unnamed prototype parameter is an abstract declarator: its type alone.
-        parameters = (
+        return (
             ", ".join(
                 " ".join(
                     filter(
@@ -1983,6 +2097,9 @@ class CEmitter:
             )
             or "void"
         )
+
+    def _function_signature(self, declaration: IRFunctionDecl | IRFunctionDef) -> str:
+        parameters = self._parameter_list(declaration)
         internal = declaration.is_static and not self._shared_linkage
         storage = 'extern "C" ' if declaration.c_linkage else "static " if internal else ""
         if declaration.name in self._exported:

@@ -167,6 +167,23 @@ class CommandContext {
 	}
 }
 
+/// A command's immutable choice of targets plus its private staging area.
+/// All three calls run on the dispatcher thread and must return promptly.
+/// Keep any reference to the dispatcher weak. A worker receives only its
+/// own inputs and hands its result back on a later owner turn.
+interface IDeferredEdit {
+	/// Enqueue the work. Arrange for the owner to call `Commands.finishEdit`
+	/// with this job ID. Throw if scheduling fails.
+	void prepare(string job);
+	/// Revalidate the captured targets and publish the prepared change once.
+	/// Return an undo record, use the command's snapshot source, or move the
+	/// project's own history one step. A refusal or throw must change nothing.
+	CommandResult adopt();
+	/// Release staging or request cancellation without waiting. Safe even
+	/// when preparation failed to start. A worker keeps its own inputs alive.
+	void discard();
+}
+
 /// What a handler returns from `perform`.
 class CommandResult {
 	/// The undo record of an edit, or null.
@@ -179,7 +196,11 @@ class CommandResult {
 	public bool rejected = false;
 	/// Why it refused, or "".
 	public string reason = "";
-	/// The job that finishes the work later, or "".
+	/// Work to prepare before publishing an edit, if any.
+	public IDeferredEdit? preparation = null;
+	/// Whether Undo cancels this preparation without moving the history.
+	public bool cancelOnUndo = false;
+	/// An action job that finishes later, or "".
 	public string job = "";
 
 	/// A result; the named factories read better.
@@ -208,7 +229,24 @@ class CommandResult {
 		return result;
 	}
 
-	/// The work continues as a job, which dispatches an edit command with its result when it finishes.
+	/// Defers an edit without changing the document or its history. Capture
+	/// the intended IDs in the plan before returning it from `perform`.
+	///
+	/// @param plan owner-side preparation, publication and cleanup
+	/// @param cancelOnUndo reserve Undo to discard this preparation and
+	/// hold Redo until it settles. Only one plan may reserve Undo at a time.
+	/// Other preparations leave the existing history controls unchanged.
+	/// @returns a request for a dispatcher-issued job ID
+	class CommandResult deferred(IDeferredEdit plan, bool cancelOnUndo = false) {
+		if (plan == null) { throw "a deferred edit needs a preparation"; }
+		var result = CommandResult();
+		result.preparation = plan;
+		result.cancelOnUndo = cancelOnUndo;
+		return result;
+	}
+
+	/// An action continues as a job, which may dispatch a separate command
+	/// on completion. Use `deferred` when the original command is an edit.
 	///
 	/// @param job the job's id
 	/// @returns the result
@@ -526,7 +564,7 @@ class CommandOutcome {
 	public string reason = "";
 	/// The confirmation token, when confirmation is needed.
 	public string token = "";
-	/// The job ID for a pending command or a completed history preparation.
+	/// The job ID for pending work or a completed preparation.
 	public string job = "";
 	/// The history position after the call.
 	public long long position = 0LL;

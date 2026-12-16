@@ -30,7 +30,54 @@ void testValues() {
 	Expect.throws(noWindow, "invalid realtime clock mapping");
 }
 
+void testDelayedLoopMapping() {
+	struct RealtimeLoop empty = {};
+	Expect.intEq(RealtimeLoops.source(empty, -37LL), -37LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(empty, -37LL, 31), 31LL);
+	var first = RealtimeLoops.start(empty, 100LL, 120LL, true);
+	var once = RealtimeLoops.wrap(first);
+	var twice = RealtimeLoops.wrap(once);
+	Expect.intEq(RealtimeLoops.source(first, 98LL), 98LL, "seek has no previous pass");
+	Expect.intEq(RealtimeLoops.source(once, 98LL), 118LL);
+	Expect.intEq(RealtimeLoops.source(twice, 103LL - 64LL), 79LL, "only two wraps elapsed");
+	Expect.intEq(RealtimeLoops.source(twice, 60LL), 100LL);
+	Expect.intEq(RealtimeLoops.source(twice, 61LL), 101LL);
+	Expect.intEq(RealtimeLoops.source(twice, 79LL), 119LL);
+	Expect.intEq(RealtimeLoops.source(twice, 80LL), 100LL);
+	Expect.intEq(RealtimeLoops.source(twice, 100LL), 100LL);
+	Expect.intEq(RealtimeLoops.start(twice, 100LL, 120LL).elapsed, 40LL);
+	Expect.intEq(RealtimeLoops.start(twice, 100LL, 120LL, true).elapsed, 0LL);
+	Expect.intEq(RealtimeLoops.start(twice, 101LL, 120LL).elapsed, 0LL);
+	Expect.intEq(RealtimeLoops.wrap(RealtimeLoops.start(twice, 120LL, 120LL)).elapsed, 0LL);
+
+	// The delayed automation clock crosses an earlier seam two frames
+	// into this seven-frame callback. The transport itself stays in range.
+	long long projected = RealtimeLoops.source(twice, 103LL - 25LL);
+	Expect.intEq(projected, 118LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(twice, projected, 1), 1LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(twice, projected, 7), 2LL);
+	projected = RealtimeLoops.source(twice, 105LL - 25LL);
+	Expect.intEq(projected, 100LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(twice, projected, 5), 5LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(twice, 118LL, 0), 0LL);
+
+	// A one-frame loop, and a non-power-of-two loop past the last exact
+	// integer of a double. Saturation must never wrap into a negative count.
+	struct RealtimeLoop single = {8LL, 9LL, 8000LL};
+	Expect.intEq(RealtimeLoops.source(single, -512LL), 8LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(single, 8LL, 31), 1LL);
+	struct RealtimeLoop longRun = {0LL, 3LL, 9223372036854775806LL};
+	Expect.intEq(RealtimeLoops.source(longRun, -9007199254740993LL), 0LL);
+	Expect.intEq(RealtimeLoops.source(longRun, -9007199254740994LL), 2LL);
+	longRun = RealtimeLoops.wrap(longRun);
+	Expect.intEq(longRun.elapsed, 9223372036854775807LL);
+	long long minimum = -9223372036854775807LL - 1LL;
+	Expect.intEq(RealtimeLoops.source(longRun, minimum), -1LL);
+	Expect.intEq((long long)RealtimeLoops.framesUntilWrap(longRun, minimum, 2147483647), 2147483647LL);
+}
+
 void testMapping() {
+	testDelayedLoopMapping();
 	/* A 48 kHz device drives a 96 kHz transport at half speed: one device frame is one transport frame. */
 	var mapping = RealtimeClockMapping(1000LL, 5000LL, RealtimeFrameRate(48000), RealtimeFrameRate(96000), RealtimePlaybackSpeed(0.5), 2000LL, 3LL);
 	Expect.intEq(mapping.anchorDeviceFrame(), 1000LL);

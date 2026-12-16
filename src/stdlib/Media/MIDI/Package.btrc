@@ -8,7 +8,14 @@
 //! 32-byte message value with its allocation-free helpers. Only `Midi`
 //! depends on the platform.
 //!
-//! An input fills a lock-free queue from the platform's MIDI thread. A
-//! realtime audio callback polls it with `Midi.receive`; ordinary code
-//! calls `IMidiInput.dispatch` from its own loop. Messages carry timestamps
-//! on the host clock the audio providers use, so the two can be lined up.
+//! An input fills a lock-free queue from the platform's MIDI thread.
+//! `MidiInputRoute` selects a single reader, schedules events against the
+//! audio host clock and retires replaced ports after their last reader.
+//! Its optional played queue returns routed events with a track, tick and
+//! take epoch to the control owner, including an overflow count.
+//! `MidiTimeline` orders channel events off the audio thread. Each callback
+//! pins one immutable sequence and can seek or dispatch by tick or sample.
+//! A `TempoMap` published with that sequence supplies its sample positions,
+//! tempo changes and time signatures to both playback and offline rendering.
+//! For a fixed consumer, use `Midi.receive` in the callback or
+//! `IMidiInput.dispatch` in an ordinary event loop.

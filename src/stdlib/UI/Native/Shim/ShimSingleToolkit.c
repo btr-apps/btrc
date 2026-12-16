@@ -48,7 +48,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "canvas") == 0 || strcmp(family, "material") == 0 || strcmp(family, "sharedFrame") == 0 || strcmp(family, "accessibility") == 0 || strcmp(family, "switch") == 0 || strcmp(family, "pictureCrop") == 0 || strcmp(family, "segmented") == 0) { return true; }
 #if defined(__ANDROID__)
 	/* The composite views (ShimViews.h), in Android/AndroidViews.c. */
-	static const char* const composites[] = {"host", "toolbar", "toolbarSearch", "split", "table", "popover", "dialog", "tabs", "backdrop"};
+	static const char* const composites[] = {"host", "toolbar", "toolbarSearch", "toolbarFocus", "split", "table", "popover", "dialog", "tabs", "backdrop"};
 	for (size_t index = 0; index < sizeof composites / sizeof composites[0]; index++) {
 		if (strcmp(family, composites[index]) == 0) { return true; }
 	}

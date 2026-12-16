@@ -19,7 +19,7 @@
 //! `TASK_IO` lane (or synchronously via `flush()`).
 
 import Library.Core.Bytes;
-import Library.Core.Collections.Array;
+import Library.Core.Bytes.CRC32;
 import Library.Core.Collections.Vector;
 import Library.System.FileSystem;
 #if !defined(BTRC_PLATFORM_WEB)
@@ -34,39 +34,12 @@ const int CHANGE_JOURNAL_HEADER_BYTES = 16;
 /// Size in bytes of each per-record WAL frame header (magic, sequence, kind, length, CRC-32).
 const int CHANGE_JOURNAL_RECORD_HEADER_BYTES = 24;
 
-/// Pure-BTRC IEEE 802.3 CRC-32 helper for journal frame integrity.
+/// Journal range checksums for callers that specify a length.
 class ChangeJournalCrc {
-	private class Array<uint>? _table = null;
-
-	private class Array<uint> table() {
-		var existing = ChangeJournalCrc._table;
-		if (existing != null) { return existing; }
-		Array<uint> tbl = Array(256);
-		for (int i = 0; i < 256; i++) {
-			uint c = (uint)i;
-			for (int bit = 0; bit < 8; bit++) {
-				if ((c & 1U) != 0U) {
-					c = 0xEDB88320U ^ (c >> 1);
-				} else {
-					c = c >> 1;
-				}
-			}
-			tbl[i] = c;
-		}
-		ChangeJournalCrc._table = tbl;
-		return tbl;
-	}
-
-	/// Computes IEEE CRC-32 over `data[start .. start + length)`.
+	/// Compute the checksum of a range containing exactly length bytes.
 	class uint computeRange(Bytes data, int start, int length) {
-		var tbl = ChangeJournalCrc.table();
-		uint crc = 0xFFFFFFFFU;
-		int end = start + length;
-		for (int i = start; i < end; i++) {
-			uint b = (uint)(data.get(i) & 0xFF);
-			crc = tbl[(int)((crc ^ b) & 0xFFU)] ^ (crc >> 8);
-		}
-		return crc ^ 0xFFFFFFFFU;
+		if (data == null || start < 0 || length < 0 || start > data.length || length > data.length - start) { throw "Invalid CRC-32 input range"; }
+		return CRC32().crc(data, start, start + length);
 	}
 }
 
@@ -254,9 +227,10 @@ class ChangeJournalAsyncWorker implements ITaskHandler {
 /// Durable append-only WAL / delta log with CRC-32 framing, corruption-tolerant
 /// tail recovery, atomic checkpoint compaction, and zero-drop `@ui`-safe async enqueue.
 class ChangeJournal {
+	private CRC32 _crc = CRC32();
 	private string _path;
 	private bool _autoAsync;
-	private bool _closed = false;
+	private Atomic<bool> _closed;
 	private long long _baseSeq;
 	private ChangeJournalRecovery _recovery;
 	private long long _nextSeq = 0LL;
@@ -280,6 +254,7 @@ class ChangeJournal {
 		self._ioScheduled.init(false);
 		self._ioBusy.init(false);
 		self._closingAsync.init(false);
+		self._closed.init(false);
 	}
 
 	private class Bytes encodeHeader(long long baseSequence) {
@@ -302,24 +277,18 @@ class ChangeJournal {
 		return raw.get(0) == 0x42 && raw.get(1) == 0x54 && raw.get(2) == 0x52 && raw.get(3) == 0x43 && raw.get(4) == 0x4A && raw.get(5) == 0x52 && raw.get(6) == 0x4E && raw.get(7) == 0x31;
 	}
 
-	private class void appendEncodedRecord(Bytes dst, ChangeJournalRecord record) {
-		int payloadLen = record.payload.length;
-		var body = Bytes();
-		body.reserve(16 + payloadLen);
-		body.appendU64LE((unsigned long long)record.sequence);
-		body.appendU32LE((uint)record.kind);
-		body.appendU32LE((uint)payloadLen);
-		if (payloadLen > 0) { body.appendBytes(record.payload); }
-		uint crc = ChangeJournalCrc.computeRange(body, 0, body.length);
+	private class void appendEncodedRecord(Bytes dst, ChangeJournalRecord record, CRC32 crc) {
 		dst.appendU32LE(CHANGE_JOURNAL_RECORD_MAGIC);
+		int start = dst.length;
 		dst.appendU64LE((unsigned long long)record.sequence);
 		dst.appendU32LE((uint)record.kind);
-		dst.appendU32LE((uint)payloadLen);
-		dst.appendU32LE(crc);
-		if (payloadLen > 0) { dst.appendBytes(record.payload); }
+		dst.appendU32LE((uint)record.payload.length);
+		uint header = crc.crc(dst, start, dst.length);
+		dst.appendU32LE(crc.update(header, record.payload, 0, record.payload.length));
+		dst.appendBytes(record.payload);
 	}
 
-	private class ChangeJournalRecovery scanBuffer(Bytes raw, Vector<ChangeJournalRecord> outRecords) {
+	private class ChangeJournalRecovery scanBuffer(Bytes raw, Vector<ChangeJournalRecord> outRecords, CRC32 crc) {
 		outRecords.clear();
 		if (raw.length == 0) { return ChangeJournalRecovery(0, 0LL, 0LL, 0LL, false); }
 		if (!ChangeJournal.headerMagicMatches(raw)) {
@@ -330,10 +299,9 @@ class ChangeJournal {
 		int pos = CHANGE_JOURNAL_HEADER_BYTES;
 		int validEnd = pos;
 		bool corrupt = false;
-		var crcScratch = Bytes();
 
 		while (pos < raw.length) {
-			if (pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES > raw.length) {
+			if (raw.length - pos < CHANGE_JOURNAL_RECORD_HEADER_BYTES) {
 				corrupt = true;
 				break;
 			}
@@ -346,25 +314,22 @@ class ChangeJournal {
 			int kind = (int)raw.readU32LE(pos + 12);
 			int payloadLen = (int)raw.readU32LE(pos + 16);
 			uint storedCrc = raw.readU32LE(pos + 20);
-			if (payloadLen < 0 || seq <= lastSeq || pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen > raw.length) {
+			int payloadStart = pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES;
+			if (payloadLen < 0 || seq <= lastSeq || payloadLen > raw.length - payloadStart) {
 				corrupt = true;
 				break;
 			}
-			crcScratch.clear();
-			crcScratch.reserve(16 + payloadLen);
-			crcScratch.appendSlice(raw, pos + 4, 16);
-			if (payloadLen > 0) {
-				crcScratch.appendSlice(raw, pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES, payloadLen);
-			}
-			uint computedCrc = ChangeJournalCrc.computeRange(crcScratch, 0, crcScratch.length);
+			int end = payloadStart + payloadLen;
+			uint header = crc.crc(raw, pos + 4, pos + 20);
+			uint computedCrc = crc.update(header, raw, payloadStart, end);
 			if (computedCrc != storedCrc) {
 				corrupt = true;
 				break;
 			}
-			Bytes payload = payloadLen > 0 ? raw.slice(pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES, pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen) : Bytes();
+			Bytes payload = payloadLen > 0 ? raw.slice(payloadStart, end) : Bytes();
 			outRecords.push(ChangeJournalRecord(seq, kind, payload));
 			lastSeq = seq;
-			pos += CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen;
+			pos = end;
 			validEnd = pos;
 		}
 		long long discarded = (long long)(raw.length - validEnd);
@@ -395,10 +360,11 @@ class ChangeJournal {
 		}
 		Bytes raw = FileSystem.readBytes(path);
 		Vector<ChangeJournalRecord> recovered = [];
-		var info = ChangeJournal.scanBuffer(raw, recovered);
+		var crc = CRC32();
+		var info = ChangeJournal.scanBuffer(raw, recovered, crc);
 		if (raw.length == 0 || info.hadCorruptTail) {
 			var repaired = ChangeJournal.encodeHeader(info.baseSequence);
-			for rec in recovered { ChangeJournal.appendEncodedRecord(repaired, rec); }
+			for rec in recovered { ChangeJournal.appendEncodedRecord(repaired, rec, crc); }
 			if (!FileSystem.writeAtomicBytes(path, repaired, 0o600)) {
 				throw f"ChangeJournal.open: failed to repair tail for {path}";
 			}
@@ -415,7 +381,7 @@ class ChangeJournal {
 		Vector<ChangeJournalRecord> out = [];
 		if (!FileSystem.exists(path)) { return out; }
 		Bytes raw = FileSystem.readBytes(path);
-		ChangeJournal.scanBuffer(raw, out);
+		ChangeJournal.scanBuffer(raw, out, CRC32());
 		return out;
 	}
 
@@ -473,13 +439,24 @@ class ChangeJournal {
 	/// @param payload binary payload bytes (copied into the queued record)
 	/// @returns assigned monotonic 1-based sequence number, or 0 if closed
 	public long long enqueue(int kind, Bytes payload) {
-		if (self._closed || self._closingAsync.load(MemoryOrder.ACQUIRE)) { return 0LL; }
+		if (self._closingAsync.load(MemoryOrder.ACQUIRE)) { return 0LL; }
 		Bytes copy = Bytes();
 		if (payload.length > 0) { copy.appendBytes(payload); }
+		return self.enqueueFrozen(kind, copy);
+	}
+
+	/// Retains the supplied bytes through asynchronous flush and retries.
+	/// Never mutate the payload after handoff. Use enqueue for mutable data.
+	/// @returns the assigned sequence, or zero when closing or closed
+	public long long enqueueFrozen(int kind, Bytes payload) {
 		self.lockQueue();
+		if (self._closingAsync.load(MemoryOrder.ACQUIRE)) {
+			self.unlockQueue();
+			return 0LL;
+		}
 		self._nextSeq++;
 		long long seq = self._nextSeq;
-		self._pending.push(ChangeJournalRecord(seq, kind, copy));
+		self._pending.push(ChangeJournalRecord(seq, kind, payload));
 		self.unlockQueue();
 		self.scheduleBackgroundFlush();
 		return seq;
@@ -490,7 +467,7 @@ class ChangeJournal {
 	/// @param kind caller-defined delta tag
 	/// @param text UTF-8 payload
 	/// @returns assigned monotonic 1-based sequence number, or 0 if closed
-	public long long enqueueText(int kind, string text) { return self.enqueue(kind, Bytes.fromString(text)); }
+	public long long enqueueText(int kind, string text) { return self.enqueueFrozen(kind, Bytes.fromString(text)); }
 
 	private Vector<ChangeJournalRecord> takePendingBatch() {
 		self.lockQueue();
@@ -521,7 +498,7 @@ class ChangeJournal {
 			var encoded = Bytes();
 			long long maxSeq = self.persistedSequence();
 			for rec in batch {
-				ChangeJournal.appendEncodedRecord(encoded, rec);
+				ChangeJournal.appendEncodedRecord(encoded, rec, self._crc);
 				if (rec.sequence > maxSeq) { maxSeq = rec.sequence; }
 			}
 			if (!FileSystem.appendBytes(self._path, encoded)) {
@@ -545,8 +522,14 @@ class ChangeJournal {
 			return;
 		}
 		try {
-			if (!self._closed) { self.flushPendingLocked(); }
-			if (self._closingAsync.load(MemoryOrder.ACQUIRE)) { self._closed = true; }
+			if (!self._closed.load(MemoryOrder.ACQUIRE)) { self.flushPendingLocked(); }
+			if (self._closingAsync.load(MemoryOrder.ACQUIRE)) {
+				// A final record may have arrived between the last batch
+				// and the request to close. The scheduled pass owns it.
+				self.lockQueue();
+				if (self._pending.isEmpty()) { self._closed.store(true, MemoryOrder.RELEASE); }
+				self.unlockQueue();
+			}
 		} catch (string ignored) {
 		} finally {
 			self._ioBusy.store(false, MemoryOrder.RELEASE);
@@ -627,7 +610,7 @@ class ChangeJournal {
 				if (rec.sequence <= newBase) {
 					removed++;
 				} else {
-					ChangeJournal.appendEncodedRecord(compacted, rec);
+					ChangeJournal.appendEncodedRecord(compacted, rec, self._crc);
 					if (rec.sequence > maxKept) { maxKept = rec.sequence; }
 				}
 			}
@@ -648,21 +631,22 @@ class ChangeJournal {
 	/// Stops accepting new records and schedules a final background flush on
 	/// `TaskScheduler.shared()`. Non-blocking and `@ui`-safe. Idempotent.
 	public void closeAsync() {
-		if (self._closed) { return; }
+		if (self._closed.load(MemoryOrder.ACQUIRE)) { return; }
 		if (self._closingAsync.exchange(true, MemoryOrder.ACQ_REL)) { return; }
 #if !defined(BTRC_PLATFORM_WEB)
 		self._ioScheduled.store(true, MemoryOrder.RELEASE);
 		ChangeJournalAsyncWorker.shared().schedule(self);
 #else
-		self._closed = true;
+		self._closed.store(true, MemoryOrder.RELEASE);
 #endif
 	}
 
 	/// Flushes all remaining records synchronously and closes the journal. Idempotent.
 	@blocking(io)
 	public void close() {
-		if (self._closed) { return; }
+		if (self._closed.load(MemoryOrder.ACQUIRE)) { return; }
+		self._closingAsync.store(true, MemoryOrder.RELEASE);
 		self.flush();
-		self._closed = true;
+		self._closed.store(true, MemoryOrder.RELEASE);
 	}
 }

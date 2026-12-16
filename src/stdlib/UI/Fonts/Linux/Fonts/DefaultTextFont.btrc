@@ -75,45 +75,42 @@ class DefaultTextFont {
 		return found;
 	}
 
-	private class string resolve(bool bold, double logicalSize) {
+	private class DesktopFontSettings preferences() {
 		var config = DefaultTextFont.settings;
 		if (config == null) {
 			config = DesktopFontSettings.system();
 			DefaultTextFont.settings = config;
 		}
-		var families = config.forFace(bold, logicalSize);
-		Vector<int> latin = [32, 65];
-		int weight = bold ? 700 : 400;
+		return config;
+	}
+
+	private class InstalledFontCatalog catalog(DesktopFontSettings config, InstalledFontFiles files) {
+		bool web = files == INSTALLED_WEB_FILES;
+		var existing = web ? DefaultTextFont.web : DefaultTextFont.desktop;
+		if (existing != null) { return existing; }
 		var roots = config.roots;
 		if (roots.isEmpty()) {
 			roots = InstalledFontCatalog.dataRoots(getenv("HOME"), getenv("XDG_DATA_HOME"), getenv("XDG_DATA_DIRS"));
 		}
-		var installed = DefaultTextFont.desktop;
-		if (installed == null) {
-			installed = InstalledFontCatalog(roots, INSTALLED_DESKTOP_FILES);
-			DefaultTextFont.desktop = installed;
-		}
+		var fonts = InstalledFontCatalog(roots, files);
+		if (web) { DefaultTextFont.web = fonts; }
+		else { DefaultTextFont.desktop = fonts; }
+		return fonts;
+	}
+
+	private class string resolve(bool bold, double logicalSize) {
+		var config = DefaultTextFont.preferences();
+		var families = config.forFace(bold, logicalSize);
+		Vector<int> latin = [32, 65];
+		int weight = bold ? 700 : 400;
+		var installed = DefaultTextFont.catalog(config, INSTALLED_DESKTOP_FILES);
 		var chosen = installed.match(families, weight, false, latin, true);
 		if (chosen == null && !families.isEmpty()) {
-			var wrappers = DefaultTextFont.web;
-			if (wrappers == null) {
-				wrappers = InstalledFontCatalog(roots, INSTALLED_WEB_FILES);
-				DefaultTextFont.web = wrappers;
-			}
-			chosen = wrappers.match(families, weight, false, latin, true);
+			chosen = DefaultTextFont.catalog(config, INSTALLED_WEB_FILES).match(families, weight, false, latin, true);
 		}
-		if (chosen == null) {
-			chosen = installed.matchAny(weight, false, latin, true);
-		}
-		if (chosen == null) {
-			var wrappers = DefaultTextFont.web;
-			if (wrappers == null) {
-				wrappers = InstalledFontCatalog(roots, INSTALLED_WEB_FILES);
-				DefaultTextFont.web = wrappers;
-			}
-			chosen = wrappers.matchAny(weight, false, latin, true);
-		}
-		return chosen == null || chosen.faceIndex != 0 ? "" : chosen.path;
+		if (chosen == null) { chosen = installed.matchAny(weight, false, latin, true); }
+		if (chosen == null) { chosen = DefaultTextFont.catalog(config, INSTALLED_WEB_FILES).matchAny(weight, false, latin, true); }
+		return chosen == null ? "" : chosen.path;
 	}
 
 	/// Finds an installed face for characters the default face lacks,
@@ -124,18 +121,10 @@ class DefaultTextFont {
 	/// @param color whether the cluster asks for emoji presentation
 	/// @returns the face, or null when no installed face covers the cluster
 	class InstalledFont? fallback(Vector<int> scalars, bool bold, bool color) {
-		var config = DefaultTextFont.settings;
-		if (config == null) {
-			config = DesktopFontSettings.system();
-			DefaultTextFont.settings = config;
-		}
-		var installed = DefaultTextFont.desktop;
-		if (installed == null) {
-			var roots = config.roots;
-			if (roots.isEmpty()) { roots = InstalledFontCatalog.dataRoots(getenv("HOME"), getenv("XDG_DATA_HOME"), getenv("XDG_DATA_DIRS")); }
-			installed = InstalledFontCatalog(roots, INSTALLED_DESKTOP_FILES);
-			DefaultTextFont.desktop = installed;
-		}
-		return installed.fallbackFor(config.families, bold ? 700 : 400, scalars, color);
+		var config = DefaultTextFont.preferences();
+		int weight = bold ? 700 : 400;
+		var face = DefaultTextFont.catalog(config, INSTALLED_DESKTOP_FILES).fallbackFor(config.families, weight, scalars, color);
+		if (face != null) { return face; }
+		return DefaultTextFont.catalog(config, INSTALLED_WEB_FILES).fallbackFor(config.families, weight, scalars, color);
 	}
 }

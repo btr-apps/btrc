@@ -29,6 +29,12 @@ class MutexLock {
 		if (btrcSyncMutexLock(self._mutex) != 0) { throw "MutexLock lock failed"; }
 	}
 
+	/// Attempts to acquire once. A busy or closed mutex leaves the caller
+	/// free to retry on a later control turn.
+	public bool tryLock() {
+		return self._ready && self._mutex != null && btrcSyncMutexTryLock(self._mutex) == 0;
+	}
+
 	/// Releases a mutex previously acquired by the calling thread.
 	@noThrow
 	public void unlock() {

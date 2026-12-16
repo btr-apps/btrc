@@ -1,0 +1,10 @@
+// PNG specifies the tie order as left, then up, then upper left.
+class PNGFilter {
+	class int paeth(int left, int up, int corner) {
+		var estimate = left + up - corner;
+		var fromLeft = estimate > left ? estimate - left : left - estimate;
+		var fromUp = estimate > up ? estimate - up : up - estimate;
+		var fromCorner = estimate > corner ? estimate - corner : corner - estimate;
+		return fromLeft <= fromUp && fromLeft <= fromCorner ? left : fromUp <= fromCorner ? up : corner;
+	}
+}

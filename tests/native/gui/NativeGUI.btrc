@@ -288,6 +288,7 @@ void verifyImageHandles() {
 	Thread<IImageHandle> worker = spawn(() => GUI.createImageHandle(artwork));
 	var handle = worker.join();
 	Expect.isTrue(handle.isOpen() && handle.width() == 8 && handle.height() == 4);
+	Expect.isTrue(artwork.storageBytes() == 128LL && handle.storageBytes() >= artwork.storageBytes());
 	bool rejected = false;
 	try { GUI.createImageHandle(artwork, 16); } catch (string error) { rejected = error == "Native artwork exceeds image limits"; }
 	Expect.isTrue(rejected);
@@ -295,7 +296,7 @@ void verifyImageHandles() {
 	view.setImageHandle(handle);
 	handle.close();
 	handle.close();
-	Expect.isTrue(!handle.isOpen());
+	Expect.isTrue(!handle.isOpen() && handle.storageBytes() == 0LL && artwork.storageBytes() == 128LL);
 	rejected = false;
 	try { view.setImageHandle(handle); } catch (string error) { rejected = error == "Native image handle is closed"; }
 	Expect.isTrue(rejected);

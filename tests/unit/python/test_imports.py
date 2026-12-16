@@ -1,4 +1,5 @@
 import ast
+import os
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,166 @@ def test_relative_bulk_imports_are_sorted_and_recursive(tmp_path):
     assert "import ./lib/**" not in resolved
 
 
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_parallel_prelude_scans_preserve_conditioned_imports(frontend, request, tmp_path):
+    from tests.unit.python.test_modular_headers import _run_compile
+
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "Main.btrc").write_text(
+        'import "./Left.btrc";\nimport "./Right.btrc";\nint main() { return leftValue() + rightValue(); }\n'
+    )
+    (src / "Left.btrc").write_text(
+        '#if defined(__linux__)\nimport "./Linux.btrc";\n#else\nimport "./Other.btrc";\n#endif\n'
+        "int leftValue() { return selectedValue(); }\n"
+    )
+    (src / "Right.btrc").write_text(
+        'import "./Shared.btrc";\nimport "./Extra.btrc";\nint rightValue() { return sharedValue() + extra(); }\n'
+    )
+    (src / "Linux.btrc").write_text(
+        'import "./Shared.btrc";\nint selectedValue() { return sharedValue() + 42; }\n'
+    )
+    (src / "Other.btrc").write_text("int selectedValue() { return 7; }\n")
+    (src / "Shared.btrc").write_text("int sharedValue() { return 3; }\n")
+    (src / "Extra.btrc").write_text("int extra() { return 1; }\n")
+    for target, selected, dead in (("linux-x86_64", "Linux", "Other"), ("windows-x86_64", "Other", "Linux")):
+        flags = ["--strict-imports", "--target", target]
+        parallel, *actual = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / target, tmp_path / "shared", flags, jobs=2
+        )
+        serial, *expected = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / f"serial-{target}", tmp_path / f"clean-{target}", flags
+        )
+        assert parallel.returncode == serial.returncode == 0, (parallel.stderr, serial.stderr)
+        if hasattr(os, "fork"):
+            assert parallel.stderr.count("resolve-source-workers=2") == 1, parallel.stderr
+        assert "resolve-source-workers=" not in serial.stderr
+        assert actual == expected
+        units = actual[0]
+        assert any(f"unit-{selected}-" in name for name in units)
+        assert all(f"unit-{dead}-" not in name for name in units)
+
+
+def test_parallel_sibling_errors_keep_the_first_invalid_import(request, tmp_path):
+    from tests.unit.python.test_modular_headers import _run_compile
+
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "Main.btrc").write_text(
+        'import "./Bad.btrc";\nimport "./Later.btrc";\nimport "./Unreadable.btrc";\nint main() { return 0; }\n'
+    )
+    (src / "Bad.btrc").write_text("// first\nimport }\n")
+    (src / "Later.btrc").write_text("import }\n")
+    (src / "Unreadable.btrc").write_bytes(b"\xff")
+    for jobs in (1, 2):
+        proc, *_ = _run_compile(
+            "btrcc", request, src, "Main.btrc", tmp_path / f"out-{jobs}", tmp_path / "cache",
+            ["--strict-imports"], jobs=jobs,
+        )
+        assert proc.returncode != 0
+        assert proc.stderr.count("invalid import specification") == 1
+        assert "invalid import specification at line 2" in proc.stderr
+        assert "not valid UTF-8" not in proc.stderr
+
+
+def test_prelude_scan_reuses_exact_inputs_only_within_one_resolution(tmp_path):
+    class Reader(frontend_sources.SourceFileReader):
+        def read_source(self, path):
+            if Path(path).name == "Widget.btrc":
+                reads.append(path)
+            return super().read_source(path)
+
+    class Scanner(frontend_sources.SourceDirectiveScanner):
+        def scan(self, source, *, cache_input=None):
+            if "class LocalWidget" in source:
+                scans.append(source)
+            return super().scan(source, cache_input=cache_input)
+
+    reads, scans = [], []
+    imports = ImportResolver(source_reader=Reader(), directive_scanner=Scanner())
+    stage = FrontendStage(imports=imports)
+    entry = str(tmp_path / "Main.btrc")
+    child = tmp_path / "Widget.btrc"
+    source = 'import "Widget.btrc";\nint main() { return 0; }\n'
+    for field in ("first", "second"):
+        reads.clear()
+        scans.clear()
+        text = f"class LocalWidget {{ public int {field}; }}\n"
+        child.write_text(text)
+        resolved = stage.resolve(source, entry, resolve_natives=False)
+        assert text.strip() in resolved.user_source
+        assert reads == [str(child)]
+        assert scans == [text]
+
+
+def test_prelude_discovers_a_glob_once_per_directory_per_resolution(tmp_path):
+    class Scanner(frontend_sources.SourceDirectoryScanner):
+        def scan(self, root, *, recursive):
+            if Path(root).name == "parts":
+                visits.append((Path(root).parent.name, recursive))
+            return super().scan(root, recursive=recursive)
+
+    visits = []
+    stage = FrontendStage(imports=ImportResolver(directory_scanner=Scanner()))
+    for directory in ("left", "right"):
+        folder = tmp_path / directory
+        (folder / "parts").mkdir(parents=True)
+        (folder / "Module.btrc").write_text('import "./parts/**";\n')
+        (folder / "parts" / "Leaf.btrc").write_text(f"int {directory}Value() {{ return 1; }}\n")
+    (tmp_path / "left" / "Peer.btrc").write_text('import "./parts/**";\n')
+    source = (
+        'import "./left/Module.btrc";\nimport "./left/Peer.btrc";\nimport "./right/Module.btrc";\n'
+        "int main() { return leftValue() + rightValue(); }\n"
+    )
+    entry = str(tmp_path / "Main.btrc")
+    first = stage.resolve(source, entry, resolve_natives=False)
+    assert sorted(visits) == [("left", True), ("right", True)]
+    assert first.user_source.count("int leftValue()") == first.user_source.count("int rightValue()") == 1
+    visits.clear()
+    (tmp_path / "left" / "parts" / "Next.btrc").write_text("int nextValue() { return 3; }\n")
+    second = stage.resolve(source, entry, resolve_natives=False)
+    assert sorted(visits) == [("left", True), ("right", True)]
+    assert "int nextValue()" in second.user_source
+    assert first.graph.cache_records() != second.graph.cache_records()
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_shared_imports_match_clean_graph_after_leaf_edit_and_glob_growth(frontend, request, tmp_path):
+    from tests.unit.python.test_modular_headers import _run_compile
+
+    src = tmp_path / "source"
+    parts = src / "parts"
+    parts.mkdir(parents=True)
+    (src / "Main.btrc").write_text(
+        'import "./Left.btrc";\nimport "./Right.btrc";\nint main() { return leftValue() + rightValue(); }\n'
+    )
+    (src / "Left.btrc").write_text('import "./parts/**";\nint leftValue() { return sharedValue(); }\n')
+    (src / "Right.btrc").write_text('import "./parts/**";\nint rightValue() { return sharedValue(); }\n')
+    leaf = parts / "Leaf.btrc"
+    flags = ["--strict-imports"]
+    for step, value in (("seed", 1), ("same", 1), ("body", 2), ("grow", 2)):
+        if step in ("seed", "body"):
+            leaf.write_text(f"int sharedValue() {{ return {value}; }}\n")
+        if step == "grow":
+            (parts / "Extra.btrc").write_text("int extraValue() { return 3; }\n")
+            (src / "Right.btrc").write_text('import "./parts/**";\nint rightValue() { return extraValue(); }\n')
+        warm, *actual = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / "warm", tmp_path / "cache", flags, jobs=2
+        )
+        cold, *expected = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / step, tmp_path / f"clean-{step}", flags
+        )
+        assert warm.returncode == cold.returncode == 0, (step, warm.stderr, cold.stderr)
+        assert actual == expected, step
+        if step == "same":
+            assert actual == previous
+        if step == "body":
+            assert actual[0] != previous[0] and actual[1] == previous[1]
+        if step == "grow":
+            assert any("unit-Extra-" in name for name in actual[0])
+        previous = actual
+
+
 def test_resolved_import_source_has_no_aggregate_byte_ceiling(tmp_path):
     root = tmp_path / "Main.btrc"
     child = tmp_path / "child.btrc"
@@ -207,7 +368,7 @@ def test_core_prelude_auto_imports_under_strict_imports_with_shadow_and_opt_out(
     (library / "System").mkdir(parents=True)
     (library / "btrc.toml").write_text(
         'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = []\n'
-        '[dependencies]\nCore = { path = "Core" }\nSystem = { path = "System" }\n',
+        'children = ["Core", "System"]\n',
         encoding="utf-8",
     )
     (library / "Core" / "btrc.toml").write_text(

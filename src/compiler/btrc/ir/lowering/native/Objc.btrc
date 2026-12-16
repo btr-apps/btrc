@@ -100,11 +100,11 @@ class ObjcNativeLowerer {
 			module.functions.push(accessor);
 			return;
 		}
-		IRModule native = self.objectiveCUnit(imported, module);
 		if (self.analyzed.nativeGlobalReturnsOwned(imported.declaration.name)) {
-			self.emitObjectiveCObjectGlobal(imported, module, native);
+			self.emitObjectSource(imported, module, "__btrc_objc_read_" + imported.declaration.name);
 			return;
 		}
+		IRModule native = self.objectiveCUnit(imported, module);
 		var adapter = IRFunction();
 		adapter.name = "__btrc_objc_address_" + imported.declaration.name;
 		adapter.returnType = self.cTypes.lower(imported.declaration.type) + "*";
@@ -113,18 +113,34 @@ class ObjcNativeLowerer {
 		module.functionDecls.push(IRFunctionDecl(adapter.name, adapter.returnType, false));
 	}
 
-	private void emitObjectiveCObjectGlobal(FeNativeImportedDeclaration imported, IRModule module, IRModule native) {
+	private void forwardResource(IRModule native, string resource) {
+		string name = "__btrc_native_" + resource;
+		for forward in native.structForwards { if (forward.name == name) { return; } }
+		native.structForwards.push(IRStructForward(name));
+	}
+
+	/* ARC balances the SDK's +0/+1 result before the pool drains. Export one
+	 * retained handle, just as for an ordinary method result. */
+	public void emitObjectSource(FeNativeImportedDeclaration imported, IRModule module, string name) {
+		IRModule native = self.objectiveCUnit(imported, module);
 		Node declaration = imported.declaration;
+		bool factory = declaration.kind == NK_FUNCTION_DECL;
+		Node projected = factory ? declaration.returnType : declaration.type;
+		if (!factory && self.analyzed.nativeClassLanguage(projected.base) == "c") { self.forwardResource(native, projected.base); }
+		string action = factory ? "in" : "reading";
+		string kind = factory ? "call" : "global";
 		var wrapper = IRFunction();
-		wrapper.name = "__btrc_objc_read_" + declaration.name;
-		wrapper.returnType = self.cTypes.lower(declaration.type);
+		wrapper.name = name;
+		wrapper.returnType = self.cTypes.lower(projected);
 		wrapper.isStatic = true;
 		var adapter = IRFunction();
 		adapter.name = wrapper.name + "_adapter";
 		adapter.returnType = "int";
 		adapter.params.push(IRParam(wrapper.returnType + "*", "nativeResult"));
 		IRNode result = IRNode.variable("nativeResult");
-		IRNode value = IRNode.cast(wrapper.returnType, IRNode.variable(declaration.name), "retain");
+		Vector<IRNode> arguments = [];
+		IRNode source = factory ? IRNode.call(declaration.name, arguments) : IRNode.variable(declaration.name);
+		IRNode value = IRNode.cast(wrapper.returnType, source, "retain");
 		IRNode body = IRNode.block([IRNode.assignment(IRNode.dereference(result), value), IRNode.returnStatement(IRNode.literal("0"))]);
 		IRNode failureBody = IRNode.block([IRNode.returnStatement(IRNode.literal("1"))]);
 		adapter.body = IRNode.block([IRNode.objectiveCAutoreleasePool(IRNode.block([IRNode.objectiveCExceptionBoundary(body, failureBody)]))]);
@@ -133,7 +149,7 @@ class ObjcNativeLowerer {
 		external.params = self.cTypes.copyParameters(adapter.params);
 		module.functionDecls.push(external);
 
-		IRNode failure = self.boundary.throwCall(IRNode.literal("\"Objective-C exception reading " + declaration.name + "\""));
+		IRNode failure = self.boundary.throwCall(IRNode.literal("\"Objective-C exception " + action + " " + declaration.name + "\""));
 		Vector<IRNode> statements = [
 			IRNode.variableDeclaration(wrapper.returnType, "nativeResult", IRNode.literal("0")),
 			IRNode.ifStatement(IRNode.call(adapter.name, [IRNode.addressOf(result)]), IRNode.block([IRNode.expressionStatement(failure)]), null)
@@ -146,7 +162,7 @@ class ObjcNativeLowerer {
 			guarded.extend(statements);
 			statements = guarded;
 		}
-		if (!declaration.type.isNullable) { statements.push(self.boundary.objectiveCNullGuard(result, "Objective-C global " + declaration.name + ": null result")); }
+		if (!projected.isNullable) { statements.push(self.boundary.objectiveCNullGuard(result, "Objective-C " + kind + " " + declaration.name + ": null result")); }
 		statements.push(IRNode.returnStatement(result));
 		wrapper.body = IRNode.block(statements);
 		module.functionDecls.push(IRFunctionDecl(wrapper.name, wrapper.returnType, true));
@@ -244,7 +260,12 @@ class ObjcNativeLowerer {
 				}
 				adapter.params.push(lowered);
 				IRNode argument = IRNode.variable(parameter.name);
-				if (self.managedValues.isNative(parameter.type)) { argument = IRNode.cast(self.objectiveCObjectType(parameter.type.base), argument, "borrow"); }
+				if (contract.resourceParameters.length > 0 && !contract.resourceParameters.get(index).isEmpty()) {
+					string resource = contract.resourceParameters.get(index);
+					self.forwardResource(native, resource);
+					string target = FeNativeCallContract.tollFreeClass(resource);
+					argument = target.isEmpty() ? IRNode.cast(resource, argument) : IRNode.cast(target + "*", argument, "borrow");
+				} else if (self.managedValues.isNative(parameter.type)) { argument = IRNode.cast(self.objectiveCObjectType(parameter.type.base), argument, "borrow"); }
 				else { argument = self.objectiveCValue(parameter.type, argument, true); }
 				nativeArguments.push(argument);
 			}

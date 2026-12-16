@@ -1,4 +1,4 @@
-"""Fault one native join in each image owner, then retry on the owner thread."""
+"""Fail a scheduler join and verify that each image client retains its resources until retry."""
 
 import os
 import subprocess

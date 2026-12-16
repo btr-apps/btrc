@@ -1,0 +1,50 @@
+import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.InstrumentTuner;
+
+@realtime
+int listen(struct InstrumentTunerView signal, struct InstrumentTunerView quiet, Span<float> tone, Span<float> opposite) {
+	for (int step = 0; step < 6; step++) {
+		// Exercise short slices on both sides of the first observation
+		// and every subsequent hop, including history-ring wrap.
+		int frames = step == 0 ? 768 : 512;
+		if (InstrumentTuners.processBlock(signal, 48000, tone, frames - 1) >= 0.0f) { return 1; }
+		if (InstrumentTuners.processBlock(quiet, 48000, opposite, frames) != 0.0f) { return 2; }
+		float last[2] = {};
+		tone.tryGet((size_t)(frames * 2 - 2), &last[0]);
+		tone.tryGet((size_t)(frames * 2 - 1), &last[1]);
+		float hz = InstrumentTuners.processBlock(signal, 48000, Span(last), 1);
+		if (!(hz > 374.0f && hz < 376.0f)) { return 3; }
+	}
+	InstrumentTuners.reset(signal);
+	if (InstrumentTuners.processBlock(signal, 48000, tone, 769) >= 0.0f) { return 4; }
+	if (InstrumentTuners.processBlock(signal, 48000, opposite, 512) >= 0.0f) { return 5; }
+	if (InstrumentTuners.processBlock(signal, 48000, opposite, 256) != 0.0f) { return 6; }
+	var note = InstrumentTuners.pitch(442.0f, 1.0f / 442.0f);
+	if (note.midi != 69 || note.cents < -0.001f || note.cents > 0.001f) { return 7; }
+	note = InstrumentTuners.pitch(442.0f, 1.0f / 440.0f);
+	if (note.midi != 69 || note.cents < 7.8f || note.cents > 7.9f) { return 8; }
+	return 0;
+}
+
+int main() {
+	var a = InstrumentTuner();
+	var b = InstrumentTuner();
+	float tone[1536];
+	float opposite[1536];
+	for (int i = 0; i < 768; i++) {
+		float sample = Math.sin((float)i * 0.04908738521234052f);
+		tone[2 * i] = sample;
+		tone[2 * i + 1] = sample;
+		opposite[2 * i] = sample;
+		opposite[2 * i + 1] = -sample;
+	}
+	var signal = a.view();
+	var quiet = b.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = listen(signal, quiet, Span(tone), Span(opposite));
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 9; }
+	a.close();
+	b.close();
+	return result;
+}

@@ -1,4 +1,5 @@
 import Library.Interop.Callback;
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.UI.Native.ContextInteraction;
 import Library.UI.Native.IView;
@@ -7,17 +8,180 @@ import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.MacOSRunLoop;
 import Library.UI.Native.MacOS.MacOSViewState;
 
+interface IMacOSInputFocus { void focusLost(NSNotification notification); }
+
 class MacOSViewFocus implements IAppKitNotificationObserver {
-	private MacOSViewInput _input;
-	public MacOSViewFocus(MacOSViewInput input) { self._input = input; }
+	private IMacOSInputFocus _input;
+	public MacOSViewFocus(IMacOSInputFocus input) { self._input = input; }
+
+	class void watch(IMacOSInputFocus input, CallbackScope owner) {
+		var focus = MacOSViewFocus(input);
+		var center = NSNotificationCenter.defaultCenter();
+		center.addObserverForName(NSWindowDidResignKeyNotification, null, null, focus, owner);
+		center.addObserverForName(NSApplicationDidResignActiveNotification, null, null, focus, owner);
+		center.addObserverForName(NSWindowWillEnterFullScreenNotification, null, null, focus, owner);
+		center.addObserverForName(NSWindowDidEnterFullScreenNotification, null, null, focus, owner);
+		center.addObserverForName(NSWindowWillExitFullScreenNotification, null, null, focus, owner);
+		center.addObserverForName(NSWindowDidExitFullScreenNotification, null, null, focus, owner);
+	}
 
 	public void invoke(NSNotification notification) { self._input.focusLost(notification); }
+}
+
+/* The view context holds the event monitor weakly. Inputs need only
+ * the routing operations while their registrations are active. */
+interface IMacOSGestureRoutes {
+	void add(NSView view, MacOSViewInput input);
+	void remove(NSView view, MacOSViewInput input);
+	CallbackCancellation pollRemoval();
+}
+
+/* Local monitors run in registration order, which need not match the
+ * hierarchy. Dispatch from the hit or focused view up to its ancestors.
+ * An accepted gesture keeps its stream, including the inertial tail. */
+class MacOSGestureMonitor implements IAppKitEventMonitor, IMacOSInputFocus, IMacOSGestureRoutes {
+	private MacOSViewContext _context;
+	private CallbackScope _native = CallbackScope();
+	private Map<NSView, Vector<MacOSViewInput>> _routes = {};
+	private weak MacOSViewInput? _scrollOwner;
+	private weak MacOSViewInput? _magnifyOwner;
+
+	public MacOSGestureMonitor(MacOSViewContext context) { self._context = context; }
+
+	public void add(NSView view, MacOSViewInput input) {
+		// Replace lists only on registration changes. Handlers may remove
+		// themselves in dispatch without copying a list on the event path.
+		Vector<MacOSViewInput> listeners = [];
+		if (self._routes.has(view)) { listeners = self._routes.get(view).copy(); }
+		listeners.push(input);
+		bool first = self._routes.isEmpty();
+		self._routes.put(view, listeners);
+		if (first) {
+			MacOSViewFocus.watch(self, self._native);
+			unsigned long contextMask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown;
+			NSEvent.addLocalMonitorForEventsMatchingMask(NSEventMaskScrollWheel | NSEventMaskMagnify | contextMask, self, self._native);
+			self._context.gestureMonitor = self;
+		}
+	}
+
+	public void remove(NSView view, MacOSViewInput input) {
+		if (!self._routes.has(view)) { return; }
+		Vector<MacOSViewInput> listeners = [];
+		for listener in self._routes.get(view) { if (listener != input) { listeners.push(listener); } }
+		if (listeners.isEmpty()) { self._routes.remove(view); }
+		else { self._routes.put(view, listeners); }
+		if (self._scrollOwner == input) { self._scrollOwner = null; }
+		if (self._magnifyOwner == input) { self._magnifyOwner = null; }
+		if (self._routes.isEmpty()) {
+			self._context.gestureMonitor = null;
+			self._native.cancel();
+		}
+	}
+
+	public void focusLost(NSNotification notification) {
+		var scroll = self._scrollOwner;
+		var magnify = self._magnifyOwner;
+		if (scroll != null) { scroll.focusLost(notification); }
+		if (magnify != null) { magnify.focusLost(notification); }
+	}
+
+	public CallbackCancellation pollRemoval() {
+		return !self._routes.isEmpty() ? CALLBACK_CANCELLATION_COMPLETE : self._native.pollCompletion();
+	}
+
+	public NSEvent? invoke(NSEvent event) {
+		try { return self.route(event); }
+		catch (string error) { self._context.recordNativeFailure(error); return null; }
+	}
+
+	private void setOwner(bool wheel, MacOSViewInput? input) {
+		if (wheel) { self._scrollOwner = input; }
+		else { self._magnifyOwner = input; }
+	}
+
+	private AppScrollPhase phase(unsigned long phase) {
+		if ((phase & NSEventPhaseCancelled) != 0UL) { return APP_SCROLL_CANCELLED; }
+		if ((phase & NSEventPhaseEnded) != 0UL) { return APP_SCROLL_ENDED; }
+		if ((phase & NSEventPhaseBegan) != 0UL) { return APP_SCROLL_BEGAN; }
+		if ((phase & NSEventPhaseChanged) != 0UL) { return APP_SCROLL_CHANGED; }
+		if ((phase & NSEventPhaseMayBegin) != 0UL) { return APP_SCROLL_MAY_BEGIN; }
+		if ((phase & NSEventPhaseStationary) != 0UL) { return APP_SCROLL_STATIONARY; }
+		return APP_SCROLL_NONE;
+	}
+
+	private NSEvent? routeContext(NSEvent event) {
+		bool keyboard = event.type() == NSEventTypeKeyDown;
+		if (keyboard && MacOSViewInput.contextKey(event.keyCode()) == APP_KEY_UNKNOWN) { return event; }
+		if (event.type() == NSEventTypeLeftMouseDown && (event.modifierFlags() & NSEventModifierFlagControl) == 0UL) { return event; }
+		var window = event.window();
+		if (window == null) { return event; }
+		NSView? node = keyboard ? MacOSViewInput.documentResponder(window) : null;
+		// A window without a focused control still supports a keyboard
+		// menu on the canvas under the pointer. Never redirect text input.
+		if (node == null && (!keyboard || (NSView?)window.firstResponder() == null)) {
+			node = MacOSViewInput.hitView(window, event);
+		}
+		while (node != null && node.window() == window) {
+			if (self._routes.has(node)) {
+				for input in self._routes.get(node) {
+					if (input.acceptsContext() && input.invoke(event) == null) { return null; }
+				}
+			}
+			node = node.superview();
+		}
+		return event;
+	}
+
+	private NSEvent? route(NSEvent event) {
+		bool wheel = event.type() == NSEventTypeScrollWheel;
+		if (!wheel && event.type() != NSEventTypeMagnify) { return self.routeContext(event); }
+		var window = event.window();
+		var stream = wheel ? self._context.scrollGesture : self._context.magnifyGesture;
+		var previous = wheel ? self._scrollOwner : self._magnifyOwner;
+		var momentum = wheel ? self.phase(event.momentumPhase()) : APP_SCROLL_NONE;
+		if (stream.advance(self.phase(event.phase()), momentum, wheel)) {
+			if (!stream.active && !stream.lifted) { self.setOwner(wheel, null); }
+			if (!stream.consumed) { return event; }
+			if (previous == null) { return null; }
+			if (window == null || !previous.ownsGesture(window)) {
+				self.setOwner(wheel, null);
+				previous.detach();
+			} else { previous.invoke(event); }
+			// A no-op sample or an interrupted capture must not scroll
+			// the control now underneath the pointer.
+			return null;
+		}
+		self.setOwner(wheel, null);
+		if (previous != null) { previous.detach(); }
+		if (window == null) { return event; }
+		var hit = MacOSViewInput.hitView(window, event);
+		if (hit == null) { return event; }
+		NSView? scroller = wheel ? hit.enclosingScrollView() : null;
+		NSView? node = hit;
+		while (node != null) {
+			if (self._routes.has(node)) {
+				for input in self._routes.get(node) {
+					if (!input.acceptsGesture(wheel)) { continue; }
+					if (input.invoke(event) == null) {
+						stream.consumed = true;
+						if (input.ownsGesture(window)) { self.setOwner(wheel, input); }
+						return null;
+					}
+				}
+			}
+			// Give an unhandled wheel back to the native scroll view
+			// before any enclosing canvas can consume it.
+			if (node == scroller) { return event; }
+			node = node.superview();
+		}
+		return event;
+	}
 }
 
 /* One native subscription, not another view owner. The view and caller scopes
  * share its cancellation identity; native callbacks retain the receiver until
  * admission closes and in-flight dispatch drains. */
-class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMacOSNativeSettlement {
+class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMacOSNativeSettlement, IMacOSInputFocus {
 	private NSView? _view;
 	private MacOSViewState _state;
 	private MacOSViewContext _context;
@@ -33,10 +197,14 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 	private NSWindow? _interactionWindow;
 	private IViewPointerHandler? _pointer;
 	private IViewScrollHandler? _scroll;
+	private IMacOSGestureRoutes? _gestures;
+	private bool _gestureActive = false;
+	private bool _momentum = false;
+	private bool _precise = false;
+	private bool _terminalGesture = false;
 	private IViewMagnifyHandler? _magnify;
 	private IViewTouchHandler? _touch;
 	private IViewContextActionHandler? _contextAction;
-	private ContextActionDispatcher _contextDispatcher = ContextActionDispatcher();
 	private BTRCTouchTracker? _touches;
 	private Vector<AppTouch> _activeTouches = [];
 	private double _touchWidth = 0.0;
@@ -73,7 +241,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		var view = self._view;
 		if (view == null) { throw "View input is closed"; }
 		var window = view.window();
-		unsigned long mask = self._magnify != null ? NSEventMaskMagnify : NSEventMaskScrollWheel;
+		unsigned long mask = 0UL;
 		if (self._touch != null) {
 			/* Trackpad touches reach a view that allows indirect touches as
 			 * gesture events; the tracker numbers them. */
@@ -82,13 +250,6 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			if (touches == null) { throw "Cannot create native touch tracker"; }
 			touches.attachToView(view);
 			self._touches = touches;
-		}
-		if (self._contextAction != null) {
-			mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown;
-			if (window != null) {
-				window.setAcceptsMouseMovedEvents(true);
-				self._mouseMovedEnabled = true;
-			}
 		}
 		if (self._pointer != null) {
 			mask = NSEventMaskMouseMoved | NSEventMaskMouseEntered | NSEventMaskMouseExited | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
@@ -99,15 +260,37 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			self._tracking = NSTrackingArea.initWithRect(view.bounds(), NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect, view, null);
 			if (self._tracking == null) { throw "Cannot create native view tracking area"; }
 			view.addTrackingArea(self._tracking);
-			var focus = MacOSViewFocus(self);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidResignKeyNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSApplicationDidResignActiveNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowWillEnterFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidEnterFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowWillExitFullScreenNotification, null, null, focus, self._native);
-			NSNotificationCenter.defaultCenter().addObserverForName(NSWindowDidExitFullScreenNotification, null, null, focus, self._native);
+			MacOSViewFocus.watch(self, self._native);
 		}
-		NSEvent.addLocalMonitorForEventsMatchingMask(mask, self, self._native);
+		if (self._scroll != null || self._magnify != null || self._contextAction != null) {
+			var monitor = (IMacOSGestureRoutes?)self._context.gestureMonitor;
+			if (monitor == null) { monitor = MacOSGestureMonitor(self._context); }
+			self._gestures = monitor;
+			monitor.add(view, self);
+		} else { NSEvent.addLocalMonitorForEventsMatchingMask(mask, self, self._native); }
+	}
+
+	class NSView? hitView(NSWindow window, NSEvent event) {
+		var content = window.contentView();
+		if (content == null) { return null; }
+		var parent = content.superview();
+		var point = event.locationInWindow();
+		return content.hitTest(parent == null ? point : parent.convertPoint(point, null));
+	}
+
+	public bool acceptsGesture(bool wheel) { return self._open && !self._terminalPending && (wheel ? self._scroll != null : self._magnify != null); }
+
+	public bool acceptsContext() { return self._open && self._contextAction != null; }
+
+	class AppKeyCode contextKey(unsigned short physical) {
+		if (physical == (unsigned short)kVK_F10) { return APP_KEY_F10; }
+		if (physical == (unsigned short)110) { return APP_KEY_MENU; }
+		return APP_KEY_UNKNOWN;
+	}
+
+	public bool ownsGesture(NSWindow window) {
+		var view = self._view;
+		return self._open && self._interactionWindow == window && view != null && view.window() == window;
 	}
 
 	private AppPointerButton button(long button) {
@@ -117,16 +300,6 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		if (button == 3L) { return APP_POINTER_BUTTON_BACK; }
 		if (button == 4L) { return APP_POINTER_BUTTON_FORWARD; }
 		return APP_POINTER_BUTTON_OTHER;
-	}
-
-	private AppScrollPhase phase(unsigned long phase) {
-		if ((phase & NSEventPhaseCancelled) != 0UL) { return APP_SCROLL_CANCELLED; }
-		if ((phase & NSEventPhaseEnded) != 0UL) { return APP_SCROLL_ENDED; }
-		if ((phase & NSEventPhaseBegan) != 0UL) { return APP_SCROLL_BEGAN; }
-		if ((phase & NSEventPhaseChanged) != 0UL) { return APP_SCROLL_CHANGED; }
-		if ((phase & NSEventPhaseMayBegin) != 0UL) { return APP_SCROLL_MAY_BEGIN; }
-		if ((phase & NSEventPhaseStationary) != 0UL) { return APP_SCROLL_STATIONARY; }
-		return APP_SCROLL_NONE;
 	}
 
 	@Watchdog("IViewPointerHandler.pointer")
@@ -145,11 +318,11 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed;
 	}
 
-	private AppGesturePhase gesturePhase(unsigned long phase) {
-		if ((phase & NSEventPhaseCancelled) != 0UL) { return APP_GESTURE_CANCELLED; }
-		if ((phase & NSEventPhaseEnded) != 0UL) { return APP_GESTURE_ENDED; }
-		if ((phase & NSEventPhaseBegan) != 0UL) { return APP_GESTURE_BEGAN; }
-		if ((phase & NSEventPhaseChanged) != 0UL) { return APP_GESTURE_CHANGED; }
+	private AppGesturePhase gesturePhase(AppScrollPhase phase) {
+		if (phase == APP_SCROLL_CANCELLED) { return APP_GESTURE_CANCELLED; }
+		if (phase == APP_SCROLL_ENDED) { return APP_GESTURE_ENDED; }
+		if (phase == APP_SCROLL_BEGAN) { return APP_GESTURE_BEGAN; }
+		if (phase == APP_SCROLL_CHANGED) { return APP_GESTURE_CHANGED; }
 		return APP_GESTURE_NONE;
 	}
 
@@ -209,9 +382,66 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed;
 	}
 
-	private bool viewOwnsFirstResponder(NSView view, NSWindow window) {
+	class bool viewOwnsFirstResponder(NSView view) {
+		var window = view.window();
+		if (window == null) { return false; }
 		var responder = (NSView?)window.firstResponder();
-		return responder != null && (responder == view || responder.isDescendantOf(view));
+		if (responder == null) { return false; }
+		if (responder == view || responder.isDescendantOf(view)) { return true; }
+		// A window can share its field editor between controls. The
+		// edited field, not the editor's temporary host, owns the input.
+		var editor = (NSTextView?)responder;
+		if (editor == null || !editor.isFieldEditor()) { return false; }
+		return MacOSViewInput.fieldOwner(view, editor) != null;
+	}
+
+	// A shared field editor can be outside a row. The mounted control's
+	// current editor identifies the owner without depending on its delegate.
+	class NSView? fieldOwner(NSView view, NSTextView editor) {
+		var control = (NSControl?)view;
+		if (control != null && (NSTextView?)control.currentEditor() == editor) { return view; }
+		var children = view.subviews();
+		unsigned long count = children.count();
+		for (unsigned long i = 0UL; i < count; i++) {
+			var child = (NSView?)children.objectAtIndex(i);
+			if (child == null) { continue; }
+			var owner = MacOSViewInput.fieldOwner(child, editor);
+			if (owner != null) { return owner; }
+		}
+		return null;
+	}
+
+	// Remember a control, never the temporary text view AppKit lends to
+	// the next editor. The common case only visits the editor's ancestors.
+	class NSView? documentResponder(NSWindow window) {
+		var responder = (NSView?)window.firstResponder();
+		if (responder == null) { return null; }
+		var editor = (NSTextView?)responder;
+		if (editor == null || !editor.isFieldEditor()) { return responder; }
+		var content = window.contentView();
+		if (content == null) { return null; }
+		var parent = responder.superview();
+		while (parent != null && parent != content) {
+			var control = (NSControl?)parent;
+			if (control != null && (NSTextView?)control.currentEditor() == editor) { return parent; }
+			parent = parent.superview();
+		}
+		return MacOSViewInput.fieldOwner(content, editor);
+	}
+
+	class bool requestFirstResponder(NSView view) {
+		var window = view.window();
+		if (window == null || view.isHiddenOrHasHiddenAncestor()) { return false; }
+		if (MacOSViewInput.viewOwnsFirstResponder(view)) { return true; }
+		if (!view.acceptsFirstResponder() || !window.makeFirstResponder(view)) { return false; }
+		return MacOSViewInput.viewOwnsFirstResponder(view);
+	}
+
+	class bool resignFirstResponder(NSView view) {
+		if (!MacOSViewInput.viewOwnsFirstResponder(view)) { return true; }
+		var window = view.window();
+		if (window != null && !window.makeFirstResponder(null)) { return false; }
+		return !MacOSViewInput.viewOwnsFirstResponder(view);
 	}
 
 	private AppTouchPhase touchPhase(long phase) {
@@ -245,13 +475,14 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 	}
 
 	private void cancelCapture() {
-		self._contextDispatcher.reset();
 		if (!self._activeTouches.isEmpty()) { self._terminalTouches = true; }
-		if (self._captured == APP_POINTER_BUTTON_NONE && !self._inside && !self._terminalTouches) { return; }
+		if (self._gestureActive) { self._terminalGesture = true; self._gestureActive = false; }
+		self._interactionWindow = null;
+		if (self._captured == APP_POINTER_BUTTON_NONE && !self._inside && !self._terminalTouches && !self._terminalGesture) { return; }
 		self._terminalButton = self._captured; self._terminalInside = self._inside;
 		self._terminalX = self._x; self._terminalY = self._y; self._terminalModifiers = self._modifiers;
 		self._terminalPending = true;
-		self._captured = APP_POINTER_BUTTON_NONE; self._inside = false; self._interactionWindow = null;
+		self._captured = APP_POINTER_BUTTON_NONE; self._inside = false;
 		if (self._context.treeMutationActive() || self._entered != 0) {
 			// Failure seals new wake admission; close/poll still drains this retained terminal.
 			if (!self._context.nativeFailed()) { self._settlement.request(); }
@@ -288,6 +519,17 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 				try { handler.pointer(AppPointerEvent(APP_POINTER_EXITED, APP_POINTER_BUTTON_NONE, x, y, modifiers, 0, MacOSRunLoopSignal.now())); }
 				catch (string error) { if (!failed) { failed = true; failure = error; } self._context.recordNativeFailure(error); }
 			}
+			if (self._terminalGesture) {
+				self._terminalGesture = false;
+				var scroll = self._scroll;
+				var magnify = self._magnify;
+				if (scroll != null) {
+					var phase = self._momentum ? APP_SCROLL_NONE : APP_SCROLL_CANCELLED;
+					var momentum = self._momentum ? APP_SCROLL_CANCELLED : APP_SCROLL_NONE;
+					scroll.scroll(AppScrollEvent(0.0, 0.0, x, y, self._precise, phase, momentum, modifiers));
+				}
+				if (magnify != null) { magnify.magnify(AppMagnifyEvent(0.0, x, y, APP_GESTURE_CANCELLED, modifiers)); }
+			}
 			if (self._terminalTouches) {
 				try { self.settleTouches(); }
 				catch (string error) { if (!failed) { failed = true; failure = error; } self._context.recordNativeFailure(error); }
@@ -323,22 +565,19 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		if (!self._open || view == null) { return native; }
 		var window = view.window();
 		if (window == null || !self._state.effectiveEligible() || view.isHiddenOrHasHiddenAncestor()) { self.cancelCapture(); return native; }
-		if (!self._mouseMovedEnabled && (self._pointer != null || self._contextAction != null)) {
+		if (!self._mouseMovedEnabled && self._pointer != null) {
 			window.setAcceptsMouseMovedEvents(true);
 			self._mouseMovedEnabled = true;
 		}
 		bool matching = native.window() == window;
 		var location = view.convertPoint(native.locationInWindow(), null);
 		var bounds = view.bounds();
-		var visible = view.visibleRect();
-		bool inside = matching && location.x >= visible.origin.x && location.y >= visible.origin.y && location.x < visible.origin.x + visible.size.width && location.y < visible.origin.y + visible.size.height;
-		if (inside) {
-			var content = window.contentView();
-			if (content == null) { inside = false; }
-			else {
-				var superview = content.superview();
-				var hitPoint = superview != null ? superview.convertPoint(native.locationInWindow(), null) : native.locationInWindow();
-				var hit = content.hitTest(hitPoint);
+		bool inside = matching;
+		if (self._gestures == null) {
+			var visible = view.visibleRect();
+			inside = matching && location.x >= visible.origin.x && location.y >= visible.origin.y && location.x < visible.origin.x + visible.size.width && location.y < visible.origin.y + visible.size.height;
+			if (inside) {
+				var hit = MacOSViewInput.hitView(window, native);
 				inside = hit != null && (hit == view || hit.isDescendantOf(view));
 			}
 		}
@@ -351,51 +590,46 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		var type = native.type();
 		var contextHandler = self._contextAction;
 		if (contextHandler != null) {
-			if (type == NSEventTypeMouseMoved) {
-				if (inside) {
-					self._contextDispatcher.lastAnchorX = self._x;
-					self._contextDispatcher.lastAnchorY = self._y;
-					self._contextDispatcher.hasLastAnchor = true;
-				}
-				return native;
-			}
-			if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown) {
-				if (!inside) { return native; }
-				var button = self.button(native.buttonNumber());
-				var pe = AppPointerEvent(APP_POINTER_PRESSED, button, self._x, self._y, self._modifiers, (int)native.clickCount(), MacOSRunLoopSignal.now(), false);
-				var action = self._contextDispatcher.feedPointer(pe);
-				if (action != null && self.contextAction(contextHandler, action)) { return null; }
-				return native;
-			}
+			if (!matching) { return native; }
+			AppContextActionEvent? action = null;
 			if (type == NSEventTypeKeyDown) {
-				if (!matching || (!inside && !self.viewOwnsFirstResponder(view, window))) { return native; }
 				unsigned short physical = native.keyCode();
-				AppKeyCode key = APP_KEY_UNKNOWN;
-				if (physical == (unsigned short)kVK_F10) { key = APP_KEY_F10; }
-				else if (physical == (unsigned short)110) { key = APP_KEY_MENU; }
-				if (key == APP_KEY_UNKNOWN) { return native; }
-				var ke = AppKeyboardEvent(APP_KEY_PRESSED, key, self._modifiers, AppScanCode(APP_SCAN_MAC_VIRTUAL, (int)physical));
-				double fallbackX = inside ? self._x : bounds.size.width * 0.5;
-				double fallbackY = inside ? self._y : bounds.size.height * 0.5;
-				var action = self._contextDispatcher.feedKeyboard(ke, fallbackX, fallbackY, MacOSRunLoopSignal.now());
-				if (action != null && self.contextAction(contextHandler, action)) { return null; }
-				return native;
+				var key = AppKeyboardEvent(APP_KEY_PRESSED, MacOSViewInput.contextKey(physical), self._modifiers, AppScanCode(APP_SCAN_MAC_VIRTUAL, (int)physical));
+				// A recycled control must not reuse an old item's pointer anchor.
+				if (MacOSViewInput.viewOwnsFirstResponder(view)) {
+					var visible = view.visibleRect();
+					self._x = visible.origin.x + visible.size.width * 0.5 - bounds.origin.x;
+					self._y = visible.origin.y + visible.size.height * 0.5 - bounds.origin.y;
+					if (!view.isFlipped()) { self._y = bounds.size.height - self._y; }
+				}
+				action = TouchLongPressRecognizer.fromKeyboard(key, self._x, self._y, MacOSRunLoopSignal.now());
+			} else {
+				var press = AppPointerEvent(APP_POINTER_PRESSED, self.button(native.buttonNumber()), self._x, self._y, self._modifiers, (int)native.clickCount(), MacOSRunLoopSignal.now(), false);
+				action = TouchLongPressRecognizer.fromPointer(press);
 			}
+			if (action != null && self.contextAction(contextHandler, action)) { return null; }
 			return native;
 		}
 		if (type == NSEventTypeGesture || type == NSEventTypeBeginGesture || type == NSEventTypeEndGesture) {
 			if (!matching || (!inside && self._activeTouches.isEmpty())) { return native; }
 			return self.dispatchTouches(native, view);
 		}
-		if (type == NSEventTypeScrollWheel) {
-			var handler = self._scroll;
-			if (!inside || handler == null) { return native; }
-			return self.scroll(handler, AppScrollEvent(native.scrollingDeltaX(), native.scrollingDeltaY(), self._x, self._y, native.hasPreciseScrollingDeltas(), self.phase(native.phase()), self.phase(native.momentumPhase()), self._modifiers)) ? null : native;
-		}
-		if (type == NSEventTypeMagnify) {
-			var handler = self._magnify;
-			if (!inside || handler == null) { return native; }
-			return self.magnify(handler, AppMagnifyEvent(native.magnification(), self._x, self._y, self.gesturePhase(native.phase()), self._modifiers)) ? null : native;
+		if (type == NSEventTypeScrollWheel || type == NSEventTypeMagnify) {
+			if (!inside) { return native; }
+			bool wheel = type == NSEventTypeScrollWheel;
+			var stream = wheel ? self._context.scrollGesture : self._context.magnifyGesture;
+			self._momentum = stream.momentum != APP_SCROLL_NONE;
+			self._precise = wheel && native.hasPreciseScrollingDeltas();
+			self._gestureActive = stream.active;
+			self._interactionWindow = stream.active || stream.lifted ? window : null;
+			var scroll = self._scroll;
+			var magnify = self._magnify;
+			if (wheel && scroll != null && self.scroll(scroll, AppScrollEvent(native.scrollingDeltaX(), native.scrollingDeltaY(), self._x, self._y, self._precise, stream.direct, stream.momentum, self._modifiers))) { return null; }
+			if (!wheel && magnify != null && self.magnify(magnify, AppMagnifyEvent(native.magnification(), self._x, self._y, self.gesturePhase(stream.direct), self._modifiers))) { return null; }
+			if (stream.consumed) { return null; }
+			self._gestureActive = false;
+			self._interactionWindow = null;
+			return native;
 		}
 		if (type == NSEventTypeMouseExited && native.trackingArea() == self._tracking) { inside = false; }
 		bool consumed = false;
@@ -434,6 +668,9 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		if (self._open) {
 			self._open = false;
 			self._native.cancel();
+			var monitor = self._gestures;
+			var view = self._view;
+			if (monitor != null && view != null) { monitor.remove(view, self); }
 			if (self._view != null && self._tracking != null) { self._view.removeTrackingArea(self._tracking); }
 			self._tracking = null;
 			self.cancelCapture();
@@ -446,6 +683,12 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		if (self._open) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
 		self.settleNative();
 		if (self._terminalPending || self._entered != 0) { return CALLBACK_CANCELLATION_PENDING; }
+		var monitor = self._gestures;
+		if (monitor != null) {
+			var removal = monitor.pollRemoval();
+			if (removal != CALLBACK_CANCELLATION_COMPLETE) { return removal; }
+			self._gestures = null;
+		}
 		var state = self._native.pollCompletion();
 		if (state == CALLBACK_CANCELLATION_COMPLETE) {
 			if (self._settlementOwner.cancel() != CALLBACK_CANCELLATION_COMPLETE) { return CALLBACK_CANCELLATION_PENDING; }

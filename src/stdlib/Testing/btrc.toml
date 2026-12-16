@@ -2,7 +2,8 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_testing"
-exports = ["Expect", "QA", "ResponsiveMatrix", "Testing"]
+exports = ["Expect", "QA", "ResponsiveMatrix", "Testing", "WorkerProbe"]
+children = ["Goals"]
 
 [dependencies]
 core = { path = "../Core" }

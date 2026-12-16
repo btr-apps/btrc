@@ -13,6 +13,7 @@ from src.compiler.python.ir.nodes import (
     CType,
     IRAddressOf,
     IRBinOp,
+    IRBlock,
     IRCall,
     IRCast,
     IRCommaExpr,
@@ -22,9 +23,11 @@ from src.compiler.python.ir.nodes import (
     IRExprStmt,
     IRFieldAccess,
     IRFunctionDecl,
+    IRFunctionDef,
     IRFunctionRef,
     IRLiteral,
     IRParam,
+    IRReturn,
     IRSizeof,
     IRStmt,
     IRStmtExpr,
@@ -848,7 +851,18 @@ class ExpressionLowerer:
             binding_effects[key] if isinstance(key, int) else self._operand_order.has_effect(source)
             for key, source, *_rest in rows
         ]
-        pins = self._operand_order.source_order_pin_flags(nodes, types, owned, effects=effects)
+        # A callee can clear the last reference through a different alias,
+        # including for its receiver and final argument. The ARC pass removes
+        # field pins when the transitive write set proves the chain stable.
+        may_replace = (
+            plan.rich_enum_constructor is None
+            and (plan.declaration is not None or plan.dispatch is CallDispatch.CALLABLE)
+            and not self._session.realtime_body
+            and not getattr(plan.declaration, "is_realtime", False)
+        )
+        pins = self._operand_order.source_order_pin_flags(
+            nodes, types, owned, effects=effects, through_call=may_replace
+        )
         if plan.result_type is None:
             pins = self._operand_order.unpin_stable_locals(nodes, pins, provenance)
         first_default = next(
@@ -1317,6 +1331,7 @@ class ExpressionLowerer:
             argument_types,
             argument_owned,
             effects=argument_effects,
+            through_call=not self._session.realtime_body,
         )
         argument_values = {}
         source_types = {}
@@ -1709,7 +1724,7 @@ class ExpressionLowerer:
             source
             and target
             and source.base in self._analyzed.interface_table
-            and target.base in self._analyzed.interface_table
+            and (target.base in self._analyzed.interface_table or target.base in self._analyzed.class_table)
             and target.is_nullable
         )
 
@@ -1771,11 +1786,19 @@ class ExpressionLowerer:
         evaluation, fact_types = prepared
         with self._session.operand_scope(evaluation.values, fact_types, evaluation.ownership):
             receiver = self.lower_expr(node.expr, provenance)
-        lookup = IRCall(
-            callee="__btrc_interface_try_methods",
-            args=[receiver, IRLiteral(text=f'"{target.base}"')],
-            helper_ref="__btrc_interface_try_methods",
-        )
+        if target.base in self._analyzed.interface_table:
+            lookup = IRCall(
+                callee="__btrc_interface_try_methods",
+                args=[receiver, IRLiteral(text=f'"{target.base}"')],
+                helper_ref="__btrc_interface_try_methods",
+            )
+        else:
+            # A concrete query requires the exact specialization, including its type arguments.
+            name = (self._type_identity.specialization_symbol(target.base, target.generic_args)
+                    if self._types.is_generic_class_type(target) else target.base)
+            actual = IRCall(callee="__btrc_arc_type_of", args=[receiver, IRLiteral(text="NULL")],
+                            helper_ref="__btrc_arc_type_of")
+            lookup = IRBinOp(left=actual, op="==", right=self._ownership.descriptor_pointer(name))
         result = IRCast(
             target_type=CType(text=self._cast_target_type(target)),
             expr=IRTernary(condition=lookup, true_expr=receiver, false_expr=IRLiteral(text="NULL")),
@@ -2051,6 +2074,7 @@ class ExpressionLowerer:
         if node is None:
             return IRLiteral(text="0")
         if self is not None:
+            self._session.diagnostic_line = node.line
             override = self._session.owning_overrides.get(id(node))
             if override is not None:
                 return override
@@ -2269,9 +2293,51 @@ class ExpressionLowerer:
             )
         raise ExpressionLowerer.unsupported_node("expression", node)
 
+    def _realtime_context_entry(self, name: str, symbol: str) -> IRFunctionRef:
+        """Forward a proven pair through a private function with the actual provider ABI."""
+        entry = f"__btrc_realtime_context_{symbol}"
+        if entry not in self._session.local_definitions:
+            declaration = self._analyzed.function_table[name]
+            return_type = CType(text=self._types.render(declaration.return_type))
+            context = self._types.render_parameter(declaration.params[0].type)
+            params = [IRParam(c_type=CType(text="void*"), name="__btrc_context")]
+            args: list[IRExpr] = [IRCast(target_type=CType(text=context), expr=IRVar(name="__btrc_context"))]
+            for index, parameter in enumerate(declaration.params[1:], 1):
+                arg = f"__btrc_arg_{index}"
+                params.append(IRParam(c_type=CType(text=self._types.render_parameter(parameter.type)), name=arg))
+                args.append(IRVar(name=arg))
+            call = IRCall(callee=symbol, args=args)
+            result = self._types.canonical_type(declaration.return_type)
+            is_void = result.base == "void" and not result.pointer_depth
+            statement = IRExprStmt(expr=call) if is_void else IRReturn(value=call)
+            self._session.local_definitions.add(entry)
+            self._session.module.function_decls.append(
+                IRFunctionDecl(name=entry, return_type=return_type, params=list(params), is_static=True)
+            )
+            self._session.module.function_defs.append(
+                IRFunctionDef(
+                    name=entry, return_type=return_type, params=params, body=IRBlock(stmts=[statement]),
+                    is_static=True, is_realtime=True,
+                )
+            )
+        return IRFunctionRef(name=entry)
+
     def _lower_identifier(self, node: Identifier, provenance: CallableProvenance) -> IRExpr:
         """Lower an identifier, handling enum values."""
         name = node.name
+        constant = self._analyzed.constant_global_reads.get(id(node))
+        if constant is not None:
+            # Preserve the declared width and signedness in surrounding
+            # arithmetic. C has no positive signed literal for |LLONG_MIN|.
+            base = self._analyzed.global_var_types[name].base
+            if base == "int" and constant >= 0:
+                return IRLiteral(text=str(constant))
+            value = (
+                IRBinOp(left=IRLiteral(text="-9223372036854775807LL"), op="-", right=IRLiteral(text="1LL"))
+                if constant == -(1 << 63)
+                else IRLiteral(text=str(constant))
+            )
+            return IRCast(target_type=CType(text=base), expr=value)
         specialization = self._session.active_specialization
         if specialization is not None:
             vg_literal = specialization.substitution.lookup_value_literal(name)
@@ -2315,7 +2381,10 @@ class ExpressionLowerer:
         if shader is not None:
             return shader
         if name in self._analyzed.function_table and (not self._session.local_is_declared(name)):
-            return IRFunctionRef(name=self._cleanup_scope.foreign_entry(provenance.source_function_c_name(name)))
+            symbol = provenance.source_function_c_name(name)
+            if self._session.source_node_id(node) in self._analyzed.realtime_context_ids:
+                return self._realtime_context_entry(name, symbol)
+            return IRFunctionRef(name=self._cleanup_scope.foreign_entry(symbol))
         constant = self._folded_native_constants.get(name)
         if constant is not None:
             init = constant.initializer
@@ -3330,6 +3399,7 @@ class ExpressionLowerer:
                 self._session.type_of(node.left),
                 self._session.type_of(node.right),
                 allow_unresolved_c_operands=True,
+                positive_divisor=node.op in {"/", "%"} and id(node) in self._analyzed.positive_divisor_ids,
             )
             values.append(typed if typed is not None else IRBinOp(left=left, op=node.op, right=right))
         return values.pop()
@@ -3455,6 +3525,7 @@ class ExpressionLowerer:
             allow_unresolved_c_operands=True,
             left_is_optional_value=self._is_optional_value_expression(node.left),
             coalesce_type=self.resolved_expression_type(node) if op == "??" else None,
+            positive_divisor=op in {"/", "%"} and id(node) in self._analyzed.positive_divisor_ids,
         )
         if lowered is not None:
             if op == "??":

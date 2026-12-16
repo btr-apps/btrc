@@ -2,7 +2,7 @@
 
 The BTRC program checks the three kernels against reference signals through
 both frontends, from @realtime functions, so the compiler proves the hot calls
-free of allocation, locks and I/O. The C harness checks every instruction set
+free of allocation, locks and I/O. It checks every instruction set
 the machine runs (scalar, SSE2, AVX2, NEON) against references and against the
 scalar table, under AddressSanitizer and UndefinedBehaviorSanitizer, and on
 glibc with the C allocator counted around every hot call. The benchmarks run
@@ -17,12 +17,10 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
-from tests.harness.native import ProviderSources
 from tests.unit.python.test_network_runtime import _transpile
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "dsp"
-NATIVE = ROOT / "src" / "stdlib" / "Media" / "DSP" / "Native"
 RUN_TIMEOUT = 240
 COMPILE_TIMEOUT = 240
 # Nix's developer variables select a toolchain that does not match Apple's
@@ -45,12 +43,6 @@ def _plain_environment() -> dict[str, str]:
 def _build_c(executable: Path, program: str, driver: str, *flags: str) -> None:
     if driver == "clang" and sys.platform == "darwin":
         driver = "/usr/bin/clang"
-    sources = ProviderSources.of(
-        None,
-        "Media/DSP/RealFft.btrc",
-        "Media/DSP/PitchDetector.btrc",
-        "Media/DSP/TimeStretcher.btrc",
-    ).sources
     command = [
         driver,
         "-std=c11",
@@ -59,12 +51,10 @@ def _build_c(executable: Path, program: str, driver: str, *flags: str) -> None:
         "-Wextra",
         "-Werror",
         *flags,
-        f"-I{NATIVE}",
-        *(str(source) for source in sources),
         str(FIXTURE / program),
         "-o",
         str(executable),
-        "-lm",
+        *([] if "-c" in flags else ["-lm"]),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT, env=_plain_environment())
     assert built.returncode == 0, built.stderr
@@ -76,13 +66,28 @@ def _run(executable: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _counter_object(directory: Path, driver: str, *, intercept: bool) -> str:
+    # ASan supplies its own allocator. Interpose only on plain glibc builds.
+    path = directory / "dsp-allocations.o"
+    flags = ("-DCOUNT_ALLOCATIONS",) if intercept and GLIBC else ()
+    _build_c(path, "DspKernelsCore.c", driver, "-c", "-O2", *flags)
+    return str(path)
+
+
 def test_conformance_program_on_both_frontends(compiler: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
-    """Reference signals through the BTRC API pass, from @realtime callers."""
+    """All available instruction sets against scalar and the direct DFT on both frontends."""
     generated = tmp_path / f"dsp-{compiler}.c"
     executable = tmp_path / f"dsp-{compiler}"
-    _transpile(compiler, FIXTURE / "DspConformance.btrc", generated, request)
-    NativePlanBuilder().build(plan_path=generated.with_suffix(".json"), generated_c=generated, output=executable)
-    ran = _run(executable)
+    plan = _transpile(compiler, FIXTURE / "DspConformance.btrc", generated, request)
+    driver = "gcc" if compiler == "python" else "clang"
+    if sys.platform == "darwin":
+        driver = f"/usr/bin/{driver}"
+    NativePlanBuilder().build(
+        plan_path=plan, generated_c=generated, output=executable, cc=driver, optimization=2,
+        link_flags=(_counter_object(tmp_path, driver, intercept=True),),
+    )
+    targets = {"arm64": "neon", "aarch64": "neon", "x86_64": "x86", "amd64": "x86"}
+    ran = _run(executable, targets.get(os.uname().machine.lower(), "auto"))
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert ran.stdout == CONFORMANCE
     assert ran.stderr == ""
@@ -91,15 +96,10 @@ def test_conformance_program_on_both_frontends(compiler: str, tmp_path: Path, re
 def test_conformance_program_is_the_same_c_and_plan_on_both_frontends(
     compiler: str, tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
-    """Both frontends plan the four kernel sources and emit the same bytes."""
+    """Both frontends emit the same vector kernels without a linked DSP provider."""
     generated = tmp_path / f"dsp-{compiler}.c"
     plan = _transpile(compiler, FIXTURE / "DspConformance.btrc", generated, request)
-    sources = {
-        Path(unit.path).resolve().relative_to(NATIVE.resolve()).as_posix()
-        for unit in NativePlanReader().read(plan).units
-        if unit.package == "btrc_stdlib_media_dsp"
-    }
-    assert sources == {"DspSimd.c", "RealFft.c", "PitchDetector.c", "TimeStretcher.c"}
+    assert not any(unit.package == "btrc_stdlib_media_dsp" for unit in NativePlanReader().read(plan).units)
     if compiler == "btrc":
         reference = tmp_path / "dsp-reference.c"
         reference_plan = _transpile("python", FIXTURE / "DspConformance.btrc", reference, request)
@@ -107,37 +107,25 @@ def test_conformance_program_is_the_same_c_and_plan_on_both_frontends(
         assert plan.read_bytes() == reference_plan.read_bytes()
 
 
-@pytest.mark.parametrize("driver", ["gcc", "clang"])
-def test_core_on_every_instruction_set(driver: str, tmp_path: Path) -> None:
-    """Every table the machine runs matches the references and the scalar table, allocating nothing on glibc."""
-    executable = tmp_path / f"dsp-core-{driver}"
-    _build_c(executable, "DspKernelsCore.c", driver, "-O2", *(["-DCOUNT_ALLOCATIONS"] if GLIBC else []))
-    ran = _run(executable)
-    assert ran.returncode == 0, ran.stdout + ran.stderr
-    lines = ran.stdout.splitlines()
-    assert lines[-1].startswith("PASS: "), ran.stdout
-    if GLIBC:
-        assert "allocations during hot calls: 0" in lines
-    if os.uname().machine in {"arm64", "aarch64"}:
-        assert lines[-1].endswith("on 2 instruction sets, best neon")
-    assert ran.stderr == ""
-
-
-def test_core_under_sanitizers(tmp_path: Path) -> None:
-    """The same checks under AddressSanitizer and UndefinedBehaviorSanitizer, with nothing reported."""
-    executable = tmp_path / "dsp-core-sanitized"
-    _build_c(
-        executable,
-        "DspKernelsCore.c",
-        "clang",
-        "-O1",
-        "-g",
-        "-fsanitize=address,undefined",
-        "-fno-sanitize-recover=all",
+def test_realtime_kernels_under_sanitizers(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    """Exercise the detector, stretch ring and in-place FFTs with ASan and UBSan."""
+    generated = tmp_path / "dsp-sanitized.c"
+    executable = tmp_path / "dsp-sanitized"
+    plan = _transpile("python", FIXTURE / "DspConformance.btrc", generated, request)
+    sanitizers = ("-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+    NativePlanBuilder().build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc="/usr/bin/clang" if sys.platform == "darwin" else "clang",
+        optimization=1,
+        compile_flags=(*sanitizers, "-fno-omit-frame-pointer"),
+        link_flags=(*sanitizers, _counter_object(tmp_path, "clang", intercept=False)),
     )
     ran = _run(executable)
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert ran.stdout.splitlines()[-1].startswith("PASS: "), ran.stdout
+    assert ran.stdout == CONFORMANCE
+    assert ran.stderr == ""
 
 
 def test_benchmarks_run(compiler: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:

@@ -1,0 +1,217 @@
+//! ICC display profiles with a D50 profile connection space. Payload
+//! lengths exclude alignment padding and identical curves share storage.
+
+import Library.Core.Bytes;
+import Library.Core.Bytes.MD5;
+import Library.Core.Collections.Vector;
+
+/// A tag directory for a display profile. Signatures are four ASCII bytes.
+/// Finish after adding all tags. The caller supplies the device color space
+/// and the connection space when encoding a profile other than RGB to XYZ.
+class ICCProfileWriter {
+	private Vector<string> _names = [];
+	private Vector<Bytes> _tags = [];
+
+	public ICCProfileWriter() {}
+
+	private class Bytes signature(string name) {
+		var bytes = Bytes.fromString(name);
+		if (bytes.length != 4) { throw "ICC signatures require four bytes"; }
+		for (int i = 0; i < 4; i++) {
+			if (bytes.get(i) < 32 || bytes.get(i) > 126) { throw "Invalid ICC signature"; }
+		}
+		return bytes;
+	}
+
+	/// Borrow the tag payload until finish. Include the type and reserved bytes.
+	public void add(string name, Bytes payload) {
+		for prior in self._names {
+			if (prior == name) { throw "Duplicate ICC tag"; }
+		}
+		if (payload.length < 8) { throw "Missing ICC tag header"; }
+		self._names.push(name);
+		self._tags.push(payload);
+	}
+
+	/// Emit version 4.3 or 2.4. Compact mode retains the undated linear
+	/// v2 profile header used in TIFF exports.
+	public Bytes finish(bool version4, string colorSpace = "RGB ", string pcs = "XYZ ", bool compact = false) {
+		if (compact && version4) { throw "A compact ICC header requires version 2"; }
+		var header = Bytes();
+		header.appendU32BE(0u);
+		header.appendBytes(ICCProfileWriter.signature(compact ? "appl" : "APPL"));
+		header.appendU32BE(version4 ? 0x04300000u : 0x02400000u);
+		header.appendBytes(Bytes.fromString("mntr"));
+		header.appendBytes(ICCProfileWriter.signature(colorSpace));
+		header.appendBytes(ICCProfileWriter.signature(pcs));
+		// The profile definition has a stable date independent of export time.
+		header.appendU16BE(compact ? 0 : 2025);
+		header.appendU16BE(compact ? 0 : 1);
+		header.appendU16BE(compact ? 0 : 1);
+		header.appendBytes(Bytes.zeros(6));
+		header.appendBytes(Bytes.fromString("acspAPPL"));
+		header.appendBytes(Bytes.zeros(24));
+		header.appendU32BE(0xf6d6u);
+		header.appendU32BE(0x10000u);
+		header.appendU32BE(0xd32du);
+		header.appendBytes(compact ? Bytes.zeros(4) : Bytes.fromString("BTRC"));
+		header.appendBytes(Bytes.zeros(44));
+		header.appendU32BE((uint)self._tags.length);
+		int start = header.length + 12 * self._tags.length;
+		var body = Bytes();
+		Vector<int> offsets = [];
+		for (int i = 0; i < self._tags.length; i++) {
+			var data = self._tags.get(i);
+			int offset = -1;
+			for (int j = 0; j < i; j++) {
+				if (data.equals(self._tags.get(j))) { offset = offsets.get(j); break; }
+			}
+			if (offset < 0) {
+				if ((long long)start + body.length + data.length + 3LL > 2147483646LL) { throw "ICC profile too large"; }
+				offset = start + body.length;
+				body.appendBytes(data);
+				while (body.length % 4 != 0) { body.append(0); }
+			}
+			offsets.push(offset);
+			header.appendBytes(ICCProfileWriter.signature(self._names.get(i)));
+			header.appendU32BE((uint)offset);
+			header.appendU32BE((uint)data.length);
+		}
+		header.appendBytes(body);
+		for (int i = 0; i < 4; i++) { header.set(i, (header.length >> (24 - i * 8)) & 255); }
+		// Flags, rendering intent and ID are all zero at this point.
+		if (version4) { header.copyFrom(84, MD5.digestBytes(header), 0, 16); }
+		return header;
+	}
+}
+
+/// Matrix profiles and their tone reproduction curves. The named profiles
+/// accept ASCII labels so v2 descriptions and v4 English records agree.
+class ICCProfile {
+	private class Bytes tag(string kind) {
+		var data = Bytes.fromString(kind);
+		data.appendU32BE(0u);
+		return data;
+	}
+
+	private class uint fixed(double value) {
+		if (!(value >= -32768.0 && value <= 32767.9999847412109375)) { throw "ICC coefficient outside s15Fixed16"; }
+		return (uint)(int)(value * 65536.0 + (value < 0.0 ? -0.5 : 0.5));
+	}
+
+	private class Bytes xyz(uint x, uint y, uint z) {
+		var data = ICCProfile.tag("XYZ ");
+		data.appendU32BE(x);
+		data.appendU32BE(y);
+		data.appendU32BE(z);
+		return data;
+	}
+
+	private class Bytes point(double x, double y, double z) {
+		return ICCProfile.xyz(ICCProfile.fixed(x), ICCProfile.fixed(y), ICCProfile.fixed(z));
+	}
+
+	/// A zero-entry curve maps input to itself.
+	class Bytes identity() {
+		var data = ICCProfile.tag("curv");
+		data.appendU32BE(0u);
+		return data;
+	}
+
+	/// A single exponent in unsigned 8.8 format.
+	class Bytes gamma(double exponent) {
+		if (!(exponent >= 1.0 / 256.0 && exponent <= 65535.0 / 256.0)) { throw "Invalid ICC gamma"; }
+		var data = ICCProfile.tag("curv");
+		data.appendU32BE(1u);
+		data.appendU16BE((int)(exponent * 256.0 + 0.5));
+		return data;
+	}
+
+	/// ICC parametric curve types 0 through 4 in g, a, b, c, d, e, f order.
+	class Bytes parametric(int kind, Vector<double> coefficients) {
+		Vector<int> sizes = [1, 3, 4, 5, 7];
+		if (kind < 0 || kind > 4 || coefficients.length != sizes.get(kind)) { throw "Invalid ICC curve parameters"; }
+		var data = ICCProfile.tag("para");
+		data.appendU16BE(kind);
+		data.appendU16BE(0);
+		for value in coefficients { data.appendU32BE(ICCProfile.fixed(value)); }
+		return data;
+	}
+
+	private class Bytes label(string text, bool description, bool version4, bool compact) {
+		var ascii = Bytes.fromString(text);
+		for (int i = 0; i < ascii.length; i++) {
+			if (ascii.get(i) > 127) { throw "ICC profile labels require ASCII"; }
+		}
+		if (version4) {
+			var localized = ICCProfile.tag("mluc");
+			localized.appendU32BE(1u);
+			localized.appendU32BE(12u);
+			localized.appendBytes(Bytes.fromString("enUS"));
+			localized.appendU32BE((uint)ascii.length * 2u);
+			localized.appendU32BE(28u);
+			for (int i = 0; i < ascii.length; i++) { localized.appendU16BE(ascii.get(i)); }
+			return localized;
+		}
+		var data = ICCProfile.tag(description ? "desc" : "text");
+		if (description) { data.appendU32BE((uint)ascii.length + 1u); }
+		data.appendBytes(ascii);
+		data.append(0);
+		if (description && !compact) { data.appendBytes(Bytes.zeros(78)); }
+		return data;
+	}
+
+	private class Bytes matrix(string name, string rights, Bytes white, Bytes red, Bytes green, Bytes blue, Bytes curve, Bytes? adaptation = null, bool compact = false) {
+		bool version4 = adaptation != null;
+		var profile = ICCProfileWriter();
+		profile.add("desc", ICCProfile.label(name, true, version4, compact));
+		profile.add("cprt", ICCProfile.label(rights, false, version4, compact));
+		profile.add("wtpt", white);
+		profile.add("rXYZ", red);
+		profile.add("gXYZ", green);
+		profile.add("bXYZ", blue);
+		profile.add("rTRC", curve);
+		if (adaptation != null) { profile.add("chad", adaptation); }
+		profile.add(version4 ? "bTRC" : "gTRC", curve);
+		profile.add(version4 ? "gTRC" : "bTRC", curve);
+		return profile.finish(version4, "RGB ", "XYZ ", compact);
+	}
+
+	/// Compact linear sRGB v2.4 with the original D50-adapted fixed-point primaries.
+	class Bytes linearSRGB() {
+		return ICCProfile.matrix("Linear sRGB", "Public Domain",
+			ICCProfile.xyz(0xf352u, 0x10000u, 0x116beu), ICCProfile.xyz(0x6fa4u, 0x38f6u, 0x391u),
+			ICCProfile.xyz(0x6294u, 0xb786u, 0x18dau), ICCProfile.xyz(0x249eu, 0xf84u, 0xb6c2u),
+			ICCProfile.identity(), null, true);
+	}
+
+	/// Display P3 v4.3. Pass a replacement curve to use the same primaries
+	/// with a different transfer function.
+	class Bytes displayP3(string name = "Display P3", string rights = "Public Domain", Bytes? curve = null) {
+		Vector<double> bradford = [
+			1.0478112, 0.0228866, -0.0501270,
+			0.0295424, 0.9904844, -0.0170491,
+			-0.0092345, 0.0150436, 0.7521316
+		];
+		var adaptation = ICCProfile.tag("sf32");
+		for value in bradford { adaptation.appendU32BE(ICCProfile.fixed(value)); }
+		Vector<double> srgb = [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045];
+		return ICCProfile.matrix(name, rights, ICCProfile.point(0.95045, 1.0, 1.08905),
+			ICCProfile.point(0.51512, 0.24120, -0.00105), ICCProfile.point(0.29198, 0.69225, 0.04189),
+			ICCProfile.point(0.15710, 0.06657, 0.78407), curve ?? ICCProfile.parametric(3, srgb), adaptation);
+	}
+
+	/// Adobe RGB (1998) primaries with gamma 563/256.
+	class Bytes adobeRGB(string name = "Adobe RGB (1998)", string rights = "Public Domain") {
+		return ICCProfile.matrix(name, rights, ICCProfile.point(0.95045, 1.0, 1.08905),
+			ICCProfile.point(0.60974, 0.31111, 0.01947), ICCProfile.point(0.20528, 0.62567, 0.06087),
+			ICCProfile.point(0.14919, 0.06322, 0.74457), ICCProfile.gamma(563.0 / 256.0));
+	}
+
+	/// ProPhoto primaries and a single gamma 1.8 curve.
+	class Bytes proPhotoRGB(string name = "ProPhoto RGB", string rights = "Public Domain") {
+		return ICCProfile.matrix(name, rights, ICCProfile.point(0.96420, 1.0, 0.82491),
+			ICCProfile.point(0.79767, 0.28804, 0.0), ICCProfile.point(0.13519, 0.71188, 0.0),
+			ICCProfile.point(0.03134, 0.00009, 0.82491), ICCProfile.gamma(1.8));
+	}
+}

@@ -1,0 +1,224 @@
+//! Immutable string-keyed snapshots with rank and selection. An editor can
+//! publish a new root while a writer continues to read the preceding one.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+
+/// A persistent AVL tree of reference values, ordered by UTF-8 bytes.
+/// Values are shared. Treat them as immutable across snapshots. Updates
+/// allocate only along a logarithmic path. Do them off the realtime thread.
+///
+/// @example
+///     import Library.Core.Collections.PersistentMap;
+///
+///     var empty = new PersistentMap<string>();
+///     var a = empty.put("chorus", "slow");
+///     var b = a.put("chorus", "full").put("bridge", "slow");
+///     if (a.get("chorus") != "slow" || b.get("chorus") != "full") { return 1; }
+///     if (b.indexOf("bridge") != 0 || b.at(1) != "full") { return 1; }
+class PersistentMap<T> {
+	private string _key = "";
+	private T? _value = null;
+	private PersistentMap<T>? _left = null;
+	private PersistentMap<T>? _right = null;
+	private int _size = 0;
+	private int _height = 0;
+
+	/// Create an empty root. Every leaf shares this immutable empty subtree.
+	public PersistentMap() {}
+
+	public int count() { return self._size; }
+
+	/// Constant-time identity, even when the trees contain many equal values.
+	public bool sameRoot(PersistentMap<T> other) { return self == other; }
+
+	// Nonempty nodes always have both children. The empty root has no
+	// outgoing edges and never retains a descendant or itself.
+	private PersistentMap<T> left() { return self._left ?? self; }
+	private PersistentMap<T> right() { return self._right ?? self; }
+
+	private T value() {
+		var item = self._value;
+		if (item == null) { throw "Empty map entry"; }
+		return item;
+	}
+
+	/// Look up a key without creating an entry.
+	public T? get(string key) {
+		var cursor = self;
+		while (cursor._size != 0) {
+			int order = Strings.compare(key, cursor._key);
+			if (order == 0) { return cursor._value; }
+			cursor = order < 0 ? cursor.left() : cursor.right();
+		}
+		return null;
+	}
+
+	public bool has(string key) { return self.get(key) != null; }
+
+	/// Keys added, replaced or removed since a retained snapshot, in key
+	/// order. This compares stored values, so never mutate an entry in place.
+	/// An unchanged root needs no traversal.
+	public Vector<string> changedKeys(PersistentMap<T> previous) {
+		Vector<string> keys = [];
+		self.changes(previous, null, null, keys);
+		return keys;
+	}
+
+	// A rotation changes the root of a range without changing its contents.
+	// Trim the older tree to the open interval owned by this subtree. Once
+	// the two roots agree, the entire interval is still shared.
+	private void changes(PersistentMap<T> previous, string? low, string? high, Vector<string> keys) {
+		var prior = previous;
+		while (prior._size != 0) {
+			if (prior == self) { return; }
+			if (low != null && Strings.compare(prior._key, low) <= 0) { prior = prior.right(); }
+			else if (high != null && Strings.compare(prior._key, high) >= 0) { prior = prior.left(); }
+			else { break; }
+		}
+		if (self._size == 0) {
+			prior.appendKeys(low, high, keys);
+			return;
+		}
+		if (prior._size == 0) {
+			self.appendKeys(null, null, keys);
+			return;
+		}
+		bool aligned = prior._key == self._key;
+		self.left().changes(aligned ? prior.left() : prior, low, self._key, keys);
+		if (self._value != prior.get(self._key)) { keys.push(self._key); }
+		self.right().changes(aligned ? prior.right() : prior, self._key, high, keys);
+	}
+
+	private void appendKeys(string? low, string? high, Vector<string> keys) {
+		if (self._size == 0) { return; }
+		bool above = low == null || Strings.compare(self._key, low) > 0;
+		bool below = high == null || Strings.compare(self._key, high) < 0;
+		if (above) { self.left().appendKeys(low, high, keys); }
+		if (above && below) { keys.push(self._key); }
+		if (below) { self.right().appendKeys(low, high, keys); }
+	}
+
+	/// Return the zero-based rank of a key or -1 when absent.
+	public int indexOf(string key) {
+		var cursor = self;
+		int rank = 0;
+		while (cursor._size != 0) {
+			int order = Strings.compare(key, cursor._key);
+			var left = cursor.left();
+			if (order == 0) { return rank + left._size; }
+			if (order < 0) { cursor = left; }
+			else {
+				rank += left._size + 1;
+				cursor = cursor.right();
+			}
+		}
+		return -1;
+	}
+
+	private PersistentMap<T> entry(int index) {
+		if (index < 0 || index >= self._size) { throw "Map index out of range"; }
+		var cursor = self;
+		int rank = index;
+		while (true) {
+			var left = cursor.left();
+			if (rank == left._size) { return cursor; }
+			if (rank < left._size) { cursor = left; }
+			else {
+				rank -= left._size + 1;
+				cursor = cursor.right();
+			}
+		}
+	}
+
+	/// Read by rank without materializing a key or value vector.
+	public T at(int index) { return self.entry(index).value(); }
+	public string keyAt(int index) { return self.entry(index)._key; }
+
+	/// Copy a window in key order. A full snapshot visits each node once.
+	/// A subrange skips whole subtrees on either side.
+	public Vector<T> values(int start = 0, int limit = 2147483647) {
+		if (start < 0 || start > self._size || limit < 0) { throw "Invalid map window"; }
+		int remaining = self._size - start;
+		int count = limit < remaining ? limit : remaining;
+		Vector<T> result = [];
+		result.reserve(count);
+		self.appendRange(result, start, start + count);
+		return result;
+	}
+
+	private void appendRange(Vector<T> result, int start, int end) {
+		if (start >= end) { return; }
+		var left = self.left();
+		int rank = left._size;
+		if (start < rank) { left.appendRange(result, start, end < rank ? end : rank); }
+		if (start <= rank && end > rank) { result.push(self.value()); }
+		int next = rank + 1;
+		if (end > next) { self.right().appendRange(result, start > next ? start - next : 0, end - next); }
+	}
+
+	private PersistentMap<T> node(string key, T value, PersistentMap<T> left, PersistentMap<T> right) {
+		if (left._size >= 2147483647 - right._size) { throw "Map size exceeds index range"; }
+		var result = new PersistentMap<T>();
+		result._key = key;
+		result._value = value;
+		result._left = left;
+		result._right = right;
+		result._size = left._size + right._size + 1;
+		result._height = 1 + (left._height > right._height ? left._height : right._height);
+		return result;
+	}
+
+	private PersistentMap<T> branch(PersistentMap<T> left, PersistentMap<T> right) {
+		return self.node(self._key, self.value(), left, right);
+	}
+
+	// Construct the rotated result directly. Never mutate a shared node or
+	// allocate an intermediate unbalanced root.
+	private PersistentMap<T> balanced(PersistentMap<T> left, PersistentMap<T> right) {
+		int balance = left._height - right._height;
+		if (balance > 1) {
+			var outer = left.left();
+			var inner = left.right();
+			if (outer._height >= inner._height) { return left.branch(outer, self.branch(inner, right)); }
+			return inner.branch(left.branch(outer, inner.left()), self.branch(inner.right(), right));
+		}
+		if (balance < -1) {
+			var inner = right.left();
+			var outer = right.right();
+			if (outer._height >= inner._height) { return right.branch(self.branch(left, inner), outer); }
+			return inner.branch(self.branch(left, inner.left()), right.branch(inner.right(), outer));
+		}
+		return self.branch(left, right);
+	}
+
+	/// Insert or replace one value, leaving the old root unchanged.
+	public PersistentMap<T> put(string key, T value) {
+		if (key == null || value == null) { throw "Map entries require a key and a value"; }
+		if (self._size == 0) { return self.node(key, value, self, self); }
+		int order = Strings.compare(key, self._key);
+		if (order < 0) { return self.balanced(self.left().put(key, value), self.right()); }
+		if (order > 0) { return self.balanced(self.left(), self.right().put(key, value)); }
+		return self.node(self._key, value, self.left(), self.right());
+	}
+
+	/// Delete a key. An absent key returns this exact snapshot.
+	public PersistentMap<T> remove(string key) {
+		if (self._size == 0) { return self; }
+		var left = self.left();
+		var right = self.right();
+		int order = Strings.compare(key, self._key);
+		if (order < 0) {
+			var changed = left.remove(key);
+			return changed == left ? self : self.balanced(changed, right);
+		}
+		if (order > 0) {
+			var changed = right.remove(key);
+			return changed == right ? self : self.balanced(left, changed);
+		}
+		if (left._size == 0) { return right; }
+		if (right._size == 0) { return left; }
+		var successor = right.entry(0);
+		return successor.balanced(left, right.remove(successor._key));
+	}
+}

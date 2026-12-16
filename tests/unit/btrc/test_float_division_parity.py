@@ -1,9 +1,4 @@
-"""Floating `/` is plain IEEE division in both compilers.
-
-A zero floating divisor gives an infinity or a NaN, so the quotient needs no
-check and realtime code may use it. Integer `/` and every `%` keep the check
-that exits on a zero divisor, so realtime code still rejects them.
-"""
+"""Both compilers agree on which quotients and remainders require a runtime check."""
 
 from __future__ import annotations
 
@@ -65,7 +60,81 @@ int main() {
 }
 """
 
+INTEGER_PROGRAM = """
+@realtime int quotient(int value) { return value / 12; }
+@realtime int remainder(int value) { return value % 12; }
+@realtime int grouped(int value) { return (value / 7) % 0x7fff; }
+@realtime int identity(int value) { return value / 1; }
+
+struct Dimensions { int stride; };
+@realtime long long page(long long position, struct Dimensions* sizes) {
+    int width = sizes->stride;
+    if (width <= 0) {
+        if (width == 0) { return -1LL; }
+        else { return -2LL; }
+    }
+    long long result = position / width;
+    for (int pass = 0; pass < 2; pass++) { result += (position + pass) % width; }
+    return result;
+}
+
+int main() {
+    int value = -85;
+    struct Dimensions sizes = {5};
+    if (page(17LL, &sizes) != 8LL) { return 2; }
+    sizes.stride = 0;
+    if (page(17LL, &sizes) != -1LL) { return 3; }
+    sizes.stride = -1;
+    if (page(17LL, &sizes) != -2LL) { return 4; }
+    return quotient(value) == -7 && remainder(value) == -1
+        && grouped(value) == -12 && identity(value) == value ? 0 : 1;
+}
+"""
+
 REFUSED = {
+    **{
+        f"unstable-{label}": (
+            f"@realtime int share(int value, int size) {{ int width = size; {body} }}\n"
+            "int main() { return share(4, 2); }\n",
+            f"checked '{op}' operator",
+        )
+        for label, op, body in (
+            ("zero-only", "/", "if (width == 0) { return 0; } return value / width;"),
+            ("partial", "%", "if (width <= 0) { if (value > 0) { return 0; } } return value % width;"),
+            ("write", "/", "if (width <= 0) { return 0; } width = size - 1; return value / width;"),
+            ("else", "%", "if (width <= 0) { return 0; } else { width = 0; } return value % width;"),
+            ("address", "/", "if (width <= 0) { return 0; } int* alias = &width; *alias = 0; return value / width;"),
+            ("update", "%", "if (width <= 0) { return 0; } width--; return value % width;"),
+            ("shadow", "/", "if (width <= 0) { return 0; } { int width = size - 1; return value / width; }"),
+            (
+                "loop",
+                "%",
+                "if (width <= 0) { return 0; } for (int i = 0; i < 2; i++) { value = value % width; width--; } return value;",
+            ),
+        )
+    },
+    **{
+        f"literal-{op}-{divisor}": (
+            f"@realtime int checked(int x) {{ return x {op} {divisor}; }}\n"
+            "int main() { return checked(4); }\n",
+            f"checked '{op}' operator",
+        )
+        for op in ("/", "%")
+        for divisor in ("0", "-1", "32768", "(1 << 3)")
+    },
+    **{
+        f"literal-update-{op}": (
+            f"@realtime int checked(int x) {{ x {op}= 7; return x; }}\n"
+            "int main() { return checked(4); }\n",
+            f"checked '{op}' operator",
+        )
+        for op in ("/", "%")
+    },
+    "float-modulo-integer-literal": (
+        "@realtime float wrap(float phase) { return phase % 7; }\n"
+        "int main() { return wrap(1.5f) > 0.0f ? 0 : 1; }\n",
+        "checked '%' operator",
+    ),
     "integer-divide": (
         "@realtime int share(int total, int parts) { return total / parts; }\n"
         "int main() { return share(4, 2) == 2 ? 0 : 1; }\n",
@@ -179,6 +248,16 @@ def test_float_division_is_plain_c_and_divides_by_zero_to_inf(semantic_btrcc: Pa
         ran = subprocess.run([str(executable)], check=False, capture_output=True, text=True, timeout=30)
         assert ran.returncode == 0, ran.stderr
         assert ran.stderr == ""
+
+
+def test_positive_integer_divisors_emit_direct_arithmetic(semantic_btrcc: Path, tmp_path: Path) -> None:
+    reference, path, selfhost = _compile_pair(semantic_btrcc, tmp_path, INTEGER_PROGRAM)
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    text = path.read_text()
+    assert selfhost.stdout == text
+    assert "__btrc_div" not in text and "__btrc_mod" not in text
+    assert "(value / 12)" in text and "(value % 12)" in text and "(value / 7)" in text
 
 
 @pytest.mark.parametrize("name", sorted(REFUSED))

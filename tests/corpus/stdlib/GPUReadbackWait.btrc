@@ -56,6 +56,20 @@ int main() {
 	Image image = pixels.takeImage();
 	print(f"texture image: {image.width}x{image.height} first {image.data[0]} {image.data[1]} {image.data[2]} {image.data[3]}");
 	fence.close();
+	var floats = GPUTexture2D.create(device, 3, 2, GPU_FORMAT_RGBA16_FLOAT, GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_COPY_SOURCE);
+	Array<float> values = Array(24);
+	for (int i = 0; i < values.length; i++) { values[i] = (float)i; }
+	floats.uploadFloats(values);
+	var crop = GPUReadback.ofTextureRegion(GPUCommandBatch.begin(device), floats, 1, 1, 2, 1);
+	if (!crop.submit() || crop.wait(10000) != GPU_READBACK_READY) { return 1; }
+	Array<float> target = Array(10);
+	bool rejected = false;
+	try { crop.copyFloatTexels(target, 3); } catch (string reason) { rejected = true; }
+	if (!rejected) { return 2; }
+	crop.copyFloatTexels(target, 1);
+	if (target[0] != 0.0f || target[9] != 0.0f) { return 3; }
+	for (int i = 0; i < 8; i++) { if (target[i + 1] != values[i + 16]) { return 4; } }
+	floats.close();
 	device.close();
 	print("PASS: test_gpu_readback_wait");
 	return 0;

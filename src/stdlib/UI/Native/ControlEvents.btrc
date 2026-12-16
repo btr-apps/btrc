@@ -138,6 +138,17 @@ enum SliderInputKind {
 
 /// Slider interaction with its proposed value, range revision and input source.
 class SliderControlEvent {
+	private ControlEventContext? _source = null;
+
+	/// Creates a snapshot with an optional provider identity. Hand-built
+	/// events have no authority to restore a native slider.
+	public SliderControlEvent(ControlEventContext? source = null) { self._source = source; }
+
+	/// Whether the snapshot came from this provider's control.
+	public bool belongsTo(ControlEventContext source) { return source != null && self._source == source; }
+
+	/// Value at press, before any motion or coalescing of preview events.
+	public double initialValue;
 	/// Generation, interaction, ordering and revision information shared by the event.
 	public ControlEventContext context;
 	/// Current phase of the input or control interaction.

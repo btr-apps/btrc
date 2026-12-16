@@ -1,0 +1,86 @@
+//! Check a runtime provider's actual dependencies after all Stage 5 rewrites.
+
+import ./Model.btrc;
+
+/* A dependency must be an explicit direct call to a local or explicitly imported function.
+ * Validate variable references against locals once the full body is known. */
+class BootstrapFunction implements IIRNodeVisitor {
+	public Map<string, bool> locals = {};
+	public Map<string, bool> references = {};
+	public Map<string, bool> targets = {};
+	public bool valid = true;
+
+	public void visit(IRNode node) {
+		if (node.kind == IRK_CALL) {
+			var call = (IRCallPayload)node.payload;
+			if (node.expr != null || !call.helperRef.isEmpty()) { self.valid = false; }
+			self.targets.put(call.callee, true);
+		} else if (node.kind == IRK_FUNCTION_REF) {
+			self.valid = false;
+		} else if (node.kind == IRK_VAR_DECL) {
+			var declaration = (IRDeclarationPayload)node.payload;
+			if (declaration.isExtern || declaration.isStatic) { self.valid = false; }
+			self.locals.put(node.name, true);
+		} else if (node.kind == IRK_VAR) {
+			self.references.put(node.name, true);
+		}
+	}
+}
+
+class BootstrapProvider {
+	/* Imported ABI declarations are leaves. Peel functions without callers
+	 * to detect cycles among local implementations. */
+	class string prepare(IRModule module, Vector<string> imports) {
+		string dependency = "--bootstrap-runtime requires self-contained functions without helpers, externals or indirect calls";
+		if (module.functions.length == 0 || module.preprocessorDecls.length > 0 || module.helpers.length > 0 || module.runtimeHelperNames.length > 0 || module.globalDecls.length > 0 || module.nativeUnits.length > 0 || module.gpuModule != null || module.functionPointerTypedefs.length > 0) { return dependency; }
+		Map<string, int> callers = {};
+		Map<string, Vector<string>> calls = {};
+		for fn in module.functions { callers.put(fn.name, 0); }
+		Map<string, bool> required = {};
+		for declaration in module.functionDecls {
+			if (!callers.has(declaration.name)) { required.put(declaration.name, true); }
+		}
+		string mismatch = "--runtime-import must match the provider's declared dependencies exactly";
+		if (required.length != imports.length) { return mismatch; }
+		for name in imports {
+			if (!required.has(name)) { return mismatch; }
+			required.remove(name);
+		}
+		for fn in module.functions {
+			BootstrapFunction facts = BootstrapFunction();
+			for parameter in fn.params { facts.locals.put(parameter.name, true); }
+			fn.body.walkPreorder(facts);
+			if (!facts.valid) { return dependency; }
+			for name in facts.references.keys() {
+				if (!facts.locals.has(name)) { return dependency; }
+			}
+			Vector<string> targets = facts.targets.keys();
+			for name in targets {
+				if (callers.has(name)) { callers.put(name, callers.get(name) + 1); }
+				else if (!imports.contains(name)) { return dependency; }
+			}
+			calls.put(fn.name, targets);
+		}
+		Vector<string> ready = [];
+		for name in callers.keys() {
+			if (callers.get(name) == 0) { ready.push(name); }
+		}
+		int visited = 0;
+		while (ready.length > 0) {
+			string name = ready.pop();
+			visited++;
+			for target in calls.get(name) {
+				if (!callers.has(target)) { continue; }
+				int remaining = callers.get(target) - 1;
+				callers.put(target, remaining);
+				if (remaining == 0) { ready.push(target); }
+			}
+		}
+		if (visited != callers.length) { return "--bootstrap-runtime forbids recursive provider calls"; }
+		/* Compiler-supplied freestanding declarations only. */
+		for header in ["stddef.h", "stdint.h", "stdbool.h", "limits.h"] {
+			module.appendPreprocessorDecl(IRPreprocessorDecl.include(header, true));
+		}
+		return "";
+	}
+}

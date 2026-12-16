@@ -27,7 +27,7 @@ struct LimiterFollower {
 };
 
 /// Studio coefficients. Fast mode preserves reciprocal multiplication,
-/// block-level automation settling and polynomial reduction metering.
+/// a 1e-6 automation tolerance and polynomial reduction metering.
 struct RealtimeLimiterParams {
 	float ceiling;
 	float releasePole;
@@ -73,6 +73,21 @@ struct RealtimeLimiterState {
 /// Limits a linked studio bus with true-peak detection and lookahead,
 /// or individual pedal channels with no added delay.
 class RealtimeLimiter {
+	class EffectPreset studioPreset() { return EffectPreset(EffectModels.studioLimiter(), [RealtimeLimiter.studioControl(0), RealtimeLimiter.studioControl(1), RealtimeLimiter.studioControl(2)]); }
+
+	class EffectPreset pedalPreset() { return EffectPreset(EffectModels.pedalLimiter(), [RealtimeLimiter.pedalControl(0), RealtimeLimiter.pedalControl(1)]); }
+
+	/// The studio limiter has lookahead. The pedal follower acts immediately.
+	class struct RealtimeLimiterParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false) {
+		preset.requireModel(EffectModels.studioLimiter());
+		return RealtimeLimiter.studio(sampleRate, preset.getParameter("ceiling_db"), preset.getParameter("release_ms"), preset.getParameter("input_gain_db"), fast);
+	}
+
+	class struct PedalLimiterParams pedalFromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel(EffectModels.pedalLimiter());
+		return RealtimeLimiter.pedal(sampleRate, preset.integer("ceiling_permille"), preset.integer("release_ms"));
+	}
+
 	/// Studio parameters in preset and automation order.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("ceiling_db", "Ceiling", "dB", -6.0f, 0.0f, -0.3f, 12.0f); }
@@ -91,6 +106,12 @@ class RealtimeLimiter {
 	/// Prepare the pedal. A zero release setting selects the 1 ms minimum.
 	class struct PedalLimiterParams pedal(int sampleRate, int ceilingPermille = 950, int releaseMs = 50) {
 		if (sampleRate < 8000 || sampleRate > 768000 || ceilingPermille < 0 || ceilingPermille > 1000 || releaseMs < 0 || releaseMs > 5000) { throw "Invalid pedal limiter parameters"; }
+		return RealtimeLimiter.pedalRealtime(sampleRate, ceilingPermille, releaseMs);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct PedalLimiterParams pedalRealtime(int sampleRate, int ceilingPermille, int releaseMs) {
 		struct PedalLimiterParams p = {};
 		p.ceiling = (float)ceilingPermille / 1000.0f;
 		p.releaseStep = 1.0f - EffectControls.smoothingPole(sampleRate, (float)(releaseMs < 1 ? 1 : releaseMs));
@@ -109,7 +130,7 @@ class RealtimeLimiter {
 	class float processChannel(struct LimiterFollower* f, struct PedalLimiterParams* p, float x) {
 		if (f == null || p == null) { return x; }
 		if (p->ceiling <= 0.0f) { f->gain = 0.0f; return 0.0f; }
-		x = x != x ? 0.0f : (x < -4.0f ? -4.0f : (x > 4.0f ? 4.0f : x));
+		x = RealtimeEffectMath.pedalSample(x);
 		float magnitude = dspAbs(x);
 		if (magnitude > p->ceiling) {
 			float required = p->ceiling * RealtimeEffectMath.pedalReciprocal(magnitude);
@@ -126,6 +147,12 @@ class RealtimeLimiter {
 	class struct RealtimeLimiterParams studio(int sampleRate, float ceilingDb = -0.3f, float releaseMs = 80.0f, float inputGainDb = 0.0f, bool fast = false) {
 		if (sampleRate <= 0 || sampleRate > 768000 || !(releaseMs >= 10.0f && releaseMs <= 500.0f)) { throw "Invalid limiter timing"; }
 		if (!(ceilingDb >= -6.0f && ceilingDb <= 0.0f && inputGainDb >= -12.0f && inputGainDb <= 24.0f)) { throw "Invalid limiter levels"; }
+		return RealtimeLimiter.studioRealtime(sampleRate, ceilingDb, releaseMs, inputGainDb, fast);
+	}
+
+	/// Use a validated sample rate and controls in the studio preset ranges.
+	@realtime
+	class struct RealtimeLimiterParams studioRealtime(int sampleRate, float ceilingDb = -0.3f, float releaseMs = 80.0f, float inputGainDb = 0.0f, bool fast = false) {
 		struct RealtimeLimiterParams p = {};
 		p.ceiling = Math.exp(ceilingDb * 0.11512925465f);
 		p.releasePole = EffectControls.smoothingPole(sampleRate, releaseMs);
@@ -138,14 +165,17 @@ class RealtimeLimiter {
 	@realtime
 	private class bool valid(struct RealtimeLimiterParams p) { return p.ceiling > 0.0f && p.ceiling <= 1.0f && p.inputGain > 0.0f && p.inputGain <= 16.0f && p.releasePole >= 0.0f && p.releasePole < 1.0f && p.smoothingPole >= 0.0f && p.smoothingPole < 1.0f; }
 
-	/// Start a new interval for gain-reduction metering. Audio history is continuous.
+	/// Start a new interval for gain-reduction metering. Splitting a block
+	/// must never change the point at which an automated gain settles.
 	@realtime
 	class void beginBlock(struct RealtimeLimiterState* s) {
-		if (s == null) { return; }
-		s->minimumGain = 1.0f;
-		if (s->params.fast) {
-			s->moving = dspAbs(s->params.ceiling - s->ceiling) > 1.0e-6f || dspAbs(s->params.inputGain - s->inputGain) > 1.0e-6f;
-		}
+		if (s != null) { s->minimumGain = 1.0f; }
+	}
+
+	@realtime
+	private class bool moving(struct RealtimeLimiterState* s) {
+		float epsilon = s->params.fast ? 1.0e-6f : 0.0f;
+		return dspAbs(s->params.ceiling - s->ceiling) > epsilon || dspAbs(s->params.inputGain - s->inputGain) > epsilon;
 	}
 
 	/// Largest attenuation since beginBlock, reported as positive dB.
@@ -207,8 +237,7 @@ class RealtimeLimiter {
 			s->ceiling = p.ceiling;
 			s->inputGain = p.inputGain;
 		}
-		float epsilon = p.fast ? 1.0e-6f : 0.0f;
-		s->moving = dspAbs(p.ceiling - s->ceiling) > epsilon || dspAbs(p.inputGain - s->inputGain) > epsilon;
+		s->moving = RealtimeLimiter.moving(s);
 		return true;
 	}
 
@@ -219,40 +248,20 @@ class RealtimeLimiter {
 		if (s != null) { EffectControls.setTarget(&s->active, bypassed ? 0.0f : 1.0f, frames); }
 	}
 
-	@realtime
-	private class float clean(float x, bool fast) {
-		if (!fast) { x = dspSanitizeSample(x); }
-		return dspSanitizeSample(x < -64.0f ? -64.0f : (x > 64.0f ? 64.0f : x));
-	}
-
 	/// Advance a meter by one sample. The two measured endpoints straddle
 	/// three interpolated phases on the interval from n-6 to n-5.
 	@realtime
 	class float truePeak(struct TruePeakHistory* h, float x) {
 		if (h == null) { return 0.0f; }
-		float quarter[LIMITER_PEAK_TAPS] = {-0.0032019f, 0.0115918f, -0.0301370f, 0.0682180f, -0.1604764f, 0.8965631f, 0.2880677f, -0.1023622f, 0.0457222f, -0.0191925f, 0.0064745f, -0.0012672f};
-		float halfPhase[LIMITER_PEAK_TAPS] = {-0.0029629f, 0.0123980f, -0.0341969f, 0.0790548f, -0.1796219f, 0.6253289f, 0.6253289f, -0.1796219f, 0.0790548f, -0.0341969f, 0.0123980f, -0.0029629f};
 		int pos = h->cursor;
 		int mask = LIMITER_PEAK_HISTORY - 1;
-		h->samples[pos] = RealtimeLimiter.clean(x, false);
+		h->samples[pos] = dspLoudnessSample(x);
 		h->cursor = (pos + 1) & mask;
-		int center = pos - (LIMITER_PEAK_TAPS >> 1);
-		float peak = dspAbs(h->samples[center & mask]);
-		float end = dspAbs(h->samples[(center + 1) & mask]);
-		if (end > peak) { peak = end; }
-		float a = 0.0f;
-		float b = 0.0f;
-		float c = 0.0f;
-		for (int k = 0; k < LIMITER_PEAK_TAPS; k++) {
-			float v = h->samples[(pos - (LIMITER_PEAK_TAPS - 1) + k) & mask];
-			a += v * quarter[k];
-			b += v * halfPhase[k];
-			c += v * quarter[LIMITER_PEAK_TAPS - 1 - k];
-		}
-		if (dspAbs(a) > peak) { peak = dspAbs(a); }
-		if (dspAbs(b) > peak) { peak = dspAbs(b); }
-		if (dspAbs(c) > peak) { peak = dspAbs(c); }
-		return peak;
+		return dspTruePeak4xLocal(
+			h->samples[pos], h->samples[(pos - 1) & mask], h->samples[(pos - 2) & mask],
+			h->samples[(pos - 3) & mask], h->samples[(pos - 4) & mask], h->samples[(pos - 5) & mask],
+			h->samples[(pos - 6) & mask], h->samples[(pos - 7) & mask], h->samples[(pos - 8) & mask],
+			h->samples[(pos - 9) & mask], h->samples[(pos - 10) & mask], h->samples[(pos - 11) & mask]);
 	}
 
 	@realtime
@@ -284,7 +293,7 @@ class RealtimeLimiter {
 	@realtime
 	private class float envelope(struct RealtimeLimiterState* s, float minimum) {
 		float pole = s->params.releasePole;
-		s->released = minimum < s->released ? minimum : pole * s->released + (1.0f - pole) * minimum;
+		s->released = minimum < s->released ? minimum : dspPoleStep(s->released, minimum, pole);
 		int slot = s->boxCursor;
 		double scale = 1.0 / (double)LIMITER_ATTACK_WINDOW;
 		s->firstSum += (double)s->released - (double)s->first[slot];
@@ -306,13 +315,18 @@ class RealtimeLimiter {
 		if (s == null) { return y; }
 		s->primed = true;
 		if (s->moving) {
+			float previousCeiling = s->ceiling;
+			float previousGain = s->inputGain;
 			s->ceiling = EffectControls.smooth(s->ceiling, s->params.ceiling, s->params.smoothingPole);
 			s->inputGain = EffectControls.smooth(s->inputGain, s->params.inputGain, s->params.smoothingPole);
-			s->moving = s->ceiling != s->params.ceiling || s->inputGain != s->params.inputGain;
+			// A rounded float recurrence can reach a fixed point before
+			// the target. Repeating that step cannot change either gain.
+			bool advanced = previousCeiling != s->ceiling || previousGain != s->inputGain;
+			s->moving = advanced && RealtimeLimiter.moving(s);
 		}
 		bool fast = s->params.fast;
-		left = RealtimeLimiter.clean(left, fast);
-		right = RealtimeLimiter.clean(right, fast);
+		left = RealtimeEffectMath.studioSample(left, fast);
+		right = RealtimeEffectMath.studioSample(right, fast);
 		float peakL = RealtimeLimiter.truePeak(&s->left, left * s->inputGain);
 		float peakR = RealtimeLimiter.truePeak(&s->right, right * s->inputGain);
 		float peak = peakL > peakR ? peakL : peakR;

@@ -122,6 +122,17 @@ def test_the_cpu_vector_program_runs_alike_through_both_compilers(semantic_btrcc
     assert reference.returncode == 0, reference.stderr
     selfhost = _selfhost(semantic_btrcc, CORPUS_PROGRAM, tmp_path)
     assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost.stdout.encode("utf-8")
+    c_source = selfhost.stdout
+    # ISA selection guards the complete kernel. No operation in its loop
+    # reads the host feature mask or performs a separate feature test.
+    assert "if (__btrc_avx2_ready) { __btrc_avx2_kernel_combineWide(" in c_source
+    start = c_source.index("__btrc_avx2_kernel_combineWide(")
+    kernel = c_source[start : c_source.index("\n}", start)]
+    for operation in ("load", "shuffle", "fma", "store"):
+        assert f"__btrc_avx2_{operation}(" in kernel
+    assert "__builtin_cpu_supports" not in kernel and "__btrc_avx2_ready" not in kernel
+    assert "__btrc_simd8_fma(" in c_source
     golden = GOLDEN.read_text(encoding="utf-8")
     assert _run_c(reference_c.read_text(encoding="utf-8"), tmp_path, "reference") == golden
     assert _run_c(selfhost.stdout, tmp_path, "selfhost") == golden

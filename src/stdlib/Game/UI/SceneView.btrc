@@ -1,0 +1,301 @@
+//! Embed a scene by attaching its native view to a container. The window
+//! delivers frame ticks after the application's own updates, so the scene
+//! samples the same state that the application published on that tick.
+
+import Library.Core.Math;
+import Library.Core.Time.Timer;
+import Library.Game.Scene.Camera;
+import Library.Game.Scene.Scene;
+import Library.Game.Render.SceneRenderer;
+import Library.GPU.GPUReadback;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.UI.Native;
+import Library.UI.Native.GUICaptureLayer;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+
+/// A single asynchronous snapshot. Close it to abandon a pending copy.
+class SceneCapture {
+	private GPUReadback _copy;
+
+	public SceneCapture(GPUReadback copy) { self._copy = copy; }
+
+	/// True once image() can take the pixels. A failed copy sets error().
+	public bool poll() { return self._copy.poll() == GPU_READBACK_READY; }
+
+	/// A copy or submission failure, otherwise empty.
+	public string error() { return self._copy.error(); }
+
+	/// Takes the RGBA image once and releases the staging slot.
+	public Image image() { return self._copy.takeImage(); }
+
+	/// Releases a pending or unclaimed snapshot without waiting for the GPU.
+	public void close() { self._copy.close(); }
+
+	public bool isOpen() { return self._copy.isOpen(); }
+}
+
+/// One native child view, with its own frame demand and one reusable
+/// offscreen target. All operations run on the window's UI thread.
+class SceneView implements IGPUViewContent, IViewInteractionStateHandler, IWindowStateHandler, IWindowDisplayFrameHandler {
+	private Scene _scene;
+	private Camera _camera;
+	private IGPUView _view;
+	private SceneRenderer _renderer = SceneRenderer();
+	private CallbackScope _scope = CallbackScope();
+	private IDisplayFrameDemand? _frames;
+	private bool _closed = false;
+	private bool _visible = false;
+	private bool _presentable = false;
+	private bool _ready = false;
+	private bool _dirty = true;
+	private bool _playing = false;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private long long _revision = 0LL;
+	private long long _presented = -1LL;
+	private string _error = "";
+	private SceneRenderer? _snapshotRenderer;
+	private GPUTexture2D? _texture;
+	private GPUSurfaceRenderer? _offscreen;
+	private SceneCapture? _capture;
+	private double _acquireMillis = 0.0;
+	private double _renderMillis = 0.0;
+
+	/// Creates a native child for this window. Attach view() to any container.
+	public SceneView(IWindow window, Scene scene, Camera camera) {
+		self._scene = scene;
+		self._camera = camera;
+		self._view = GUI.createGPUView();
+		try {
+			var host = (IGPUViewHost?)self._view;
+			if (host == null) { throw "This GPU view cannot host a scene"; }
+			host.setSurfaceContent(self);
+			self._view.configure(GPUViewConfiguration().depth(GPU_DEPTH_FLOAT32));
+			var demand = (IDisplayFrameDemand?)window.onDisplayFrame(self, self._scope);
+			if (demand == null) { throw "This window cannot schedule embedded views"; }
+			self._frames = demand;
+			demand.setFrameDemand(false);
+			window.onStateChanged(self, self._scope);
+			self._view.onInteractionStateChanged(self, self._scope);
+			self.stateChanged(window.state());
+			self.interactionChanged(self._view.interactionState());
+		} catch (string failure) {
+			self._scope.cancel();
+			self._view.close();
+			throw failure;
+		}
+	}
+
+	/// The original native view handles layout, clipping and local input coordinates.
+	public IView view() { return self._view; }
+
+	/// Physical pixels per logical point on the current display.
+	public double backingScale() { return self._view.backingScale(); }
+
+	public int pixelWidth() { return self._view.pixelWidth(); }
+	public int pixelHeight() { return self._view.pixelHeight(); }
+
+	/// Prepares the device, component streams and shader programs without
+	/// acquiring a frame. A hidden scene can warm while its library is visible.
+	public bool ready() {
+		if (self._closed || !self._error.isEmpty()) { return false; }
+		if (!self._ready) {
+			self._ready = self._view.poll();
+			if (!self._ready) { self._error = self._view.error(); }
+		}
+		if (!self._ready) { return false; }
+		try { return self._renderer.warm(self._scene, self._view.frameRenderer()); }
+		catch (string failure) { self._error = failure; return false; }
+	}
+
+	public string error() { return self._error; }
+
+	/// Last revision successfully submitted to the window. Captures leave it unchanged.
+	public long long presentedRevision() { return self._presented; }
+
+	/// Time spent acquiring the last submitted frame, in milliseconds.
+	public double acquireMillis() { return self._acquireMillis; }
+
+	/// Time encoding that frame, excluding acquisition and submission.
+	public double renderMillis() { return self._renderMillis; }
+
+	private GPUSurfaceRenderer? measuredSurface(bool offscreen) {
+		if (self._closed) { return null; }
+		if (offscreen) { return self._offscreen; }
+		return self._ready ? self._view.frameRenderer() : null;
+	}
+
+	/// Number of completed frames for which the backend reported GPU time.
+	public unsigned long long gpuFramesMeasured(bool offscreen = false) {
+		var surface = self.measuredSurface(offscreen);
+		return surface == null ? 0ULL : surface.gpuFramesMeasured();
+	}
+
+	/// GPU execution time of the latest measured frame, or zero until available.
+	public unsigned long long gpuNanoseconds(bool offscreen = false) {
+		var surface = self.measuredSurface(offscreen);
+		if (surface == null) { return 0ULL; }
+		long long elapsed = surface.gpuNanoseconds();
+		return elapsed > 0LL ? (unsigned long long)elapsed : 0ULL;
+	}
+
+	private void schedule() {
+		var frames = self._frames;
+		bool drawable = self._visible && self._presentable && self._width > 0.0 && self._height > 0.0;
+		if (frames != null) { frames.setFrameDemand(drawable && (self._dirty || self._playing) && self._error.isEmpty()); }
+	}
+
+	/// Coalesces updates before the next display tick. Omit the revision when
+	/// only the presentation changed, for example after a resize.
+	public void requestRedraw(long long revision = -1LL) {
+		if (revision >= 0LL) { self._revision = revision; }
+		self._dirty = true;
+		self.schedule();
+	}
+
+	/// Requests continuous presentation while visible. Leave this off when
+	/// another clock already publishes changes with requestRedraw.
+	public void setPlaying(bool active) { self._playing = active; self.schedule(); }
+
+	public void surfaceArranged(double width, double height) {
+		if (width == self._width && height == self._height) { return; }
+		self._width = width;
+		self._height = height;
+		self.requestRedraw();
+	}
+
+	public void interactionChanged(ViewInteractionState state) {
+		// A view moved between native hosts may now use a different device.
+		self._ready = false;
+		self._visible = state.effectiveEligible && state.layoutParticipating && state.exposure != WINDOW_EXPOSURE_NOT_EXPOSED;
+		self.requestRedraw();
+	}
+
+	public void stateChanged(WindowState state) {
+		self._presentable = state.presentable;
+		self.requestRedraw();
+	}
+
+	public void displayFrame(DisplayFrameEvent event) { self.flush(); }
+
+	/// For synchronous input checks, attempts one pending presentation now.
+	/// A hidden surface or unavailable drawable leaves the revision pending.
+	public bool flush() {
+		if (self._closed || (!self._dirty && !self._playing)) { return false; }
+		if (!self._view.isVisible()) {
+			self._visible = false;
+			self.schedule();
+			return false;
+		}
+		long long revision = self._revision;
+		self._dirty = false;
+		bool submitted = false;
+		try {
+			submitted = self.ready() && self.draw(self._renderer, null, self.backingScale(), false);
+			if (submitted) { self._presented = revision; }
+			else { self._dirty = true; }
+		} catch (string failure) { self._error = failure; }
+		self.schedule();
+		return submitted;
+	}
+
+	private bool draw(SceneRenderer renderer, GPUSurfaceRenderer? target, double scale, bool capture) {
+		long long start = MonotonicClock.nanoseconds();
+		var state = target == null ? self._view.beginFrame(0.0, 0.0, 0.0) : target.beginFrame(0.0, 0.0, 0.0);
+		// The provider can replace its renderer while resizing in beginFrame.
+		var frame = target == null ? self._view.frameRenderer() : target;
+		if (state == GPU_SURFACE_FRAME_UNAVAILABLE) { throw frame.error().isEmpty() ? "Scene frame unavailable" : frame.error(); }
+		if (state != GPU_SURFACE_FRAME_READY) { return false; }
+		unsigned long long number = frame.frameNumber();
+		try {
+			long long acquired = MonotonicClock.nanoseconds();
+			if (!renderer.draw(self._scene, self._camera, frame, scale)) { return false; }
+			long long encoded = MonotonicClock.nanoseconds();
+			if (capture) {
+				var copy = GPUReadback.create(frame, frame.width() * frame.height());
+				if (!copy.submit()) { throw copy.error(); }
+				self._capture = SceneCapture(copy);
+			} else if (!frame.present()) { throw frame.error(); }
+			self._acquireMillis = (double)(acquired - start) * 0.000001;
+			self._renderMillis = (double)(encoded - acquired) * 0.000001;
+			return true;
+		} finally {
+			if (frame.frameActive(number)) { frame.discardFrame(); }
+		}
+	}
+
+	private void releaseTarget() {
+		var renderer = self._snapshotRenderer;
+		self._snapshotRenderer = null;
+		if (renderer != null) { renderer.close(); }
+		var surface = self._offscreen;
+		var texture = self._texture;
+		self._offscreen = null;
+		self._texture = null;
+		if (surface != null) { surface.close(); }
+		if (texture != null) { texture.close(); }
+	}
+
+	private bool renderSnapshot(int width, int height, double scale, bool capture) {
+		if (!self.ready()) { return false; }
+		var pending = self._capture;
+		if (pending != null && pending.isOpen()) { return false; }
+		if (width == 0 && height == 0) { width = self.pixelWidth(); height = self.pixelHeight(); }
+		if (scale == 0.0) { scale = self.backingScale(); }
+		if (width <= 0 || height <= 0 || !(scale > 0.0) || !Math.isFinite(scale)) { return false; }
+		var native = self._view.frameRenderer();
+		var surface = self._offscreen;
+		if (surface == null || surface.device() != native.device() || surface.width() != width || surface.height() != height || surface.format() != native.format()) {
+			self.releaseTarget();
+			var texture = GPUTexture2D.create(native.device(), width, height, native.format(), GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE);
+			self._texture = texture;
+			surface = GPUSurfaceRenderer.offscreen(native.device(), texture, true);
+			self._offscreen = surface;
+			surface.configure(self._view.configuration());
+		}
+		// Preparation is surface-specific. A snapshot must never invalidate
+		// the live view's pipelines or its in-flight frame buffers.
+		var renderer = self._snapshotRenderer;
+		if (renderer == null) {
+			renderer = SceneRenderer();
+			self._snapshotRenderer = renderer;
+		}
+		return renderer.warm(self._scene, surface) && self.draw(renderer, surface, scale, capture);
+	}
+
+	/// Draws without presenting or reading pixels, for warmup and benchmarks.
+	public bool renderOffscreen(int width, int height, double scale) {
+		return self.renderSnapshot(width, height, scale, false);
+	}
+
+	/// Captures current scene state independently of window visibility.
+	/// Returns null while warming up or when another snapshot is outstanding.
+	public SceneCapture? capture(int width = 0, int height = 0, double scale = 0.0) {
+		return self.renderSnapshot(width, height, scale, true) ? self._capture : null;
+	}
+
+	/// Places a completed scene image in the native hierarchy for GUI.capture.
+	public GUICaptureLayer captureLayer(Image pixels) { return GUICaptureLayer(self._view, pixels); }
+
+	public void surfaceClosing() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self._frames = null;
+		self._scope.cancel();
+		var pending = self._capture;
+		self._capture = null;
+		if (pending != null) { pending.close(); }
+		self.releaseTarget();
+		self._renderer.close();
+	}
+
+	/// Close a detached scene. An attached scene closes with its parent.
+	public CallbackCancellation close() { return self._view.close(); }
+
+	public CallbackCancellation pollClose() { return self._view.pollClose(); }
+}

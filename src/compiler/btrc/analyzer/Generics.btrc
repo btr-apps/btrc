@@ -95,7 +95,7 @@ class RealtimePayloadRules {
 
 	class string requirement(string base) {
 		if (base == "OwnedBuffer") { return "must be realtime POD without managed or atomic ownership"; }
-		if (base == "AtomicBuffer" || base == "Atomic") { return "must be bool, int, uint, or a raw pointer"; }
+		if (base == "AtomicBuffer" || base == "Atomic") { return SemanticTypeSystem.atomicPayloadRequirement(); }
 		return "must be realtime POD without managed ownership";
 	}
 
@@ -114,7 +114,7 @@ class RealtimePayloadRules {
 			return canonical.base != "string" && canonical.base != "Atomic" && canonical.base != "Span" && !analyzed.isClass(canonical.base) && !analyzed.isGenericClass(canonical.base) && !analyzed.isInterface(canonical.base);
 		}
 		if (canonical.isConst || canonical.isVolatile) { return false; }
-		return canonical.base == "bool" || canonical.base == "int" || canonical.base == "signed" || canonical.base == "signed int" || canonical.base == "uint" || canonical.base == "unsigned" || canonical.base == "unsigned int";
+		return !SemanticTypeSystem.atomicScalarFamily(canonical.base).isEmpty();
 	}
 
 	/* Whether a value is shallow-copyable realtime plain data. */
@@ -1273,7 +1273,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			if (!methodSubs.has(gp)) { ok = false; }
 			else {
 				Node arg = methodSubs.get(gp);
-				if (TypeIdentity.referencesNames(arg, tparams)) { ok = false; }
+				if (call.genericArgs().length == 0 && TypeIdentity.referencesNames(arg, tparams)) { ok = false; }
 				else { methodArgs.push(arg); }
 			}
 			mp = mp + 1;
@@ -1451,6 +1451,17 @@ class GenericSpecializer implements IParallelBodyTask {
      * method parameter's declared type (after class-level substitution) against
      * the corresponding argument's inferred type. Writes results into `subs`. */
 	private void inferMethodTypeArgs(Node call, Node method, Map<string, Node> classSubs, Analyzed a, OperatorSemantics operators, Map<string, Node> vt, Map<string, Node> activeSubs, Map<string, Node> subs) {
+		/* Written arguments belong to the caller. A receiver or callee
+		 * parameter with the same spelling must not capture them. */
+		if (call.genericArgs().length > 0) {
+			if (call.genericArgs().length != method.genericParams().length || method.genericValueParams().length > 0) { return; }
+			for (int index = 0; index < method.genericParams().length; index++) {
+				Node argument = call.genericArgs().get(index);
+				if (activeSubs.length > 0) { argument = SemanticTypeSystem.resolveGenericType(argument, activeSubs, a); }
+				subs.put(method.genericParams().get(index), argument);
+			}
+			return;
+		}
 		/* Set of method type-param names. */
 		Map<string, bool> tparams = {};
 		int t = 0;
@@ -2225,6 +2236,9 @@ class GenericSpecializer implements IParallelBodyTask {
 		Vector<Node> pending = [root];
 		while (pending.length > 0) {
 			Node e = pending.pop();
+			if (e.kind == NK_CALL_EXPR && e.genericArgsStorage != null) {
+				SemanticTypeSystem.upgradeTypeGenericArgs(e, a, unresolved);
+			}
 			if (e.kind == NK_NEW_EXPR) {
 				SemanticTypeSystem.upgradeTypeGenericArgs(e.type, a, unresolved);
 			}
@@ -3574,7 +3588,7 @@ class GenericSpecializer implements IParallelBodyTask {
 		for gp in methodDecl.genericParams() {
 			if (!methodSubs.has(gp)) { ok = false; break; }
 			Node arg = methodSubs.get(gp);
-			if (TypeIdentity.referencesNames(arg, tparams)) { ok = false; break; }
+			if (call.genericArgs().length == 0 && TypeIdentity.referencesNames(arg, tparams)) { ok = false; break; }
 			methodArgs.push(arg);
 		}
 		if (!ok) {

@@ -61,6 +61,15 @@ class ShimSlider extends ShimNodeView implements ISlider {
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
+	public bool commitValue(double value) {
+		if (!self.isOpen() || !self._enabled || !self.node().effectiveEligible() || self._interaction.inert()) { return false; }
+		var range = self._interaction.range();
+		if (!(value >= range.minimum && value <= range.maximum)) { return false; }
+		self.changed((int)BTRC_SHIM_SLIDER_ASSISTIVE_VALUE, value);
+		self.show();
+		return true;
+	}
+
 	public void controlEvent(BtrcShimEvent* event) {
 		if (!self._enabled || !self.node().effectiveEligible() || self._interaction.inert()) { return; }
 		unsigned int type = event->type;
@@ -96,8 +105,10 @@ class ShimSlider extends ShimNodeView implements ISlider {
 			return;
 		}
 		UIRangeAdjustment adjustment = UI_RANGE_ADJUST_NONE;
-		if (change == (int)BTRC_SHIM_SLIDER_STEP_BACKWARD || change == (int)BTRC_SHIM_SLIDER_PAGE_BACKWARD) { adjustment = UI_RANGE_ADJUST_SMALL_DECREMENT; }
-		else if (change == (int)BTRC_SHIM_SLIDER_STEP_FORWARD || change == (int)BTRC_SHIM_SLIDER_PAGE_FORWARD) { adjustment = UI_RANGE_ADJUST_SMALL_INCREMENT; }
+		if (change == (int)BTRC_SHIM_SLIDER_STEP_BACKWARD) { adjustment = UI_RANGE_ADJUST_SMALL_DECREMENT; }
+		else if (change == (int)BTRC_SHIM_SLIDER_STEP_FORWARD) { adjustment = UI_RANGE_ADJUST_SMALL_INCREMENT; }
+		else if (change == (int)BTRC_SHIM_SLIDER_PAGE_BACKWARD) { adjustment = UI_RANGE_ADJUST_LARGE_DECREMENT; }
+		else if (change == (int)BTRC_SHIM_SLIDER_PAGE_FORWARD) { adjustment = UI_RANGE_ADJUST_LARGE_INCREMENT; }
 		else if (change == (int)BTRC_SHIM_SLIDER_START) { adjustment = UI_RANGE_ADJUST_MINIMUM; }
 		else if (change == (int)BTRC_SHIM_SLIDER_END) { adjustment = UI_RANGE_ADJUST_MAXIMUM; }
 		if (adjustment == UI_RANGE_ADJUST_NONE || self._interaction.active()) { return; }
@@ -123,6 +134,8 @@ class ShimSlider extends ShimNodeView implements ISlider {
 
 	public SliderRange range() { self.node().requireOpen(); return self._interaction.range(); }
 
+	public void setAdjustmentStep(double amount) { self.node().requireOpen(); self._interaction.setAdjustmentStep(amount); }
+
 	private void modelChanged() { self.show(); }
 
 	public void setRange(double minimum, double maximum, double step) { self.node().requireOpen(); if (self._interaction.setRange(minimum, maximum, step)) { self.modelChanged(); } }
@@ -139,7 +152,19 @@ class ShimSlider extends ShimNodeView implements ISlider {
 
 	public double value() { self.node().requireOpen(); return self._interaction.value(); }
 
+	public bool isCurrent(SliderControlEvent event) {
+		return self.isOpen() && self._interaction.isCurrent(event, self.node().generation());
+	}
+
+	public bool restoreInteraction(SliderControlEvent event) {
+		if (!self.isOpen() || !self._interaction.restoreInteraction(event, self.node().generation())) { return false; }
+		self.show();
+		return true;
+	}
+
 	public void setValue(double value) { self.node().requireOpen(); if (self._interaction.setValue(value)) { self.modelChanged(); } }
+
+	public void bindValue(double value) { self.node().requireOpen(); self._interaction.bindValue(value); self.modelChanged(); }
 
 	public void setDefaultValue(double value) { self.node().requireOpen(); self._interaction.setDefaultValue(value); }
 

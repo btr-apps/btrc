@@ -779,61 +779,93 @@ class IRVerifier:
         self.validate_schema()
         self._functions = {function.name: function for function in self.module.function_defs}
         self._validate_register_storage()
-        self._validate_jumps()
-        self._validate_error_return()
+        self._validate_control_flow()
         self.validate_java_adapters()
         self.validate_type_declarations()
         for unit in self.module.native_units.values():
             IRVerifier(unit).validate()
 
-    def _validate_jumps(self) -> None:
-        if not self._jump_nodes:
+    def _validate_control_flow(self) -> None:
+        """Resolve jumps and error-return names once per affected body.
+
+        Preserve jump diagnostics ahead of error-return diagnostics even when
+        the malformed unwind is in an earlier function.
+        """
+        if not self._control_owners:
             return
         visited: set[int] = set()
+        first_error = None
         for function in self.module.function_defs:
-            self._validate_jump_body(function.body, visited)
+            if id(function) in self._control_owners:
+                error = self._validate_jump_body(function.body, visited, function)
+                first_error = first_error or error
         for declaration in self.module.objective_c_classes:
             for method in declaration.methods:
-                self._validate_jump_body(method.body, visited)
+                if id(method) in self._control_owners:
+                    error = self._validate_jump_body(method.body, visited)
+                    first_error = first_error or error
         if visited != self._jump_nodes:
             raise ValueError("IR goto and label require a function body")
+        if first_error:
+            raise ValueError(first_error)
 
-    def _validate_error_return(self) -> None:
-        """The error-return control fields name what the function defines.
-
-        A call's ``unwind`` and a function's ``error_exit`` are labels of that
-        function, and ``error_state`` is one of its locals. A module lowered
-        without error returns carries none of them
-        (docs/design/error-return-exceptions.md, section 2.3).
-        """
-
-        for function in self.module.function_defs:
-            if not (self._has_unwind or function.error_exit or function.error_state):
-                continue
-            labels: set[str] = set()
-            locals_: set[str] = set()
-            unwinds: list[str] = []
-            for node in function.walk():
-                if isinstance(node, IRLabel):
-                    labels.add(node.name)
-                elif isinstance(node, IRVarDecl):
-                    locals_.add(node.name)
-                elif isinstance(node, IRCall) and node.unwind:
-                    unwinds.append(node.unwind)
-            for name in unwinds:
-                if name not in labels:
-                    raise ValueError(f"IR call unwind '{name}' has no label in function '{function.name}'")
-            if function.error_exit and function.error_exit not in labels:
-                raise ValueError(f"IR error exit '{function.error_exit}' has no label in function '{function.name}'")
-            if function.error_state and function.error_state not in locals_:
-                raise ValueError(
-                    f"IR error state '{function.error_state}' is not a local of function '{function.name}'"
-                )
-
-    def _validate_jump_body(self, body, visited) -> None:
+    def _validate_jump_body(self, body, visited, function: IRFunctionDef | None = None) -> str | None:
         labels = {}
         jumps = []
-        self._collect_jump_sites(body, labels, jumps, visited)
+        unwinds = []
+        state_found = False
+        nested_error = None
+        pending = [body]
+        scopes = []
+        ends = []
+        while pending:
+            # Restore scope when the stack has only the older siblings left.
+            while ends and ends[-1] == len(pending):
+                ends.pop()
+                scopes.pop()
+            value = pending.pop()
+            if isinstance(value, (list, tuple)):
+                pending.extend(reversed(value))
+                continue
+            if not isinstance(value, IRNode):
+                continue
+            if isinstance(value, IRObjectiveCBlock):
+                error = self._validate_jump_body(value.body, visited)
+                nested_error = nested_error or error
+                continue
+            if isinstance(value, (IRGoto, IRLabel)):
+                # Only a jump or label needs a snapshot of its lexical path.
+                path = []
+                region = None
+                for index, scope in enumerate(scopes):
+                    if isinstance(scope, IRStmtExpr):
+                        raise ValueError("IR goto and label cannot appear in a statement expression")
+                    if isinstance(scope, (IRBlock, IRCase)):
+                        path.append(id(scope))
+                    else:
+                        # Each protected arm has its own block inside the boundary.
+                        region = id(scopes[index + 1])
+                if not path:
+                    raise ValueError("IR goto and label cannot appear in a statement expression")
+                visited.add(id(value))
+                if isinstance(value, IRGoto):
+                    jumps.append((value, path, region))
+                else:
+                    if value.name in labels:
+                        raise ValueError(f"Duplicate IR label '{value.name}' in this function")
+                    labels[value.name] = (path, region)
+                continue
+            if isinstance(value, IRCall) and value.unwind:
+                unwinds.append(value.unwind)
+            if isinstance(value, IRVarDecl) and function and value.name == function.error_state:
+                state_found = True
+            traversed, boundary = self._jump_fields(type(value))
+            if boundary or isinstance(value, (IRBlock, IRCase, IRStmtExpr)):
+                scopes.append(value)
+                ends.append(len(pending))
+            for name in traversed:
+                pending.append(getattr(value, name))
+
         targeted = set()
         for jump, path, region in jumps:
             if jump.name not in labels:
@@ -844,41 +876,23 @@ class IRVerifier:
             if region != target_region:
                 raise ValueError(f"IR goto '{jump.name}' crosses an exception or autorelease boundary")
             targeted.add(jump.name)
-        for name in labels.keys() - targeted:
-            raise ValueError(f"IR label '{name}' has no goto in this function")
+        for name in labels:
+            if name not in targeted:
+                raise ValueError(f"IR label '{name}' has no goto in this function")
 
-    def _collect_jump_sites(self, body, labels, jumps, visited) -> None:
-        pending = [(body, (), None, False)]
-        while pending:
-            value, path, region, in_expression = pending.pop()
-            if isinstance(value, (list, tuple)):
-                pending.extend((item, path, region, in_expression) for item in reversed(value))
-                continue
-            if not isinstance(value, IRNode):
-                continue
-            if isinstance(value, IRObjectiveCBlock):
-                self._validate_jump_body(value.body, visited)
-                continue
-            if isinstance(value, (IRBlock, IRCase)):
-                path = (*path, id(value))
-            in_expression = in_expression or isinstance(value, IRStmtExpr)
-            if isinstance(value, (IRGoto, IRLabel)):
-                if in_expression or not path:
-                    raise ValueError("IR goto and label cannot appear in a statement expression")
-                visited.add(id(value))
-                if isinstance(value, IRGoto):
-                    jumps.append((value, path, region))
-                else:
-                    if value.name in labels:
-                        raise ValueError(f"Duplicate IR label '{value.name}' in this function")
-                    labels[value.name] = (path, region)
-                continue
-            traversed, boundary = self._jump_fields(type(value))
-            for name in traversed:
-                child_region = (id(value), name) if boundary and name in self._BOUNDARY_FIELDS else region
-                pending.append((getattr(value, name), path, child_region, in_expression))
-
-    _BOUNDARY_FIELDS: ClassVar[frozenset[str]] = frozenset({"body", "failure", "allocation_failure"})
+        if nested_error:
+            return nested_error
+        for name in unwinds:
+            if name not in labels:
+                if function is None:
+                    return f"IR call unwind '{name}' has no label in this function"
+                return f"IR call unwind '{name}' has no label in function '{function.name}'"
+        if function:
+            if function.error_exit and function.error_exit not in labels:
+                return f"IR error exit '{function.error_exit}' has no label in function '{function.name}'"
+            if function.error_state and not state_found:
+                return f"IR error state '{function.error_state}' is not a local of function '{function.name}'"
+        return None
     _JUMP_FIELDS: ClassVar[dict[type, tuple[tuple[str, ...], bool]]] = {}
 
     @classmethod
@@ -1235,7 +1249,8 @@ class IRVerifier:
 
         self._has_register_storage = False
         self._jump_nodes: set[int] = set()
-        self._has_unwind = False
+        self._control_owners: set[int] = set()
+        owner = 0
         if self.module.language not in ("c", "objective-c", "c++"):
             raise ValueError("unsupported IR translation-unit language")
         if not isinstance(self.module.native_units, dict):
@@ -1261,7 +1276,14 @@ class IRVerifier:
                 relevant = checked[node_type] = issubclass(node_type, self._SCHEMA_TYPES)
             if not relevant:
                 continue
+            # The schema walk is preorder. Block literals are validated
+            # independently inside the owning function or native method.
+            if isinstance(node, (IRFunctionDef, IRObjectiveCMethod)):
+                owner = id(node)
+                if isinstance(node, IRFunctionDef) and (node.error_exit or node.error_state):
+                    self._control_owners.add(owner)
             if isinstance(node, (IRGoto, IRLabel)):
+                self._control_owners.add(owner)
                 self._jump_nodes.add(id(node))
                 if not isinstance(node.name, str) or not node.name.isascii() or not node.name.isidentifier():
                     raise ValueError("IR goto and label require identifier names")
@@ -1272,7 +1294,7 @@ class IRVerifier:
             if isinstance(node, IRCall) and node.unwind != "":
                 if not isinstance(node.unwind, str) or not node.unwind.isascii() or not node.unwind.isidentifier():
                     raise ValueError("IRCall.unwind requires a label name")
-                self._has_unwind = True
+                self._control_owners.add(owner)
             if isinstance(node, (IRAddressOf, IRDesignation, IRInitializerList, IRCompoundLiteral)):
                 self._validate_initializer_or_address(node, designations, designation_slots)
             if isinstance(node, (IRFunctionDecl, IRFunctionDef)) and node.c_linkage:

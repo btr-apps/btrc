@@ -4,6 +4,7 @@
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
+import Library.UI.Layout.ScrollExtents;
 import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.IView;
 
@@ -50,7 +51,9 @@ interface IRecycledListBackend {
 /// viewport. Slots are numbered from 0 in the order they were created.
 class RecycledSlots {
 	private IRecycledRows _rows;
+	private IRecycledRowRefresh? _refresh;
 	private Vector<IView> _views = [];
+	private Vector<IView> _closing = [];
 	private Vector<int> _kinds = [];
 	private Vector<int> _boundRows = [];
 	private Vector<long long> _keys = [];
@@ -71,6 +74,17 @@ class RecycledSlots {
 	public RecycledSlots(IRecycledRows rows) {
 		if (rows == null) { throw "RecycledSlots: the rows are missing"; }
 		self._rows = rows;
+		self._refresh = (IRecycledRowRefresh?)rows;
+	}
+
+	/// Initializes the row geometry once for either native or ring placement.
+	public ScrollExtents initialExtents() {
+		int count = self._rows.count();
+		var fixed = (IUniformRecycledRows?)self._rows;
+		double estimate = fixed != null ? fixed.uniformHeight() : (count > 0 ? self._rows.height(0) : 44.0);
+		var extents = fixed != null ? ScrollExtents.uniform(estimate) : ScrollExtents(estimate > 0.0 ? estimate : 44.0);
+		extents.resize(count);
+		return extents;
 	}
 
 	/// The rows the slots show.
@@ -128,7 +142,7 @@ class RecycledSlots {
 		self._views.push(view);
 		self._kinds.push(kind);
 		self._boundRows.push(-1);
-		self._keys.push(0LL);
+		self._keys.push(-1LL);
 		self._nextFree.push(-1);
 		self._placedTop.push(-1.0);
 		self._placedWidth.push(-1.0);
@@ -163,16 +177,26 @@ class RecycledSlots {
 		self._freeHeads.set(kind, slot);
 	}
 
-	/// Binds a slot to a row of its kind, unbinding the row it showed first.
+	/// Binds a slot to a row of its kind. A stable key can opt into a
+	/// content refresh without interrupting a live control.
 	///
 	/// @param slot the slot
 	/// @param row the row
 	public void bind(int slot, int row) {
 		self.requireSlot(slot);
-		if (self._boundRows.get(slot) >= 0) { self.unbind(slot); }
 		int kind = self._kinds.get(slot);
+		long long key = self._rows.key(row);
+		if (self._boundRows.get(slot) >= 0) {
+			var refresh = self._refresh;
+			if (refresh != null && self._keys.get(slot) == key) {
+				self._boundRows.set(slot, row);
+				refresh.refreshRow(self._views.get(slot), kind, row);
+				return;
+			}
+			self.unbind(slot);
+		}
 		self._boundRows.set(slot, row);
-		self._keys.set(slot, self._rows.key(row));
+		self._keys.set(slot, key);
 		self._binds++;
 		self._rows.bind(self._views.get(slot), kind, row);
 	}
@@ -185,6 +209,7 @@ class RecycledSlots {
 		int row = self._boundRows.get(slot);
 		if (row < 0) { return; }
 		self._boundRows.set(slot, -1);
+		self._keys.set(slot, -1LL);
 		self._unbinds++;
 		self._rows.unbind(self._views.get(slot), self._kinds.get(slot), row);
 	}
@@ -194,10 +219,15 @@ class RecycledSlots {
 	///
 	/// @param slot the slot
 	/// @param row the row's new index
-	public void follow(int slot, int row) {
+	/// @param refreshing true if a content refresh will follow this move
+	public void follow(int slot, int row, bool refreshing = false) {
 		self.requireSlot(slot);
-		if (self._boundRows.get(slot) < 0) { throw "RecycledSlots: an unbound slot cannot follow a row"; }
+		int previous = self._boundRows.get(slot);
+		if (previous < 0) { throw "RecycledSlots: an unbound slot cannot follow a row"; }
+		if (previous == row) { return; }
 		self._boundRows.set(slot, row);
+		var refresh = self._refresh;
+		if (!refreshing && refresh != null) { refresh.refreshRow(self._views.get(slot), self._kinds.get(slot), row); }
 	}
 
 	/// A slot's view.
@@ -218,7 +248,7 @@ class RecycledSlots {
 		return self._boundRows.get(slot);
 	}
 
-	/// The key of the row a slot was bound to.
+	/// Key of the bound row, or -1 for a free slot.
 	public long long keyOf(int slot) {
 		self.requireSlot(slot);
 		return self._keys.get(slot);
@@ -279,7 +309,10 @@ class RecycledSlots {
 		var state = CALLBACK_CANCELLATION_COMPLETE;
 		for view in self._views {
 			var closed = view.close();
-			if (closed != CALLBACK_CANCELLATION_COMPLETE) { state = closed; }
+			if (closed != CALLBACK_CANCELLATION_COMPLETE) {
+				self._closing.push(view);
+				state = closed;
+			}
 		}
 		self._views.clear();
 		self._kinds.clear();
@@ -293,6 +326,17 @@ class RecycledSlots {
 		for (int kind = 0; kind < self._freeHeads.length; kind++) {
 			self._freeHeads.set(kind, -1);
 			self._ofKind.set(kind, 0);
+		}
+		return state;
+	}
+
+	/// Finish closing detached views without repeating unbind callbacks.
+	public CallbackCancellation pollClosedViews() {
+		var state = CALLBACK_CANCELLATION_COMPLETE;
+		for (int i = self._closing.length - 1; i >= 0; i--) {
+			var result = self._closing.get(i).pollClose();
+			if (result == CALLBACK_CANCELLATION_COMPLETE) { self._closing.remove(i); }
+			else { state = result; }
 		}
 		return state;
 	}

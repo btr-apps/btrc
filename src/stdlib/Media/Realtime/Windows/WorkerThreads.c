@@ -61,6 +61,18 @@ long long btrcRealtimePlatformNow(void) {
     return (long long)(seconds * 1000000000LL + rest * 1000000000LL / ticks);
 }
 
+long long btrcRealtimeMonotonicNanoseconds(void) { return btrcRealtimePlatformNow(); }
+
+long long btrcRealtimeCpuNanoseconds(int process) {
+    FILETIME created, exited, kernel, user;
+    BOOL ok = process ? GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)
+                      : GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
+    if (!ok) return 0;
+    uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+    uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+    return (long long)((k + u) * 100ULL);
+}
+
 void btrcRealtimePlatformSleep(long long nanoseconds) {
     if (nanoseconds <= 0) { return; }
     DWORD milliseconds = (DWORD)((nanoseconds + 999999LL) / 1000000LL);
@@ -73,11 +85,31 @@ static HANDLE registerProAudio(DWORD *task) {
     return handle;
 }
 
+/* Unlike a pool worker, an external driver owns its own MMCSS registration. */
+static _Thread_local HANDLE driverTask;
+static _Thread_local int driverPriority = THREAD_PRIORITY_ERROR_RETURN;
+
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
     (void)periodNanoseconds;
+    if (driverTask || driverPriority != THREAD_PRIORITY_ERROR_RETURN) return 1;
     DWORD task = 0;
-    if (registerProAudio(&task) != NULL) { return 1; }
-    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) ? 1 : 0;
+    driverTask = registerProAudio(&task);
+    if (driverTask) return 1;
+    int previous = GetThreadPriority(GetCurrentThread());
+    if (previous == THREAD_PRIORITY_ERROR_RETURN || !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) return 0;
+    driverPriority = previous;
+    return 1;
+}
+
+int btrcRealtimeDemoteCurrentThread(void) {
+    if (driverTask) {
+        if (!AvRevertMmThreadCharacteristics(driverTask)) return 0;
+        driverTask = NULL;
+    } else if (driverPriority != THREAD_PRIORITY_ERROR_RETURN) {
+        if (!SetThreadPriority(GetCurrentThread(), driverPriority)) return 0;
+        driverPriority = THREAD_PRIORITY_ERROR_RETURN;
+    }
+    return 1;
 }
 
 int btrcRealtimePlatformPerformanceCores(void) {

@@ -1,0 +1,470 @@
+//! Control-thread policy for the shared decoded-block cache. A plan borrows
+//! the active span banks and lease headers only while the gate is held.
+//! No list of blocks is materialized, even for an unbounded timeline.
+
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Transport.StreamState;
+import Library.Media.Transport.StreamingBanks;
+import Library.Media.Transport.StreamingPool;
+import Library.Media.Transport.StreamingStore;
+
+enum StreamingPriority {
+	STREAM_PLAYBACK,
+	STREAM_START,
+	STREAM_PIN,
+	STREAM_SEEK,
+	STREAM_OPENING
+};
+
+struct StreamingPass {
+	struct StreamPlan* state;
+	int pins;
+	bool full;
+	bool marking;
+};
+
+struct StreamingBlockRange {
+	long long first;
+	long long last;
+};
+
+// One per outstanding range. Only the release word crosses the render boundary.
+// A second half-open interval covers a loop wrap without loading the
+// potentially very long stretch between the two ends of the loop.
+class StreamingReservation {
+	public StreamingReservation? next = null;
+	public struct StreamWindow* window = null;
+	public long long first = 0LL;
+	public long long end = 0LL;
+	public long long ahead = 0LL;
+	public long long second = 0LL;
+	public long long secondEnd = 0LL;
+	public bool admitted = false;
+	public long long validation = 0LL;
+	private AtomicBuffer<uint> _held;
+	private Atomic<long long> _published;
+
+	public StreamingReservation() {
+		self._held = new AtomicBuffer<uint>((size_t)1);
+		if (!self._held.opened()) { throw "Cannot allocate stream window admission"; }
+		self._held.borrow()->init(0u);
+		self._published.init(0LL);
+	}
+
+	public Atomic<uint>* flag() { return self._held.borrow(); }
+	public bool held() { return self.flag()->load(MemoryOrder.ACQUIRE) != 0u; }
+
+	// One coordinator writes this counter. A retry, discarded decode or
+	// a revision probe must never extend the owner's idle deadline.
+	public void published() { self._published.fetchAdd(1LL, MemoryOrder.RELEASE); }
+	public long long progress() { return self._published.load(MemoryOrder.ACQUIRE); }
+}
+
+/// Converts timeline positions and plans read-ahead for all active groups.
+class StreamingPlanner {
+	/// Computes floor or ceil of frame * toRate / fromRate with a saturated result.
+	/// Keep the integer dividend below 2^52 so converting the binary64 quotient
+	/// to an integer gives its exact floor, even just below a whole sample.
+	@realtime
+	class long long scale(long long frame, int fromRate, int toRate, bool roundUp, float* fraction) {
+		if (fraction != null) { *fraction = 0.0f; }
+		if (frame <= 0LL || fromRate <= 0 || toRate <= 0) { return 0LL; }
+		if (fromRate == toRate) { return frame; }
+		long long whole = 0LL;
+		long long remainder = 0LL;
+		if (frame < (1LL << 32) && toRate <= (1 << 20)) {
+			long long numerator = frame * toRate;
+			whole = (long long)((double)numerator / (double)fromRate);
+			remainder = numerator - whole * fromRate;
+		} else {
+			// Four 20-bit digits cover a signed frame. The two products in
+			// each dividend each use at most 31 + 20 bits before addition.
+			for (int i = 0; i < 4; i++) {
+				int shift = 60 - i * 20;
+				long long digit = (frame >> shift) & 1048575LL;
+				long long numerator = (remainder << 20) + digit * toRate;
+				long long next = (long long)((double)numerator / (double)fromRate);
+				if (whole > ((9223372036854775807LL - next) >> 20)) { return 9223372036854775807LL; }
+				whole = (whole << 20) + next;
+				remainder = numerator - next * fromRate;
+			}
+		}
+		if (fraction != null) { *fraction = (float)remainder / (float)fromRate; }
+		if (roundUp && remainder != 0LL && whole < 9223372036854775807LL) { whole++; }
+		return whole;
+	}
+
+	// The prefix maximum finds earlier clips that still overlap this frame.
+	private class int firstOverlap(struct StreamWindow* w, long long frame) {
+		int lo = 0;
+		int hi = w->count;
+		while (lo < hi) {
+			int mid = lo + (hi - lo) / 2;
+			if (w->spans[mid].furthestEnd <= frame) { lo = mid + 1; }
+			else { hi = mid; }
+		}
+		return lo;
+	}
+
+	private class long long frameAt(struct StreamSpan* span, long long frame) {
+		long long local = frame - span->start;
+		long long available = span->sourceFrames - span->offset;
+		// Preserve the final sample of a unit-rate block above 2^53.
+		if (span->ratio == 1.0) { return local >= available ? span->sourceFrames : span->offset + local; }
+		double offset = (double)local * span->ratio;
+		return offset >= (double)available ? span->sourceFrames : span->offset + (long long)offset;
+	}
+
+	private class long long lastTap(struct StreamSpan* span, long long first) {
+		long long last = span->sourceFrames - 1LL;
+		if (first >= last) { return last; }
+		return span->ratio == 1.0 ? first : first + 1LL;
+	}
+
+	// All callers use the mixer's inclusive block limits, including the
+	// second sample of a fractional read that crosses a block boundary.
+	private class struct StreamingBlockRange blocks(struct StreamSpan* span, long long from, long long to, int frames) {
+		struct StreamingBlockRange result = {0LL, -1LL};
+		if (span->end <= from) { return result; }
+		long long first = StreamingPlanner.frameAt(span, from > span->start ? from : span->start);
+		if (first >= span->sourceFrames) { return result; }
+		long long last = StreamingPlanner.frameAt(span, (to < span->end ? to : span->end) - 1LL);
+		result.first = first / frames;
+		result.last = StreamingPlanner.lastTap(span, last) / frames;
+		return result;
+	}
+
+	/// Find the next audible span, excluding gaps and exhausted sources.
+	/// Start with -1. Use the same bounds for readiness and file identity.
+	class int nextSource(struct StreamWindow* w, long long from, long long to, int previous) {
+		if (to <= from) { return -1; }
+		int start = previous < 0 ? StreamingPlanner.firstOverlap(w, from) : previous + 1;
+		for (int i = start; i < w->count; i++) {
+			struct StreamSpan* span = &w->spans[i];
+			if (span->start >= to) { break; }
+			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+			if (range.first <= range.last) { return i; }
+		}
+		return -1;
+	}
+
+	private class bool containsBlock(struct StreamWindow* w, long long from, long long to, struct StreamSource* source, long long index) {
+		if (to <= from) { return false; }
+		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
+			struct StreamSpan* span = &w->spans[i];
+			if (span->start >= to) { break; }
+			if (span->source != source || span->end <= from) { continue; }
+			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+			if (index >= range.first && index <= range.last) { return true; }
+		}
+		return false;
+	}
+
+	// A shared page can help several proposals, but it counts only once
+	// for any one of them, even across a wrap or overlapping stems.
+	class void published(StreamingReservation? requests, struct StreamBlock* block, int frames) {
+		var request = requests;
+		long long index = block->start / (long long)frames;
+		while (request != null) {
+			if (!request.admitted && request.held() &&
+				(StreamingPlanner.containsBlock(request.window, request.first, request.end, block->source, index) ||
+				StreamingPlanner.containsBlock(request.window, request.second, request.secondEnd, block->source, index))) {
+				request.published();
+			}
+			request = request.next;
+		}
+	}
+
+	private class bool ready(struct StreamWindow* w, long long from, long long to) {
+		if (from == to) { return true; }
+		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
+			struct StreamSpan* span = &w->spans[i];
+			if (span->start >= to) { break; }
+			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+			for (long long index = range.first; index <= range.last; index++) {
+				struct StreamLease* block = StreamPool.lookup(span->source, index);
+				if (block == null || block->loading != 0) { return false; }
+			}
+		}
+		return true;
+	}
+
+	/// Returns -1 for invalid ranges, 0 while loading, and 1 when resident.
+	class int prefetch(struct StreamGroup* group, long long from, long long to) {
+		struct StreamWindow* w = StreamBanks.prefetchWindow(group, from, to);
+		if (w == null) { return -1; }
+		return StreamingPlanner.ready(w, from, to) ? 1 : 0;
+	}
+
+	// Read and admit both intervals under the same planner gate. Ordinary
+	// prefetch is a hint and never promotes a window to a reservation.
+	class bool admit(StreamingReservation request) {
+		request.admitted = StreamingPlanner.ready(request.window, request.first, request.end) &&
+			StreamingPlanner.ready(request.window, request.second, request.secondEnd);
+		return request.admitted;
+	}
+
+	private class long long extent(double frames) {
+		if (!(frames > 0.0)) { return 0LL; }
+		return frames >= (double)9223372036854775807LL ? 9223372036854775807LL : (long long)frames;
+	}
+
+	private class void prepare(struct StreamWindow* w) {
+		double speed = w->speed < 0.0 ? -w->speed : w->speed;
+		long long ahead = StreamingPlanner.extent(w->ahead * w->rate * speed);
+		long long behind = StreamingPlanner.extent(w->behind * w->rate);
+		long long before = w->speed < 0.0 ? ahead : behind;
+		long long after = w->speed < 0.0 ? behind : ahead;
+		if (after == 0LL) { after = 1LL; }
+		w->start = before > w->position ? 0LL : w->position - before;
+		w->end = after > 9223372036854775807LL - w->position ? 9223372036854775807LL : w->position + after;
+
+		// A backward seek can be requested from beyond the target. Retire
+		// a missing page only on a crossing since that request.
+		long long from = w->hintStart;
+		long long to = w->hintEnd;
+		if (from == to) { return; }
+		long long previous = w->hintPosition;
+		w->hintPosition = w->position;
+		if ((previous < to && w->position >= to) || (previous >= from && w->position < from) ||
+			StreamingPlanner.ready(w, from, to)) { w->hintEnd = from; }
+	}
+
+	private class long long distance(struct StreamWindow* w, struct StreamSpan* span, long long index) {
+		long long first = index * w->frames;
+		if (first > 0LL && w->speed >= 0.0 && span->ratio != 1.0) { first--; }
+		double at = (double)(first - span->offset) / span->ratio;
+		if (w->speed < 0.0) { at += (double)w->frames / span->ratio; }
+		long long length = span->end - span->start;
+		long long offset = !(at > 0.0) ? 0LL : (at >= (double)length ? length : (long long)at);
+		long long delta = span->start + offset - w->position;
+		return w->speed < 0.0 ? -delta : delta;
+	}
+
+	// The scheduler compares nanoseconds relative to the same pass.
+	private class long long deadline(struct StreamWindow* w, long long distance) {
+		if (distance == 0LL) { return 0LL; }
+		long long background = 9223372036854775807LL / 2LL;
+		if (distance < 0LL || w->speed == 0.0) { return background; }
+		double speed = w->speed < 0.0 ? -w->speed : w->speed;
+		double ns = (double)distance * 1000000000.0 / (speed * w->rate);
+		return ns < (double)background ? (long long)ns : background;
+	}
+
+	private class bool want(struct StreamingPass* pass, struct StreamWindow* w, struct StreamSource* source, long long index, long long due, StreamingPriority priority) {
+		struct StreamPlan* state = pass->state;
+		struct StreamLease* block = StreamPool.lookup(source, index);
+		if (pass->marking) {
+			if (block != null) {
+				block->window = state->generation;
+				// Protect acknowledged openings *before* the first new
+				// playhead can evict a distant, otherwise eligible block.
+				if (priority == STREAM_OPENING) { block->pinned = state->generation; }
+			}
+			if (priority == STREAM_START) { pass->pins--; }
+			return true;
+		}
+		if (block == null) {
+			if (pass->full || state->jobCount >= state->limit) { return false; }
+			block = StreamPool.reserve(w->group, source, index);
+			if (block == null) { pass->full = true; return false; }
+		}
+		if (block->wanted != state->generation) {
+			StreamPool.touch(source, block->slot);
+			block->wanted = state->generation;
+			block->deadline = due;
+		} else if (due < block->deadline) { block->deadline = due; }
+		if (priority != STREAM_PLAYBACK && block->pinned != state->generation) {
+			block->pinned = state->generation;
+			if (priority == STREAM_START) { pass->pins--; }
+		}
+		if (priority == STREAM_START && block->seek != state->counted) {
+			block->seek = state->counted;
+			if (block->loading == 0) { w->seekCount++; }
+		}
+		return true;
+	}
+
+	private class void visit(struct StreamingPass* pass, struct StreamWindow* w, long long from, long long to, StreamingPriority priority) {
+		if (to <= from) { return; }
+		bool reverse = w->speed < 0.0;
+		bool urgent = priority == STREAM_SEEK || priority == STREAM_OPENING || (from == w->position && to - from == 1LL);
+		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
+			struct StreamSpan* span = &w->spans[i];
+			if (span->start >= to) { break; }
+			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+			long long index = reverse ? range.last : range.first;
+			int visited = 0;
+			while (index >= range.first && index <= range.last && visited < pass->state->budget) {
+				long long due = 0LL;
+				if (!pass->marking && !urgent) { due = StreamingPlanner.deadline(w, StreamingPlanner.distance(w, span, index)); }
+				if (!StreamingPlanner.want(pass, w, span->source, index, due, priority)) { break; }
+				index += reverse ? -1LL : 1LL;
+				visited++;
+			}
+		}
+	}
+
+	// Visit nearest clip starts first, sharing a single pin budget across groups.
+	private class void seekStarts(struct StreamingPass* pass, struct StreamWindow* w) {
+		if (pass->pins <= 0) { return; }
+		int lo = 0;
+		int hi = w->count;
+		while (lo < hi) {
+			int mid = lo + (hi - lo) / 2;
+			if (w->spans[mid].start < w->position) { lo = mid + 1; }
+			else { hi = mid; }
+		}
+		int left = lo - 1;
+		int right = lo;
+		long long due = 9223372036854775807LL / 3LL;
+		while (pass->pins > 0 && (left >= 0 || right < w->count)) {
+			bool earlier = right == w->count || (left >= 0 &&
+				w->position - w->spans[left].start <= w->spans[right].start - w->position);
+			int index = earlier ? left : right;
+			if (earlier) { left--; } else { right++; }
+			struct StreamSpan* span = &w->spans[index];
+			long long first = span->offset / w->frames;
+			if (!StreamingPlanner.want(pass, w, span->source, first, due, STREAM_START)) { break; }
+			long long last = StreamingPlanner.lastTap(span, span->offset) / w->frames;
+			if (last != first && pass->pins > 0 && !StreamingPlanner.want(pass, w, span->source, last, due, STREAM_START)) { break; }
+		}
+	}
+
+	private class void pins(struct StreamingPass* pass, struct StreamWindow* w) {
+		StreamingPlanner.visit(pass, w, w->hintStart, w->hintEnd, STREAM_SEEK);
+		StreamingPlanner.visit(pass, w, w->prefetchStart, w->prefetchEnd, STREAM_PIN);
+		StreamingPlanner.visit(pass, w, w->pinnedStart, w->pinnedEnd, STREAM_PIN);
+		for (int i = 0; i < w->cueCount; i++) {
+			StreamingPlanner.visit(pass, w, w->cues[i], w->cues[i] + 1LL, STREAM_PIN);
+		}
+		StreamingPlanner.seekStarts(pass, w);
+	}
+
+	private class void measure(struct StreamPlan* state, struct StreamWindow* w) {
+		state->counted++;
+		int resident = 0;
+		int pinned = 0;
+		bool reverse = w->speed < 0.0;
+		long long lead = reverse ? w->position - w->start : w->end - w->position;
+		for (int i = StreamingPlanner.firstOverlap(w, w->start); i < w->count; i++) {
+			struct StreamSpan* span = &w->spans[i];
+			if (span->start >= w->end) { break; }
+			var range = StreamingPlanner.blocks(span, w->start, w->end, w->frames);
+			if (range.first > range.last) { continue; }
+			bool active = w->position >= span->start && w->position < span->end;
+			long long sample = active ? StreamingPlanner.frameAt(span, w->position) : -1LL;
+			if (sample >= span->sourceFrames) { active = false; }
+			long long at = active ? sample / w->frames : -1LL;
+			long long right = active ? StreamingPlanner.lastTap(span, sample) / w->frames : -1LL;
+			long long index = reverse ? range.last : range.first;
+			while (index >= range.first && index <= range.last) {
+				struct StreamLease* block = StreamPool.lookup(span->source, index);
+				if (block == null || block->loading != 0) {
+					long long delta = index == at || index == right ? 0LL : StreamingPlanner.distance(w, span, index);
+					if (delta >= 0LL && delta < lead) { lead = delta; }
+					// Skip a missing tail behind the playhead in one step.
+					if (delta >= 0LL || !active) { break; }
+					if (!reverse && index < at) { index = at; continue; }
+					if (reverse && index > right) { index = right; continue; }
+					break;
+				}
+				if (block->counted != state->counted) {
+					block->counted = state->counted;
+					resident++;
+					if (block->pinned == state->generation) { pinned++; }
+				}
+				index += reverse ? -1LL : 1LL;
+			}
+		}
+		StreamBanks.publishMetrics(w, resident, pinned, lead);
+	}
+
+	// The playing cursor outranks a proposed seek, even when both
+	// compete for the final page. Protect each stem on both sides of
+	// the current wrap before any group is allowed to evict a page.
+	private class void period(struct StreamingPass* pass, struct StreamWindow* w) {
+		StreamingPlanner.visit(pass, w, w->periodFirst, w->periodEnd, STREAM_OPENING);
+		StreamingPlanner.visit(pass, w, w->periodWrap, w->periodWrapEnd, STREAM_OPENING);
+	}
+
+	private class void openings(struct StreamingPass* pass, StreamingReservation? requests) {
+		var request = requests;
+		while (request != null) {
+			if (request.held() && (!pass->marking || request.admitted)) {
+				StreamingPlanner.visit(pass, request.window, request.first, request.end, STREAM_OPENING);
+				StreamingPlanner.visit(pass, request.window, request.second, request.secondEnd, STREAM_OPENING);
+			}
+			request = request.next;
+		}
+	}
+
+	// Lookahead helps a moving destination. It cannot make a valid
+	// seek wait for a second period that the pool may never fit.
+	private class void lookahead(struct StreamingPass* pass, StreamingReservation? requests) {
+		var request = requests;
+		while (request != null) {
+			if (request.held() && request.ahead > request.end) {
+				StreamingPlanner.visit(pass, request.window, request.end, request.ahead, STREAM_PLAYBACK);
+			}
+			request = request.next;
+		}
+	}
+
+	/// Protect the previous window before eviction. Every group gets its
+	/// playhead before speculative work, then a short and a full horizon.
+	class int plan(struct StreamCache* cache, int limit, struct StreamGroup* standby = null, StreamingReservation? requests = null) {
+		struct StreamPlan* state = StreamStore.beginPlan(cache, limit);
+		if (state == null) { return 0; }
+		int allowance = (int)(state->budget * state->share);
+		struct StreamingPass mark = {state, allowance, false, true};
+		struct StreamingPass pass = {state, allowance, false, false};
+		struct StreamWindow* warming = null;
+		StreamingPlanner.openings(&mark, requests);
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w->group == standby) { warming = w; continue; }
+			StreamingPlanner.prepare(w);
+			StreamingPlanner.period(&mark, w);
+			StreamingPlanner.visit(&mark, w, w->start, w->end, STREAM_PLAYBACK);
+			StreamingPlanner.pins(&mark, w);
+		}
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w == warming) { continue; }
+			StreamingPlanner.visit(&pass, w, w->position, w->position + 1LL, STREAM_PLAYBACK);
+		}
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w != warming) { StreamingPlanner.period(&pass, w); }
+		}
+		StreamingPlanner.openings(&pass, requests);
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			state->counted++;
+			w->seekCount = 0;
+			if (w != warming) { StreamingPlanner.pins(&pass, w); }
+		}
+		StreamingPlanner.lookahead(&pass, requests);
+		for (int divisor = 4; divisor >= 1; divisor /= 4) {
+			for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+				if (w == warming) { continue; }
+				if (w->speed < 0.0) {
+					long long start = w->position - (w->position - w->start) / divisor;
+					StreamingPlanner.visit(&pass, w, start, w->position + 1LL, STREAM_PLAYBACK);
+				} else {
+					long long end = w->position + (w->end - w->position) / divisor;
+					StreamingPlanner.visit(&pass, w, w->position, end, STREAM_PLAYBACK);
+				}
+			}
+		}
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w == warming) { continue; }
+			if (w->speed < 0.0) { StreamingPlanner.visit(&pass, w, w->position + 1LL, w->end, STREAM_PLAYBACK); }
+			else { StreamingPlanner.visit(&pass, w, w->start, w->position, STREAM_PLAYBACK); }
+			StreamingPlanner.measure(state, w);
+		}
+		// A pending replacement cannot displace an audible block even when
+		// both timelines draw from the same small pool.
+		if (warming != null) {
+			StreamingPlanner.visit(&pass, warming, warming->pinnedStart, warming->pinnedEnd, STREAM_PIN);
+		}
+		return state->jobCount;
+	}
+}

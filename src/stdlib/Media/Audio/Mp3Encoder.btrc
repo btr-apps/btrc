@@ -1,0 +1,468 @@
+//! Windowed MPEG-1 Layer III stereo encoding. Each stream owns its
+//! polyphase analysis, MDCT overlap, rate conversion and CBR padding state.
+//! Packets do not borrow PCM from the caller.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.Audio.AudioEncoder;
+
+class Mp3Encoder implements IAudioEncoder {
+	private int _sampleRate;
+	private int _target;
+	private int _channels;
+	private int _bitrateIndex;
+	private int _frameBytes;
+	private int _remainder;
+	private int _padding = 0;
+	private Bytes _header;
+	private Bytes _packet;
+	private AudioPacketBits _side;
+	private AudioPacketBits _main;
+	private Array<float> _pcm;
+	private int _filled = 0;
+	private bool _finished = false;
+
+	// Rate conversion uses the same cubic at every split. The next
+	// source position is a rational number, so its phase cannot drift.
+	private Array<float> _history;
+	private int _slots;
+	private long long _received = 0LL;
+	private long long _converted = 0LL;
+	private long long _position = 0LL;
+	private int _phase = 0;
+
+	private Array<float> _window;
+	private Array<float> _matrix;
+	private Array<float> _mdctWindow;
+	private Array<float> _cosines;
+	private Vector<int> _bands;
+	private Vector<int> _codes;
+	private Vector<int> _lengths;
+	private Array<float> _fifoL;
+	private Array<float> _fifoR;
+	private int _fifoHead = 0;
+	private Array<float> _prevL;
+	private Array<float> _prevR;
+	private Array<float> _cur;
+	private Array<float> _y;
+	private Array<float> _x;
+	private Array<float> _spectrum;
+	private Array<int> _quantized;
+	private Array<int> _factors;
+
+	/// Duplicate mono input, otherwise take the first two channels. Keep
+	/// 44.1 kHz recordings at their native rate and encode others at 48 kHz.
+	/// Select the next supported bitrate from 128, 192, 256 and 320 kb/s.
+	public Mp3Encoder(int sampleRate, int channels, int bitrateKbps = 192, string title = "") {
+		if (channels < 1) { throw "Invalid MP3 input format"; }
+		self._sampleRate = sampleRate;
+		self._channels = channels;
+		int targetSr = Mp3Encoder.targetRate(sampleRate);
+		self._target = targetSr;
+		self._bitrateIndex = Mp3Encoder.bitrateIndexFor(bitrateKbps);
+		int kbps = Mp3Encoder.bitrateFromIndex(self._bitrateIndex);
+		self._frameBytes = (144000 * kbps) / targetSr;
+		self._remainder = (144000 * kbps) % targetSr;
+		self._header = Mp3Encoder.buildId3v2Tag(title);
+		self._packet = Bytes();
+		self._packet.reserve(2 * (self._frameBytes + 1));
+		self._side = AudioPacketBits(32);
+		self._main = AudioPacketBits(self._frameBytes);
+		self._pcm = Array(2 * 1152);
+		// Keep enough input to wait for the final rounded frame count
+		// when downsampling, plus the cubic's neighbours on either side.
+		self._slots = 4 + sampleRate / (2 * targetSr);
+		self._history = Array(2 * self._slots);
+		// Precompute 512-tap Blackman-windowed sinc PQMF prototype, 32x64 cosine matrix, and 18x36 MDCT matrix.
+		Array<float> cWin = Array(512);
+		for (int i = 0; i < 512; i++) {
+			double x = (double)i - 255.5;
+			double sinc = Math.absDouble(x) > 1e-9 ? (Math.sinDouble(Math.PIDouble() * x / 64.0) / (Math.PIDouble() * x)) : (1.0 / 64.0);
+			double w = 0.42 - 0.5 * Math.cosDouble(Math.TAUDouble() * (double)i / 511.0) + 0.08 * Math.cosDouble(2.0 * Math.TAUDouble() * (double)i / 511.0);
+			double sgn = (((i / 64) & 1) == 1) ? -1.0 : 1.0;
+			cWin.set(i, (float)(sgn * sinc * w * 1.45));
+		}
+
+		Array<float> matM = Array(32 * 64);
+		for (int k = 0; k < 32; k++) {
+			for (int r = 0; r < 64; r++) {
+				matM.set(k * 64 + r, (float)Math.cosDouble((double)(2 * k + 1) * (double)(r - 16) * Math.PIDouble() / 64.0));
+			}
+		}
+
+		Array<float> mdctWin = Array(36);
+		for (int i = 0; i < 36; i++) {
+			mdctWin.set(i, (float)Math.sinDouble(Math.PIDouble() / 36.0 * ((double)i + 0.5)));
+		}
+
+		Array<float> cosMdct = Array(18 * 36);
+		for (int k = 0; k < 18; k++) {
+			for (int n = 0; n < 36; n++) {
+				cosMdct.set(k * 36 + n, (float)(Math.cosDouble(Math.PIDouble() / 72.0 * (double)(2 * n + 19) * (double)(2 * k + 1)) / 9.0));
+			}
+		}
+
+		Vector<int> sfb = targetSr == 44100 ? [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 54, 66, 82, 102, 126, 156, 194, 240, 296, 364, 448, 550, 576] : [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576];
+		// ISO/IEC 11172-3 Table B.7 Table 1 exact codewords: (0,0)=1/1, (0,1)=001/3, (1,0)=01/2, (1,1)=000/3
+		Vector<int> t1Code = [1, 1, 1, 0];
+		Vector<int> t1Len = [1, 3, 2, 3];
+		self._window = cWin;
+		self._matrix = matM;
+		self._mdctWindow = mdctWin;
+		self._cosines = cosMdct;
+		self._bands = sfb;
+		self._codes = t1Code;
+		self._lengths = t1Len;
+		self._fifoL = Array(512);
+		self._fifoR = Array(512);
+		self._prevL = Array(576);
+		self._prevR = Array(576);
+		self._cur = Array(576);
+		self._y = Array(64);
+		self._x = Array(36);
+		self._spectrum = Array(576);
+		self._quantized = Array(576);
+		self._factors = Array(21);
+	}
+
+	private class int bitrateIndexFor(int kbps) {
+		if (kbps <= 128) { return 9; } // 128 kbps
+		if (kbps <= 192) { return 11; } // 192 kbps
+		if (kbps <= 256) { return 13; } // 256 kbps
+		return 14; // 320 kbps
+	}
+
+	class int bitrateFromIndex(int idx) {
+		int rates[16] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+		return idx >= 0 && idx < 16 ? rates[idx] : 0;
+	}
+
+	private class void synchsafe(Bytes out, int size) {
+		out.append((size >> 21) & 127);
+		out.append((size >> 14) & 127);
+		out.append((size >> 7) & 127);
+		out.append(size & 127);
+	}
+
+	private class Bytes buildId3v2Tag(string title) {
+		if (title.isEmpty()) { return Bytes(); }
+		if (title.length > 268435444) { throw "MP3 title exceeds ID3 tag size"; }
+		// Retain the v2.3 byte layout for ASCII. Use a v2.4 UTF-8 text
+		// frame for other scripts instead of discarding the high bits.
+		bool utf8 = false;
+		for (int i = 0; i < title.length; i++) {
+			if (((int)title[i] & 128) != 0) { utf8 = true; break; }
+		}
+		int framePayloadLen = 1 + title.length;
+		int tagPayloadLen = 10 + framePayloadLen;
+		var out = Bytes();
+		out.reserve(10 + tagPayloadLen);
+		out.append(0x49); // 'I'
+		out.append(0x44); // 'D'
+		out.append(0x33); // '3'
+		out.append(utf8 ? 4 : 3);
+		out.append(0);
+		out.append(0);
+		Mp3Encoder.synchsafe(out, tagPayloadLen);
+		out.appendU32BE(0x54495432u); // TIT2
+		if (utf8) { Mp3Encoder.synchsafe(out, framePayloadLen); }
+		else { out.appendU32BE((uint)framePayloadLen); }
+		out.append(0);
+		out.append(0);
+		out.append(utf8 ? 3 : 0);
+		out.appendBytes(Bytes.fromString(title));
+		return out;
+	}
+
+	public Bytes header() { return self._header; }
+
+	private void accept(float left, float right) {
+		int i = self._filled * 2;
+		self._pcm[i] = left;
+		self._pcm[i + 1] = right;
+		self._filled++;
+		self._converted++;
+		if (self._filled == 1152) { self.emitFrame(); }
+	}
+
+	private int slot(long long frame) {
+		if (frame < 0LL) { return 0; }
+		if (frame >= self._received) { frame = self._received - 1LL; }
+		return 2 * (int)(frame % (long long)self._slots);
+	}
+
+	private void convert(bool flush) {
+		long long count = AudioSamples.resampledFrames(self._received, self._sampleRate, self._target);
+		while (self._converted < count && (flush || self._position + 2LL < self._received)) {
+			int a = self.slot(self._position - 1LL);
+			int b = self.slot(self._position);
+			int c = self.slot(self._position + 1LL);
+			int d = self.slot(self._position + 2LL);
+			float t = (float)self._phase / (float)self._target;
+			float left = AudioSamples.cubic(self._history[a], self._history[b], self._history[c], self._history[d], t);
+			float right = AudioSamples.cubic(self._history[a + 1], self._history[b + 1], self._history[c + 1], self._history[d + 1], t);
+			self.accept(left, right);
+			self._phase += self._sampleRate;
+			self._position += (long long)(self._phase / self._target);
+			self._phase = self._phase % self._target;
+		}
+	}
+
+	private class int targetRate(int sourceRate) {
+		if (sourceRate < 8000 || sourceRate > 768000) { throw "Invalid MP3 input rate"; }
+		return sourceRate == 44100 ? 44100 : 48000;
+	}
+
+	/// Reserve room for the rate conversion numerator and its half-frame
+	/// rounding term before creating a destination or consuming any input.
+	class void validateDuration(long long frames, int sourceRate) {
+		int target = Mp3Encoder.targetRate(sourceRate);
+		if (frames < 0LL || frames > (9223372036854775807LL - (long long)(sourceRate / 2)) / (long long)target) { throw "MP3 stream duration overflow"; }
+	}
+
+	public Bytes feed(Array<float> samples, int firstFrame, int count, float scale = 1.0f) {
+		if (self._finished) { throw "MP3 stream already finished"; }
+		AudioSamples.requireWindow(samples, self._channels, firstFrame, count, scale);
+		Mp3Encoder.validateDuration(self._received + (long long)count, self._sampleRate);
+		self._packet.clear();
+		int source = firstFrame * self._channels;
+		for (int f = 0; f < count; f++) {
+			float left = samples[source] * scale;
+			float right = self._channels == 1 ? left : samples[source + 1] * scale;
+			if (!Math.isFiniteFloat(left)) { left = 0.0f; }
+			if (!Math.isFiniteFloat(right)) { right = 0.0f; }
+			source += self._channels;
+			if (self._sampleRate == self._target) {
+				self._received++;
+				self.accept(left, right);
+			} else {
+				int i = (int)(self._received % (long long)self._slots) * 2;
+				self._history[i] = left;
+				self._history[i + 1] = right;
+				self._received++;
+				self.convert(false);
+			}
+		}
+		return self._packet;
+	}
+
+	public Bytes finish() {
+		if (self._finished) { throw "MP3 stream already finished"; }
+		self._packet.clear();
+		if (self._sampleRate != self._target) { self.convert(true); }
+		if (self._filled > 0 || self._converted == 0LL) { self.emitFrame(); }
+		// One silent frame releases the transform overlap at the end.
+		self.emitFrame();
+		self._finished = true;
+		return self._packet;
+	}
+
+	private void emitFrame() {
+		var out = self._packet;
+		int brIdx = self._bitrateIndex;
+		int srIdx = self._target == 44100 ? 0 : 1;
+		int baseFrameBytes = self._frameBytes;
+		int frameRemainder = self._remainder;
+		int targetSr = self._target;
+		var cWin = self._window;
+		var matM = self._matrix;
+		var mdctWin = self._mdctWindow;
+		var cosMdct = self._cosines;
+		var sfb = self._bands;
+		var t1Code = self._codes;
+		var t1Len = self._lengths;
+		var fifoL = self._fifoL;
+		var fifoR = self._fifoR;
+		var prevSbL = self._prevL;
+		var prevSbR = self._prevR;
+		var curSb = self._cur;
+		var yBuf = self._y;
+		var x36 = self._x;
+		var xr = self._spectrum;
+		var ix = self._quantized;
+		var sf = self._factors;
+		int padBit = 0;
+		self._padding += frameRemainder;
+		if (self._padding >= targetSr) {
+			padBit = 1;
+			self._padding -= targetSr;
+		}
+		int frameBytes = baseFrameBytes + padBit;
+		int mainDataMaxBytes = frameBytes - 36;
+		int maxBitsPerGranule = (mainDataMaxBytes * 8) / 4 - 4;
+
+		// 4-byte MPEG-1 Layer III frame header
+		out.append(0xFF);
+		out.append(0xFB);
+		out.append((brIdx << 4) | (srIdx << 2) | (padBit << 1));
+		out.append(0x04); // Stereo, original=1
+
+		var sideInfo = self._side;
+		sideInfo.reset();
+		var mainData = self._main;
+		mainData.reset();
+		sideInfo.writeBits(0u, 9); // main_data_begin = 0
+		sideInfo.writeBits(0u, 3); // private_bits = 0
+		sideInfo.writeBits(0u, 8); // scfsi = 0
+
+		for (int gr = 0; gr < 2; gr++) {
+			for (int ch = 0; ch < 2; ch++) {
+				Array<float> fifo = ch == 0 ? fifoL : fifoR;
+				Array<float> prevSb = ch == 0 ? prevSbL : prevSbR;
+				int head = self._fifoHead;
+
+				// 1. 32-band PQMF analysis across 18 steps x 32 samples = 576 samples
+				for (int step = 0; step < 18; step++) {
+					int baseFrame = gr * 576 + step * 32;
+					// Rotate the oldest group of 32 samples into the new head.
+					head = (head + 480) & 511;
+					for (int i = 0; i < 32; i++) {
+						int sfIdx = baseFrame + i;
+						float sample = sfIdx < self._filled ? self._pcm[sfIdx * 2 + ch] : 0.0f;
+						fifo.set(head + 31 - i, sample);
+					}
+					for (int r = 0; r < 64; r++) {
+						float sum = 0.0f;
+						for (int j = 0; j < 8; j++) {
+							int idx = r + 64 * j;
+							sum += cWin.get(idx) * fifo.get((head + idx) & 511);
+						}
+						yBuf.set(r, sum);
+					}
+					for (int k = 0; k < 32; k++) {
+						float sum = 0.0f;
+						int mOff = k * 64;
+						for (int r = 0; r < 64; r++) {
+							sum += matM.get(mOff + r) * yBuf.get(r);
+						}
+						curSb.set(k * 18 + step, sum);
+					}
+				}
+
+				if (ch == 1) { self._fifoHead = head; }
+
+				// 2. 18-point windowed MDCT for each of the 32 subbands
+				float maxXr = 0.0f;
+				for (int sb = 0; sb < 32; sb++) {
+					int sbOff = sb * 18;
+					for (int i = 0; i < 18; i++) {
+						x36.set(i, prevSb.get(sbOff + i) * mdctWin.get(i));
+						x36.set(18 + i, curSb.get(sbOff + i) * mdctWin.get(18 + i));
+					}
+					for (int k = 0; k < 18; k++) {
+						float sum = 0.0f;
+						int cOff = k * 36;
+						for (int n = 0; n < 36; n++) {
+							sum += x36.get(n) * cosMdct.get(cOff + n);
+						}
+						if ((sb & 1) == 1 && (k & 1) == 1) { sum = -sum; }
+						xr.set(sbOff + k, sum);
+						float a = Math.fabs(sum);
+						if (a > maxXr) { maxXr = a; }
+					}
+					for (int i = 0; i < 18; i++) {
+						prevSb.set(sbOff + i, curSb.get(sbOff + i));
+					}
+				}
+
+				// 3. Per-band scalefactor quantization (scalefac_compress=15, scalefac_scale=1 -> 6 dB/step)
+				int gg = 0;
+				int bigValues = 0;
+				sf.fill(0);
+				ix.fill(0);
+				if (maxXr > 1e-6f) {
+					gg = Math.clamp(Math.round(210.0f + 4.0f * Math.log2(maxXr)), 0, 255);
+					float baseStep = Math.exp(((float)(gg - 210) * 0.25f) * 0.69314718f);
+					for (int b = 0; b < 21; b++) {
+						int lo = sfb.get(b);
+						int hi = sfb.get(b + 1);
+						float bm = 0.0f;
+						for (int i = lo; i < hi; i++) {
+							float a = Math.fabs(xr.get(i));
+							if (a > bm) { bm = a; }
+						}
+						int maxSf = b < 11 ? 15 : 7;
+						int sVal = maxSf;
+						if (bm > 1e-6f) {
+							sVal = Math.clamp(Math.round(Math.log2(baseStep / bm)), 0, maxSf);
+						}
+						sf.set(b, sVal);
+						float stepB = baseStep * Math.exp((float)(-sVal) * 0.69314718f);
+						float invStep = stepB > 1e-9f ? (1.0f / stepB) : 0.0f;
+						for (int i = lo; i < hi; i++) {
+							float ratio = Math.fabs(xr.get(i)) * invStep;
+							// ratio^0.75 = sqrt(ratio * sqrt(ratio))
+							float rPow = ratio > 0.0f ? Math.sqrt(ratio * Math.sqrt(ratio)) : 0.0f;
+							int q = (int)(rPow + 0.4054f);
+							if (q > 1) { q = 1; }
+							ix.set(i, xr.get(i) >= 0.0f ? q : -q);
+						}
+					}
+					int lastNz = 0;
+					for (int i = 575; i >= 0; i--) {
+						if (ix.get(i) != 0) {
+							lastNz = i + 1;
+							break;
+						}
+					}
+					bigValues = (lastNz + 1) / 2;
+				}
+
+				// Enforce CBR per-granule bit budget (74 scalefac bits + Huffman pairs <= maxBitsPerGranule).
+				int usedBits = 74;
+				int fittedBv = 0;
+				for (int p = 0; p < bigValues; p++) {
+					int x = ix.get(p * 2);
+					int y = ix.get(p * 2 + 1);
+					int ax = x < 0 ? -x : x;
+					int ay = y < 0 ? -y : y;
+					int pairBits = t1Len.get(ax * 2 + ay) + (ax != 0 ? 1 : 0) + (ay != 0 ? 1 : 0);
+					if (usedBits + pairBits > maxBitsPerGranule) { break; }
+					usedBits += pairBits;
+					fittedBv = p + 1;
+				}
+				bigValues = fittedBv;
+
+				int startMainBits = mainData.totalBits;
+				for (int b = 0; b < 11; b++) { mainData.writeBits((unsigned int)sf.get(b), 4); }
+				for (int b = 11; b < 21; b++) { mainData.writeBits((unsigned int)sf.get(b), 3); }
+				for (int p = 0; p < bigValues; p++) {
+					int x = ix.get(p * 2);
+					int y = ix.get(p * 2 + 1);
+					int ax = x < 0 ? -x : x;
+					int ay = y < 0 ? -y : y;
+					int idx = ax * 2 + ay;
+					mainData.writeBits((unsigned int)t1Code.get(idx), t1Len.get(idx));
+					if (ax != 0) { mainData.writeBits(x < 0 ? 1u : 0u, 1); }
+					if (ay != 0) { mainData.writeBits(y < 0 ? 1u : 0u, 1); }
+				}
+				int part23Len = mainData.totalBits - startMainBits;
+
+				sideInfo.writeBits((unsigned int)part23Len, 12);
+				sideInfo.writeBits((unsigned int)bigValues, 9);
+				sideInfo.writeBits((unsigned int)gg, 8);
+				sideInfo.writeBits(15u, 4); // scalefac_compress = 15 (4/3-bit per-band scalefactors)
+				sideInfo.writeBits(0u, 1); // window_switching_flag = 0
+				sideInfo.writeBits(1u, 5); // table_select[0] = Table 1
+				sideInfo.writeBits(1u, 5); // table_select[1] = Table 1
+				sideInfo.writeBits(1u, 5); // table_select[2] = Table 1
+				sideInfo.writeBits(15u, 4); // region0_count = 15
+				sideInfo.writeBits(5u, 3); // region1_count = 5
+				sideInfo.writeBits(0u, 1); // preflag = 0
+				sideInfo.writeBits(1u, 1); // scalefac_scale = 1 (6 dB/step -> 90 dB range)
+				sideInfo.writeBits(1u, 1); // count1table_select = 1
+			}
+		}
+
+		sideInfo.flushByte();
+		mainData.flushByte();
+		out.appendBytes(sideInfo.data);
+		int mLen = mainData.data.length;
+		if (mLen > mainDataMaxBytes || sideInfo.data.length != 32) { throw "MP3 frame exceeds its bit budget"; }
+		out.appendBytes(mainData.data);
+		for (int i = mLen; i < mainDataMaxBytes; i++) { out.append(0); }
+		self._filled = 0;
+	}
+}

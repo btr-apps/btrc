@@ -1,5 +1,6 @@
 import Library.Testing.Expect;
 import Library.Interop.Callback;
+import Library.Media.Image.Pixels;
 import Library.UI.Canvas.Element;
 import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.AppKitText;
@@ -17,17 +18,62 @@ class SliderObservation implements ISliderControlEventHandler {
 	public void sliderEvent(SliderControlEvent event) { self.events.push(event); }
 }
 class SliderInput {
-	class NSEvent pointer(MacOSSlider slider, NSWindow window, unsigned long type, double x) {
+	class NSEvent pointer(MacOSSlider slider, NSWindow window, unsigned long type, double x, unsigned long flags = 0UL) {
 		var location = slider.nativeView().frame().origin; location.x = x; location.y = 20.0;
-		var event = NSEvent.mouseEventWithType(type, location, 0UL, 0.0, window.windowNumber(), null, 1L, 1L, 1.0);
+		var event = NSEvent.mouseEventWithType(type, location, flags, 0.0, window.windowNumber(), null, 1L, 1L, 1.0);
 		if (event == null) { throw "Cannot create slider pointer input"; } return event;
 	}
 
-	class NSEvent key(MacOSSlider slider, NSWindow window, unsigned short code) {
+	class NSEvent key(MacOSSlider slider, NSWindow window, unsigned short code, unsigned long flags = 0UL, bool repeated = false, bool up = false) {
 		var location = slider.nativeView().frame().origin;
 		var empty = AppKitText.nativeValue("");
-		var event = NSEvent.keyEventWithType(NSEventTypeKeyDown, location, 0UL, 0.0, window.windowNumber(), null, empty, empty, false, code);
+		var event = NSEvent.keyEventWithType(up ? NSEventTypeKeyUp : NSEventTypeKeyDown, location, flags, 0.0, window.windowNumber(), null, empty, empty, repeated, code);
 		if (event == null) { throw "Cannot create slider keyboard input"; } return event;
+	}
+}
+
+void preciseSlider(MacOSSlider slider, NSWindow window, MacOSViewContext context, SliderObservation log) {
+	var native = (NSSlider?)slider.nativeView();
+	if (native == null) { throw "Missing native slider"; }
+	log.events.clear();
+	slider.setRange(-24.0, 24.0, 0.0);
+	slider.setValue(0.0);
+	slider.setAdjustmentStep(0.01);
+	double x = slider.nativeView().frame().size.width * 0.5 + 2.0;
+	BTRCUI2SliderProbe.send(SliderInput.pointer(slider, window, NSEventTypeLeftMouseDown, x));
+	Expect.isTrue(slider.value() == 0.0, "grabbing the edge of the thumb must not change the note");
+	BTRCUI2SliderProbe.send(SliderInput.pointer(slider, window, NSEventTypeLeftMouseDragged, x + 1.0, (unsigned long)NSEventModifierFlagShift));
+	BTRCUI2SliderProbe.send(SliderInput.pointer(slider, window, NSEventTypeLeftMouseUp, x + 1.0));
+	while (context.dispatchOne()) {}
+	Expect.isTrue(slider.value() == 0.01 && log.events.length == 2 && log.events.get(1).phase == CONTROL_PHASE_COMMIT);
+	log.events.clear();
+	Expect.isTrue(window.makeFirstResponder(native));
+	var press = SliderInput.key(slider, window, kVK_RightArrow);
+	var held = SliderInput.key(slider, window, kVK_RightArrow, repeated=true);
+	var lifted = SliderInput.key(slider, window, kVK_RightArrow, up=true);
+	BTRCUI2SliderProbe.send(press);
+	BTRCUI2SliderProbe.send(held);
+	while (context.dispatchOne()) {}
+	Expect.isTrue(log.events.length == 1 && log.events.get(0).phase == CONTROL_PHASE_PREVIEW && slider.value() == 0.03);
+	BTRCUI2SliderProbe.send(lifted);
+	while (context.dispatchOne()) {}
+	Expect.isTrue(log.events.length == 2 && log.events.get(1).phase == CONTROL_PHASE_COMMIT && log.events.get(1).count == 2);
+	for (int reason = 0; reason < 3; reason++) {
+		log.events.clear();
+		Expect.isTrue(window.makeFirstResponder(native));
+		BTRCUI2SliderProbe.send(press);
+		while (context.dispatchOne()) {}
+		if (reason == 0) { BTRCUI2SliderProbe.send(SliderInput.key(slider, window, kVK_Escape)); }
+		else if (reason == 1) { Expect.isTrue(window.makeFirstResponder(null)); }
+		else { Expect.isTrue(slider.restoreInteraction(log.events.get(0))); }
+		while (context.dispatchOne()) {}
+		Expect.isTrue(slider.value() == 0.03 && native.doubleValue() == 0.03);
+		Expect.isTrue(window.makeFirstResponder(native));
+		BTRCUI2SliderProbe.send(held);
+		BTRCUI2SliderProbe.send(lifted);
+		while (context.dispatchOne()) {}
+		Expect.isTrue(slider.value() == 0.03 && log.events.length == (reason == 2 ? 1 : 2));
+		if (reason != 2) { Expect.isTrue(log.events.get(1).phase == CONTROL_PHASE_CANCEL); }
 	}
 }
 /* Registration consumes three capture credits. Every new intent must reserve
@@ -81,7 +127,16 @@ int main() {
 	slider.setRange(0.0, 10.0, 2.0); slider.setValue(3.0); Expect.isTrue(slider.value() == 4.0);
 	var snapshot = slider.range(); snapshot.maximum = 999.0; Expect.isTrue(slider.range().maximum == 10.0);
 	var native = (NSSlider?)slider.nativeView(); if (native == null) { throw "Missing native slider"; }
-	Expect.isTrue(native.doubleValue() == 4.0); native.setDoubleValue(8.0); Expect.isTrue(slider.value() == 4.0);
+	slider.setEnabled(false);
+	slider.setAccentColor(RGBA(235, 120, 65, 160));
+	slider.setTrackColor(RGBA(65, 80, 100));
+	Expect.isTrue(!slider.isEnabled() && native.doubleValue() == 4.0, "custom colors preserve disabled state and displayed value");
+	slider.setAccentColor(null);
+	slider.setTrackColor(null);
+	Expect.isTrue(!slider.isEnabled() && native.doubleValue() == 4.0, "restoring system colors preserves the same control");
+	slider.setEnabled(true);
+	Expect.isTrue(slider.range().step == 2.0 && receiver.events.isEmpty(), "cell changes do not edit the range or send an action");
+	native.setDoubleValue(8.0); Expect.isTrue(slider.value() == 4.0);
 	var range = SliderRange(); range.minimum = 3.0; range.maximum = 3.0; range.step = 0.0;
 	slider.setRangeValue(range, 3.0); Expect.isTrue(slider.value() == 3.0 && native.doubleValue() == 3.0);
 	bool invalid = false; try { slider.setRange(8.0, 7.0, 0.0); } catch (string error) { invalid = true; }
@@ -103,6 +158,17 @@ int main() {
 	Expect.isTrue(receiver.events.length == 2 && receiver.events.get(0).phase == CONTROL_PHASE_PREVIEW);
 	Expect.isTrue(receiver.events.get(1).phase == CONTROL_PHASE_COMMIT && receiver.events.get(1).value == 10.0);
 	Expect.isTrue(receiver.events.get(0).context.interaction == receiver.events.get(1).context.interaction);
+	var failedCommit = receiver.events.get(1);
+	Expect.isTrue(failedCommit.initialValue == 4.0 && slider.restoreInteraction(failedCommit));
+	Expect.isTrue(slider.value() == 4.0 && native.doubleValue() == 4.0 && !slider.isCurrent(failedCommit), "refused release restores both values");
+	receiver.events.clear();
+	BTRCUI2SliderProbe.send(down);
+	BTRCUI2SliderProbe.send(drag);
+	while (context.dispatchOne()) {}
+	var pending = receiver.events.get(0);
+	Expect.isTrue(slider.isCurrent(pending) && slider.restoreInteraction(pending), "external Undo consumes a live drag");
+	Expect.isTrue(slider.invoke(up) == up && !context.dispatchOne() && receiver.events.length == 1);
+	Expect.isTrue(slider.value() == 4.0 && native.doubleValue() == 4.0 && !slider.restoreInteraction(pending), "late release cannot change the restored value");
 	receiver.events.clear();
 	for (int order = 0; order < 3; order++) {
 		slider.setValue(7.0); BTRCUI2SliderProbe.send(down); double tracking = slider.value();
@@ -137,6 +203,8 @@ int main() {
 	while (context.dispatchOne()) {}
 	Expect.isTrue(receiver.events.isEmpty()); // accepted events recheck eligibility
 	slider.setEnabled(true); Expect.isTrue(window.makeFirstResponder(native));
+	var zoom = SliderInput.key(slider, window, kVK_LeftArrow, (unsigned long)NSEventModifierFlagCommand);
+	Expect.isTrue(slider.invoke(zoom) == zoom && slider.value() == 7.0, "a window shortcut must not edit the focused range");
 	BTRCUI2SliderProbe.send(SliderInput.key(slider, window, kVK_LeftArrow)); Expect.isTrue(slider.value() == 6.0);
 	BTRCUI2SliderProbe.send(SliderInput.key(slider, window, kVK_PageUp)); Expect.isTrue(slider.value() == 10.0);
 	while (context.dispatchOne()) {}
@@ -185,6 +253,7 @@ int main() {
 	while (context.dispatchOne()) {}
 	Expect.isTrue(receiver.events.length == 4 && receiver.events.get(1).phase == CONTROL_PHASE_CANCEL && receiver.events.get(1).cancelReason == CONTROL_CANCEL_CAPTURE_LOSS);
 	Expect.isTrue(receiver.events.get(3).phase == CONTROL_PHASE_COMMIT && receiver.events.get(1).context.interaction < receiver.events.get(3).context.interaction);
+	preciseSlider(slider, window, context, receiver);
 	slider.stateNode().detachWindow(); window.setContentView(null);
 	Expect.isTrue(slider.close() == CALLBACK_CANCELLATION_COMPLETE); Expect.isTrue(owner.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 	for (int cycle = 0; cycle < 100; cycle++) {

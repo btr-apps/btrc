@@ -1,0 +1,112 @@
+//! One spool serves every destination. Exercise the queue edge, the
+//! asynchronous stop handoff and a second export of the same performance.
+import Library.Core.Collections.Array;
+import Library.Core.Time.Timer;
+import Library.Media.Audio.RecordingSpool;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.SPSC;
+import Library.System.Concurrency.TaskScheduler;
+
+bool awaitRecording(RecordingSpool spool, TaskScheduler scheduler) {
+	long long deadline = MonotonicClock.deadlineAfter(3000LL);
+	while (!spool.ready()) {
+		if (!MonotonicClock.before(deadline)) { return false; }
+		scheduler.waitForCompletion(1);
+	}
+	return true;
+}
+
+int recordingPasses(TaskScheduler scheduler) {
+	var frames = new SPSCQueue<struct RecordingFrame>(8u);
+	var spool = RecordingSpool(frames, 19, 2, scheduler);
+	try {
+		spool.setChannels(4);
+		struct RecordingFrame frame = {};
+		frame.epoch = 18;
+		frame.samples[3] = 1.0f;
+		if (!frames.tryPush(frame)) { return 1; }
+		frame.epoch = 19;
+		frame.passIndex = -1;
+		frame.samples[1] = -0.5f;
+		frame.samples[3] = 0.25f;
+		if (!frames.tryPush(frame)) { return 2; }
+		// The last count-in frame and the first punch frame were dropped.
+		frame.passIndex = 0;
+		frame.frame = 1LL;
+		frame.previousFrames = 2LL;
+		frame.samples[1] = 0.75f;
+		frame.samples[3] = 1.0e-9f;
+		if (!frames.tryPush(frame)) { return 3; }
+		if (spool.drainThrough(2LL) != 2) { return 4; }
+		var live = spool.nextPeak();
+		if (live.passIndex != 0 || live.first != 0LL || live.frames != 2 || live.peak != 0.75f) { return 5; }
+		// Keep a two-frame hole at the loop seam. Freeze before the last
+		// callback reaches the meter. The later packet stays in the queue.
+		frame.passIndex = 1;
+		frame.previousFrames = 4LL;
+		frame.frame = 0LL;
+		frame.samples[1] = -0.125f;
+		frame.samples[3] = -1.0f;
+		if (!frames.tryPush(frame) || spool.service(3LL) < 0) { return 6; }
+		frame.frame = 1LL;
+		frame.samples[3] = 0.875f;
+		if (!frames.tryPush(frame)) { return 7; }
+		spool.freeze(3LL, 1, 3LL);
+		if (!awaitRecording(spool, scheduler)) { return 8; }
+		spool.finish();
+		spool.finish();
+		if (frames.length != 1u || spool.frames() != 9LL || spool.passCount() != 3) { return 9; }
+		if (spool.passIndex(0) != -1 || spool.passStart(0) != 0LL || spool.passFrames(0) != 2LL) { return 10; }
+		if (spool.passIndex(1) != 0 || spool.passStart(1) != 2LL || spool.passFrames(1) != 4LL) { return 11; }
+		if (spool.passIndex(2) != 1 || spool.passStart(2) != 6LL || spool.passFrames(2) != 3LL) { return 12; }
+		Array<float> output = Array(18);
+		output.fill(2.0f);
+		if (spool.readStereo(1LL, 0, 0, output, 9) || spool.readStereo(0LL, 4, 0, output, 9) || output.get(0) != 2.0f) { return 13; }
+		if (!spool.readStereo(0LL, 3, 1, output, 9)) { return 14; }
+		if (output.get(0) != 0.25f || output.get(1) != -0.5f || output.get(6) != 1.0e-9f || output.get(7) != 0.75f ||
+			output.get(12) != -1.0f || output.get(13) != -0.125f) { return 15; }
+		for (int i = 0; i < 9; i++) {
+			if (i == 0 || i == 3 || i == 6) { continue; }
+			if (output.get(i * 2) != 0.0f || output.get(i * 2 + 1) != 0.0f) { return 16; }
+		}
+		if (!spool.readStereo(6LL, 1, 1, output, 1) || output.get(0) != -0.125f || output.get(1) != -0.125f) { return 17; }
+	} finally { spool.close(); }
+	return 0;
+}
+
+int recordingWindow(TaskScheduler scheduler) {
+	var queue = new SPSCQueue<struct RecordingFrame>(4u);
+	var spool = RecordingSpool(queue, 3, 16, scheduler);
+	try {
+		struct RecordingFrame frame = {};
+		frame.epoch = 3;
+		frame.samples[15] = -0.875f;
+		frame.frame = 1023LL;
+		if (!queue.tryPush(frame) || spool.drainThrough(1LL) != 1) { return 18; }
+		frame.frame = 1024LL;
+		frame.samples[15] = 0.375f;
+		if (!queue.tryPush(frame) || spool.drainThrough(2LL) != 1) { return 19; }
+		var a = spool.nextPeak();
+		var b = spool.nextPeak();
+		if (a.first != 768LL || a.frames != 256 || a.peak != 0.875f ||
+			b.first != 1024LL || b.frames != 1 || b.peak != 0.375f || spool.nextPeak().frames != 0) { return 20; }
+		spool.freeze(2LL, 0, 1025LL);
+		if (!awaitRecording(spool, scheduler)) { return 21; }
+		spool.finish();
+		Array<float> all = Array(2050);
+		if (!spool.readStereo(0LL, 15, 15, all, 1025)) { return 22; }
+		if (all.get(0) != 0.0f || all.get(2046) != -0.875f || all.get(2048) != 0.375f) { return 23; }
+	} finally { spool.close(); }
+	return 0;
+}
+
+int main() {
+	var meter = RecordingProgressMeter();
+	if (!RecordingProgressMeter.publish(meter.view(), 3, 0, 1, 0, 0, 4294967297LL) ||
+		meter.snapshot(3).passFrames != 4294967297LL) { return 24; }
+	var scheduler = TaskScheduler(1, 1, 8, 2, true);
+	try {
+		int result = recordingPasses(scheduler);
+		return result != 0 ? result : recordingWindow(scheduler);
+	} finally { scheduler.close(); }
+}

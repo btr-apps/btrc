@@ -1,0 +1,12 @@
+// The host toolkit owns its default UI font and can require the UI thread.
+// A selected face uses the portable shaper with private worker state.
+import Library.UI.Fonts.SelectedText;
+import Library.UI.Fonts.TextRun;
+
+class TextRunProvider {
+	class TextRunRasterizer worker(TextFont? font) {
+		if (font == null || font.isSystem()) { return (TextRunRasterizer)null; }
+		TextRunRasterizer provider = SelectedText.rasterize;
+		return provider;
+	}
+}

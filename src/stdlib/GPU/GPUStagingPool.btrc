@@ -338,20 +338,24 @@ class GPUStagingPool {
 		return self.stageRawBuffer(batch, destination, destinationByteOffset, (const unsigned char*)source.rawPointer() + (size_t)sourceByteOffset, resolved);
 	}
 
-	private bool stageImageIntoTexture(GPUCommandBatch batch, BtrcGpuTexture* texture, GPUTextureFormat format, int texWidth, int texHeight, int layer, Image pixels, int x, int y) {
+	private bool stageImageIntoTexture(GPUCommandBatch batch, BtrcGpuTexture* texture, GPUTextureFormat format, int texWidth, int texHeight, int layer, Image pixels, int x, int y, int sx = 0, int sy = 0, int width = 0, int height = 0) {
 		if (!GPUTextureFormats.isEightBitColor(format)) {
 			throw "GPUStagingPool image upload needs an RGBA8 or BGRA8 GPU texture";
 		}
 		if (pixels == null || pixels.data == null || !Image.validDimensions(pixels.width, pixels.height)) {
 			throw "GPUStagingPool texture upload needs a valid RGBA image";
 		}
-		if (x < 0 || y < 0 || pixels.width > texWidth - x || pixels.height > texHeight - y) {
-			throw f"GPU texture upload region ({x}, {y}) {pixels.width} x {pixels.height} lies outside the {texWidth} x {texHeight} texture";
+		if (width == 0 && height == 0) { width = pixels.width; height = pixels.height; }
+		if (width <= 0 || height <= 0 || sx < 0 || sy < 0 || sx > pixels.width - width || sy > pixels.height - height) {
+			throw "GPU source rectangle lies outside the image";
+		}
+		if (x < 0 || y < 0 || width > texWidth - x || height > texHeight - y) {
+			throw f"GPU texture upload region ({x}, {y}) {width} x {height} lies outside the {texWidth} x {texHeight} texture";
 		}
 
 		self.reclaim();
-		unsigned long long rowBytes = (unsigned long long)pixels.width * 4ULL;
-		unsigned long long byteCount = rowBytes * (unsigned long long)pixels.height;
+		unsigned long long rowBytes = (unsigned long long)width * 4ULL;
+		unsigned long long byteCount = rowBytes * (unsigned long long)height;
 		unsigned long long aligned = GPUStagingPool.align256(byteCount);
 		if (self._inFlightBytes + aligned > self._maxBytes) { return false; }
 
@@ -374,10 +378,19 @@ class GPUStagingPool {
 			self._openOverflows.push(overflow);
 		}
 
-		if (!GPUTextureFormats.isBGRA(format)) {
-			memcpy(dstPtr, pixels.data, (size_t)byteCount);
+		bool swizzle = GPUTextureFormats.isBGRA(format);
+		size_t stride = (size_t)pixels.width * 4u;
+		const unsigned char* start = pixels.data + (size_t)sy * stride + (size_t)sx * 4u;
+		if (width == pixels.width) {
+			if (swizzle) { btrc_gpu_swizzle_rb_u8(dstPtr, start, (size_t)width * (size_t)height); }
+			else { memcpy(dstPtr, start, (size_t)byteCount); }
 		} else {
-			btrc_gpu_swizzle_rb_u8(dstPtr, pixels.data, (size_t)pixels.width * (size_t)pixels.height);
+			for (int row = 0; row < height; row++) {
+				unsigned char* dst = dstPtr + (size_t)row * (size_t)rowBytes;
+				const unsigned char* src = start + (size_t)row * stride;
+				if (swizzle) { btrc_gpu_swizzle_rb_u8(dst, src, (size_t)width); }
+				else { memcpy(dst, src, (size_t)rowBytes); }
+			}
 		}
 
 		btrc_gpu_buffer_did_modify(srcDriver, srcOffset, byteCount);
@@ -390,8 +403,8 @@ class GPUStagingPool {
 		memset(&layout, 0, sizeof(BtrcGpuTexelLayout));
 		layout.offset = srcOffset;
 		layout.bytesPerRow = (uint32_t)rowBytes;
-		layout.rowsPerImage = (uint32_t)pixels.height;
-		BtrcGpuTextureRegion region = GPUDriver.region(texture, x, y, layer, pixels.width, pixels.height, 1);
+		layout.rowsPerImage = (uint32_t)height;
+		BtrcGpuTextureRegion region = GPUDriver.region(texture, x, y, layer, width, height, 1);
 		BtrcGpuError error = GPUDriver.noError();
 		if (!btrc_gpu_batch_copy_buffer_to_texture(batch.driverBatch(), srcDriver, &layout, &region, &error)) {
 			throw GPUDriver.describe(error);
@@ -411,6 +424,17 @@ class GPUStagingPool {
 		self.requireDeviceMatch(batch.device(), "batch");
 		self.requireDeviceMatch(destination.device(), "destination texture");
 		return self.stageImageIntoTexture(batch, destination.driverTexture(), destination.format(), destination.width(), destination.height(), 0, pixels, x, y);
+	}
+
+	/// Stages a dirty rectangle from the same coordinates in the source.
+	/// Copies only its rows, with no cropped image or intermediate allocation.
+	/// Returns false if the pool has no space yet.
+	public bool tryStageTextureRegion(GPUCommandBatch batch, GPUTexture2D destination, Image pixels, int x, int y, int width, int height) {
+		self.requireOpen();
+		if (batch == null || destination == null || width <= 0 || height <= 0) { throw "GPU staging needs a batch, texture and positive region"; }
+		self.requireDeviceMatch(batch.device(), "batch");
+		self.requireDeviceMatch(destination.device(), "destination texture");
+		return self.stageImageIntoTexture(batch, destination.driverTexture(), destination.format(), destination.width(), destination.height(), 0, pixels, x, y, x, y, width, height);
 	}
 
 	/// Encodes a 2D texture-array layer upload into `batch` using pooled staging memory.
@@ -513,6 +537,11 @@ class GPUStagingPool {
 	/// Bytes currently reserved by open and in-flight staged uploads.
 	public unsigned long long inFlightBytes {
 		get { return self._inFlightBytes; }
+	}
+
+	/// Largest upload that fits in one reusable staging slab.
+	public unsigned long long slabBytes {
+		get { return self._slabBytes; }
 	}
 
 	/// Total persistently-mapped upload slab capacity currently allocated.

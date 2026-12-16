@@ -2009,13 +2009,21 @@ class Parser {
 			fn.bodyNode = body;
 			return;
 		}
-		if (bundle.hasFunctionAnnotations() || bundle.decorators.length > 0) {
+		bool invalidDecorator = false;
+		for decorator in bundle.decorators {
+			if (decorator.name != "export") { invalidDecorator = true; }
+		}
+		if (bundle.hasFunctionAnnotations() || invalidDecorator) {
 			// As in the reference, reported where the declarator's name ends.
 			string ann = bundle.hasFunctionAnnotations() ? bundle.firstFunctionAnnotationName() : ("@" + bundle.decorators.get(0).name);
 			self.failAt(ann + " cannot be applied to variables", self.peek());
 		}
 		int before = declarations.length;
 		self.parseDeclarators(declarations, typeExpr, nameTok, start, specifier, true, true);
+		if (bundle.decorators.length > 0) {
+			if (declarations.length != before + 1) { self.failAt("@export requires a single declaration", self.peek()); }
+			Parser.attachDecorators(declarations.get(before), bundle.decorators);
+		}
 		if (bundle.isState) {
 			for (int i = before; i < declarations.length; i++) {
 				declarations.get(i).isState = true;
@@ -2093,7 +2101,15 @@ class Parser {
 	/// Reports whether `<` at index `p` opens a generic argument list before `(`.
 	public bool isGenericCallStartAt(int p) {
 		int end = self.scanAngleGroup(p);
-		return end >= 0 && self.tokenTypeAt(end) == "LPAREN";
+		if (end < 0 || self.tokenTypeAt(end) != "LPAREN") { return false; }
+		/* Comparisons such as a.x < b && c > (d) are not type lists. */
+		while (true) {
+			p = self.scanTypeEnd(p + 1);
+			if (p < 0) { return false; }
+			if (self.tokenTypeAt(p) != "COMMA") { break; }
+		}
+		/* A nested type can consume both closing brackets as one token. */
+		return (p == end - 1 && self.tokenTypeAt(p) == "GT") || (p == end && self.tokenTypeAt(end - 1) == "GT_GT");
 	}
 
 	/* Return the position after a C-compatible integer base, or -1. */
@@ -3835,7 +3851,7 @@ class Parser {
 		Node expr = primary;
 		while (true) {
 			string tt = self.peek().type;
-			if (tt == "LPAREN") {
+			if (tt == "LPAREN" || (tt == "LT" && expr.kind == NK_FIELD_ACCESS_EXPR && self.isGenericCallStartAt(self.pos))) {
 				Node call = self.openCall(expr);
 				if (!self.matchTok("RPAREN")) {
 					string name = self.argumentName();
@@ -4124,9 +4140,14 @@ class Parser {
 	}
 
 	private Node openCall(Node callee) {
-		self.advance();
 		Node call = Node();
 		call.kind = NK_CALL_EXPR;
+		if (self.matchTok("LT")) {
+			call.genericArgsMut().push(self.parseType());
+			while (self.matchTok("COMMA")) { call.genericArgsMut().push(self.parseType()); }
+			self.expectGt();
+		}
+		self.expect("LPAREN");
 		call.callee = callee;
 		call.line = callee.line;
 		call.col = callee.col;

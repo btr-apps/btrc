@@ -141,8 +141,7 @@ class GpuShaderEmitters {
 
 	/* A selected target cannot carry an entry: diagnostics D33 and D34. */
 	class void targetError(string message) {
-		fprintf(stderr, "error: %s\n", message);
-		exit(1);
+		throw "error: " + message;
 	}
 
 	/* The entry's payloads, in embedding order. A placeholder emitter (the

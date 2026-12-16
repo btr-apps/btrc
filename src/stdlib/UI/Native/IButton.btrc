@@ -3,6 +3,17 @@
 import Library.UI.Native.IView;
 import Library.Interop.Callback;
 
+/// Optional native toolbar behavior. Moving actions through overflow
+/// preserves keyboard focus only when their control owned it.
+interface IToolbarButton {
+	/// Adopt the system's toolbar presentation.
+	void useToolbarStyle();
+	/// Whether this button currently has keyboard focus.
+	bool hasToolbarFocus();
+	/// Ask the platform to focus the visible, enabled action.
+	void requestToolbarFocus();
+}
+
 /// Receives a button activation through the callback registration.
 interface IButtonAction {
 	/// Handles delivery of an accepted button activation.
@@ -99,14 +110,35 @@ interface IButton extends IView {
 /// Presents an action on a new or reused native button without changing its
 /// role, selection, enabled state or callback.
 class ButtonPresentation {
+	/// Render a collapsible section's heading on the existing native
+	/// button. Keep the text, selection and accessible name in sync on
+	/// expansion and relabeling, including providers without symbols.
+	class void disclosure(IButton button, string title, bool expanded) {
+		if (title == null || title.isEmpty()) { throw "A disclosure needs a title"; }
+		button.setBordered(false);
+		button.setCentered(false);
+		button.setAccessibilityLabel(title);
+		button.setSelected(expanded);
+		bool symbols = button.supportsSystemSymbol("chevron.right") && button.supportsSystemSymbol("chevron.down");
+		if (symbols) {
+			button.setTitle(title);
+			button.setSystemSymbol(expanded ? "chevron.down" : "chevron.right");
+		} else {
+			button.setSystemSymbol("");
+			button.setTitle((expanded ? "▾ " : "▸ ") + title);
+		}
+	}
+
 	/// Sets the accessible name, tooltip, title and symbol. Try the requested
 	/// symbol first, then the fallback symbol. A title appears beside either.
 	/// With no usable symbol, clear the old image and show the title, fallback
 	/// title or accessible name, in that order.
 	///
+	/// @param availableWidth if positive, keep just the symbol when the
+	/// full native title would clip. The accessibility name and tip stay.
 	/// @returns the visible title, empty for a symbol-only button
 	/// @throws when the accessible name is empty
-	class string apply(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "") {
+	class string apply(IButton button, string label, string symbol, string tip, string title = "", string fallbackSymbol = "", string fallbackTitle = "", double availableWidth = 0.0) {
 		if (label == null || label.isEmpty()) { throw "A button needs an accessible name"; }
 		string icon = "";
 		if (symbol != null && !symbol.isEmpty() && button.supportsSystemSymbol(symbol)) { icon = symbol; }
@@ -119,6 +151,10 @@ class ButtonPresentation {
 		button.setToolTip(tip);
 		button.setTitle(visible);
 		button.setSystemSymbol(icon);
+		if (availableWidth > 0.0 && !visible.isEmpty() && !icon.isEmpty() && button.fittingWidth() > availableWidth) {
+			button.setTitle("");
+			return "";
+		}
 		return visible;
 	}
 }

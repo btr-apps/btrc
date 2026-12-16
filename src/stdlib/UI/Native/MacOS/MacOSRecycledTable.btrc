@@ -77,15 +77,12 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		self._rows = rows;
 		self._table = table;
 		self._slots = RecycledSlots(rows);
-		int count = rows.count();
-		double estimate = count > 0 ? rows.height(0) : 44.0;
-		self._extents = ScrollExtents(estimate > 0.0 ? estimate : 44.0);
-		self._extents.resize(count);
+		self._extents = self._slots.initialExtents();
 		self._layout = MacOSRecycledTableLayout(table.view());
 		self._container = MacOSContainer(self._layout);
 		self._requests.owner = self;
 		table.setTarget(self._requests, self._scope);
-		table.setRowCount((long)count);
+		table.setRowCount((long)self._extents.length);
 	}
 
 	public string name() { return "NSTableView"; }
@@ -184,9 +181,29 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		}
 	}
 
+	/* A fixed-stride snapshot with unchanged resident identities needs
+	 * no NSTableView reload. Offscreen rows read the new model on demand. */
+	private bool retainsCells(int count) {
+		if (count != self._extents.length || (IUniformRecycledRows?)self._rows == null) { return false; }
+		for (int slot = 0; slot < self._slots.length; slot++) {
+			int row = self._slots.rowOf(slot);
+			if (row >= 0 && (self._slots.keyOf(slot) != self._rows.key(row) || self._slots.kindOf(slot) != self._rows.kind(row))) { return false; }
+		}
+		return true;
+	}
+
 	public void reload(bool contentChanged) {
 		self.rethrow();
 		int count = self._rows.count();
+		if (self.retainsCells(count)) {
+			if (contentChanged) {
+				for (int slot = 0; slot < self._slots.length; slot++) {
+					int row = self._slots.rowOf(slot);
+					if (row >= 0) { self._slots.bind(slot, row); }
+				}
+			}
+			return;
+		}
 		self._extents.resize(count);
 		self._extents.clearMeasurements();
 		self._table.setRowCount((long)count);

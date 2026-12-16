@@ -530,6 +530,8 @@ class HeadlessPublisher implements IApplicationPublisher {
 
 class HeadlessApp implements IApplication {
     public HeadlessPublisher? publisher;
+    private IApplicationWork? _retry = null;
+    private CallbackScope? _retiring = null;
     public IApplicationPublicationHandler? handler;
 
     public HeadlessApp() {
@@ -547,6 +549,11 @@ class HeadlessApp implements IApplication {
     }
 
     public void pumpOnce() {
+        var retiring = self._retiring;
+        if (retiring != null && retiring.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._retiring = null; }
+        var retry = self._retry;
+        self._retry = null;
+        if (retry != null) { retry.run(); }
         HeadlessPublisher? pub = self.publisher;
         IApplicationPublicationHandler? h = self.handler;
         if (pub == null || h == null) { return; }
@@ -595,8 +602,15 @@ class HeadlessApp implements IApplication {
     public ICallbackRegistration chooseFileAsync(FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) { throw "unused"; }
     public ICallbackRegistration chooseDirectoryAsync(DirectoryPickerRequest request, IDirectoryPickerHandler handler, CallbackScope owner) { throw "unused"; }
     public void post(IApplicationWork work) { throw "unused"; }
-    public ICallbackRegistration postAfter(double delaySeconds, IApplicationWork work) { throw "unused"; }
-    public void retireScope(CallbackScope scope) { scope.cancel(); }
+    public ICallbackRegistration postAfter(double delaySeconds, IApplicationWork work) {
+        if (self._retry != null) { throw "duplicate scheduler retry"; }
+        self._retry = work;
+        return BackgroundDispatchHandle();
+    }
+    public void retireScope(CallbackScope scope) {
+        if (scope.cancel() != CALLBACK_CANCELLATION_COMPLETE) { self._retiring = scope; }
+    }
+    public bool retired() { return self._retiring == null; }
     public IClipboard clipboard() { throw "unused"; }
     public bool isRunning() { return true; }
     public void run() {}
@@ -662,8 +676,7 @@ int main() {
         bool fail = (i % 5) == 0;
         var handle = BackgroundDispatchHandle();
         var action = GUIBackgroundWorkAction(SampleWork(i, fail), UIAffinedCompletion(i), handle);
-        var job = BackgroundDispatchJob(action, handle, dispatcher.readyQueue(), dispatcher.publisher(), dispatcher.nextSequence());
-        dispatcher.submit(job);
+        dispatcher.submit(action, handle);
         handles.push(handle);
         if ((i % 3) == 0) {
             handle.cancel();
@@ -685,10 +698,20 @@ int main() {
     if (gCompleted == 0 || gErrored == 0) { return 4; }
     if (gDestroyed != totalJobs) { return 5; }
 
-    // Switching application via require() must cleanly shut down prior dispatcher without leaking.
+    // Leave one completion outstanding across the application switch.
+    // Its UI object must be released without calling either callback.
+    int delivered = gCompleted + gErrored;
+    var last = BackgroundDispatchHandle();
+    dispatcher.submit(GUIBackgroundWorkAction(SampleWork(7, false), UIAffinedCompletion(totalJobs), last), last);
     HeadlessApp app2 = HeadlessApp();
     GUIBackgroundDispatcher dispatcher2 = GUIBackgroundDispatcher.require(app2);
-    if (dispatcher2.workerCount() < 4) { return 6; }
+    if (dispatcher2.workerCount() < 4 || !last.isCancelled()) { return 6; }
+    for (int turn = 0; turn < 400 && !app1.retired(); turn++) {
+        app1.pumpOnce();
+        Timer.sleepMillis(5);
+    }
+    if (!app1.retired() || dispatcher.pendingCompletionCount() != 0) { return 7; }
+    if (gDestroyed != totalJobs + 1 || gCompleted + gErrored != delivered) { return 8; }
     GUIBackgroundSlot.shutdown();
     app1.close();
     app2.close();

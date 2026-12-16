@@ -1,3 +1,4 @@
+import Library.System.Concurrency.Cancellation;
 import ./Component.btrc;
 
 // ITU-T T.81 Annex H. Each Huffman symbol describes the difference from
@@ -30,13 +31,14 @@ class JPEGLossless {
 		return above + ((left - corner) >> 1);
 	}
 
-	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart) {
+	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart, ICancellationToken? cancel = null) {
 		if (restart % columns != 0) { throw "Invalid lossless JPEG restart interval"; }
 		int interval = 0;
 		int sequence = 0;
 		int firstRow = 0;
 		var mask = (1 << (self.precision - self.shift)) - 1;
 		for (int y = 0; y < rows; y++) {
+			if (cancel != null && cancel.requested()) { throw "JPEG decode cancelled"; }
 			if (restart > 0 && interval == restart) {
 				if (self.input.marker() != 0xd0 + sequence) { throw "Invalid JPEG restart"; }
 				sequence = (sequence + 1) & 7;

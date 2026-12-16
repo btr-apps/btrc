@@ -1,0 +1,581 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Game.Render.SceneLayer;
+import Library.Game.Render.SceneText;
+import Library.Game.Scene.Camera;
+import Library.Game.Scene.Scene;
+import Library.Game.UI.SceneFont;
+import Library.Game.UI.SceneView;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.GUICaptureLayer;
+import Library.Media.Image;
+import Library.System.FileSystem;
+import Library.Testing.Expect;
+import Library.UI.Fonts.SelectedText;
+import Library.UI.Fonts.TextRun;
+import Library.UI.Native;
+import Library.UI.Native.TextCache;
+
+void requireMissing(TextFont source) {
+	bool refused = false;
+	try { TextCache(2, source).getMask("Missing", 18.0); }
+	catch (string error) { refused = !error.isEmpty(); }
+	Expect.isTrue(refused, "An unavailable face must not silently select the UI font");
+}
+
+class SceneFontJourney implements IApplicationWork {
+	private IWindow _window;
+	private IView _root;
+	private SceneView _view;
+	private SceneLayer _layer;
+	private Vector<SceneFont> _fonts;
+	private Vector<SceneLabel> _headings = [];
+	private Vector<SceneLabel> _samples = [];
+	private Vector<SceneGlyph> _live = [];
+	private Vector<unsigned long long> _versions = [];
+	private Vector<string> _titles = ["System UI", "Installed   ·   Georgia", "Packaged   ·   Menlo"];
+	private string _text = "Chorus  Am7  5  7  9  12";
+	private RGBA _ground = RGBA(21, 24, 32);
+	private RGBA _accent = RGBA(114, 218, 207);
+	private RGBA _ink = RGBA(244, 246, 252);
+	private SceneFont _missing;
+	private SceneLayer _ownerLayer = SceneLayer(3);
+	private SceneFont _owner;
+	private SceneLabel _caption;
+	private SceneLayer _chords = SceneLayer(2);
+	private SceneFont _changes;
+	private bool _replaced = false;
+	private SceneFont _single;
+	private SceneLabel _resizing;
+	private bool _refused = false;
+	private double _scale = 1.0;
+	private double _other = 2.0;
+	private int _phase = 0;
+	private Timer _timer = Timer();
+	private SceneCapture? _copy = null;
+	public Image? first = null;
+	public Image? embedded = null;
+
+	public SceneFontJourney(IWindow window, IView root, SceneView view, SceneLayer layer, Vector<SceneFont> fonts, SceneFont missing, TextFont packaged) {
+		self._window = window;
+		self._root = root;
+		self._view = view;
+		self._layer = layer;
+		self._fonts = fonts;
+		self._missing = missing;
+		self._owner = SceneFont(self._ownerLayer, 4, 512, packaged, 2, allowWorker=false);
+		self._caption = SceneLabel(self._owner, 24.0);
+		self._changes = SceneFont(self._chords, 2, 256, packaged, 2, allowWorker=false);
+		self._single = SceneFont(layer, 1, 256, packaged);
+		self._resizing = SceneLabel(self._single, 28.0);
+		Expect.isTrue(self._resizing.prepare(self._text));
+		self._live.reserve(fonts.length);
+		self._versions.reserve(fonts.length);
+		for (int i = 0; i < fonts.length; i++) {
+			var heading = SceneLabel(fonts.get(0), 13.0);
+			Expect.isTrue(heading.prepare(self._titles.get(i)));
+			self._headings.push(heading);
+			self._samples.push(SceneLabel(fonts.get(i), 28.0));
+		}
+	}
+
+	// Static headings make a useful first frame. No worker results have
+	// been admitted yet, including a deliberately unavailable face.
+	public void begin() {
+		self._timer.start();
+		Expect.isTrue(self._changes.prepare("A", 24.0) != null && self._changes.prepare("B", 24.0) != null);
+		Expect.isTrue(self._changes.request("C", 24.0) == null);
+		Expect.isTrue(self._changes.request("D", 24.0, distance=10.0) == null);
+		self._scale = self._view.backingScale();
+		if (self._scale == 2.0) { self._other = 1.0; }
+		Expect.isTrue(self._missing.request("Missing", 18.0) == null);
+		Expect.isTrue(self._owner.streaming() && !self._owner.background());
+		Expect.isTrue(self._owner.request("Retired", 24.0) == null);
+		self._owner.cancel();
+		Expect.isFalse(self._owner.pending());
+		Expect.isTrue(self._owner.request("Next", 24.0, distance=20.0) == null);
+		Expect.isTrue(self._owner.request("Next", 24.0, distance=10.0) == null);
+		Expect.isTrue(self._owner.request("Distant", 24.0, distance=100.0) == null);
+		Expect.isFalse(self._caption.place("Am7", 0.0, 0.0, 1.0, self._ink));
+		Expect.isTrue(self._owner.pending() && !self._owner.poll(), "a cold owner miss never shapes inline");
+		for font in self._fonts {
+			Expect.isTrue(font.background() && font.request("stale", 28.0) == null);
+			Expect.isTrue(font.pending());
+			font.cancel();
+		}
+		self.compose(self._scale, self._ink);
+		Expect.intEq((long long)self._layer.count(), 4LL, "backdrop and headings before font completion");
+		self._view.requestRedraw(1LL);
+		GUI.postAfter(0.01, self);
+	}
+
+	private void compose(double scale, RGBA tint) {
+		self._layer.reset();
+		Expect.isTrue(self._layer.fill(0.0, 0.0, 512.0 * scale, 252.0 * scale, self._ground));
+		for (int i = 0; i < self._fonts.length; i++) {
+			double y = (double)i * 82.0;
+			Expect.isTrue(self._headings.get(i).place(self._titles.get(i), 26.0, 15.0 + y, scale, self._accent));
+			self._samples.get(i).place(self._text, 26.0, 35.0 + y, scale, tint);
+		}
+	}
+
+	private bool submitted(long long revision) {
+		if (self._view.presentedRevision() != revision && !self._window.state().presentable) { self._view.flush(); }
+		return self._view.presentedRevision() == revision;
+	}
+
+	private bool refine(double scale) {
+		if (!self._replaced && self._changes.poll() && !self._changes.pending()) {
+			Expect.isTrue(self._changes.full());
+			self._chords.reset();
+			Expect.isTrue(self._changes.request("C", 24.0) != null);
+			Expect.isTrue(self._changes.find("D", 24.0) == null, "the old prefetch must not pin the last rectangle");
+			Expect.isTrue(self._changes.prepare("E", 24.0) != null, "the next visible chord takes priority");
+			self._chords.reset();
+			Expect.isTrue(self._changes.request("D", 24.0) != null && !self._changes.pending(), "reuse held coverage on demand");
+			self._replaced = self._changes.close();
+		}
+		if (self._owner.poll()) {
+			Expect.isTrue(self._owner.find("Retired", 24.0) == null, "a cancelled wake may not publish a stale label");
+			Expect.isTrue(self._owner.find("Distant", 24.0) == null, "a visible miss displaces the farthest queued prefetch");
+			Expect.isTrue(self._owner.find("Am7", 24.0) != null, "the visible chord outranks the queued prefetch");
+			self._ownerLayer.reset();
+			if (self._owner.find("Next", 24.0) == null) {
+				Expect.isTrue(self._owner.pending() && !self._owner.poll(), "only one owner run can finish between polls");
+				Expect.isTrue(self._caption.place("Am7", 0.0, 0.0, 1.0, self._ink));
+				Expect.isTrue(self._caption.place("Am7", 0.0, 0.0, 2.0, self._ink), "keep the original while preparing a replacement");
+				Expect.isTrue(self._owner.find("Am7", 24.0, false, 2.0) == null);
+			}
+			if (!self._owner.pending()) {
+				Expect.isTrue(self._owner.find("Am7", 24.0, false, 2.0) != null);
+				Expect.isTrue(self._caption.place("Am7", 0.0, 0.0, 2.0, self._ink));
+				Expect.isFalse(self._caption.place("Em", 0.0, 0.0, 2.0, self._ink), "never substitute another chord");
+				Expect.isTrue(self._owner.close(), "close cancels the queued replacement");
+			}
+		}
+		if (!self._refused) {
+			try { self._missing.poll(); }
+			catch (string error) {
+				Expect.isTrue(error.contains("Btrc Nonexistent Test Family"), error);
+				self._refused = true;
+				Expect.isTrue(self._missing.close());
+			}
+		}
+		bool changed = false;
+		for font in self._fonts { if (font.poll()) { changed = true; } }
+		if (changed) {
+			self.compose(scale, self._ink);
+			if (scale == self._scale) { self._view.requestRedraw(); }
+		}
+		for (int i = 0; i < self._fonts.length; i++) {
+			var font = self._fonts.get(i);
+			Expect.isTrue(font.find("stale", 28.0) == null);
+			if (font.pending() || font.find(self._text, 28.0, false, scale) == null) { return false; }
+			if (self._fonts.get(0).find(self._titles.get(i), 13.0, false, scale) == null) { return false; }
+		}
+		return self._replaced && self._refused && !self._owner.pending();
+	}
+
+	private Image? snapshot(double scale, bool native = false) {
+		if (self._copy == null) {
+			self._copy = native ? self._view.capture() : self._view.capture((int)(512.0 * scale), (int)(252.0 * scale), scale);
+		}
+		var copy = self._copy;
+		if (copy == null) { return null; }
+		if (!copy.poll()) { Expect.isTrue(copy.error().isEmpty(), copy.error()); return null; }
+		var image = copy.image();
+		copy.close();
+		self._copy = null;
+		Expect.isTrue(image.width == (int)(512.0 * scale) && image.height == (int)(252.0 * scale));
+		if (scale == 2.0 && self.first == null) { self.first = image; }
+		return image;
+	}
+
+	private bool advance() {
+		if (self._phase == 0) {
+			if (!self.submitted(1LL)) { return false; }
+			Expect.isTrue(!self._refused && self._scale == self._window.state().backingScale);
+		} else if (self._phase == 1) {
+			if (!self.refine(self._scale)) { return false; }
+			self._view.requestRedraw(2LL);
+		} else if (self._phase == 2) {
+			if (!self.submitted(2LL)) { return false; }
+			var image = self.snapshot(self._scale, true);
+			if (image == null) { return false; }
+			Vector<GUICaptureLayer> layers = [self._view.captureLayer(image)];
+			self.embedded = GUI.capture(self._root, layers);
+			for font in self._fonts {
+				var glyph = font.find(self._text, 28.0, false, self._scale);
+				if (glyph == null) { throw "Missing native run"; }
+				Expect.isTrue((double)glyph.width <= 486.0 * self._scale, "shaped text fits the embedded scene");
+				if (font == self._fonts.last()) {
+					Expect.isTrue(glyph.right - glyph.left < glyph.width + 2, "worker fitted the packaged sample inside a smaller texture");
+					Expect.isTrue(glyph.bottom - glyph.top == glyph.height + 2, "full vertical detail survives horizontal reduction");
+				}
+				self._live.push(glyph);
+				Expect.isTrue(font.find(self._text, 28.0, false, self._other) == null);
+			}
+			self.compose(self._other, self._ink);
+			Expect.intEq((long long)self._layer.count(), 7LL, "all labels remain visible while the new scale prepares");
+		} else if (self._phase == 3) {
+			if (!self.refine(self._other)) { return false; }
+		} else if (self._phase == 4) {
+			if (self.snapshot(self._other) == null) { return false; }
+			for glyph in self._live {
+				var asset = glyph.asset;
+				if (asset == null) { throw "Scale change evicted the displayed run"; }
+				self._versions.push(asset.version);
+			}
+			self._view.view().arrange(12.0, 12.0, 480.0, 240.0);
+			self.compose(self._scale, self._accent);
+			self._view.requestRedraw(3LL);
+		} else if (self._phase == 5) {
+			if (!self.submitted(3LL)) { return false; }
+			Expect.isTrue(self._view.pixelWidth() == (int)(480.0 * self._scale) && self._view.pixelHeight() == (int)(240.0 * self._scale));
+			for (int i = 0; i < self._fonts.length; i++) {
+				var font = self._fonts.get(i);
+				var glyph = self._live.get(i);
+				Expect.isTrue(font.request(self._text, 28.0, false, self._scale) == glyph && !font.pending());
+				var asset = glyph.asset;
+				Expect.isTrue(asset != null && asset.version == self._versions.get(i), "resize and tint reuse the uploaded coverage");
+			}
+			self.compose(2.0, self._ink);
+		} else if (self._phase == 6) {
+			var first = self.first;
+			if (first == null) { throw "Missing reference capture before resize"; }
+			var image = self.snapshot(2.0);
+			if (image == null) { return false; }
+			Expect.isTrue(first.diff(image).exact(), "backing-scale round trip preserves the original pixels");
+			// Replace just the bundled sample with a one-slot font. Its old
+			// coverage must remain valid through presentation of frame four.
+			self._samples.set(2, self._resizing);
+			self.compose(2.0, self._ink);
+			Expect.intEq((long long)self._layer.count(), 7LL, "a resize must keep the old bundled sample visible");
+			self._view.requestRedraw(4LL);
+		} else if (self._phase == 7) {
+			if (!self.submitted(4LL) || !self._single.poll()) { return false; }
+			var old = self._single.find(self._text, 28.0);
+			if (old == null || old.asset == null) { throw "The last submitted frame lost its mask"; }
+			Expect.isTrue(self._single.full() && self._single.find(self._text, 28.0, false, 2.0) == null);
+			self.compose(2.0, self._ink);
+			Expect.isTrue(old.asset == null && self._single.find(self._text, 28.0, false, 2.0) != null,
+				"the next display list should replace the pinned mask without another shaping task");
+			Expect.isFalse(self._single.pending());
+			self._view.requestRedraw(5LL);
+		} else {
+			if (!self.submitted(5LL)) { return false; }
+			var first = self.first;
+			var image = self.snapshot(2.0);
+			if (image == null) { return false; }
+			Expect.isTrue(first != null && first.diff(image).exact(), "one-slot replacement must match the original embedded labels");
+			Expect.isTrue(self._single.close());
+			for font in self._fonts { Expect.isTrue(font.close()); }
+			return true;
+		}
+		self._phase++;
+		return false;
+	}
+
+	public void run() {
+		Expect.isTrue(self._timer.elapsed() < 10.0f, "Text presentation timed out");
+		Expect.isTrue(self._view.error().isEmpty(), self._view.error());
+		if (self.advance()) { GUI.requestQuit(); }
+		else { GUI.postAfter(0.01, self); }
+	}
+}
+
+void checkTextWindow(TextFont? source) {
+	var layer = SceneLayer(3);
+	var font = SceneFont(layer, 2, 512, source, 0);
+	var label = SceneLabel(font, 18.0);
+	Expect.isTrue(label.prepare("Am"));
+	var small = font.find("Am", 18.0);
+	var mainLabel = font.prepare("Am", 18.0, true, 2.0);
+	if (small == null || mainLabel == null) { throw "Missing label"; }
+	Expect.isTrue(font.prepare("C", 18.0) == null && font.full());
+	layer.reset();
+	var white = RGBA(255, 255, 255);
+	Expect.isTrue(label.place("Am", 4.0, 6.0, 2.0, white), "an owner-only label can reuse its prepared resolution");
+	var rect = layer.planes.get(0).rect;
+	Expect.isTrue(rect.x == 8.0f && rect.y == 12.0f && rect.z == (float)small.width * 2.0f && rect.w == (float)small.height * 2.0f);
+	Expect.isTrue(font.find("Am", 18.0, false, 2.0) == null, "placement never rasterizes on the owner");
+	Expect.isFalse(label.place("Cm", 4.0, 6.0, 2.0, white), "a recycled label cannot show the old string");
+	Expect.intEq((long long)layer.count(), 1LL);
+	layer.reset();
+	Expect.isTrue(font.centered(mainLabel, 30.0, 20.0, 52.0, 35.0, white));
+	Expect.isTrue(font.prepare("C", 18.0) != null);
+	Expect.isTrue(font.find("Am", 18.0, true, 2.0) == mainLabel);
+	Expect.isTrue(font.find("Am", 18.0) == null);
+	Expect.isFalse(font.place(small, 0.0, 0.0, 20.0, 15.0, white));
+	Expect.isTrue(font.close());
+}
+
+void checkWideLabel(TextFont? source) {
+	var layer = SceneLayer(2);
+	string text = "F#m7  B7  Emaj7";
+	var native = TextCache(1, source).getMask(text, 24.0);
+	int edge = native.height * 2;
+	var font = SceneFont(layer, 1, edge, source, 0);
+	var label = SceneLabel(font, 24.0);
+	Expect.isTrue(label.prepare(text), "a wide label fits without clipping its text");
+	var glyph = font.find(text, 24.0);
+	if (glyph == null) { throw "Missing wide label"; }
+	Expect.isTrue(glyph.width == native.width && glyph.height == native.height, "preserve the original shape");
+	Expect.isTrue(glyph.right == edge && glyph.bottom == native.height + 2, "preserve padding and line resolution");
+	var white = RGBA(255, 255, 255);
+	Expect.isTrue(label.place(text, 12.0, 8.0, 1.0, white));
+	var rect = layer.planes.get(0).rect;
+	Expect.isTrue(rect.z == (float)native.width && rect.w == (float)native.height, "logical size must not follow the packed rectangle");
+	Expect.isTrue(font.request(text, 24.0) == glyph && !font.pending(), "repeated requests reuse the same coverage");
+	layer.reset();
+	Expect.isTrue(font.centeredInk(glyph, 50.0, 25.0, 92.0, 38.0, white));
+	var fitted = layer.planes.get(0).rect;
+	double scale = (double)fitted.z / (double)glyph.width;
+	double cx = (double)fitted.x + scale * (glyph.inkX + glyph.inkWidth * 0.5);
+	double cy = (double)fitted.y + scale * (glyph.inkY + glyph.inkHeight * 0.5);
+	Expect.isTrue(cx > 49.99 && cx < 50.01 && cy > 24.99 && cy < 25.01, "Center visible ink even after horizontal reduction");
+	Expect.isTrue(scale * glyph.inkWidth <= 92.01 && scale * glyph.inkHeight <= 38.01);
+	Expect.isTrue(scale * glyph.inkWidth > 91.99 || scale * glyph.inkHeight > 37.99);
+	layer.reset();
+	Expect.isTrue(font.prepare("E", 24.0) != null && glyph.asset == null, "reclaim the reduced allocation");
+	Expect.isFalse(font.centeredInk(glyph, 10.0, 10.0, 8.0, 8.0, white));
+	Expect.isFalse(font.place(glyph, 0.0, 0.0, 8.0, 8.0, white), "a stale run cannot draw another label");
+	Expect.isTrue(font.close());
+}
+
+// The ink spans several provider-width strips. A cropped prefix would
+// leave the suffix blank, and a layout derived from the mask would shrink.
+void checkLongLine(TextFont? source, bool portable) {
+	string text = "Mm 88";
+	while (text.length < 512) { text = text + text; }
+	var request = TextRasterization(TextRun(text, 32, 40, 400, source), 384);
+	if (portable) { SelectedText.rasterize(request); }
+	else { GUI.rasterizeText(request); }
+	var mask = request.image();
+	Expect.isTrue(request.layoutWidth() > 4096 && mask.width == 384);
+	Expect.isTrue(request.layoutHeight() == mask.height);
+	for (int region = 0; region < 3; region++) {
+		int ink = 0;
+		for (int y = 0; y < mask.height; y++) {
+			for (int x = region * mask.width / 3; x < (region + 1) * mask.width / 3; x++) {
+				ink += (int)mask.data[(y * mask.width + x) * 4 + 3];
+			}
+		}
+		Expect.isTrue(ink > 0, "The reduced label lost a span of the line");
+	}
+}
+
+void checkLabelSheet(TextFont source) {
+	var sheet = SceneLabelSheet(GUI.rasterizeText, source, 6, 512);
+	var regular = SceneFontStyle(16.0, 20.0, 400, 2.0);
+	var glyph = sheet.add("12", regular);
+	Expect.isTrue(glyph == sheet.add("12", SceneFontStyle(32.0, 40.0, 400)));
+	for (int weight = 500; weight <= 700; weight += 100) {
+		var label = sheet.add("12", SceneFontStyle(16.0, 20.0, weight, 2.0));
+		Expect.isTrue(label != glyph && SceneFontStyle.weight(label.style) == weight);
+	}
+	var tall = sheet.add("12", SceneFontStyle(16.0, 24.0, 400, 2.0));
+	Expect.isTrue(tall != glyph && tall.height > glyph.height);
+	var halo = sheet.halo("halo", 12, 0.55);
+	Expect.isTrue(sheet.count() == 6 && halo.width == 24);
+	var layer = SceneLayer(4);
+	var slot = layer.asset();
+	var white = RGBA(255, 255, 255);
+	slot.setImage(sheet.image(), 1ULL);
+	Expect.isTrue(slot.pixels == sheet.image());
+	layer.reset();
+	Expect.isTrue(sheet.centered(layer, slot, glyph, 48.0, 32.0, 1.0, 1.0, white));
+	var other = SceneLabelSheet(GUI.rasterizeText, source, 1, 128);
+	var foreignGlyph = other.add("12", regular);
+	Expect.isFalse(sheet.centered(layer, slot, foreignGlyph, 48.0, 32.0, 1.0, 1.0, white));
+	layer.reset();
+	slot.setImage(other.image(), 2ULL);
+	Expect.isFalse(sheet.centered(layer, slot, glyph, 48.0, 32.0, 1.0, 1.0, white));
+	Expect.isTrue(other.centered(layer, slot, foreignGlyph, 48.0, 32.0, 1.0, 1.0, white));
+}
+
+void checkMixedSheet(TextFont installed, TextFont packaged, TextFont second) {
+	var sheet = SceneLabelSheet(GUI.rasterizeText, TextFont.system(), 4, 512);
+	var style = SceneFontStyle(14.0, 19.0, 500, 2.0);
+	string text = "Café  fi  Σ  ♭7";
+	var ui = sheet.add(text, style);
+	var named = sheet.add(text, style, installed);
+	var firstFace = sheet.add(text, style, packaged);
+	var nextFace = sheet.add(text, style, second);
+	Expect.isTrue(ui == sheet.add(text, style, TextFont.system()));
+	Expect.isTrue(named == sheet.add(text, style, TextFont.installed(installed.family())));
+	Expect.isTrue(firstFace == sheet.add(text, style, packaged));
+	Expect.isTrue(firstFace != nextFace && sheet.count() == 4, "Each source keeps its own run in the shared texture");
+	var layer = SceneLayer(4);
+	var asset = layer.asset();
+	asset.setImage(sheet.image(), 1ULL);
+	Vector<SceneGlyph> rows = [ui, named, firstFace, nextFace];
+	for (int frame = 0; frame < 2; frame++) {
+		layer.reset();
+		for (int i = 0; i < rows.length; i++) {
+			Expect.isTrue(sheet.centered(layer, asset, rows.get(i), 160.0 + (double)frame, (double)(24 + i * 48), 1.0, 1.0, RGBA(235, 210 + i, 207)));
+		}
+		Expect.isTrue(asset.pixels == sheet.image() && sheet.count() == rows.length);
+	}
+}
+
+void checkFixedLabels(TextFont source, bool background) {
+	var layer = SceneLayer(4);
+	// Repeat complete windows of cached labels before a new run. Progress
+	// through those indices cannot depend on another worker notification.
+	Vector<string> names = ["0", "12", "0", "12", "24"];
+	var labels = SceneLabelSet(layer, names, 44.0, true, source, 128, background);
+	var timer = Timer();
+	timer.start();
+	while (labels.pending() && timer.elapsed() < 10.0f) {
+		labels.poll();
+		if (labels.pending()) { Timer.sleep(0.001); }
+	}
+	Expect.isFalse(labels.pending());
+	var twelve = labels.at(1);
+	if (twelve == null) { throw "Missing prepared number"; }
+	Expect.isTrue(twelve == labels.at(3), "Identical runs must share one atlas entry");
+	Expect.isTrue(labels.at(0) == labels.at(2) && labels.at(4) != null, "A cached window cannot strand a later label");
+	Expect.isTrue(labels.at(-1) == null && labels.at(names.length) == null);
+	layer.reset();
+	Expect.isTrue(labels.font.centered(twelve, 64.0, 48.0, 52.0, 44.0, RGBA(255, 255, 255)));
+	Expect.isTrue(labels.at(1) == twelve && !labels.poll());
+	Expect.isTrue(labels.close() && labels.at(1) == null);
+}
+
+void checkSharedCollection() {
+	// Core Text can coalesce descriptors that share tables. The source
+	// directory index still identifies the third face in this file.
+	var file = FileSystem.readBytes("installed-families.ttc");
+	var source = TextFont.packaged(file, 2);
+	var native = TextCache(2, source).getMask("A♥", 32.0);
+	Expect.isTrue(!native.image.isEmpty() && source.faceIndex() == 0);
+	var cascade = TextFont.packaged(file, 0, source);
+	var direct = TextCache(2, source).getMask("♥", 32.0);
+	var mixed = TextCache(2, cascade);
+	var heart = mixed.getMask("♥", 32.0);
+	Expect.isTrue(heart.image.diff(direct.image).exact(), "Core Text must use the private fallback ahead of system substitution");
+	Expect.isTrue(!mixed.getMask("A♥", 32.0).image.isEmpty());
+	Expect.isTrue(mixed.getMask("♥", 32.0).image == heart.image);
+}
+
+void checkPrivateFace() {
+	// This tiny test face is distributed with the project, never registered.
+	var file = FileSystem.readBytes("shaping-fixture.ttf");
+	bool invalid = false;
+	try { TextFont.packaged(file, 1); } catch (string error) { invalid = !error.isEmpty(); }
+	Expect.isTrue(invalid, "A standalone font cannot supply a second face");
+	var face = TextFont.packaged(file);
+	file.set(0, 255);
+	var native = TextCache(2, face).getMask("fi", 32.0);
+	var compressed = TextFont.packaged(FileSystem.readBytes("shaping-fixture.woff2"));
+	var expanded = TextCache(2, compressed).getMask("fi", 32.0);
+	Expect.isTrue(native.image.diff(expanded.image).exact(), "WOFF2 changed the packaged ligature");
+	var portable = SelectedText.rasterized(TextRun("fi", 32, 40, 400, face));
+	Expect.isTrue(native.width >= 32 && portable.width >= 32, "Expected the fixture’s one-em fi ligature");
+	var ui = TextCache(2).getMask("fi", 32.0);
+	Expect.isTrue(native.width != ui.width, "Packaged font fell back to the system font");
+	// This packaged face can shape the ligature, but has no guitar emoji.
+	// A private-only source must not borrow Apple's emoji from the host.
+	var run = TextRun("fi🎸", 32, 40, 400, face);
+	var expected = SelectedText.rasterized(TextRun(run.text(), 32, 40, 400, face));
+	var missing = TextRasterization(run);
+	GUI.rasterizeText(missing);
+	Expect.isTrue(missing.image().diff(expected).exact(), "use the private font's missing glyph for an uncovered cluster");
+	var next = TextRun("fi", 32, 40, 400, face);
+	next.fontState = run.fontState;
+	var restored = TextRasterization(next);
+	GUI.rasterizeText(restored);
+	Expect.isTrue(restored.image().diff(native.image).exact(), "uncovered text cannot switch the cached provider");
+}
+
+void verifySamples(Image pixels, double margin) {
+	double scale = (double)pixels.width / (512.0 + 2.0 * margin);
+	for (int row = 0; row < 3; row++) {
+		int top = (int)((margin + 35.0 + 82.0 * (double)row) * scale);
+		int bottom = top + (int)(37.0 * scale);
+		int left = (int)((margin + 26.0) * scale);
+		int right = (int)((margin + 512.0) * scale);
+		Expect.isTrue(pixels.pixel(left - 1, top).red < 60, "the embedded scene backdrop is visible");
+		int ink = 0;
+		for (int y = top; y < bottom; y++) {
+			for (int x = left; x < right; x++) {
+				if (pixels.data[(y * pixels.width + x) * 4] > 200) { ink++; }
+			}
+		}
+		Expect.isTrue(ink > 0, f"no visible text in font row {row}");
+	}
+}
+
+int main() {
+	// Use a local collection as an in-memory asset without redistributing it.
+	var bytes = FileSystem.readBytes("/System/Library/Fonts/Menlo.ttc");
+	var packaged = TextFont.packaged(bytes);
+	var second = TextFont.packaged(bytes, 1);
+	GUI.initialize();
+	try {
+		checkPrivateFace();
+		checkSharedCollection();
+		requireMissing(TextFont.installed("Btrc Nonexistent Test Family"));
+		bool invalidIndex = false;
+		try { TextFont.packaged(bytes, 999); }
+		catch (string error) { invalidIndex = !error.isEmpty(); }
+		Expect.isTrue(invalidIndex, "Invalid collection index must fail at asset load");
+		var installed = TextFont.installed("Georgia");
+		checkTextWindow(null);
+		checkTextWindow(installed);
+		checkTextWindow(packaged);
+		checkWideLabel(null);
+		checkWideLabel(installed);
+		checkWideLabel(packaged);
+		checkLongLine(null, false);
+		checkLongLine(installed, false);
+		checkLongLine(packaged, false);
+		checkLongLine(packaged, true);
+		checkLabelSheet(TextFont.system());
+		checkLabelSheet(installed);
+		checkLabelSheet(packaged);
+		checkMixedSheet(installed, packaged, second);
+		checkFixedLabels(packaged, false);
+		checkFixedLabels(installed, true);
+		string sample = "Chorus 012";
+		var full = TextCache(2, TextFont.installed("Georgia Bold")).getMask(sample, 28.0);
+		var postscript = TextCache(2, TextFont.installed("Georgia-Bold")).getMask(sample, 28.0);
+		Expect.isTrue(full.image.diff(postscript.image).exact(), "The face and PostScript names should resolve to the same font");
+		Expect.isTrue(!full.image.diff(TextCache(2, installed).getMask(sample, 28.0).image).exact());
+		var firstMask = TextCache(2, packaged).getMask(sample, 28.0);
+		var otherMask = TextCache(2, second).getMask(sample, 28.0);
+		Expect.isTrue(!firstMask.image.diff(otherMask.image).exact());
+		var window = GUI.createWindow("Scene fonts", 536.0, 276.0);
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+		var scene = Scene();
+		var eye = scene.create("Eye");
+		eye.transform.setPosition(0.0f, 0.0f, -1.0f);
+		var camera = eye.addComponent(Camera(eye.transform));
+		var layer = scene.create("Type").addComponent(SceneLayer(12));
+		var ui = SceneFont(layer, 12, 1024, null, 4);
+		// Force the packaged run through the worker's reduced coverage path
+		// at both scales. The same embedded capture checks all three rows.
+		Vector<SceneFont> fonts = [ui, SceneFont(layer, 4, 1024, installed), SceneFont(layer, 4, 256, packaged)];
+		var missing = SceneFont(layer, 1, 256, TextFont.installed("Btrc Nonexistent Test Family"), allowWorker=false);
+		var view = SceneView(window, scene, camera);
+		root.attach(view.view());
+		view.view().arrange(12.0, 12.0, 512.0, 252.0);
+		var journey = SceneFontJourney(window, root, view, layer, fonts, missing, packaged);
+		window.show();
+		journey.begin();
+		GUI.run();
+		var pixels = journey.first;
+		var embedded = journey.embedded;
+		if (pixels == null || embedded == null) { throw "Missing font capture"; }
+		verifySamples(pixels, 0.0);
+		verifySamples(embedded, 12.0);
+		Expect.isTrue(ImageIO.saveBmp(embedded, "SceneFontsEmbedded.bmp"));
+		Expect.isTrue(ImageIO.saveBmp(pixels, "SceneFonts.bmp"));
+	} finally { GUI.close(); }
+	print("PASS: scene fonts");
+	return 0;
+}

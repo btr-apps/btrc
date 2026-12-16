@@ -55,6 +55,17 @@ float dspSanitizeSample(float x) {
 	return (mag < 507307272u || mag >= 2139095040u) ? 0.0f : x;
 }
 
+/// The live studio input clips infinities before flushing NaNs and silence.
+float dspStudioClip(float x) {
+	return x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x);
+}
+
+/// Preserve the input and output headroom boundaries on both backends.
+float dspStudioGainSample(float x, float gain) {
+	float dry = dspSanitizeSample(dspStudioClip(x));
+	return dspSanitizeSample(dspStudioClip(dry * gain));
+}
+
 /// Smooth hyperbolic-tangent soft limiter bounded strictly inside `(-ceiling, +ceiling)`.
 float dspSoftClip(float x, float ceiling) {
 	float c = max(ceiling, 1.0e-6f);
@@ -300,6 +311,16 @@ float dspOnePoleCoeff(float timeMs, int sampleRate) {
 	return exp(-1.0f / samples);
 }
 
+/// One sample of an exponential envelope. Control snap tolerances and
+/// denormal handling belong to the caller, outside the recurrence.
+float dspPoleStep(float current, float target, float pole) { return pole * current + (1.0f - pole) * target; }
+
+/// The gate attacks toward unity. A compressor attacks toward attenuation.
+float dspDynamicsEnvelopeDb(float current, float target, int isGate, float attackPole, float releasePole) {
+	float pole = (isGate != 0 ? target > current : target < current) ? attackPole : releasePole;
+	return dspSanitizeSample(dspPoleStep(current, target, pole));
+}
+
 /// One-pole low-pass filter smoothing coefficient `1 - exp(-2*pi*fc/sr)`.
 float dspLpAlpha(float cutoffHz, int sampleRate) {
 	float sr = max((float)sampleRate, 8000.0f);
@@ -314,7 +335,59 @@ float dspHpPole(float cutoffHz, int sampleRate) {
 	return exp(-DSP_TAU * fc / sr);
 }
 
-/// Soft-knee compressor/limiter gain reduction in dB (`<= 0.0f`).
+/// Hysteresis and hold are independent of the detector and its units.
+/// An open gate with zero hold remaining closes on the next low sample.
+struct DspGateLatch {
+	int isOpen;
+	int remaining;
+};
+
+/// Advance once per detector sample. Reaching the lower threshold while
+/// open renews the hold even if the signal never crosses the upper one.
+DspGateLatch dspGateStep(DspGateLatch gate, float level, float high, float low, int holdSamples) {
+	DspGateLatch next = gate;
+	if (level >= (gate.isOpen != 0 ? low : high)) {
+		next.isOpen = 1;
+		next.remaining = holdSamples;
+	} else if (gate.isOpen != 0) {
+		if (gate.remaining > 0) { next.remaining = gate.remaining - 1; }
+		else { next.isOpen = 0; }
+	}
+	return next;
+}
+
+/// Coefficients for the linked mono/stereo batch compressor and strip.
+/// Both paths scale the quadratic before the loop. Reordering that
+/// division changes the rounding inside the knee.
+struct DspCompressorCurve {
+	float slope;
+	float halfKnee;
+	float quadratic;
+};
+
+DspCompressorCurve dspPrepareCompressorCurve(float ratio, float kneeDb) {
+	float slope = -(1.0f - 1.0f / max(ratio, 1.0f));
+	float halfKnee = 0.5f * max(kneeDb, 0.0f);
+	float quadratic = halfKnee > 1.0e-4f ? slope / (2.0f * max(kneeDb, 1.0e-4f)) : 0.0f;
+	DspCompressorCurve curve = {slope, halfKnee, quadratic};
+	return curve;
+}
+
+/// Negative gain reduction for a level relative to threshold in dB.
+float dspPreparedCompressorGainDb(DspCompressorCurve curve, float over) {
+	if (curve.halfKnee > 1.0e-4f) {
+		if (over <= -curve.halfKnee) { return 0.0f; }
+		if (over < curve.halfKnee) {
+			float x = over + curve.halfKnee;
+			return curve.quadratic * (x * x);
+		}
+		return curve.slope * over;
+	}
+	return over > 0.0f ? curve.slope * over : 0.0f;
+}
+
+/// Full-precision batch knee. The multichannel path divides after
+/// multiplying by the squared distance, as in the original scalar kernel.
 float dspCompressorGainDb(float levelDb, float thresholdDb, float ratio, float kneeDb) {
 	float safeRatio = max(ratio, 1.0f);
 	float invSlope = 1.0f - 1.0f / safeRatio;
@@ -407,114 +480,86 @@ float dspOscSample(int waveform, float phase, float dt, float pulseWidth) {
 	return rawTri + 4.0f * dspPolyBlamp(t, dt) - 4.0f * dspPolyBlamp(tHalf, dt);
 }
 
-/// ITU-R BS.1770-4 Stage 1 K-weighting pre-filter (+4 dB high-shelf @ 1681.97 Hz) for any `sampleRate`.
+/// DAW and hardware reference coefficients at 48 kHz. Other rates are
+/// designed once on the host in double precision before float32 packing.
+DspBiquadCoeffs dspKWeightReferenceShelf() {
+	DspBiquadCoeffs c = {1.53512486f, -2.69169619f, 1.19839281f, -1.69065929f, 0.73248077f};
+	return c;
+}
+
+DspBiquadCoeffs dspKWeightReferenceRlb() {
+	DspBiquadCoeffs c = {1.0f, -2.0f, 1.0f, -1.99004745f, 0.99007225f};
+	return c;
+}
+
+/// ITU-R BS.1770-4 Stage 1 K-weighting pre-filter.
 DspBiquadCoeffs dspComputeKWeightStage1(int sampleRate) {
-	float sr = max((float)sampleRate, 8000.0f);
-	float f0 = 1681.97445f;
-	float q = 0.70717524f;
-	float vh = 1.58486470f;
-	float vb = 1.25872093f;
-	float k = tan(DSP_PI * min(f0, 0.45f * sr) / sr);
-	float kk = k * k;
-	float a0 = 1.0f + k / q + kk;
-	float invA0 = 1.0f / a0;
+	if (sampleRate == 48000) { return dspKWeightReferenceShelf(); }
+	double rate = sampleRate < 8000 ? 8000.0 : (double)sampleRate;
+	double k = tan(3.14159265358979323846 * 1681.974450955533 / rate);
+	double q = 0.7071752369554196;
+	double vh = 1.5848647580344112;
+	double vb = 1.2587093937705182;
+	double a0 = 1.0 + k / q + k * k;
 	DspBiquadCoeffs c = {
-		(vh + vb * k / q + kk) * invA0,
-		2.0f * (kk - vh) * invA0,
-		(vh - vb * k / q + kk) * invA0,
-		2.0f * (kk - 1.0f) * invA0,
-		(1.0f - k / q + kk) * invA0
+		(float)((vh + vb * k / q + k * k) / a0),
+		(float)(2.0 * (k * k - vh) / a0),
+		(float)((vh - vb * k / q + k * k) / a0),
+		(float)(2.0 * (k * k - 1.0) / a0),
+		(float)((1.0 - k / q + k * k) / a0)
 	};
 	return c;
 }
 
-/// ITU-R BS.1770-4 Stage 2 K-weighting RLB high-pass filter (38.14 Hz) for any `sampleRate`.
+/// ITU-R BS.1770-4 Stage 2 K-weighting RLB high-pass.
 DspBiquadCoeffs dspComputeKWeightStage2(int sampleRate) {
-	float sr = max((float)sampleRate, 8000.0f);
-	float f0 = 38.135471f;
-	float q = 0.50032704f;
-	float k = tan(DSP_PI * f0 / sr);
-	float kk = k * k;
-	float a0 = 1.0f + k / q + kk;
-	float invA0 = 1.0f / a0;
+	if (sampleRate == 48000) { return dspKWeightReferenceRlb(); }
+	double rate = sampleRate < 8000 ? 8000.0 : (double)sampleRate;
+	double k = tan(3.14159265358979323846 * 38.13547087602444 / rate);
+	double q = 0.5003270373238773;
+	double a0 = 1.0 + k / q + k * k;
 	DspBiquadCoeffs c = {
-		invA0,
-		-2.0f * invA0,
-		invA0,
-		2.0f * (kk - 1.0f) * invA0,
-		(1.0f - k / q + kk) * invA0
+		(float)(1.0 / a0),
+		(float)(-2.0 / a0),
+		(float)(1.0 / a0),
+		(float)(2.0 * (k * k - 1.0) / a0),
+		(float)((1.0 - k / q + k * k) / a0)
 	};
 	return c;
 }
 
-/// Evaluates all 4 BS.1770-4 4x oversampling 48-tap Kaiser-sinc polyphase FIR phases simultaneously
-/// from a 12-sample neighborhood (`s0 = x[f+6]` down to `s11 = x[f-5]`) and returns the max absolute true peak.
-float dspTruePeak4xLocal(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) {
-	float p0 = s0 * -0.0007615f + s1 * 0.0037863f + s2 * -0.0106022f + s3 * 0.0240643f + s4 * -0.0514985f + s5 * 0.1325134f + s6 * 0.9739565f + s7 * -0.0997425f + s8 * 0.0424415f + s9 * -0.0198233f + s10 * 0.0084190f + s11 * -0.0027529f;
-	float p1 = s0 * -0.0030588f + s1 * 0.0122012f + s2 * -0.0318438f + s3 * 0.0702750f + s4 * -0.1522249f + s5 * 0.4591363f + s6 * 0.7777495f + s7 * -0.1891225f + s8 * 0.0848320f + s9 * -0.0392022f + s10 * 0.0159002f + s11 * -0.0046420f;
-	float p2 = s0 * -0.0046420f + s1 * 0.0159002f + s2 * -0.0392022f + s3 * 0.0848320f + s4 * -0.1891225f + s5 * 0.7777495f + s6 * 0.4591363f + s7 * -0.1522249f + s8 * 0.0702750f + s9 * -0.0318438f + s10 * 0.0122012f + s11 * -0.0030588f;
-	float p3 = s0 * -0.0027529f + s1 * 0.0084190f + s2 * -0.0198233f + s3 * 0.0424415f + s4 * -0.0997425f + s5 * 0.9739565f + s6 * 0.1325134f + s7 * -0.0514985f + s8 * 0.0240643f + s9 * -0.0106022f + s10 * 0.0037863f + s11 * -0.0007615f;
-	float m01 = max(dspAbs(p0), dspAbs(p1));
-	float m23 = max(dspAbs(p2), dspAbs(p3));
-	return max(m01, m23);
+/// One independent pair of biquad histories per channel.
+struct DspKWeightState {
+	float z1a;
+	float z2a;
+	float z1b;
+	float z2b;
+	float filtered;
+};
+
+float dspLoudnessSample(float x) { return dspStudioClip(dspSanitizeSample(x)); }
+
+DspKWeightState dspKWeightStep(DspKWeightState state, DspBiquadCoeffs shelf, DspBiquadCoeffs rlb, float x) {
+	DspKWeightState next = state;
+	float y = shelf.b0 * x + state.z1a;
+	next.z1a = dspSanitizeSample(shelf.b1 * x - shelf.a1 * y + state.z2a);
+	next.z2a = dspSanitizeSample(shelf.b2 * x - shelf.a2 * y);
+	float z = dspLoudnessSample(y);
+	float result = rlb.b0 * z + state.z1b;
+	next.z1b = dspSanitizeSample(rlb.b1 * z - rlb.a1 * result + state.z2b);
+	next.z2b = dspSanitizeSample(rlb.b2 * z - rlb.a2 * result);
+	next.filtered = dspSanitizeSample(result);
+	return next;
 }
 
-/// BS.1770-4 4x oversampling 48-tap Kaiser-sinc polyphase FIR tap for `phase in 0..3`, `tap in 0..11`.
-float dspTruePeakTap(int phase, int tap) {
-	if (phase == 0) {
-		if (tap == 0) { return -0.0007615f; }
-		if (tap == 1) { return 0.0037863f; }
-		if (tap == 2) { return -0.0106022f; }
-		if (tap == 3) { return 0.0240643f; }
-		if (tap == 4) { return -0.0514985f; }
-		if (tap == 5) { return 0.1325134f; }
-		if (tap == 6) { return 0.9739565f; }
-		if (tap == 7) { return -0.0997425f; }
-		if (tap == 8) { return 0.0424415f; }
-		if (tap == 9) { return -0.0198233f; }
-		if (tap == 10) { return 0.0084190f; }
-		return -0.0027529f;
-	}
-	if (phase == 1) {
-		if (tap == 0) { return -0.0030588f; }
-		if (tap == 1) { return 0.0122012f; }
-		if (tap == 2) { return -0.0318438f; }
-		if (tap == 3) { return 0.0702750f; }
-		if (tap == 4) { return -0.1522249f; }
-		if (tap == 5) { return 0.4591363f; }
-		if (tap == 6) { return 0.7777495f; }
-		if (tap == 7) { return -0.1891225f; }
-		if (tap == 8) { return 0.0848320f; }
-		if (tap == 9) { return -0.0392022f; }
-		if (tap == 10) { return 0.0159002f; }
-		return -0.0046420f;
-	}
-	if (phase == 2) {
-		if (tap == 0) { return -0.0046420f; }
-		if (tap == 1) { return 0.0159002f; }
-		if (tap == 2) { return -0.0392022f; }
-		if (tap == 3) { return 0.0848320f; }
-		if (tap == 4) { return -0.1891225f; }
-		if (tap == 5) { return 0.7777495f; }
-		if (tap == 6) { return 0.4591363f; }
-		if (tap == 7) { return -0.1522249f; }
-		if (tap == 8) { return 0.0702750f; }
-		if (tap == 9) { return -0.0318438f; }
-		if (tap == 10) { return 0.0122012f; }
-		return -0.0030588f;
-	}
-	if (tap == 0) { return -0.0027529f; }
-	if (tap == 1) { return 0.0084190f; }
-	if (tap == 2) { return -0.0198233f; }
-	if (tap == 3) { return 0.0424415f; }
-	if (tap == 4) { return -0.0997425f; }
-	if (tap == 5) { return 0.9739565f; }
-	if (tap == 6) { return 0.1325134f; }
-	if (tap == 7) { return -0.0514985f; }
-	if (tap == 8) { return 0.0240643f; }
-	if (tap == 9) { return -0.0106022f; }
-	if (tap == 10) { return 0.0037863f; }
-	return -0.0007615f;
+/// Evaluate the interval [f, f+1] using the same 4x FIR phases as the
+/// limiter. s0 is x[f+6], s11 is x[f-5]. Keep the summation in increasing
+/// sample order for both directions of the quarter-sample filter.
+float dspTruePeak4xLocal(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) {
+	float a = s11 * -0.0032019f + s10 * 0.0115918f + s9 * -0.0301370f + s8 * 0.0682180f + s7 * -0.1604764f + s6 * 0.8965631f + s5 * 0.2880677f + s4 * -0.1023622f + s3 * 0.0457222f + s2 * -0.0191925f + s1 * 0.0064745f + s0 * -0.0012672f;
+	float b = s11 * -0.0029629f + s10 * 0.0123980f + s9 * -0.0341969f + s8 * 0.0790548f + s7 * -0.1796219f + s6 * 0.6253289f + s5 * 0.6253289f + s4 * -0.1796219f + s3 * 0.0790548f + s2 * -0.0341969f + s1 * 0.0123980f + s0 * -0.0029629f;
+	float c = s11 * -0.0012672f + s10 * 0.0064745f + s9 * -0.0191925f + s8 * 0.0457222f + s7 * -0.1023622f + s6 * 0.2880677f + s5 * 0.8965631f + s4 * -0.1604764f + s3 * 0.0682180f + s2 * -0.0301370f + s1 * 0.0115918f + s0 * -0.0032019f;
+	return max(max(dspAbs(s6), dspAbs(s5)), max(dspAbs(a), max(dspAbs(b), dspAbs(c))));
 }
 
 /// Sample-rate-invariant base delay times in ms for the 4 FDN input allpass diffusion stages.

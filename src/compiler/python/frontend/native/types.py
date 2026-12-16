@@ -243,7 +243,7 @@ class NativeTypeImporter:
         for key, declaration in self._state.declarations.items():
             name = key[1]
             if isinstance(declaration, ast.ClassDecl) and declaration.source_file.language == "objective-c":
-                current = self._state.interfaces.get(name)
+                current = None if declaration.source_file.objective_c_protocol else self._state.interfaces.get(name)
                 ancestors = []
                 while current is not None and current.superclass:
                     current = self._state.interfaces[self._state.interface_names[current.superclass]]
@@ -704,15 +704,17 @@ class NativeTypeImporter:
         projected = self.type(native)
         return replace(projected, is_const=const or projected.is_const)
 
-    def objective_c_class(self, name):
+    def objective_c_class(self, name, *, protocol=False):
+        """One managed declaration for a class or a qualified id<P> handle."""
         key = (str(self._state.origin), name)
         if key not in self._state.declarations:
-            self.add(name, ast.ClassDecl(name=name, is_abstract=True), ("objective-c-class", name))
+            kind = "objective-c-protocol" if protocol else "objective-c-class"
+            self.add(name, ast.ClassDecl(name=name, is_abstract=True), (kind, name), objective_c_protocol=protocol)
         owner = self._state.declarations[key]
         if (
             not isinstance(owner, ast.ClassDecl)
             or owner.source_file.language != "objective-c"
-            or owner.source_file.objective_c_protocol
+            or owner.source_file.objective_c_protocol != protocol
         ):
             raise NativeImportError(f"conflicting native declaration {name!r}")
         return owner
@@ -733,7 +735,7 @@ class NativeTypeImporter:
         return replace(projected, is_const=constant or projected.is_const)
 
     def objective_c_type(
-        self, native, *, parameter=False, related_owner="", read_only_slot=False, cancellation_token=False
+        self, native, *, parameter=False, related_owner="", read_only_slot=False, cancellation_token=False, direct=False
     ):
         original = native
         nullability = "unannotated"
@@ -771,8 +773,25 @@ class NativeTypeImporter:
         if parameter and isinstance(native, NativePointer):
             if qualified or nullability not in ("unannotated", "nullable", "nonnull"):
                 raise NativeImportError("unsupported Objective-C pointer qualifiers")
-            projected = self.abi_scalar(native.pointee)
-            return replace(projected, pointer_depth=1, is_nullable=nullability != "nonnull")
+            # A direct call can borrow an array of scalar pointers. As for C
+            # outputs, a nullable slot is a raw pointer, not another level of
+            # indirection. Keep object outputs on the managed adapter path.
+            depth = 1
+            element = native.pointee
+            if direct and isinstance(self.unqualified_native(element), NativePointer):
+                element = self._without_nested_nullable(element)
+                while isinstance(self.unqualified_native(element), NativePointer):
+                    while True:
+                        slot = element.qualifiers
+                        if slot.is_const or slot.is_restrict or slot.is_volatile:
+                            raise NativeImportError("unsupported Objective-C pointer qualifiers")
+                        if isinstance(element, NativePointer):
+                            element = element.pointee
+                            break
+                        element = element.underlying
+                    depth += 1
+            projected = self.abi_scalar(element)
+            return replace(projected, pointer_depth=depth, is_nullable=nullability != "nonnull")
         if not isinstance(native, NativeObjectiveCObject):
             return self._objective_c_value(original)
         name = related_owner or native.name
@@ -784,7 +803,10 @@ class NativeTypeImporter:
             not isinstance(self.unqualified_native(value), NativeObjectiveCObject) for value in native.type_arguments
         ):
             raise NativeImportError("Objective-C protocol/generic/dynamic objects require managed native lowering")
-        if native.class_object or (native.protocols and not opaque_token) or name == "Class":
+        protocol = bool(native.protocols and not opaque_token)
+        if native.class_object or name == "Class" or (
+            protocol and (not direct or name not in ("", "id") or len(native.protocols) != 1 or native.type_arguments)
+        ):
             raise NativeImportError("Objective-C protocol/generic/dynamic objects require managed native lowering")
         # Unqualified id is a managed object with no statically callable methods,
         # not a void pointer and not an assertion that it inherits NSObject.
@@ -798,7 +820,9 @@ class NativeTypeImporter:
             and self._state.interfaces[name].identity != native.identity
         ):
             raise NativeImportError(f"conflicting Objective-C object identity {name!r}")
-        self.objective_c_class(name)
+        if protocol:
+            name = native.protocols[0]
+        self.objective_c_class(name, protocol=protocol)
         nullable = nullability != "nonnull"
         return ast.TypeExpr(base=name, is_nullable=nullable, pointer_depth=int(nullable))
 

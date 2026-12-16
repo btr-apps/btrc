@@ -26,7 +26,10 @@ class ThreadId {
 	/// The thread that is running the caller.
 	///
 	/// @returns its identity
-	class ThreadId current() { return ThreadId(btrcThreadIdCurrent()); }
+	class ThreadId current() { return ThreadId(ThreadId.currentNumber()); }
+
+	/// Compare with a live thread number without allocating a ThreadId.
+	class long long currentNumber() { return btrcThreadIdCurrent(); }
 
 	/// Whether the caller is running on this thread.
 	///

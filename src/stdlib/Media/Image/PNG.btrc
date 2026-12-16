@@ -1,5 +1,4 @@
-//! PNG decoding and encoding written in btrc, with its own DEFLATE, CRC-32
-//! and Adler-32, the same on every platform.
+//! PNG decoding and encoding use Core's streaming zlib and CRC-32 on every platform.
 //!
 //! `PNG.decode` reads every colour type and bit depth of PNG 1.2: grayscale at
 //! 1, 2, 4, 8 and 16 bits, RGB at 8 and 16, palettes at 1, 2, 4 and 8, and
@@ -20,10 +19,14 @@
 //! `PNG.encode` writes a non-interlaced 8-bit file. Each row takes the filter
 //! with the smallest sum of absolute differences, and the zlib stream is one
 //! block of fixed Huffman codes, which is quick and compact for flat or smooth
-//! images; a photograph compresses less well than with a tuned encoder.
+//! images. Encoding keeps three scanlines and fixed compression storage in
+//! addition to the source pixels and the returned file.
 
 import Library.Core.Memory.Arena;
 import Library.Core.Memory.BufferPool;
+import Library.System.Concurrency.Cancellation;
+import ./DecodeWindow.btrc;
+import ./LinearResample.btrc;
 
 import ./PNG/Reader.btrc;
 import ./PNG/Writer.btrc;
@@ -47,6 +50,34 @@ import ./PNG/Writer.btrc;
 ///         if (error != "PNG exceeds pixel limit") { return 1; }
 ///     }
 class PNG {
+	/// Fit to a long edge in linear light. Ordered PNGs need just one
+	/// expanded row and an output row of accumulators. Supply the three
+	/// 256-entry device curves and a linear RGB to sRGB matrix together,
+	/// or omit them for sRGB. A nonlinear device transform replaces both
+	/// the curves and matrix. The caller owns EXIF orientation.
+	@blocking(compute)
+	class Image decodePreview(Bytes bytes, int maxEdge, int maxPixels = 64000000,
+			BufferPool? pool = null, Arena? scratch = null, ICancellationToken? cancel = null,
+			Array<float>? red = null, Array<float>? green = null, Array<float>? blue = null, Array<float>? matrix = null,
+			ILinearRGBTransform? transform = null) {
+		var preview = PNGPreview(maxEdge, red, green, blue, matrix, cancel, transform);
+		return PNGReader(bytes, maxPixels, pool, scratch).decode(false, null, preview);
+	}
+
+	/// Read an exact native-resolution rectangle. Coordinates refer to the
+	/// image after applying the supplied EXIF orientation. The pixel limit
+	/// still covers the entire stored frame. Cancellation is checked per row.
+	@blocking(compute)
+	class Image decodeRegion(Bytes bytes, int x, int y, int width, int height, int maxPixels = 64000000,
+			int orientation = 1, ICancellationToken? cancel = null) {
+		var window = DecodeWindow(x, y, width, height, orientation, cancel);
+		var reader = PNGReader(bytes, maxPixels);
+		var result = reader.decode(false, window);
+		window.check();
+		return result.oriented(orientation);
+	}
+
+
 	/// Decodes a PNG to straight 8-bit RGBA, with colour samples as stored.
 	///
 	/// Gamma and colour chunks are not applied; `decodeForDisplay` applies `gAMA`
@@ -95,14 +126,27 @@ class PNG {
 	/// Encodes an image as a non-interlaced 8-bit PNG.
 	///
 	/// The file is RGB when every pixel is opaque and RGBA otherwise, and it has
-	/// no `gAMA`, `sRGB` or other colour chunk. The writer holds the filtered
-	/// image in memory.
+	/// no `gAMA`, `sRGB` or other colour chunk. Rows are filtered and compressed
+	/// directly into the returned buffer.
 	///
 	/// @returns the file's bytes
 	/// @throws "Cannot encode an empty image as PNG" when `image` is null or empty
-	/// @throws "Could not allocate PNG encode buffer" when memory runs out
 	@blocking(compute)
-	class Bytes encode(Image image) { return PNGWriter().encode(image); }
+	class Bytes encode(Image image) {
+		if (image == null || image.isEmpty()) { throw "Cannot encode an empty image as PNG"; }
+		var writer = PNGWriter(image.width, image.height, image.hasTransparency() ? 4 : 3);
+		writer.writeRows(image, 0, image.height);
+		return writer.complete();
+	}
+
+	/// Encode top-to-bottom bands. The default preserves the RGB/RGBA
+	/// choice of encode, even when the first transparent pixel arrives
+	/// on the last row. Set opaque only for a guaranteed opaque export
+	/// to skip the second compression stream.
+	class IImageRowEncoder beginEncode(int width, int height, bool opaque = false) {
+		if (opaque) { return ImageRowEncoder(width, height, PNGWriter(width, height, 3, true)); }
+		return ImageRowEncoder(width, height, AdaptivePNGWriter(width, height));
+	}
 }
 
 /// The fields of a PNG's `IHDR` chunk, read and CRC-checked without reading

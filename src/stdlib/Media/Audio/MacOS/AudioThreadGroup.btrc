@@ -1,0 +1,86 @@
+//! Membership belongs to the physical worker thread. Resolve a device only
+//! between requests, at ordinary priority. Keep the join token at the same
+//! address until that thread has left the group.
+
+import Library.Core.Text.Strings;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Realtime.OwnedBuffer;
+import ./MacOSAudioDevice.btrc;
+
+class AudioThreadGroup {
+	private os_workgroup_t _group = null;
+	private os_workgroup_join_token_s _token;
+	private bool _joined = false;
+	private string _uid = "";
+
+	public AudioThreadGroup() {}
+
+	// The default device is a fast first candidate, never a fallback.
+	// Read only UIDs. Enumerating full device capabilities would also
+	// query rates and stream formats for every unrelated interface.
+	private class CoreAudioHardwareDevice? device(string uid) {
+		var system = CoreAudioHardwareDevice(kAudioObjectSystemObject);
+		AudioObjectID first = CoreAudioHardwareInventory.defaultDevice(system, kAudioHardwarePropertyDefaultOutputDevice);
+		if (first != kAudioObjectUnknown) {
+			var candidate = CoreAudioHardwareDevice(first);
+			if (candidate.matchesIdentity(uid) == AUDIO_DEVICE_OK) { return candidate; }
+		}
+		UInt32 size = 0u;
+		if (!system.readSize(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, &size) ||
+			size == 0u || (size_t)size % sizeof(AudioObjectID) != (size_t)0) { return null; }
+		OwnedBuffer<AudioObjectID> ids = OwnedBuffer((size_t)size / sizeof(AudioObjectID));
+		if (!ids.opened()) { return null; }
+		UInt32 received = size;
+		if (!system.read(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, ids.borrow(), &received) ||
+			received > size || (size_t)received % sizeof(AudioObjectID) != (size_t)0) { return null; }
+		size_t count = (size_t)received / sizeof(AudioObjectID);
+		for (size_t i = 0; i < count; i++) {
+			AudioObjectID id = ids.borrow()[i];
+			if (id == first || id == kAudioObjectUnknown) { continue; }
+			var candidate = CoreAudioHardwareDevice(id);
+			if (candidate.matchesIdentity(uid) == AUDIO_DEVICE_OK) { return candidate; }
+		}
+		return null;
+	}
+
+	public void prepare(string uid) {
+		// Changes to the scheduling period alone can reuse the same
+		// group. A cancelled handle never survives reconfiguration.
+		if (self._group != null && self._uid == uid && !os_workgroup_testcancel(self._group)) { return; }
+		self.close();
+		if (uid.isEmpty()) { return; }
+		var device = AudioThreadGroup.device(uid);
+		if (device == null) { return; }
+		os_workgroup_t group = null;
+		UInt32 size = (UInt32)sizeof(os_workgroup_t);
+		if (!device.read(kAudioDevicePropertyIOThreadOSWorkgroup, kAudioObjectPropertyScopeGlobal, &group, &size) ||
+			size != (UInt32)sizeof(os_workgroup_t) || group == null) { return; }
+		// CoreAudio transfers one reference. Reject a device ID recycled
+		// between discovery and the property read.
+		self._group = group;
+		if (device.matchesIdentity(uid) != AUDIO_DEVICE_OK) { self.close(); return; }
+		self._uid = Strings.copy(uid);
+	}
+
+	public bool join() {
+		if (self._group == null) { return false; }
+		if (!self._joined) { self._joined = os_workgroup_join(self._group, &self._token) == 0; }
+		return self._joined;
+	}
+
+	public void leave() {
+		if (self._joined) {
+			os_workgroup_leave(self._group, &self._token);
+			self._joined = false;
+		}
+	}
+
+	// Leave before demotion. Release the reference after demotion.
+	public void close() {
+		if (self._group == null) { return; }
+		self.leave();
+		os_release(self._group);
+		self._group = null;
+		self._uid = "";
+	}
+}

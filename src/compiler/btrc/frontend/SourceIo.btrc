@@ -230,8 +230,7 @@ class FeUtf8SourceDecoder {
 		while (index < length) {
 			int lead = data.get(index);
 			if (lead == 0) {
-				fprintf(stderr, "error: source file '%s' is not valid UTF-8 at byte %d\n", path, index);
-				exit(1);
+				throw f"error: source file '{path}' is not valid UTF-8 at byte {index}";
 			}
 			if (lead == 13) {
 				if (index > runStart) { normalized.appendSlice(data, runStart, index - runStart); }
@@ -247,8 +246,7 @@ class FeUtf8SourceDecoder {
 			}
 			int width = self.widthAt(data, index);
 			if (width == 0) {
-				fprintf(stderr, "error: source file '%s' is not valid UTF-8 at byte %d\n", path, index);
-				exit(1);
+				throw f"error: source file '{path}' is not valid UTF-8 at byte {index}";
 			}
 			index = index + width;
 		}
@@ -407,11 +405,21 @@ class FeSourceFileReader {
 	}
 
 	private void fail(string path, string reason) {
-		fprintf(stderr, "error: cannot read source file '%s': %s\n", path, reason);
-		exit(1);
+		throw f"error: cannot read source file '{path}': {reason}";
 	}
 
 	private string readRequiredValue(string path, bool rawDigest) {
+		try {
+			return self.readOrThrow(path, rawDigest);
+		} catch (string error) {
+			fprintf(stderr, "%s\n", error);
+			exit(1);
+		}
+		return "";
+	}
+
+	/// A resolver batch can defer this error until it retires the preceding files.
+	public string readOrThrow(string path, bool rawDigest = false) {
 		File source = File(path, "rb");
 		if (!source.ok()) { self.fail(path, "open failed"); }
 		FeSourceReadIdentity? identity = null;

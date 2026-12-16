@@ -9,6 +9,7 @@ import Library.UI.Declarative;
 import Library.UI.Native;
 import Library.UI.Native.ImageGrid;
 import Library.UI.Native.ImageTileCache;
+import Library.System.Concurrency.Cancellation;
 import Library.UI.Theme.ThemeTokens;
 
 class MutableAspectSource implements IImageGridSource {
@@ -49,7 +50,7 @@ class MutableAspectSource implements IImageGridSource {
 	}
 
 	@blocking(io, gpuWait, threadWait, compute, spawn)
-	public Image decodeItem(int itemIndex, int maxEdge) {
+	public Image decodeItem(int itemIndex, int maxEdge, ICancellationToken? cancel) {
 		(void)itemIndex;
 		(void)maxEdge;
 		return Image.empty();

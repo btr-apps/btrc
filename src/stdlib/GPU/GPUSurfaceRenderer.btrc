@@ -430,6 +430,12 @@ class GPUSurfaceRenderer {
 	/// @returns the setting setTransparent last took
 	public bool isTransparent() { return self._transparent; }
 
+	/// Current depth attachment and sample count without constructing a
+	/// configuration object. Together with format() they identify the
+	/// attachment layout a retained render pipeline must match.
+	public GPUDepthFormat depthFormat() { self.requireOpen(); return self._depthFormat; }
+	public int sampleCount() { self.requireOpen(); return self._sampleCount; }
+
 	/// A render state that matches this renderer's frames: one color target of
 	/// format() with `blend`, the configured depth format compared with
 	/// GPU_COMPARE_LESS and written, and the configured sample count. Call it

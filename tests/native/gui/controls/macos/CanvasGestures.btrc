@@ -1,0 +1,169 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.Canvas2DView;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IView;
+import Library.UI.Native.UIAppDriver;
+
+class GestureRecorder implements IViewScrollHandler, IViewMagnifyHandler {
+	public Vector<AppScrollEvent> scrolls = [];
+	public Vector<AppMagnifyEvent> pinches = [];
+	public bool accept = true;
+
+	public void watch(IView view, CallbackScope scope) {
+		view.onScroll(self, scope);
+		view.onMagnify(self, scope);
+	}
+
+	public bool scroll(AppScrollEvent event) { self.scrolls.push(event); return self.accept; }
+	public bool magnify(AppMagnifyEvent event) { self.pinches.push(event); return self.accept; }
+}
+
+class GestureJourney implements IApplicationWork {
+	private CallbackScope _scope = CallbackScope();
+	private GestureRecorder _outer = GestureRecorder();
+	private GestureRecorder _stage = GestureRecorder();
+	private GestureRecorder _canvas = GestureRecorder();
+	private GestureRecorder _sibling = GestureRecorder();
+	private IView _surface;
+	private IView _siblingView;
+	private bool _hidden = false;
+
+	public GestureJourney(IWindow window) {
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+		// Deliberately register ancestors first.
+		self._outer.watch(root, self._scope);
+		var stage = GUI.createContainer();
+		root.attach(stage);
+		stage.arrange(50.0, 40.0, 200.0, 135.0);
+		self._stage.watch(stage, self._scope);
+		var canvas = Canvas2DView.create();
+		stage.attach(canvas);
+		canvas.arrange(15.0, 10.0, 120.0, 75.0);
+		self._surface = canvas;
+		self._canvas.watch(canvas, self._scope);
+		var sibling = GUI.createImageView();
+		root.attach(sibling);
+		sibling.arrange(290.0, 50.0, 110.0, 100.0);
+		self._siblingView = sibling;
+		self._sibling.watch(sibling, self._scope);
+		var list = GUI.createScrollView();
+		root.attach(list);
+		list.arrange(50.0, 190.0, 200.0, 65.0);
+		list.setContentSize(200.0, 400.0);
+	}
+
+	private void wheel(double x, double y, int phase, int momentum = 0) {
+		Expect.isTrue(UIAppDriver.injectScrollNative(0, x, y, -0.375, 0.625, true, phase, momentum, 0u, 0.0));
+	}
+
+	private void pinch(double x, double y, int phase) {
+		Expect.isTrue(UIAppDriver.injectMagnifyNative(0, x, y, 0.125, phase, 0u, 0.0));
+	}
+
+	private void replaceListeners() {
+		int start = self._sibling.scrolls.length;
+		int pinches = self._sibling.pinches.length;
+		self.wheel(313.75, 79.0, 1);
+		self.pinch(313.75, 79.0, 1);
+		self._scope.cancel();
+		var scrolls = self._sibling.scrolls;
+		var zooms = self._sibling.pinches;
+		Expect.isTrue(scrolls.length == start + 2 && scrolls.get(start + 1).phase == APP_SCROLL_CANCELLED);
+		Expect.isTrue(zooms.length == pinches + 2 && zooms.get(pinches + 1).phase == APP_GESTURE_CANCELLED);
+
+		// Replacing the last listener also replaces the AppKit monitor.
+		var scope = CallbackScope();
+		var next = GestureRecorder();
+		next.watch(self._siblingView, scope);
+		for phase in [2, 3] {
+			self.wheel(313.75, 79.0, phase);
+			self.pinch(313.75, 79.0, phase);
+		}
+		for phase in [1, 2, 3] { self.wheel(313.75, 79.0, 0, phase); }
+		Expect.isTrue(next.scrolls.isEmpty() && next.pinches.isEmpty(), "a replacement cannot inherit a cancelled stream");
+
+		self.wheel(313.75, 79.0, 1);
+		self.pinch(313.75, 79.0, 1);
+		next.accept = false;
+		self.pinch(313.75, 79.0, 2);
+		self.wheel(313.75, 79.0, 2);
+		self.wheel(313.75, 79.0, 3);
+		next.accept = true;
+		self.wheel(313.75, 79.0, 0, 1);
+		self.pinch(313.75, 79.0, 3);
+		self.wheel(313.75, 79.0, 0, 3);
+		Expect.isTrue(next.pinches.length == 3 && next.pinches.get(2).phase == APP_GESTURE_ENDED, "a no-op pinch sample preserves the terminal");
+		Expect.isTrue(next.scrolls.length == 5 && next.scrolls.get(4).momentumPhase == APP_SCROLL_ENDED, "a no-op scroll sample preserves momentum");
+		self.wheel(313.75, 79.0, 1);
+		self.wheel(313.75, 79.0, 4);
+		for phase in [1, 2, 3] { self.wheel(313.75, 79.0, 0, phase); }
+		Expect.isTrue(next.scrolls.length == 7 && next.scrolls.get(6).phase == APP_SCROLL_CANCELLED, "late momentum cannot restart a cancelled gesture");
+		scope.cancel();
+	}
+
+	public void run() {
+		if (self._hidden) {
+			var last = self._canvas.pinches;
+			Expect.isTrue(last.length == 5 && last.get(4).phase == APP_GESTURE_CANCELLED, "losing the view cancels one live pinch");
+			self.pinch(313.75, 79.0, 2);
+			self.pinch(313.75, 79.0, 3);
+			Expect.isTrue(self._sibling.pinches.isEmpty() && last.length == 5, "the cancelled tail never transfers to another view");
+			self.pinch(313.75, 79.0, 1);
+			self.pinch(313.75, 79.0, 3);
+			Expect.isTrue(self._sibling.pinches.length == 2, "a fresh pinch targets the sibling");
+			self.replaceListeners();
+			GUI.requestQuit();
+			return;
+		}
+		self.wheel(85.5, 66.25, 1);
+		self.wheel(313.75, 79.0, 2);
+		self.wheel(313.75, 79.0, 3);
+		for phase in [1, 2, 3] { self.wheel(313.75, 79.0, 0, phase); }
+		var stream = self._canvas.scrolls;
+		Expect.isTrue(stream.length == 6 && self._sibling.scrolls.isEmpty() && self._stage.scrolls.isEmpty());
+		Expect.isTrue(stream.get(0).logicalX == 20.5 && stream.get(0).logicalY == 16.25);
+		var tail = stream.get(4);
+		Expect.isTrue(tail.logicalX == 248.75 && tail.logicalY == 29.0 && tail.precise && tail.deltaX == -0.375 && tail.deltaY == 0.625);
+		Expect.isTrue(tail.phase == APP_SCROLL_NONE && tail.momentumPhase == APP_SCROLL_CHANGED && stream.get(5).momentumPhase == APP_SCROLL_ENDED);
+		self.wheel(313.75, 79.0, 0);
+		Expect.isTrue(self._sibling.scrolls.length == 1, "an independent wheel takes the new target");
+		self._canvas.accept = false;
+		self.wheel(88.0, 68.0, 0);
+		Expect.isTrue(self._stage.scrolls.length == 1 && self._stage.scrolls.get(0).logicalX == 38.0, "unhandled wheel bubbles with the parent's coordinates");
+		self.wheel(88.0, 208.0, 0);
+		Expect.isTrue(self._outer.scrolls.isEmpty(), "the outer canvas leaves native scrolling alone");
+		self._canvas.accept = true;
+		int count = self._canvas.scrolls.length;
+		self.wheel(88.0, 208.0, 1);
+		// The driver falls through to AppKit for this sample.
+		UIAppDriver.injectScrollNative(0, 85.5, 66.25, -0.375, 0.625, true, 2, 0, 0u, 0.0);
+		self.wheel(88.0, 208.0, 3);
+		Expect.isTrue(self._canvas.scrolls.length == count && self._outer.scrolls.isEmpty(), "the canvas cannot steal a native scroll in progress");
+		self.pinch(85.5, 66.25, 1);
+		self.pinch(313.75, 79.0, 2);
+		self.pinch(313.75, 79.0, 3);
+		Expect.isTrue(self._canvas.pinches.length == 3 && self._sibling.pinches.isEmpty() && self._stage.pinches.isEmpty());
+		var end = self._canvas.pinches.get(2);
+		Expect.isTrue(end.phase == APP_GESTURE_ENDED && end.magnification == 0.125 && end.logicalX == 248.75 && end.logicalY == 29.0);
+		self.pinch(85.5, 66.25, 1);
+		self._hidden = true;
+		self._surface.setVisible(false);
+		GUI.postAfter(0.04, self);
+	}
+}
+
+int main() {
+	GUI.initialize();
+	var window = GUI.createWindow("Canvas gestures", 440.0, 280.0);
+	var journey = GestureJourney(window);
+	window.show();
+	GUI.postAfter(0.04, journey);
+	GUI.run();
+	GUI.close();
+	print("PASS: nested native canvas scroll, momentum and pinch");
+	return 0;
+}

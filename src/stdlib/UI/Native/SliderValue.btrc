@@ -3,6 +3,7 @@
 /* Private authoritative slider value shared by native desktop providers.
  * Native controls project this state; they never supply model readback. */
 import Library.Core.Math;
+import Library.UI.Canvas.Element;
 import Library.UI.Native.ControlEvents;
 
 /// Validated slider limits and stepped value with separate revisions for model and range changes.
@@ -19,9 +20,13 @@ class SliderValue {
 	private double _minimum;
 	private double _maximum;
 	private double _step;
+	private double _adjustmentStep = 0.0;
 	private double _value;
 	private long long _modelRevision = 1LL;
 	private long long _rangeRevision = 1LL;
+	private ControlEventContext _source = ControlEventContext();
+	private double _start;
+	private long long _restoredThrough = 0LL;
 
 	/// Validates the range and initial value, then snaps the value to the permitted step.
 	public SliderValue(double minimum, double maximum, double step, double value) {
@@ -76,6 +81,33 @@ class SliderValue {
 		return result;
 	}
 
+	/// Relative edits advance in display units without quantizing the model.
+	public void setAdjustmentStep(double amount) {
+		SliderValue.validate(self._minimum, self._maximum, amount);
+		self._adjustmentStep = amount;
+	}
+
+	/// The discrete model grid takes precedence over a presentation preference.
+	public double adjustmentStep() { return self._step > 0.0 ? self._step : self._adjustmentStep; }
+
+	/// Calculate every repeat from the value at press, so dragging a key
+	/// through many fractional increments cannot accumulate rounding error.
+	public double adjusted(UIRangeAdjustment adjustment, int count) {
+		if (adjustment == UI_RANGE_ADJUST_MINIMUM) { return self._minimum; }
+		if (adjustment == UI_RANGE_ADJUST_MAXIMUM) { return self._maximum; }
+		double step = self.adjustmentStep();
+		if (step == 0.0) { step = (self._maximum - self._minimum) / 100.0; }
+		bool large = adjustment == UI_RANGE_ADJUST_LARGE_INCREMENT || adjustment == UI_RANGE_ADJUST_LARGE_DECREMENT;
+		bool increase = adjustment == UI_RANGE_ADJUST_SMALL_INCREMENT || adjustment == UI_RANGE_ADJUST_LARGE_INCREMENT;
+		double amount = step * (double)count * (large ? 10.0 : 1.0);
+		double room = increase ? self._maximum - self._start : self._start - self._minimum;
+		if (amount >= room) { return increase ? self._maximum : self._minimum; }
+		return increase ? self._start + amount : self._start - amount;
+	}
+
+	/// A continuous control can request key previews by specifying its increment.
+	public bool previewsAdjustments() { return self._step == 0.0 && self._adjustmentStep > 0.0; }
+
 	/// Numeric value at the time of the interaction.
 	public double value() { return self._value; }
 
@@ -89,12 +121,12 @@ class SliderValue {
 	public long long rangeRevision() { return self._rangeRevision; }
 
 	/// Replaces the range and value together after validation.
-	public bool setRangeValue(double minimum, double maximum, double step, double value) {
+	public bool setRangeValue(double minimum, double maximum, double step, double value, bool newTarget = false) {
 		SliderValue.validate(minimum, maximum, step);
 		SliderValue.validateValue(minimum, maximum, value);
 		double next = SliderValue.snap(minimum, maximum, step, value);
 		bool rangeChanged = minimum != self._minimum || maximum != self._maximum || step != self._step;
-		if (!rangeChanged && next == self._value) { return false; }
+		if (!newTarget && !rangeChanged && next == self._value) { return false; }
 		if (self._modelRevision == 9223372036854775807LL || (rangeChanged && self._rangeRevision == 9223372036854775807LL)) { throw "Slider model revisions exhausted"; }
 		self._minimum = minimum; self._maximum = maximum; self._step = step; self._value = next;
 		self._modelRevision++; if (rangeChanged) { self._rangeRevision++; }
@@ -107,6 +139,57 @@ class SliderValue {
 		return self.setRangeValue(minimum, maximum, step, Math.maxDouble(minimum, Math.minDouble(maximum, self._value)));
 	}
 
+	/// Starts an interaction with one stable baseline shared by pointer,
+	/// keyboard and assistive input. A terminal event can arrive alone.
+	public void beginInput(long long generation, long long interaction) {
+		self._source.generation = generation;
+		self._source.interaction = interaction;
+		self._source.modelRevision = self._modelRevision;
+		self._start = self._value;
+	}
+
+	/// Captures an owning snapshot without exposing the mutable source.
+	public SliderControlEvent snapshot(ControlPhase phase, ControlOrigin origin, ControlCancelReason reason, SliderInputKind input = SLIDER_INPUT_ABSOLUTE_POINTER, UIRangeAdjustment adjustment = UI_RANGE_ADJUST_NONE, int count = 0) {
+		if (self._source.sequence == 9223372036854775807LL) { throw "Slider event sequences exhausted"; }
+		var context = ControlEventContext();
+		context.generation = self._source.generation;
+		context.interaction = self._source.interaction;
+		context.sequence = ++self._source.sequence;
+		context.modelRevision = self._source.modelRevision;
+		context.origin = origin;
+		var event = SliderControlEvent(self._source);
+		event.context = context;
+		event.phase = phase;
+		event.initialValue = self._start;
+		event.value = self._value;
+		event.rangeRevision = self._rangeRevision;
+		event.input = input;
+		event.adjustment = adjustment;
+		event.count = count;
+		event.cancelReason = reason;
+		return event;
+	}
+
+	/// Allows ordered, already captured commits from the same model but
+	/// rejects events invalidated by replacement or an explicit rollback.
+	public bool isCurrent(SliderControlEvent event, long long generation) {
+		return event != null && event.belongsTo(self._source) && event.context.generation == generation
+			&& event.context.modelRevision == self._modelRevision && event.context.interaction > self._restoredThrough;
+	}
+
+	/// Restores a native cancellation without treating it as a model edit.
+	public void restoreStart() {
+		if (self._modelRevision == self._source.modelRevision) { self._value = self._start; }
+	}
+
+	/// Only the newest gesture may write its saved value back to the control.
+	public bool restoreInteraction(SliderControlEvent event, long long generation) {
+		if (!self.isCurrent(event, generation) || event.context.interaction != self._source.interaction) { return false; }
+		self._restoredThrough = self._source.interaction;
+		self.restoreStart();
+		return true;
+	}
+
 	/// Native interaction changes the value without publishing a new model.
 	public bool setUserValue(double value) {
 		SliderValue.validateValue(self._minimum, self._maximum, value);
@@ -117,4 +200,7 @@ class SliderValue {
 
 	/// Sets the value represented by this control.
 	public bool setValue(double value) { return self.setRangeValue(self._minimum, self._maximum, self._step, value); }
+
+	/// Retire snapshots for the previous target without changing the range.
+	public void bindValue(double value) { self.setRangeValue(self._minimum, self._maximum, self._step, value, true); }
 }

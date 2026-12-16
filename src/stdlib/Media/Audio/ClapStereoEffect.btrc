@@ -1,0 +1,284 @@
+//! A CLAP stereo level effect with a single automatable control. One
+//! immutable factory may create any number of independent instances.
+//! The effect maps a parameter to linear gain once per event, never once
+//! per sample. The host owns the channels, including in-place buffers.
+
+import Library.Media.Audio.ClapAbi;
+
+typedef const void* ClapExtension;
+
+/// The factory must remain the first field. CLAP returns its address to
+/// the descriptor and create callbacks. The definition and all referenced
+/// strings and functions live as long as the loaded library.
+struct ClapStereoEffect {
+	struct ClapPluginFactory factory;
+	struct ClapPluginDescriptor descriptor;
+	ClapText parameter;
+	double minimum;
+	double maximum;
+	double initial;
+	CFunction<float, double> level;
+	CFunction<bool>? firstBlock;
+};
+
+/// Optional command-thread notifications. Use clapStereoCreateWithCallbacks
+/// in the embedded factory. The first argument counts successful activations
+/// starting at one. The second is false on activation and true on a requested
+/// main-thread turn. Return a mask of CLAP_REQUEST_* flags.
+struct ClapStereoWithCallbacks {
+	struct ClapStereoEffect effect;
+	CFunction<uint32_t, uint32_t, bool> notify;
+};
+
+struct ClapStereoInstance {
+	struct ClapPlugin plugin;
+	const struct ClapStereoEffect* definition;
+	const struct ClapHost* host;
+	uint32_t activations;
+	double value;
+	bool started;
+};
+
+@noThrow
+bool clapStereoInit(const char* path) { return true; }
+
+@noThrow
+void clapStereoDeinit() {}
+
+@noThrow
+ClapExtension clapStereoFactory(ClapText id, const struct ClapStereoEffect* definition) {
+	if (id == null || definition == null || strcmp(id, CLAP_PLUGIN_FACTORY_ID) != 0) { return null; }
+	return &definition->factory;
+}
+
+@noThrow
+uint32_t clapStereoCount(const struct ClapPluginFactory* factory) { return 1u; }
+
+@noThrow
+const struct ClapPluginDescriptor* clapStereoDescribe(const struct ClapPluginFactory* factory, uint32_t index) {
+	if (factory == null || index != 0u) { return null; }
+	const struct ClapStereoEffect* definition = (const struct ClapStereoEffect*)factory;
+	return &definition->descriptor;
+}
+
+@noThrow
+struct ClapStereoInstance* clapStereoState(const struct ClapPlugin* plugin) {
+	if (plugin == null) { return null; }
+	return (struct ClapStereoInstance*)plugin->plugin_data;
+}
+
+@noThrow
+uint32_t clapStereoControlCount(const struct ClapPlugin* plugin) { return 1u; }
+
+@noThrow
+bool clapStereoControlInfo(const struct ClapPlugin* plugin, uint32_t index, struct ClapParamInfo* info) {
+	struct ClapStereoInstance* state = clapStereoState(plugin);
+	if (state == null || index != 0u || info == null) { return false; }
+	const struct ClapStereoEffect* effect = state->definition;
+	memset(info, 0, sizeof(struct ClapParamInfo));
+	size_t length = strlen(effect->parameter);
+	if (length >= sizeof(info->name)) { return false; }
+	memcpy(info->name, effect->parameter, length);
+	info->min_value = effect->minimum;
+	info->max_value = effect->maximum;
+	info->default_value = effect->initial;
+	return true;
+}
+
+@noThrow
+bool clapStereoControlValue(const struct ClapPlugin* plugin, uint32_t id, double* result) {
+	struct ClapStereoInstance* state = clapStereoState(plugin);
+	if (state == null || id != 0u || result == null) { return false; }
+	*result = state->value;
+	return true;
+}
+
+@noThrow
+bool clapStereoFormat(const struct ClapPlugin* plugin, uint32_t id, double value, char* buffer, uint32_t size) {
+	if (size != 0u && buffer != null) { buffer[0] = 0; }
+	return false;
+}
+
+@noThrow
+bool clapStereoParse(const struct ClapPlugin* plugin, uint32_t id, const char* text, double* result) { return false; }
+
+// Ignore unrelated or incomplete events before reading the payload.
+@noThrow
+void clapStereoApply(struct ClapStereoInstance* state, const struct ClapEventHeader* header) {
+	if (header == null || header->space_id != CLAP_CORE_EVENT_SPACE_ID || header->type != CLAP_EVENT_PARAM_VALUE ||
+		header->size < sizeof(struct ClapEventParamValue)) { return; }
+	const struct ClapEventParamValue* event = (const struct ClapEventParamValue*)header;
+	if (event->param_id != 0u || event->value != event->value) { return; }
+	double value = event->value;
+	if (value < state->definition->minimum) { value = state->definition->minimum; }
+	if (value > state->definition->maximum) { value = state->definition->maximum; }
+	state->value = value;
+}
+
+@noThrow
+uint32_t clapStereoEventCount(const struct ClapInputEvents* events) {
+	if (events == null || events->size == null || events->get == null) { return 0u; }
+	return events->size(events);
+}
+
+@noThrow
+void clapStereoFlush(const struct ClapPlugin* plugin, const struct ClapInputEvents* events, const struct ClapOutputEvents* output) {
+	struct ClapStereoInstance* state = clapStereoState(plugin);
+	if (state == null) { return; }
+	uint32_t count = clapStereoEventCount(events);
+	for (uint32_t i = 0u; i < count; i++) { clapStereoApply(state, events->get(events, i)); }
+}
+
+const struct ClapPluginParams clapStereoParams = {
+	clapStereoControlCount, clapStereoControlInfo, clapStereoControlValue, clapStereoFormat, clapStereoParse, clapStereoFlush
+};
+
+@noThrow
+uint32_t clapStereoPortCount(const struct ClapPlugin* plugin, bool input) { return 1u; }
+
+@noThrow
+bool clapStereoPortInfo(const struct ClapPlugin* plugin, uint32_t index, bool input, struct ClapAudioPortInfo* info) {
+	if (index != 0u || info == null) { return false; }
+	memset(info, 0, sizeof(struct ClapAudioPortInfo));
+	if (input) { memcpy(info->name, "Input", 5u); }
+	else { memcpy(info->name, "Output", 6u); }
+	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	info->channel_count = 2u;
+	info->port_type = "stereo";
+	// Both sides use port zero and accept the same backing buffers.
+	info->in_place_pair = 0u;
+	return true;
+}
+
+const struct ClapPluginAudioPorts clapStereoPorts = {clapStereoPortCount, clapStereoPortInfo};
+
+@noThrow
+const void* clapStereoExtension(const struct ClapPlugin* plugin, const char* id) {
+	if (id != null && strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) { return &clapStereoPorts; }
+	if (id != null && strcmp(id, CLAP_EXT_PARAMS) == 0) { return &clapStereoParams; }
+	return null;
+}
+
+@noThrow
+bool clapStereoRender(const struct ClapProcess* block, uint32_t start, uint32_t end, float gain) {
+	if (block->audio_outputs_count == 0u) { return true; }
+	if (block->audio_outputs == null) { return false; }
+	struct ClapAudioBuffer* output = block->audio_outputs;
+	if (output->data32 == null) { return false; }
+	const struct ClapAudioBuffer* input = block->audio_inputs;
+	if (block->audio_inputs_count == 0u) { input = null; }
+	for (uint32_t c = 0u; c < output->channel_count; c++) {
+		float* dest = output->data32[c];
+		if (dest == null) { return false; }
+		const float* source = null;
+		if (input != null && c < input->channel_count && input->data32 != null) { source = input->data32[c]; }
+		if (source == null) {
+			for (uint32_t f = start; f < end; f++) { dest[f] = 0.0f; }
+		} else {
+			for (uint32_t f = start; f < end; f++) { dest[f] = source[f] * gain; }
+		}
+	}
+	output->constant_mask = 0ULL;
+	return true;
+}
+
+@noThrow
+int32_t clapStereoProcess(const struct ClapPlugin* plugin, const struct ClapProcess* block) {
+	struct ClapStereoInstance* state = clapStereoState(plugin);
+	if (state == null || block == null) { return CLAP_PROCESS_ERROR; }
+	const struct ClapStereoEffect* effect = state->definition;
+	if (!state->started) {
+		if (effect->firstBlock != null && !effect->firstBlock()) { return CLAP_PROCESS_ERROR; }
+		state->started = true;
+	}
+	const struct ClapInputEvents* events = block->in_events;
+	uint32_t count = clapStereoEventCount(events);
+	uint32_t cursor = 0u;
+	for (uint32_t i = 0u; i < count; i++) {
+		const struct ClapEventHeader* header = events->get(events, i);
+		if (header == null || header->time < cursor || header->time >= block->frames_count ||
+			header->space_id != CLAP_CORE_EVENT_SPACE_ID || header->type != CLAP_EVENT_PARAM_VALUE) { continue; }
+		if (header->time > cursor && !clapStereoRender(block, cursor, header->time, effect->level(state->value))) { return CLAP_PROCESS_ERROR; }
+		cursor = header->time;
+		clapStereoApply(state, header);
+	}
+	if (cursor < block->frames_count && !clapStereoRender(block, cursor, block->frames_count, effect->level(state->value))) { return CLAP_PROCESS_ERROR; }
+	return CLAP_PROCESS_CONTINUE;
+}
+
+@noThrow
+bool clapStereoReady(const struct ClapPlugin* plugin) { return clapStereoState(plugin) != null; }
+
+@noThrow
+void clapStereoNotify(struct ClapStereoInstance* state, bool mainThread) {
+	if (state == null || state->host == null) { return; }
+	const struct ClapStereoWithCallbacks* hooks = (const struct ClapStereoWithCallbacks*)state->definition;
+	const struct ClapHost* host = state->host;
+	uint32_t requests = hooks->notify(state->activations, mainThread);
+	if ((requests & CLAP_REQUEST_RESTART) != 0u && host->request_restart != null) { host->request_restart(host); }
+	if ((requests & CLAP_REQUEST_PROCESS) != 0u && host->request_process != null) { host->request_process(host); }
+	if ((requests & CLAP_REQUEST_CALLBACK) != 0u && host->request_callback != null) { host->request_callback(host); }
+}
+
+@noThrow
+void clapStereoMain(const struct ClapPlugin* plugin) { clapStereoNotify(clapStereoState(plugin), true); }
+
+@noThrow
+bool clapStereoActivate(const struct ClapPlugin* plugin, double rate, uint32_t minimum, uint32_t maximum) {
+	var state = clapStereoState(plugin);
+	if (state == null || !(rate > 0.0) || maximum < minimum) { return false; }
+	if (state->host != null) {
+		if (state->activations < 0xffffffffu) { state->activations++; }
+		clapStereoNotify(state, false);
+	}
+	return true;
+}
+
+@noThrow
+void clapStereoIdle(const struct ClapPlugin* plugin) {}
+
+@noThrow
+void clapStereoDestroy(const struct ClapPlugin* plugin) {
+	struct ClapStereoInstance* state = clapStereoState(plugin);
+	if (state != null) { free(state); }
+}
+
+@noThrow
+const struct ClapPlugin* clapStereoCreate(const struct ClapPluginFactory* factory, const struct ClapHost* host, const char* id) {
+	const struct ClapPluginDescriptor* descriptor = clapStereoDescribe(factory, 0u);
+	if (descriptor == null || id == null || strcmp(id, descriptor->id) != 0) { return null; }
+	const struct ClapStereoEffect* effect = (const struct ClapStereoEffect*)factory;
+	if (effect->parameter == null || effect->level == null || effect->initial < effect->minimum || effect->initial > effect->maximum) { return null; }
+	struct ClapStereoInstance* state = (struct ClapStereoInstance*)calloc(1u, sizeof(struct ClapStereoInstance));
+	if (state == null) { return null; }
+	state->definition = effect;
+	state->value = effect->initial;
+	state->plugin.desc = descriptor;
+	state->plugin.plugin_data = state;
+	state->plugin.init = clapStereoReady;
+	state->plugin.destroy = clapStereoDestroy;
+	state->plugin.activate = clapStereoActivate;
+	state->plugin.deactivate = clapStereoIdle;
+	state->plugin.start_processing = clapStereoReady;
+	state->plugin.stop_processing = clapStereoIdle;
+	state->plugin.reset = clapStereoIdle;
+	state->plugin.process = clapStereoProcess;
+	state->plugin.get_extension = clapStereoExtension;
+	state->plugin.on_main_thread = clapStereoIdle;
+	return &state->plugin;
+}
+
+/// Only this factory accepts the extended definition. A plain stereo
+/// effect never stores the host or reads beyond its own definition.
+@noThrow
+const struct ClapPlugin* clapStereoCreateWithCallbacks(const struct ClapPluginFactory* factory, const struct ClapHost* host, const char* id) {
+	if (factory == null || host == null) { return null; }
+	const struct ClapStereoWithCallbacks* hooks = (const struct ClapStereoWithCallbacks*)factory;
+	if (hooks->notify == null) { return null; }
+	var plugin = clapStereoCreate(factory, host, id);
+	var state = clapStereoState(plugin);
+	if (state == null) { return null; }
+	state->host = host;
+	state->plugin.on_main_thread = clapStereoMain;
+	return plugin;
+}

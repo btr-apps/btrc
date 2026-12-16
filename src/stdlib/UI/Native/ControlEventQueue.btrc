@@ -1044,6 +1044,14 @@ class ControlEventChannel<Receiver, Snapshot> implements IControlEventChannel {
 
 	public void retired() { if (self._pending <= 0) { throw "Semantic registration receipt underflow"; } self._pending--; }
 
+	/// Drop snapshots from the previous model without releasing the receiver.
+	/// The owner must end its current interaction before switching targets.
+	public void discardPending() {
+		if (!self.isOpen()) { return; }
+		self._queue.cancelRegistration(self._identity, CONTROL_EVENT_INELIGIBLE);
+		self._hasKey = false;
+	}
+
 	/* Same-window reorder preserves interaction state. Detach/reattach uses
 	 * the application's detached queue, with the same terminal pool. Native
 	 * owners settle eligibility loss before moving their channel route. */

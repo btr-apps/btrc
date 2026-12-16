@@ -1,0 +1,70 @@
+//! Window-local AppKit button inspection and click delivery for UI journeys.
+//! Resolve the exact mounted control, even if another button shares its label.
+
+import Library.UI.Native.IButton;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSWindow;
+
+/// Exercises the real view hierarchy and AppKit control tracking. No window
+/// activation, system event tap or global input is required.
+class AppKitButtonDriver {
+	private class bool contains(CGRect bounds, CGPoint point) {
+		return bounds.size.width > 0.0 && bounds.size.height > 0.0 &&
+			point.x >= bounds.origin.x && point.y >= bounds.origin.y &&
+			point.x < bounds.origin.x + bounds.size.width && point.y < bounds.origin.y + bounds.size.height;
+	}
+
+	private class NSWindow owner(IWindow window) {
+		if (!NSThread.isMainThread() || !NSApplication.sharedApplication().isRunning()) { throw "Button input requires a running AppKit application"; }
+		var native = (IMacOSWindow?)window;
+		if (native == null || !window.isOpen()) { throw "Expected an open AppKit window"; }
+		var host = native.nativeWindow();
+		if (!host.isVisible()) { throw "The button window is hidden"; }
+		return host;
+	}
+
+	private class CGPoint target(NSWindow window, IButton button) {
+		var mounted = (IMacOSView?)button;
+		if (mounted == null || !button.isOpen() || !button.isEnabled()) { throw "Expected an enabled AppKit button"; }
+		var view = mounted.nativeView();
+		if (view.window() != window) { throw "The button belongs to a different window"; }
+		if (view.isHiddenOrHasHiddenAncestor()) { throw "The button or an ancestor is hidden"; }
+		var bounds = view.bounds();
+		var center = bounds.origin;
+		center.x += bounds.size.width * 0.5;
+		center.y += bounds.size.height * 0.5;
+		if (!AppKitButtonDriver.contains(view.visibleRect(), center)) { throw "The button center is clipped"; }
+		var box = view.convertRect(bounds, null);
+		var point = box.origin;
+		point.x += box.size.width * 0.5;
+		point.y += box.size.height * 0.5;
+		var content = window.contentView();
+		if (content == null || !AppKitButtonDriver.contains(content.bounds(), content.convertPoint(point, null))) {
+			throw "The button center is outside the content view";
+		}
+		// AppKit hitTest takes a point in the receiver's parent coordinates.
+		var parent = content.superview();
+		var hit = point;
+		if (parent != null) { hit = parent.convertPoint(point, null); }
+		if (content.hitTest(hit) != view) { throw "The button center does not hit its mounted view"; }
+		return point;
+	}
+
+	/// Require an unobstructed center in this window, without activating it.
+	class void verify(IWindow window, IButton button) {
+		AppKitButtonDriver.target(AppKitButtonDriver.owner(window), button);
+	}
+
+	/// Deliver one click. The native tracking loop consumes the queued
+	/// release, so enqueue it before sending the press to this exact window.
+	class void click(IWindow window, IButton button) {
+		var host = AppKitButtonDriver.owner(window);
+		var point = AppKitButtonDriver.target(host, button);
+		var down = NSEvent.mouseEventWithType(NSEventTypeLeftMouseDown, point, 0UL, 0.0, host.windowNumber(), null, 1L, 1L, 1.0f);
+		var up = NSEvent.mouseEventWithType(NSEventTypeLeftMouseUp, point, 0UL, 0.0, host.windowNumber(), null, 2L, 1L, 1.0f);
+		if (down == null || up == null) { throw "AppKit could not create the button events"; }
+		NSApplication.sharedApplication().postEvent(up, false);
+		host.sendEvent(down);
+	}
+}

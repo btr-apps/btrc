@@ -35,6 +35,7 @@
 //! }
 //! ```
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Vector;
 import Library.Core.Memory.SlotPool;
 import Library.System.Concurrency.ConcurrentQueue;
@@ -84,21 +85,10 @@ class ContentCache {
 	/// @param version changes whenever the source's content does
 	/// @param variant which derived record, such as a stage
 	/// @returns the key
+	@alloc(none)
 	class long long keyOf(string identity, long long version, int variant) {
-		unsigned long long hash = 14695981039346656037ULL;
-		var bytes = Bytes.fromString(identity);
-		for (int index = 0; index < bytes.length; index++) {
-			hash = (hash ^ (unsigned long long)bytes.get(index)) * 1099511628211ULL;
-		}
-		unsigned long long tail = (unsigned long long)version;
-		for (int index = 0; index < 8; index++) {
-			hash = (hash ^ (tail & 255ULL)) * 1099511628211ULL;
-			tail = tail >> 8;
-		}
-		for (int index = 0; index < 4; index++) {
-			hash = (hash ^ (unsigned long long)((variant >> (index * 8)) & 255)) * 1099511628211ULL;
-		}
-		return (long long)hash;
+		var hash = Fnv1a64.appendU64(Fnv1a64.text(identity), (unsigned long long)version);
+		return (long long)Fnv1a64.appendU32(hash, (uint)variant);
 	}
 
 	/// A record, from memory or else from disk, or null.

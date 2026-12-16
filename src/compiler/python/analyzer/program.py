@@ -607,10 +607,13 @@ class AnalyzedProgram:
     native_owned_globals: frozenset[str] = frozenset()
     native_type_spellings: dict[str, str] = field(default_factory=dict)
     hosted_call_ids: set[int] = field(default_factory=set)
+    # Named callbacks whose adjacent context argument proved the concrete pointee.
+    realtime_context_ids: set[int] = field(default_factory=set)
     # Calls of a built-in value constructor or built-in function (gpu-native.md 2.3, 2.4).
     gpu_value_call_ids: set[int] = field(default_factory=set)
     realtime_safe_callables: frozenset[str] = frozenset()
     realtime_bounded_loop_ids: set[int] = field(default_factory=set)
+    positive_divisor_ids: set[int] = field(default_factory=set)
     inferred_blocking_effects: dict[str, str] = field(default_factory=dict)
     # With summaries: per unsafe function and method label, its first realtime
     # witness (category, operation, call path labels).
@@ -634,6 +637,7 @@ class AnalyzedProgram:
     constant_array_bound_ids: set[int] = field(default_factory=set)
     jump_body_ids: set[int] = field(default_factory=set)
     array_bound_values: dict[int, int] = field(default_factory=dict)
+    constant_global_reads: dict[int, int] = field(default_factory=dict)
     initializer_slot_plans: dict[int, InitializerSlotPlan] = field(default_factory=dict)
     designator_index_values: dict[int, int] = field(default_factory=dict)
     source_macros: SourceMacroNamespace = field(default_factory=SourceMacroNamespace.empty)
@@ -697,6 +701,7 @@ class AnalysisSession(AnalysisContext):
         self.generic_method_call_args: dict[int, tuple] = {}
         self.generic_resolved_type_facts: list[tuple[TypeExpr, int, int]] = []
         self._hosted_call_ids: set[int] = set()
+        self.realtime_context_ids: set[int] = set()
         self._gpu_value_call_ids: set[int] = set()
         self.scope: Scope = Scope()
         self.global_scope: Scope = self.scope
@@ -718,12 +723,14 @@ class AnalysisSession(AnalysisContext):
         self._assignment_target_depth: int = 0
         self._analyzed_array_bounds: set[int] = set()
         self._array_bound_values: dict[int, int] = {}
+        self.constant_global_reads: dict[int, int] = {}
         self.constant_array_bound_ids: set[int] = set()
         self.jump_body_ids: set[int] = set()
         self.initializer_slot_plans: dict[int, InitializerSlotPlan] = {}
         self.designator_index_values: dict[int, int] = {}
         self.array_iteration_capacity_ids: set[int] = set()
         self.realtime_bounded_loop_ids: set[int] = set()
+        self.positive_divisor_ids: set[int] = set()
         self._nonnull_paths: set = set()
         self._flow_unreachable: bool = False
         self._address_escaped_symbols: dict[int, SymbolInfo] = {}
@@ -782,13 +789,16 @@ class AnalysisSession(AnalysisContext):
         self.external_lexical_type_names = set()
         self.callable_owner_demands = set()
         self._hosted_call_ids = set()
+        self.realtime_context_ids = set()
         self._gpu_value_call_ids = set()
         self._unresolved_direct_callee_ids = set()
         self._unresolved_c_symbol_reference_ids = set()
         self.array_iteration_capacity_ids = set()
         self.realtime_bounded_loop_ids = set()
+        self.positive_divisor_ids = set()
         self._analyzed_array_bounds = set()
         self._array_bound_values = {}
+        self.constant_global_reads = {}
         self.constant_array_bound_ids = set()
         self.jump_body_ids = set()
         self.initializer_slot_plans = {}

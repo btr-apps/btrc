@@ -201,6 +201,26 @@ int modes(struct RealtimeModulationParams chorus, struct RealtimeModulationParam
 	RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
 	if (s.primed || s.phaserLeft != 0.0f || s.allPassRight[3] != 0.0f) { return 12; }
 	if (!RealtimeModulation.setParams(&s, chorus) || s.depth != 0.0f) { return 13; }
+	// The single-frame reversal above keeps its history. Once phaser
+	// stays active across a full transition it owns the only audible tail.
+	RealtimeModulation.setBypassed(&s, false, 0);
+	RealtimeModulation.processFrame(&s, 1.0f, -1.0f);
+	if (!RealtimeModulation.setParams(&s, phaser)) { return 14; }
+	float work[24] = {};
+	if (!RealtimeModulation.processBlock(&s, Span(work), 2, 3) || s.line.written != 1) { return 15; }
+	if (!RealtimeModulation.setParams(&s, phaser)) { return 16; }
+	if (!RealtimeModulation.processBlock(&s, Span(work), 2, 5) || s.line.written != 0) { return 17; }
+	RealtimeModulation.processFrame(&s, 0.25f, -0.25f);
+	if (s.phaserLeft == 0.0f || !RealtimeModulation.setParams(&s, flanger)) { return 18; }
+	RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+	if (!RealtimeModulation.setParams(&s, chorus)) { return 19; }
+	for (int i = 0; i < 24; i++) { work[i] = 0.0f; }
+	if (!RealtimeModulation.processBlock(&s, Span(work), 2, 7) || s.phaserLeft != 0.0f || s.allPassRight[2] != 0.0f) { return 20; }
+	if (s.line.written != 8 || !RealtimeModulation.setParams(&s, phaser)) { return 21; }
+	for (int i = 0; i < 24; i++) {
+		y = RealtimeModulation.processFrame(&s, 0.0f, 0.0f);
+		if (i >= 8 && (y.left != 0.0f || y.right != 0.0f)) { return 22; }
+	}
 	return 0;
 }
 

@@ -1,3 +1,4 @@
+import Library.Core.Memory.RuntimeCounters;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Transport.RealtimeClipPractice;
 import Library.Media.Transport.RealtimeClipTransport;
@@ -5,8 +6,8 @@ import Library.Media.Realtime.RealtimeClock;
 
 #include <assert.h>
 
-RealtimeClipTransport openTransport(RealtimeAudioFormat format) {
-	RealtimeClipTransportLimits limits = RealtimeClipTransportLimits(16, 4, 16, 16, 4, 64, 8);
+RealtimeClipTransport openTransport(RealtimeAudioFormat format, int history = 0) {
+	RealtimeClipTransportLimits limits = RealtimeClipTransportLimits(16, 4, 16, 16, 4, 64, 8, history);
 	RealtimeClipTransportOpenResult opened = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits));
 	assert(opened.succeeded());
 	return opened.transport();
@@ -15,6 +16,84 @@ RealtimeClipTransport openTransport(RealtimeAudioFormat format) {
 void invokeBlock(RealtimeAudioProcess process, void* context, const float* inputs, int inputChannels, float* outputs, int outputChannels, int frames, unsigned long long inputDeviceFrame, unsigned long long outputDeviceFrame, unsigned long long streamEpoch, uint flags) {
 	struct AudioBlockView block = {inputChannels, outputChannels, frames, inputDeviceFrame, outputDeviceFrame, streamEpoch, 0ULL, flags};
 	process(context, block, Span(inputs, (size_t)(inputChannels * frames)), Span(outputs, (size_t)(outputChannels * frames)));
+}
+
+void proveDeviceContinuity() {
+	var transport = openTransport(RealtimeAudioFormat(1000, 1));
+	struct RealtimeClipTransportBlockClock clock = {};
+	struct AudioBlockView block = {1, 1, 2, 40ULL, 80ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
+	const float input[2] = {0.0f, 0.0f};
+	float output[2] = {0.0f, 0.0f};
+	for (int i = 0; i < 9; i++) {
+		if (i == 2) { block.inputDeviceFrame++; }
+		if (i == 4) { block.outputDeviceFrame++; }
+		if (i == 5) { block.streamEpoch++; }
+		block.flags = i == 6 ? (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY : i == 7 ? (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY : (uint)AUDIO_BLOCK_CONTINUOUS;
+		assert(RealtimeClipTransport.renderWithClock(transport.renderer(), block, Span(input), Span(output), &clock));
+		assert(clock.discontinuity == (i == 0 || i == 2 || (i >= 4 && i <= 7)));
+		block.inputDeviceFrame += 2ULL;
+		block.outputDeviceFrame += 2ULL;
+	}
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+// Compare the retained clock to the renderer, including the oldest frame
+// while the next callback overwrites the spare part of the ring.
+void proveDelayedOutput() {
+	var format = RealtimeAudioFormat(1000, 1);
+	var transport = openTransport(format, 7);
+	var clip = RealtimeClip.open(format, 8LL).clip();
+	const float source[8] = {0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1.0f};
+	assert(clip.tryWriteChannel(0, 0LL, Span(source)));
+	var token = transport.stage(clip).token();
+	assert(clip.close());
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(1LL, 4LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	struct AudioBlockView block = {0, 1, 4, 0ULL, 100ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
+	struct RealtimeClipTransportBlockClock clock = {};
+	float output[4];
+	long long map[4];
+	long long previous[4];
+	var renderer = transport.renderer();
+	const float* empty = null;
+	for (int i = 0; i < 10; i++) {
+		if (i == 1) { assert(transport.setSpeed(token, RealtimePlaybackSpeed(0.5)) == REALTIME_CLIP_TRANSPORT_OK); }
+		if (i == 4) { assert(transport.setSpeed(token, RealtimePlaybackSpeed(1.5)) == REALTIME_CLIP_TRANSPORT_OK); }
+		unsigned long long before = RuntimeCounters.allocations();
+		assert(RealtimeClipTransport.renderWithFrameMap(renderer, block, Span(empty, (size_t)0), Span(output), &clock, Span(map)));
+		assert(RuntimeCounters.allocationsSince(before) == 0ULL);
+		var current = transport.clock(token).clock();
+		assert(current.delayedFrame() == current.frame() && current.delayedPasses() == current.loopPasses());
+		for (int j = 0; j < 4; j++) {
+			var sample = transport.clock(token, (long long)(4 - j)).clock();
+			assert(sample.delayedFrame() == map[j]);
+			if (i == 0) { assert(sample.delayedPasses() == (j < 3 ? 0LL : 1LL)); }
+		}
+		if (i > 0) {
+			assert(transport.clock(token, 7LL).clock().delayedFrame() == previous[1]);
+			assert(transport.clock(token, 5LL).clock().delayedFrame() == previous[3]);
+		}
+		if (i == 1) { assert(transport.clock(token, 5LL).clock().delayedPasses() == 1LL); }
+		assert(transport.clock(token, 8LL).clock().delayedFrame() == -1LL);
+		for (int j = 0; j < 4; j++) { previous[j] = map[j]; }
+		block.outputDeviceFrame += 4ULL;
+	}
+	assert(!transport.clock(token, -1LL).succeeded());
+	assert(transport.seek(token, 2LL) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(RealtimeClipTransport.render(renderer, block, Span(empty, (size_t)0), Span(output)));
+	assert(transport.clock(token, 5LL).clock().delayedPasses() == -1LL);
+	assert(transport.clock(token, 4LL).clock().delayedFrame() == 2LL);
+	block.outputDeviceFrame += 4ULL;
+	block.flags = (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
+	assert(RealtimeClipTransport.render(renderer, block, Span(empty, (size_t)0), Span(output)));
+	assert(transport.clock(token, 5LL).clock().delayedFrame() >= 0LL);
+	block.outputDeviceFrame = 0ULL;
+	block.flags = (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY;
+	assert(RealtimeClipTransport.render(renderer, block, Span(empty, (size_t)0), Span(output)));
+	assert(transport.clock(token, 5LL).clock().delayedFrame() == -1LL);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 }
 
 void provePlaybackAndOwnership() {
@@ -49,14 +128,27 @@ void provePlaybackAndOwnership() {
 	assert(transport.setVolume(token, RealtimePlaybackVolume(500)) == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.setLoop(token, RealtimePlaybackLoop.active(1LL, 3LL)) == REALTIME_CLIP_TRANSPORT_OK);
 	float loopBlock[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
-	invokeBlock(process, program.context(), null, 0, loopBlock, 1, 4, 0ULL, 2ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
+	struct AudioBlockView loopView = {0, 1, 4, 0ULL, 2ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
+	const float* noInput = null;
+	long long frames[4] = {0LL, 0LL, 0LL, 0LL};
+	struct RealtimeClipTransportBlockClock clock = {};
+	assert(!RealtimeClipTransport.renderWithFrameMap(transport.renderer(), loopView, Span(noInput, (size_t)0), Span(loopBlock), &clock, Span(frames, (size_t)3)));
+	assert(clock.discontinuity && clock.token == 0ULL && loopBlock[0] == 0.0f && loopBlock[3] == 0.0f);
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), loopView, Span(noInput, (size_t)0), Span(loopBlock), &clock, Span(frames)));
+	assert(!clock.discontinuity && clock.frame == 1LL && frames[0] == 1LL && frames[1] == 2LL && frames[2] == 1LL && frames[3] == 2LL);
 	assert(loopBlock[0] == 0.25f && loopBlock[1] == 0.375f && loopBlock[2] == 0.25f && loopBlock[3] == 0.375f);
 	RealtimeClipClockResult loopClock = transport.clock(token);
-	assert(loopClock.succeeded() && loopClock.clock().frame() == 1LL && loopClock.clock().loop().enabled());
+	assert(loopClock.succeeded() && loopClock.clock().frame() == 1LL && loopClock.clock().loop().enabled() && loopClock.clock().loopPasses() == 2LL);
 
+	assert(transport.seek(token, 4LL) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(process, program.context(), null, 0, loopBlock, 1, 0, 0ULL, 6ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
+	assert(transport.clock(token).clock().loopPasses() == 2LL);
+	assert(transport.seek(token, 1LL) == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.pause(token) == REALTIME_CLIP_TRANSPORT_OK);
 	float pausedBlock[2] = {1.0f, 1.0f};
-	invokeBlock(process, program.context(), null, 0, pausedBlock, 1, 2, 0ULL, 6ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
+	struct AudioBlockView pausedView = {0, 1, 2, 0ULL, 6ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), pausedView, Span(noInput, (size_t)0), Span(pausedBlock), &clock, Span(frames)));
+	assert(frames[0] == -1LL && frames[1] == -1LL && frames[2] == 1LL);
 	assert(pausedBlock[0] == 0.0f && pausedBlock[1] == 0.0f);
 	assert(transport.clock(token).clock().state() == REALTIME_CLIP_PAUSED);
 	assert(transport.clock(token).clock().frame() == 1LL);
@@ -107,6 +199,7 @@ void proveCaptureAndPracticeClock() {
 	assert(telemetry.kind() == REALTIME_CLIP_PRACTICE_TELEMETRY_AVAILABLE);
 	assert(telemetry.telemetry().phase() == REALTIME_CLIP_PRACTICE_PLAYING);
 	assert(telemetry.telemetry().monitorState() == REALTIME_CLIP_INPUT_MONITOR_ACTIVE);
+	assert(telemetry.telemetry().inputAvailable());
 	assert(telemetry.telemetry().capturedInputFrames() == 3ULL && telemetry.telemetry().monitoredInputFrames() == 3ULL && telemetry.telemetry().inputPeakPermille() == 500);
 	assert(telemetry.telemetry().callbackViolations() == 0ULL);
 
@@ -115,6 +208,27 @@ void proveCaptureAndPracticeClock() {
 }
 
 @realtime static int drainPractice(struct RealtimeClipTransportRenderer renderer, struct PracticeInputBlocksView blocks) { return RealtimeClipTransport.readPracticeBlocks(renderer, blocks); }
+
+void proveDryInputAvailability() {
+	var format = RealtimeAudioFormat(8000, 1);
+	var transport = openTransport(format);
+	var practice = RealtimeClipPracticeConfiguration(RealtimeFrameRate(6000), 2LL, 0, false, 0, 1, false, 0, 0);
+	assert(transport.configurePractice(practice) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	const float quiet[2] = {0.0f, 0.0f};
+	float output[2];
+	invokeBlock(program.invokePointer(), program.context(), quiet, 1, output, 1, 2, 0ULL, 0ULL, 1ULL, 0u);
+	var silent = transport.pollPracticeTelemetry().telemetry();
+	assert(silent.inputAvailable() && silent.monitorState() == REALTIME_CLIP_INPUT_MONITOR_DISABLED);
+	assert(silent.inputPeakPermille() == 0);
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 2, 2ULL, 2ULL, 1ULL, 0u);
+	var missing = transport.pollPracticeTelemetry().telemetry();
+	assert(!missing.inputAvailable() && missing.inputPeakPermille() == 0);
+	invokeBlock(program.invokePointer(), program.context(), quiet, 1, output, 1, 2, 4ULL, 4ULL, 1ULL, 0u);
+	assert(transport.pollPracticeTelemetry().telemetry().inputAvailable());
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
 
 void provePracticeInputBlocks() {
 	RealtimeAudioFormat format = RealtimeAudioFormat(8000, 1);
@@ -133,8 +247,11 @@ void provePracticeInputBlocks() {
 	assert(transport.readPracticeInput(small) == 0);
 	/* Two slots remain. The second callback must drop all four samples. */
 	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 24ULL, 1004ULL, 1ULL, 0u);
-	assert(transport.pollPracticeTelemetry().telemetry().capturedInputFrames() == 4ULL);
-	assert(transport.pollPracticeTelemetry().telemetry().droppedInputFrames() == 4ULL);
+	var captured = transport.pollPracticeTelemetry().telemetry();
+	assert(captured.capturedInputFrames() == 4ULL && captured.inputGaps().endDeviceFrame == 0LL);
+	var lost = transport.pollPracticeTelemetry().telemetry();
+	assert(lost.droppedInputFrames() == 4ULL && lost.inputGaps().endDeviceFrame == 1008LL);
+	assert(lost.inputGaps().generation == captured.mappingGeneration());
 	assert(transport.pollPracticeInput().sample().deviceFrame() == 20LL);
 	assert(transport.pollPracticeInput().sample().sample() == -0.5f);
 	/* The new mapping must leave the old fractional timestamp intact. */
@@ -145,6 +262,9 @@ void provePracticeInputBlocks() {
 	assert(transport.readPracticeInput(small) == 1);
 	struct PracticeInputBlockHeader last = small.header(0);
 	assert(last.deviceFrame == 23LL && last.frames == 1u && last.transportFrame == 1LL);
+	var afterSeek = transport.pollPracticeTelemetry().telemetry();
+	assert(afterSeek.inputGaps().endDeviceFrame == 1008LL && afterSeek.inputGaps().generation == last.mappingGeneration);
+	assert(afterSeek.mappingGeneration() != afterSeek.inputGaps().generation);
 	assert(small.hasSamples(last) && small.sampleAt(last, 0u) == 1.0f && small.samples(last)[0] == 1.0f);
 	float copiedLast[2] = {-9.0f, -9.0f};
 	assert(small.copySamples(last, Span(copiedLast)) == 1 && copiedLast[0] == 1.0f && copiedLast[1] == -9.0f);
@@ -158,15 +278,31 @@ void provePracticeInputBlocks() {
 	assert(drainPractice(transport.renderer(), blocks.view()) == 2);
 	struct PracticeInputBlockHeader first = blocks.header(0);
 	struct PracticeInputBlockHeader second = blocks.header(1);
-	assert(first.deviceFrame == 28LL && first.offset == 0u && first.frames == 2u);
-	assert(second.deviceFrame == 30LL && second.offset == 2u && second.frames == 2u);
+	// Input 28 preceded the seek. Input 30 still belongs to the
+	// preceding pass even though the playhead has already wrapped.
+	assert(first.deviceFrame == 29LL && first.offset == 0u && first.frames == 2u);
+	assert(second.deviceFrame == 31LL && second.offset == 2u && second.frames == 1u);
 	assert(first.mappingGeneration != last.mappingGeneration && second.mappingGeneration != first.mappingGeneration);
 	assert(blocks.hasSamples(first) && blocks.hasSamples(second));
-	assert(blocks.sampleAt(first, 0u) == 0.5f && blocks.sampleAt(second, 0u) == 0.25f && blocks.sampleAt(second, 1u) == 1.0f);
-	assert(blocks.samples(first)[0] == 0.5f && blocks.samples(second)[0] == 0.25f && blocks.samples(second)[1] == 1.0f);
+	assert(blocks.sampleAt(first, 0u) == -0.5f && blocks.sampleAt(first, 1u) == 0.25f && blocks.sampleAt(second, 0u) == 1.0f);
+	assert(blocks.samples(first)[0] == -0.5f && blocks.samples(first)[1] == 0.25f && blocks.samples(second)[0] == 1.0f);
 	float copiedSecond[2] = {0.0f, 0.0f};
-	assert(blocks.copySamples(second, Span(copiedSecond)) == 2 && copiedSecond[0] == 0.25f && copiedSecond[1] == 1.0f);
+	assert(blocks.copySamples(second, Span(copiedSecond)) == 1 && copiedSecond[0] == 1.0f && copiedSecond[1] == 0.0f);
 	assert(transport.readPracticeInput(blocks) == 0);
+	// With one frame of latency the missing samples cover the end of
+	// the previous run, one full pass and the start of the next pass.
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 4, 32ULL, 1012ULL, 1ULL, 0u);
+	const float silence[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	invokeBlock(program.invokePointer(), program.context(), silence, 1, output, 1, 4, 36ULL, 1016ULL, 1ULL, 0u);
+	var missing = transport.pollPracticeTelemetry().telemetry();
+	var recovered = transport.pollPracticeTelemetry().telemetry();
+	assert(!missing.inputAvailable() && recovered.inputAvailable());
+	struct PracticeInputGaps gaps = recovered.inputGaps();
+	assert(gaps.endDeviceFrame == 1016LL && gaps.previousEndDeviceFrame == 1015LL);
+	assert(gaps.generation == missing.inputGaps().generation && gaps.previousGeneration < gaps.generation);
+	assert(recovered.droppedInputFrames() == lost.droppedInputFrames());
+	var resumed = transport.pollPracticeInput().sample();
+	assert(resumed.deviceFrame() == 36LL && resumed.mappingGeneration() == gaps.generation && resumed.sample() == 0.0f);
 	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.readPracticeInput(blocks) == 0);
 }
@@ -217,7 +353,9 @@ void provePracticeProjection() {
 			total++;
 		}
 	}
-	assert(total == 28 && scalar.pollPracticeInput().kind() == REALTIME_CLIP_PRACTICE_INPUT_EMPTY);
+	// Three frames of pre-seek input and three from the old device epoch
+	// have no mapping in the new performances.
+	assert(total == 22 && scalar.pollPracticeInput().kind() == REALTIME_CLIP_PRACTICE_INPUT_EMPTY);
 	struct PracticeInputBlockHeader saturated = blocks.header(0);
 	saturated.observedDeviceFrame = 9223372036854775807LL;
 	saturated.anchorDeviceFrame = 9223372036854775807LL;
@@ -227,6 +365,105 @@ void provePracticeProjection() {
 	assert(projected(saturated, 2u) == 0LL);
 	assert(batched.suspend() == REALTIME_CLIP_TRANSPORT_OK && batched.close() == REALTIME_CLIP_TRANSPORT_OK);
 	assert(scalar.suspend() == REALTIME_CLIP_TRANSPORT_OK && scalar.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+void proveDelayedPracticeTail() {
+	var format = RealtimeAudioFormat(8000, 1);
+	var limits = RealtimeClipTransportLimits(8, 1, 16, 16, 1, 64, 8);
+	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits, REALTIME_CLIP_RETAIN_AT_END)).transport();
+	var settings = RealtimeClipPracticeConfiguration(RealtimeFrameRate(8000), 8LL, 0, false, 0, 1, true, 0, 500, true, 3LL);
+	assert(transport.configurePractice(settings) == REALTIME_CLIP_TRANSPORT_OK);
+	var token = transport.stage(RealtimeClip.open(format, 4LL).clip()).token();
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	const float input[5] = {0.125f, 0.25f, 0.375f, 0.5f, 0.625f};
+	float output[5];
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 5, 90ULL, 0ULL, 1ULL, 0u);
+	var ended = transport.clock(token).clock();
+	assert(ended.state() == REALTIME_CLIP_ENDED && ended.frame() == 4LL && output[4] == 0.0f);
+	assert(ended.pendingInputFrames() == 2LL && ended.pendingInputGeneration() == ended.mappingGeneration());
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, 95ULL, 5ULL, 1ULL, 0u);
+	assert(transport.clock(token).clock().pendingInputFrames() == 1LL && output[0] == 0.0f);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 96ULL, 6ULL, 1ULL, 0u);
+	var drained = transport.clock(token).clock();
+	assert(drained.pendingInputFrames() == 0LL && drained.pendingInputGeneration() == 0LL && drained.mappingGeneration() == ended.mappingGeneration());
+	for (int i = 0; i < 7; i++) {
+		var sample = transport.pollPracticeInput().sample();
+		assert(sample.deviceFrame() == 90LL + (long long)i && sample.mappingGeneration() == ended.mappingGeneration());
+		assert(sample.transportFrame() == (i < 3 ? 0LL : (long long)i - 3LL));
+	}
+	assert(transport.pollPracticeInput().kind() == REALTIME_CLIP_PRACTICE_INPUT_EMPTY);
+	// The lag now spans three whole one-sample passes. No earlier
+	// generation may be sealed until its delayed sample is available.
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(0LL, 1LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	long long firstGeneration = 0LL;
+	for (int i = 0; i < 7; i++) {
+		invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, 100ULL + (unsigned long long)i, 10ULL + (unsigned long long)i, 1ULL, 0u);
+		var clock = transport.clock(token).clock();
+		if (i == 0) { firstGeneration = clock.mappingGeneration() - 1LL; }
+		assert(clock.pendingInputFrames() == 3LL && clock.pendingInputGeneration() == firstGeneration + (i < 3 ? 0LL : (long long)i - 2LL));
+		if (i >= 3) {
+			var captured = transport.pollPracticeInput().sample();
+			assert(captured.deviceFrame() == 100LL + (long long)i && captured.transportFrame() == 0LL);
+			assert(captured.mappingGeneration() == firstGeneration + (long long)i - 3LL);
+		}
+		assert(transport.pollPracticeInput().kind() == REALTIME_CLIP_PRACTICE_INPUT_EMPTY);
+	}
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 1, 107ULL, 17ULL, 1ULL, 0u);
+	assert(transport.clock(token).clock().pendingInputFrames() == 0LL && transport.clock(token).clock().pendingInputGeneration() == 0LL);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+void proveMissingPracticeMappings() {
+	var format = RealtimeAudioFormat(8000, 1);
+	var limits = RealtimeClipTransportLimits(8, 1, 16, 16, 1, 64, 8);
+	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits, REALTIME_CLIP_RETAIN_AT_END)).transport();
+	var settings = RealtimeClipPracticeConfiguration(RealtimeFrameRate(8000), 8LL, 0, false, 0, 1, false, 0, 0, true, 3LL);
+	assert(transport.configurePractice(settings) == REALTIME_CLIP_TRANSPORT_OK);
+	var token = transport.stage(RealtimeClip.open(format, 4LL).clip()).token();
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(0LL, 1LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	const float quiet[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	float output[5];
+	invokeBlock(program.invokePointer(), program.context(), quiet, 1, output, 1, 5, 0ULL, 100ULL, 1ULL, 0u);
+	var initial = transport.pollPracticeTelemetry().telemetry();
+	assert(initial.inputAvailable() && initial.inputGaps().endDeviceFrame == 0LL);
+	// At output frame 105 the active pass is three generations ahead
+	// of the input. Frames 105..108 lose passes -3, -2, -1 and 0.
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 4, 0ULL, 105ULL, 1ULL, 0u);
+	assert(transport.clock(token).clock().pendingInputFrames() == 0LL);
+	// Hardware can restart its input counter on recovery. Valid quiet
+	// samples must resume immediately and keep both interruption ends.
+	invokeBlock(program.invokePointer(), program.context(), quiet, 1, output, 1, 2, 300ULL, 109ULL, 1ULL, 0u);
+	var lost = transport.pollPracticeTelemetry().telemetry();
+	var recovered = transport.pollPracticeTelemetry().telemetry();
+	assert(!lost.inputAvailable() && lost.droppedInputFrames() == 0ULL);
+	assert(recovered.inputAvailable() && recovered.capturedInputFrames() == initial.capturedInputFrames() + 2ULL);
+	struct PracticeInputGaps gaps = recovered.inputGaps();
+	assert(gaps.generation == initial.mappingGeneration() && gaps.endDeviceFrame == 109LL);
+	assert(gaps.previousGeneration == initial.mappingGeneration() - 1LL && gaps.previousEndDeviceFrame == 108LL);
+	assert(lost.inputGaps().generation == gaps.generation && lost.inputGaps().previousGeneration == gaps.previousGeneration);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+
+	var tail = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits, REALTIME_CLIP_RETAIN_AT_END)).transport();
+	assert(tail.configurePractice(settings) == REALTIME_CLIP_TRANSPORT_OK);
+	var finalToken = tail.stage(RealtimeClip.open(format, 4LL).clip()).token();
+	assert(tail.activate(finalToken) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(tail.play(finalToken) == REALTIME_CLIP_TRANSPORT_OK);
+	var finalProgram = tail.realtimeProgram();
+	invokeBlock(finalProgram.invokePointer(), finalProgram.context(), quiet, 1, output, 1, 4, 90ULL, 200ULL, 1ULL, 0u);
+	var ended = tail.pollPracticeTelemetry().telemetry();
+	assert(tail.clock(finalToken).clock().pendingInputFrames() == 3LL);
+	invokeBlock(finalProgram.invokePointer(), finalProgram.context(), null, 0, output, 1, 1, 0ULL, 204ULL, 1ULL, 0u);
+	var interrupted = tail.pollPracticeTelemetry().telemetry();
+	assert(tail.clock(finalToken).clock().pendingInputFrames() == 0LL);
+	assert(interrupted.inputGaps().generation == ended.mappingGeneration());
+	assert(interrupted.inputGaps().endDeviceFrame - interrupted.inputLatencyFrames() == 204LL);
+	assert(tail.suspend() == REALTIME_CLIP_TRANSPORT_OK && tail.close() == REALTIME_CLIP_TRANSPORT_OK);
 }
 
 void proveCompletionPolicy(RealtimeClipCompletionPolicy policy) {
@@ -294,6 +531,209 @@ void proveCompletionPolicy(RealtimeClipCompletionPolicy policy) {
 	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 }
 
+void provePracticeHold() {
+	var format = RealtimeAudioFormat(1000, 1);
+	var transport = openTransport(format);
+	var clip = RealtimeClip.open(format, 32LL).clip();
+	const float backing[16] = {0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f};
+	assert(clip.tryWriteChannel(0, 0LL, Span(backing)));
+	var token = transport.stage(clip).token();
+	assert(clip.close());
+	// The input lags by three frames, longer than the first two holds.
+	var settings = RealtimeClipPracticeConfiguration(RealtimeFrameRate(1000), 2LL, 1, false, 0, 1, true, 0, 500, true, 3LL);
+	assert(transport.configurePractice(settings) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.hold(token, 0LL) == REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+	var renderer = transport.renderer();
+	const float input[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+	float output[8];
+	long long map[8];
+	struct RealtimeClipTransportBlockClock clock = {};
+	int lengths[6] = {6, 2, 1, 1, 6, 8};
+	long long positions[6] = {4LL, 4LL, 5LL, 5LL, 11LL, 11LL};
+	long long generation = 0LL;
+	unsigned long long device = 0ULL;
+	for (int i = 0; i < 6; i++) {
+		bool frozen = (i & 1) != 0;
+		if (frozen) { assert(transport.hold(token, generation) == REALTIME_CLIP_TRANSPORT_OK); }
+		else if (i > 0) { assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK); }
+		int frames = lengths[i];
+		struct AudioBlockView block = {1, 1, frames, device, device, 1ULL, 0ULL, 0u};
+		unsigned long long before = RuntimeCounters.allocations();
+		assert(RealtimeClipTransport.renderWithFrameMap(renderer, block, Span(input, (size_t)frames), Span(output, (size_t)frames), &clock, Span(map)));
+		assert(RuntimeCounters.allocationsSince(before) == 0ULL);
+		var read = transport.clock(token).clock();
+		if (i == 0) { generation = read.mappingGeneration(); }
+		assert(read.held() == frozen && read.mappingGeneration() == generation && read.frame() == positions[i]);
+		assert(read.state() == (frozen ? REALTIME_CLIP_PAUSED : REALTIME_CLIP_PLAYING));
+		for (int j = 0; j < frames; j++) {
+			if (i == 0 && j < 2) { assert(map[j] == -1LL); }
+			else if (frozen) { assert(map[j] == positions[i] && output[j] == 0.25f); }
+			else { assert(map[j] == positions[i] - (long long)(frames - j) && output[j] == 0.5f); }
+		}
+		device += (unsigned long long)frames;
+	}
+	var runs = PracticeInputBlocks(16u, 64u);
+	int count = transport.readPracticeInput(runs);
+	long long observed[22] = {0LL, 0LL, 0LL, 0LL, 1LL, 2LL, 3LL, 4LL, 4LL, 4LL, 5LL, 5LL, 6LL, 7LL, 8LL, 9LL, 10LL, 11LL, 11LL, 11LL, 11LL, 11LL};
+	int captured = 0;
+	for (int i = 0; i < count; i++) {
+		var header = runs.header(i);
+		assert(header.mappingGeneration == generation);
+		for (uint j = 0u; j < header.frames; j++) {
+			assert(captured < 22 && PracticeInputBlocks.transportFrameAt(header, j) == observed[captured]);
+			assert(runs.sampleAt(header, j) == 0.5f);
+			captured++;
+		}
+	}
+	assert(captured == 22);
+	assert(transport.pause(token) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, device, device, 1ULL, 0u);
+	assert(!transport.clock(token).clock().held() && output[0] == 0.0f && transport.readPracticeInput(runs) == 0);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.hold(token, generation) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 3, device + 1ULL, device + 1ULL, 1ULL, 0u);
+	var resumed = transport.clock(token).clock();
+	assert(!resumed.held() && resumed.mappingGeneration() > generation && resumed.frame() == 12LL);
+	assert(transport.seek(token, 1LL) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.hold(token, resumed.mappingGeneration()) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, device + 4ULL, device + 4ULL, 1ULL, 0u);
+	var sought = transport.clock(token).clock();
+	assert(!sought.held() && sought.frame() == 2LL);
+	assert(transport.hold(token, sought.mappingGeneration()) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.seek(token, 5LL) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, device + 5ULL, device + 5ULL, 1ULL, 0u);
+	var paused = transport.clock(token).clock();
+	assert(!paused.held() && paused.state() == REALTIME_CLIP_PAUSED && paused.frame() == 5LL);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+void proveFreshHold() {
+	var format = RealtimeAudioFormat(1000, 1);
+	var transport = openTransport(format, 6);
+	var clip = RealtimeClip.open(format, 6LL).clip();
+	const float source[6] = {0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f};
+	assert(clip.tryWriteChannel(0, 0LL, Span(source)));
+	var token = transport.stage(clip).token();
+	assert(clip.close());
+	assert(transport.playHeld(token) == REALTIME_CLIP_TRANSPORT_WRONG_STATE);
+	var practice = RealtimeClipPracticeConfiguration(RealtimeFrameRate(1000), 2LL, 3, false, 500, 1, false, 0, 0);
+	assert(transport.configurePractice(practice) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setPosition(token, 1LL, RealtimePlaybackSpeed(1.0), RealtimePlaybackLoop.active(2LL, 6LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.playHeld(token) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	const float input[3] = {0.5f, 0.0f, -0.5f};
+	float output[3];
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 3, 30ULL, 30ULL, 2ULL, 0u);
+	var first = transport.clock(token).clock();
+	assert(first.held() && first.frame() == 2LL && first.state() == REALTIME_CLIP_PAUSED);
+	assert(output[0] == 0.0f && output[1] == 0.0f && output[2] == 0.0f);
+	var telemetry = transport.pollPracticeTelemetry().telemetry();
+	assert(telemetry.inputAvailable() && telemetry.countInClicks() == 0ULL && telemetry.capturedInputFrames() == 3ULL);
+	for (int i = 0; i < 3; i++) { assert(transport.pollPracticeInput().sample().transportFrame() == 2LL); }
+	assert(transport.seek(token, 3LL) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.playHeld(token) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, 33ULL, 33ULL, 2ULL, 0u);
+	var second = transport.clock(token).clock();
+	assert(second.held() && second.mappingGeneration() > first.mappingGeneration() && second.frame() == 3LL);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, 34ULL, 34ULL, 2ULL, 0u);
+	var resumed = transport.clock(token).clock();
+	assert(!resumed.held() && resumed.mappingGeneration() == second.mappingGeneration() && resumed.frame() == 4LL);
+	assert(transport.clock(token, 1LL).clock().delayedFrame() == 3LL);
+	assert(transport.clock(token, 2LL).clock().delayedFrame() == -1LL);
+	assert(output[0] == 0.5f);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+void proveOneShotCountIn() {
+	RealtimeAudioFormat format = RealtimeAudioFormat(1000, 1);
+	RealtimeClipTransport transport = openTransport(format, 16);
+	RealtimeClip clip = RealtimeClip.open(format, 4LL).clip();
+	const float source[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+	assert(clip.tryWriteChannel(0, 0LL, Span(source)));
+	RealtimeClipToken token = transport.stage(clip).token();
+	assert(clip.close());
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(1LL, 3LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.playWithCountIn(token, RealtimeFrameRate(2000), 6LL, 2, 500) == REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+	assert(transport.playWithCountIn(token, RealtimeFrameRate(1000), 6LL, 2, 500) == REALTIME_CLIP_TRANSPORT_OK);
+	struct AudioBlockView block = {0, 1, 8, 0ULL, 0ULL, 1ULL, 0ULL, (uint)AUDIO_BLOCK_CONTINUOUS};
+	const float* empty = null;
+	float samples[8];
+	long long map[8];
+	struct RealtimeClipTransportBlockClock clock = {};
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(samples), &clock, Span(map)));
+	assert(samples[0] == -0.5f && samples[5] == 0.0f && samples[6] == -0.5f);
+	assert(map[0] == -1LL && map[7] == -1LL && clock.endFrame == 1LL);
+	assert(transport.clock(token).clock().countInBeatsRemaining() == 1);
+	assert(transport.clock(token).clock().countInFramesRemaining() == 4LL);
+	block.outputDeviceFrame = 8ULL;
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(samples), &clock, Span(map)));
+	assert(transport.clock(token).clock().countInBeatsRemaining() == 0);
+	assert(transport.clock(token).clock().countInFramesRemaining() == 0LL);
+	assert(map[3] == -1LL && samples[3] == 0.0f && map[4] == 1LL && samples[4] == 0.25f && samples[7] == 0.375f);
+	assert(transport.clock(token, 5LL).clock().delayedFrame() == -1LL);
+	assert(transport.clock(token, 4LL).clock().delayedPasses() == 0LL);
+	assert(transport.clock(token, 1LL).clock().delayedPasses() == 1LL);
+	assert(transport.clock(token).clock().loopPasses() == 2LL);
+	assert(transport.pause(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	block.outputDeviceFrame = 16ULL;
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(samples), &clock, Span(map)));
+	assert(map[0] == 1LL && samples[0] == 0.25f && samples[1] == 0.375f);
+	assert(!transport.clock(token).clock().commandsPending());
+	Vector<long long> lead = [6LL, 0LL];
+	assert(transport.playWithBeatLead(token, RealtimeFrameRate(1000), lead, 500) == REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+	assert(!transport.clock(token).clock().commandsPending());
+	lead.set(1, 7LL);
+	assert(transport.pause(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.playWithBeatLead(token, RealtimeFrameRate(1000), lead, 500) == REALTIME_CLIP_TRANSPORT_OK);
+	lead.set(0, 1LL);
+	assert(transport.clock(token).clock().commandsPending());
+	block.outputDeviceFrame = 24ULL;
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(samples), &clock, Span(map)));
+	assert(!transport.clock(token).clock().commandsPending() && transport.clock(token).clock().countInBeatsRemaining() == 1);
+	assert(samples[0] == -0.5f && samples[5] == 0.0f && samples[6] == -0.5f);
+	assert(transport.clock(token).clock().countInFramesRemaining() == 5LL);
+	block.outputDeviceFrame = 32ULL;
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(samples), &clock, Span(map)));
+	assert(transport.clock(token).clock().countInFramesRemaining() == 0LL);
+	assert(map[4] == -1LL && map[5] == 1LL && samples[5] == 0.25f);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+void provePositionIsOneCommand() {
+	RealtimeAudioFormat format = RealtimeAudioFormat(1000, 1);
+	RealtimeClipTransport transport = openTransport(format);
+	RealtimeClip clip = RealtimeClip.open(format, 8LL).clip();
+	RealtimeClipToken token = transport.stage(clip).token();
+	assert(clip.close());
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	RealtimeAudioProgram program = transport.realtimeProgram();
+	float output[2];
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 2, 0ULL, 0ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
+	long long before = transport.clock(token).clock().mappingGeneration();
+	var slow = RealtimePlaybackSpeed(0.5);
+	var phrase = RealtimePlaybackLoop.active(2LL, 6LL);
+	assert(transport.setPosition(token, 9LL, slow, phrase) == REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+	assert(transport.setPosition(token, 4LL, slow, RealtimePlaybackLoop.active(2LL, 9LL)) == REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+	for (int i = 0; i < 15; i++) {
+		assert(transport.setVolume(token, RealtimePlaybackVolume(750)) == REALTIME_CLIP_TRANSPORT_OK);
+	}
+	assert(transport.setPosition(token, 1LL, slow, phrase) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setPosition(token, 5LL, RealtimePlaybackSpeed(1.0), RealtimePlaybackLoop.disabled()) == REALTIME_CLIP_TRANSPORT_CAPACITY_EXHAUSTED);
+	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 2, 0ULL, 2ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
+	RealtimeClipClock clock = transport.clock(token).clock();
+	assert(clock.mappingGeneration() == before + 1LL && clock.state() == REALTIME_CLIP_PAUSED);
+	assert(clock.frame() == 1LL && clock.speed().value() == 0.5);
+	assert(clock.loop().startFrame() == 2LL && clock.loop().endFrame() == 6LL);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
 void provePausedLoopEditing() {
 	RealtimeAudioFormat format = RealtimeAudioFormat(1000, 1);
 	RealtimeClipTransport transport = openTransport(format);
@@ -356,19 +796,71 @@ void proveFractionalLoopBoundaries() {
 		invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 3, 0ULL, (unsigned long long)(pass * 3), 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
 		RealtimeClipClock clock = transport.clock(token).clock();
 		assert(clock.state() == REALTIME_CLIP_PLAYING && clock.frame() == 1LL + ((long long)(pass + 1) * 9LL % 8LL) / 4LL);
+		assert(clock.loopPasses() == (long long)(pass + 1) * 9LL / 8LL);
 		for (int index = 0; index < 3; index++) {
-			int quarter = ((pass * 3 + index) * 3) % 8;
-			int first = 1 + quarter / 4;
-			int second = first == 2 ? 1 : 2;
-			float expected = (source[first] * (float)(4 - quarter % 4) + source[second] * (float)(quarter % 4)) / 4.0f;
-			assert(output[index] == expected);
+			/* The two-sample waveform keeps its period across logical wraps. */
+			assert(output[index] == source[1 + (pass * 3 + index) % 2]);
 		}
 	}
 	assert(transport.setLoop(token, RealtimePlaybackLoop.active(1LL, 2LL)) == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.setSpeed(token, RealtimePlaybackSpeed(4.0)) == REALTIME_CLIP_TRANSPORT_OK);
 	invokeBlock(program.invokePointer(), program.context(), null, 0, output, 1, 8, 0ULL, 48ULL, 1ULL, (uint)AUDIO_BLOCK_CONTINUOUS);
 	assert(transport.clock(token).clock().frame() == 1LL);
+	assert(transport.clock(token).clock().loopPasses() == 50LL);
 	for (int index = 0; index < 8; index++) { assert(output[index] == 0.5f); }
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
+/* A 30 ms selection needs a wrapped analysis window. Opposite stereo
+ * polarity makes the mono sum zero, so both channels must follow one lag. */
+void proveShortPhrasePitch() {
+	var format = RealtimeAudioFormat(8000, 2);
+	var transport = openTransport(format);
+	var clip = RealtimeClip.open(format, 246LL).clip();
+	const float wave[8] = {0.0f, 0.5f, 0.75f, 0.5f, 0.0f, -0.5f, -0.75f, -0.5f};
+	float left[246];
+	float right[246];
+	for (int i = 0; i < 246; i++) {
+		left[i] = i < 3 || i >= 243 ? 1.0f : wave[(i - 3) % 8];
+		right[i] = -left[i];
+	}
+	assert(clip.tryWriteChannel(0, 0LL, Span(left)) && clip.tryWriteChannel(1, 0LL, Span(right)));
+	var token = transport.stage(clip).token();
+	assert(clip.close());
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setPosition(token, 3LL, RealtimePlaybackSpeed(0.5), RealtimePlaybackLoop.active(3LL, 243LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	const float* empty = null;
+	float output[32];
+	long long map[16];
+	struct RealtimeClipTransportBlockClock clock = {};
+	int rendered = 0;
+	int halfFrames = 0;
+	for (int batch = 0; batch < 150; batch++) {
+		if (batch == 60) { assert(transport.setSpeed(token, RealtimePlaybackSpeed(1.5)) == REALTIME_CLIP_TRANSPORT_OK); }
+		int count = batch % 2 == 0 ? 1 : 15;
+		struct AudioBlockView block = {0, 2, count, 0ULL, (unsigned long long)rendered, 1ULL, 0ULL, 0u};
+		assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), block, Span(empty, (size_t)0), Span(output, (size_t)(count * 2)), &clock, Span(map)));
+		for (int i = 0; i < count; i++) {
+			assert(map[i] == 3LL + (long long)(halfFrames / 2 % 240));
+			float expected = wave[rendered % 8];
+			assert(output[i * 2] > expected - 0.00001f && output[i * 2] < expected + 0.00001f);
+			assert(output[i * 2 + 1] == -output[i * 2]);
+			rendered++;
+			halfFrames += batch < 60 ? 1 : 3;
+		}
+		assert(clock.endFrame == 3LL + (long long)(halfFrames / 2 % 240));
+	}
+	assert(transport.clock(token).clock().loopPasses() == (long long)(halfFrames / 480));
+	/* Tighten bounds mid-grain while the playhead is still in range.
+	 * The previous loop's buffered tail must not leak into the new one. */
+	assert(clock.endFrame == 123LL);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(123LL, 128LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	struct AudioBlockView change = {0, 2, 16, 0ULL, (unsigned long long)rendered, 1ULL, 0ULL, 0u};
+	assert(RealtimeClipTransport.renderWithFrameMap(transport.renderer(), change, Span(empty, (size_t)0), Span(output), &clock, Span(map)));
+	for (int i = 0; i < 16; i++) {
+		assert(output[2 * i] == wave[i % 5] && map[i] == 123LL + (long long)(i * 3 / 2 % 5));
+	}
 	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 }
 
@@ -493,12 +985,22 @@ int main() {
 	requireInvalidSpeed(0.0);
 	requireInvalidSpeed(0.099);
 	requireInvalidSpeed(4.001);
+	proveDeviceContinuity();
 	provePlaybackAndOwnership();
+	proveDelayedOutput();
 	provePausedLoopEditing();
+	provePositionIsOneCommand();
+	proveFreshHold();
+	proveOneShotCountIn();
 	proveFractionalLoopBoundaries();
+	proveShortPhrasePitch();
 	proveCaptureAndPracticeClock();
+	proveDryInputAvailability();
 	provePracticeInputBlocks();
 	provePracticeProjection();
+	proveDelayedPracticeTail();
+	proveMissingPracticeMappings();
+	provePracticeHold();
 	proveCompletionPolicy(REALTIME_CLIP_RETIRE_AT_END);
 	proveCompletionPolicy(REALTIME_CLIP_RETAIN_AT_END);
 	print("PASS RealtimeClipTransportRuntime");

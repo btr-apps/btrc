@@ -92,6 +92,19 @@ int main() {
 	receiver.events.clear(); Expect.isTrue(BTRCUI2TextProbe.focus(native)); BTRCUI2TextProbe.replace(native, AppKitText.nativeValue("final")); BTRCUI2TextProbe.blur(native); drainText(context);
 	Expect.isTrue(receiver.count(CONTROL_PHASE_COMMIT) == 1 && receiver.last().text == "final" && receiver.last().context.modelRevision == oldRevision + 1LL);
 
+	receiver.events.clear();
+	Expect.isTrue(BTRCUI2TextProbe.focus(native));
+	BTRCUI2TextProbe.replace(native, AppKitText.nativeValue("unfinished"));
+	field.bindText("final"); drainText(context);
+	Expect.isTrue(field.text() == "final" && receiver.events.length == 0);
+	Expect.isTrue(BTRCUI2TextProbe.focus(native));
+	BTRCUI2TextProbe.replace(native, AppKitText.nativeValue("queued")); BTRCUI2TextProbe.blur(native);
+	field.bindText("queued"); drainText(context);
+	Expect.isTrue(receiver.events.length == 0);
+	Expect.isTrue(BTRCUI2TextProbe.focus(native));
+	BTRCUI2TextProbe.replace(native, AppKitText.nativeValue("new target")); BTRCUI2TextProbe.blur(native); drainText(context);
+	Expect.isTrue(receiver.count(CONTROL_PHASE_COMMIT) == 1 && receiver.last().text == "new target");
+
 	Expect.isTrue(BTRCUI2TextProbe.focus(native)); BTRCUI2TextProbe.replace(native, AppKitText.nativeValue("failure draft"));
 	context.recordNativeFailure("injected text source failure"); field.setEnabled(false);
 	field.stateNode().detachWindow(); BTRCUI2TextProbe.finish(window);

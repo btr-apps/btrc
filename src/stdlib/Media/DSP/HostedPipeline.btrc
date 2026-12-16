@@ -1,0 +1,766 @@
+//! Publish a new order of isolated audio processors alongside a rack.
+//! The host pins the rack through the last worker using it. A processor
+//! can survive an unrelated edit without dropping a pending audio block.
+//! Only the graph's render owner advances a given processor.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Media.DSP.EffectLanes;
+import Library.Media.MIDI.TempoMap;
+import Library.Media.Realtime.AudioPipeline;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.BankSwitch;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+import Library.Media.Realtime.RealtimeWorkerPool;
+import Library.System.IPC.SharedRegion;
+
+struct HostedRoute {
+	struct AudioPipelineView worker;
+	int node;
+	int position;
+	bool bypassed;
+	int next;
+};
+
+// Indices in the lane table are one based. Zero denotes an empty cell.
+// Physical lane numbers can be sparse and need not arrive in numeric order.
+struct HostedLane {
+	int first;
+	int last;
+};
+
+struct HostedOrder {
+	struct HostedRoute* routes;
+	struct HostedLane* lanes;
+	int mask;
+	int count;
+	struct AudioPipelineStats retired;
+};
+
+/// A stable borrow of both orders. Each callback supplies its own transport
+/// values, so a late render task cannot pick up a later block's clock.
+struct HostedPipelineView {
+	struct HostedOrder* orders;
+	struct RealtimeControlsView config;
+	int sampleRate;
+	double tempo;
+	bool playing;
+	struct TempoMapView _map;
+	long long _first;
+};
+
+class HostedPipelines {
+	@realtime
+	class struct HostedPipelineView transport(struct HostedPipelineView view, int sampleRate, float bpm, float beatsPerSample, bool playing) {
+		view.sampleRate = sampleRate;
+		view.tempo = bpm > 0.0f ? (double)bpm : (double)beatsPerSample * (double)sampleRate * 60.0;
+		view.playing = playing;
+		struct TempoMapView empty = {};
+		view._map = empty;
+		view._first = 0LL;
+		return view;
+	}
+
+	/// Lend the tempo map with the first compensated source frame of
+	/// this contiguous fragment. Split at a loop wrap before calling.
+	/// The map must stay pinned through the last worker using the view.
+	@realtime
+	class struct HostedPipelineView mapped(struct HostedPipelineView view, struct TempoMapView map, long long firstFrame) {
+		view._map = map;
+		view._first = firstFrame;
+		return view;
+	}
+
+	@realtime
+	class void reset(struct HostedPipelineView view, int bank) {
+		if (view.orders == null || bank < 0 || bank > 1) { return; }
+		struct HostedOrder* order = &view.orders[bank];
+		int frames = RealtimeControls.acquire(view.config, 0);
+		for (int i = 0; i < order->count; i++) {
+			AudioPipelines.reset(order->routes[i].worker, frames);
+		}
+	}
+
+	// Only the first insert needs a lane lookup. Following inserts walk
+	// their own chain, regardless of the size of the rest of the session.
+	@realtime
+	class int lane(struct HostedOrder* order, int node) {
+		int cell = node & order->mask;
+		for (int i = 0; i <= order->mask; i++) {
+			int first = order->lanes[cell].first;
+			if (first == 0 || order->routes[first - 1].node == node) { return cell; }
+			cell = (cell + 1) & order->mask;
+		}
+		return -1;
+	}
+
+	// A partially filled worker packet keeps its original clock. Start
+	// each new one at the mapped beat of its first sample, including a
+	// tempo change rounded to the nearest frame inside a host slice.
+	@realtime
+	private class bool processMapped(struct HostedPipelineView view, struct HostedRoute* route, int width,
+		Span<float> samples, int frames, struct EffectLanePacket packet) {
+		int first = 0;
+		for (int part = 0; part < frames; part++) {
+			if (first >= frames) { break; }
+			int room = AudioPipelines.framesUntilSubmit(route->worker, width);
+			int count = frames - first;
+			if (room > 0 && room < count) { count = room; }
+			bool valid = false;
+			Span<float> slice = samples.trySlice((size_t)first * (size_t)2, (size_t)count * (size_t)2, &valid);
+			if (!valid || view._first > 9223372036854775807LL - (long long)first) { return false; }
+			long long frame = view._first + (long long)first;
+			var segment = TempoMaps.tempoAtFrame(view._map, frame);
+			double beat = TempoMaps.beatInSegment(segment, frame);
+			if (!AudioPipelines.process(route->worker, width, route->node, route->position,
+				view.sampleRate, segment.bpm, beat, true, slice, packet.indices, packet.values, packet.count, packet.signature)) { return false; }
+			first += count;
+		}
+		return first == frames;
+	}
+
+	/// Process the selected insert in place. Start each lane at cursor zero.
+	/// Only advance the downstream delay when the worker took the block.
+	@realtime
+	class int insert(struct HostedPipelineView view, int bank, int node, int position, int cursor, double beat,
+	                 Span<float> stereo, int frames, struct EffectLanePacket packet) {
+		if (view.orders == null || bank < 0 || bank > 1 || node < 0 || position < 0 || frames <= 0 || cursor < 0) { return cursor; }
+		struct HostedOrder* order = &view.orders[bank];
+		if (order->count <= 0 || cursor > order->count) { return cursor; }
+		int index = 0;
+		if (cursor == 0) {
+			int cell = HostedPipelines.lane(order, node);
+			if (cell < 0) { return cursor; }
+			index = order->lanes[cell].first;
+		} else {
+			if (order->routes[cursor - 1].node != node) { return cursor; }
+			index = order->routes[cursor - 1].next;
+		}
+		int available = order->count;
+		for (int hop = 0; hop < available; hop++) {
+			if (index <= 0 || index > available) { return cursor; }
+			struct HostedRoute* route = &order->routes[index - 1];
+			if (route->position > position) { return cursor; }
+			if (route->position < position) { index = route->next; continue; }
+			if (route->bypassed) { return cursor; }
+			bool valid = false;
+			Span<float> samples = stereo.trySlice((size_t)0, (size_t)frames * (size_t)2, &valid);
+			if (!valid) { return cursor; }
+			int width = RealtimeControls.acquire(view.config, 0);
+			if (view.playing && view._map.count > 0) {
+				return HostedPipelines.processMapped(view, route, width, samples, frames, packet) ? index : cursor;
+			}
+			if (!AudioPipelines.process(route->worker, width, node, position,
+				view.sampleRate, view.tempo, beat, view.playing, samples, packet.indices, packet.values, packet.count, packet.signature)) { return cursor; }
+			return index;
+		}
+		return cursor;
+	}
+}
+
+// Shared across publications by object ownership, never by a name lookup
+// in the callback. The borrowed address must outlive the processor.
+class HostedMapping {
+	public string name;
+	private SharedRegion _region;
+	public AudioPipeline pipeline;
+	private int _period = -1;
+	private string _device = "";
+
+	public HostedMapping(string name) {
+		self.name = name;
+		self._region = SharedRegion.open(name);
+		self.pipeline = AudioPipeline(self._region.borrow(), self._region.size());
+	}
+
+	public void configure(int period, string device) {
+		if (period == self._period && device == self._device) { return; }
+		self.pipeline.configure(period, device);
+		self._period = period;
+		self._device = device;
+	}
+
+	public void __del__() {
+		if (self.pipeline != null) { self.pipeline.close(); }
+		if (self._region != null) { self._region.close(); }
+	}
+}
+
+// A detached list is prepared on the history worker. Its owner is handed
+// back to the publisher only after the job has completed.
+class HostedMappings {
+	private Map<string, int> _byName = {};
+	private Vector<HostedMapping> _values = [];
+
+	public int count() { return self._values.length; }
+	public void reserve(int count) { self._values.reserve(count); }
+	public void clear() {
+		if (self._values.isEmpty()) { return; }
+		self._byName.clear();
+		self._values.clear();
+	}
+	public int index(string name) { return self._byName.getOrDefault(name, -1); }
+	public HostedMapping at(int index) { return self._values.get(index); }
+
+	public void append(string name, HostedMapping mapping) {
+		self._byName.put(name, self._values.length);
+		self._values.push(mapping);
+	}
+
+	// Resuming from bypass needs a fresh cursor. An unchanged processor
+	// keeps its pending output and partial input block across the edit.
+	public HostedMapping? resolve(string name, bool bypassed, struct HostedOrder source, bool prepared) {
+		int index = self.index(name);
+		if (index < 0 && prepared) { return null; }
+		if (index >= 0 && (prepared || source.routes[index].bypassed == bypassed)) { return self.at(index); }
+		return HostedMapping(name);
+	}
+}
+
+// The order and its sparse index grow only on the control thread, after
+// the previous rack has released this bank. No per-callback allocation.
+class HostedBank {
+	// The lane index is a power of two, at most half full. Both the
+	// capacity and every next index have to fit a positive signed int.
+	class bool fits(int count) { return count >= 0 && count <= (1 << 29); }
+
+	public HostedMappings mappings = HostedMappings();
+	// Detached preparation borrows the published index and route buffers.
+	// Subsequent edits must replace this bank instead of clearing its arrays.
+	public bool frozen = false;
+	private RealtimeVoice<struct HostedRoute>? _routes = null;
+	private RealtimeVoice<struct HostedLane>? _lanes = null;
+	private struct AudioPipelineStats _retired;
+	private Atomic<bool> _final;
+
+	public HostedBank() { self._final.init(false); }
+
+	// A removed processor can finish more blocks between preparation and
+	// the old rack's drain. Publish the final count once, off the owner.
+	public void finishRetired(struct AudioPipelineStats retired) {
+		if (self._final.load(MemoryOrder.ACQUIRE)) { return; }
+		self._retired = retired;
+		self._final.store(true, MemoryOrder.RELEASE);
+	}
+
+	public struct HostedOrder snapshot(struct HostedOrder order) {
+		if (self._final.load(MemoryOrder.ACQUIRE)) { order.retired = self._retired; }
+		return order;
+	}
+
+	public void clear(struct HostedOrder* order) {
+		order->count = 0;
+		self.mappings.clear();
+	}
+
+	public void reserve(struct HostedOrder* order, int expected) {
+		self.clear(order);
+		if (expected == 0) { return; }
+		self.mappings.reserve(expected);
+		if (self._routes == null || self._routes.stateCount() < expected) {
+			self._routes = new RealtimeVoice<struct HostedRoute>(expected);
+		}
+		int size = 2;
+		while (size / 2 < expected) { size *= 2; }
+		if (self._lanes == null || self._lanes.stateCount() < size) {
+			self._lanes = new RealtimeVoice<struct HostedLane>(size);
+		}
+		order->routes = self._routes.state();
+		order->lanes = self._lanes.state();
+		order->mask = size - 1;
+		for (int i = 0; i < size; i++) {
+			order->lanes[i].first = 0;
+			order->lanes[i].last = 0;
+		}
+	}
+
+	public bool append(struct HostedOrder* order, string name, HostedMapping processor, int node, int position, bool bypassed) {
+		int slot = HostedPipelines.lane(order, node);
+		if (slot < 0) { return false; }
+		struct HostedLane* lane = &order->lanes[slot];
+		if (lane->last != 0 && order->routes[lane->last - 1].position >= position) { return false; }
+		struct HostedRoute* route = &order->routes[order->count];
+		route->node = node;
+		route->position = position;
+		route->worker = processor.pipeline.view();
+		route->bypassed = bypassed;
+		route->next = 0;
+		self.mappings.append(name, processor);
+		order->count++;
+		if (lane->last == 0) { lane->first = order->count; }
+		else { order->routes[lane->last - 1].next = order->count; }
+		lane->last = order->count;
+		return true;
+	}
+}
+
+// One owner advances the revision on a new order, a configuration change
+// or shutdown. A detached operation never borrows the owner's bank selector.
+class HostedRevision {
+	private Atomic<long long> _value;
+
+	public HostedRevision() { self._value.init(1LL); }
+	public long long current() { return self._value.load(MemoryOrder.ACQUIRE); }
+	public long long advance() {
+		long long value = self.current() + 1LL;
+		self._value.store(value, MemoryOrder.RELEASE);
+		return value;
+	}
+}
+
+/// A detached edit captured by HostedPipeline.fork. One worker configures
+/// and optionally rebuilds the order, then seals it. Nothing in preparation
+/// changes a live processor or sends a device message to its isolated worker.
+/// Keep the edit through publication and drop it on the cleanup worker.
+class HostedChange {
+	private HostedRevision _revision;
+	private long long _base;
+	private long long _committed = 0LL;
+	private HostedBank _source;
+	private struct HostedOrder _prior;
+	private HostedBank? _replacement = null;
+	private HostedBank? _displaced = null;
+	private struct HostedOrder _order;
+	private int _expected = 0;
+	private bool _sealed = false;
+	private bool _applied = false;
+	private bool _cancelled = false;
+	private int _proposals = 0;
+	private int _frames;
+	private int _period;
+	private string _device;
+
+	public HostedChange(HostedRevision revision, HostedBank source, struct HostedOrder order, int frames, int period, string device) {
+		self._revision = revision;
+		self._base = revision.current();
+		self._source = source;
+		source.frozen = true;
+		self._prior = order;
+		self._order = order;
+		self.configure(frames, period, device);
+	}
+
+	public void configure(int pipeFrames, int periodUs, string deviceUid) {
+		if (self._sealed) { throw "Hosted audio change is sealed"; }
+		self._frames = AudioPipelines.width(pipeFrames);
+		self._period = periodUs;
+		self._device = deviceUid;
+	}
+
+	/// Omit begin and route to preserve the current order. An explicit
+	/// begin(0) prepares an empty order, removing all hosted processors.
+	public bool begin(int expected) {
+		if (self._sealed || self._replacement != null || !HostedBank.fits(expected)) { return false; }
+		var next = HostedBank();
+		struct HostedOrder order = {};
+		next.reserve(&order, expected);
+		self._order = order;
+		self._expected = expected;
+		self._replacement = next;
+		return true;
+	}
+
+	public bool route(string name, int node, int position, bool bypassed) {
+		var next = self._replacement;
+		if (self._sealed || next == null || name.isEmpty() || node < 0 || position < 0 ||
+			self._order.count >= self._expected || next.mappings.index(name) >= 0) { return false; }
+		var processor = self._source.mappings.resolve(name, bypassed, self._prior, false);
+		if (processor == null) { return false; }
+		return next.append(&self._order, name, processor, node, position, bypassed);
+	}
+
+	public void seal() {
+		if (self._sealed) { return; }
+		var next = self._replacement;
+		if (next != null) {
+			if (self._order.count != self._expected) { throw "Incomplete hosted audio order"; }
+			var latest = self._source.snapshot(self._prior);
+			self._order.retired = HostedPipeline.retired(latest.retired, self._source.mappings, next.mappings);
+			next.frozen = true;
+		}
+		self._sealed = true;
+	}
+
+	/// On the device worker, ask every isolated process to prepare the
+	/// new rate while the original route still plays. Open all requests
+	/// before awaiting replies. One deadline covers the whole order.
+	@blocking(threadWait)
+	public void prepareRate(int previousRate, int sampleRate, int timeoutMs = 4000) {
+		if (!self.matches(self._revision) || self._proposals != 0 || previousRate <= 0 || sampleRate <= 0 || timeoutMs < 0) {
+			throw "Invalid hosted sample rate request";
+		}
+		if (previousRate == sampleRate) { return; }
+		var mappings = self.bank().mappings;
+		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMs);
+		try {
+			for (int i = 0; i < mappings.count(); i++) {
+				var pipe = mappings.at(i).pipeline;
+				while (!pipe.requestRate(previousRate, sampleRate)) {
+					uint phase = pipe.ratePhase();
+					if (phase == AUDIO_RATE_REJECTED) { throw "A plug-in worker cannot prepare a rate change"; }
+					if (!MonotonicClock.before(deadline)) { throw "A plug-in worker is still changing rate"; }
+					Timer.sleepMillis(1);
+				}
+				self._proposals++;
+			}
+			for (int i = 0; i < self._proposals; i++) {
+				var pipe = mappings.at(i).pipeline;
+				uint phase = pipe.ratePhase();
+				while (phase == AUDIO_RATE_PREPARE) {
+					if (!MonotonicClock.before(deadline)) { throw "A plug-in did not confirm its new sample rate in time"; }
+					Timer.sleepMillis(1);
+					phase = pipe.ratePhase();
+				}
+				if (phase != AUDIO_RATE_READY) { throw "A plug-in rejected the new rate, latency or control layout"; }
+			}
+			if (!self.matches(self._revision)) { throw "The hosted plug-in order changed during preparation"; }
+		} catch (string reason) {
+			self.cancel();
+			throw reason;
+		}
+	}
+
+	private void finishRates(bool commit) {
+		var mappings = self.bank().mappings;
+		for (int i = 0; i < self._proposals; i++) { mappings.at(i).pipeline.finishRate(commit); }
+		self._proposals = 0;
+	}
+
+	/// Call on the cleanup worker for a rejected or superseded edit.
+	public void cancel() {
+		if (self._committed != 0LL || self._cancelled) { return; }
+		self._cancelled = true;
+		self.finishRates(false);
+	}
+
+	// Only the publisher consumes these values, after the worker returns.
+	public bool matches(HostedRevision revision) {
+		return self._sealed && !self._cancelled && self._committed == 0LL && self._revision == revision && self._base == revision.current();
+	}
+
+	public bool reorders() { return self._replacement != null; }
+	public int pipeFrames() { return self._frames; }
+	public int periodUs() { return self._period; }
+	public string deviceUid() { return self._device; }
+	public struct HostedOrder order() { return self._order; }
+	public HostedBank bank() {
+		var next = self._replacement;
+		return next == null ? self._source : next;
+	}
+
+	public void published(long long revision, HostedBank? displaced) {
+		// Releasing an idle bank can unmap many regions. Move that work
+		// along with the edit to the cleanup worker.
+		self._displaced = displaced;
+		self._committed = revision;
+	}
+
+	/// After a successful publication, on the serialized device worker,
+	/// update the scheduling hints in the independent process mappings.
+	/// Serialize subsequent route or device changes with this step. Normal
+	/// rendering, parameter edits and automation continue in parallel.
+	public void applyConfiguration() {
+		if (self._committed == 0LL || self._applied) { return; }
+		self._applied = true;
+		self.finishRates(true);
+		self._displaced = null;
+		if (self._revision.current() != self._committed) { return; }
+		var next = self._replacement;
+		if (next != null) {
+			var latest = self._source.snapshot(self._prior);
+			next.finishRetired(HostedPipeline.retired(latest.retired, self._source.mappings, next.mappings));
+		}
+		var mappings = self.bank().mappings;
+		for (int i = 0; i < mappings.count(); i++) {
+			if (self._revision.current() != self._committed) { return; }
+			mappings.at(i).configure(self._period, self._device);
+		}
+	}
+}
+
+/// Own the worker mappings on the control thread. One serialized history
+/// job may prepare a separate set while the rack continues playing.
+/// The caller reserves its inactive rack first, calls begin and route,
+/// publishes that rack with the returned bank number, then calls finish.
+/// Call collect only after all readers of the previous rack have left.
+class HostedPipeline {
+	private RealtimeVoice<struct HostedOrder> _orders;
+	private AtomicBuffer<int> _config;
+	private struct HostedPipelineView _view;
+	private BankSwitch _readers = BankSwitch();
+	private Vector<HostedBank> _banks = [];
+	private HostedMappings _prepared = HostedMappings();
+	private HostedRevision _revision = HostedRevision();
+	private HostedChange? _adopting = null;
+	private Atomic<bool> _closed;
+	private int _active = 0;
+	private int _staging = -1;
+	private int _expected = 0;
+	private bool _usingPrepared = false;
+	private int _period = 0;
+	private string _device = "";
+
+	public HostedPipeline() {
+		self._closed.init(false);
+		self._orders = new RealtimeVoice<struct HostedOrder>(2);
+		self._config = new AtomicBuffer<int>((size_t)1);
+		self._view.orders = self._orders.state();
+		self._view.config = RealtimeControls.view(self._config);
+		if (!RealtimeControls.initialize(self._view.config)) { throw "Cannot allocate hosted audio controls"; }
+		RealtimeControls.store(self._view.config, 0, 128);
+		self._banks.push(HostedBank());
+		self._banks.push(HostedBank());
+		self._readers.publish(self._active);
+	}
+
+	public struct HostedPipelineView view() { return self._view; }
+
+	public int pipeFrames() { return RealtimeControls.acquire(self._view.config, 0); }
+
+	/// Capture on the control owner. The worker can prepare this order
+	/// independently while playback, collection and other edits continue.
+	public HostedChange fork() {
+		if (self._closed.load(MemoryOrder.ACQUIRE)) { throw "Hosted audio pipeline is closed"; }
+		var source = self._banks.get(self._active);
+		return HostedChange(self._revision, source, source.snapshot(self._view.orders[self._active]),
+			self.pipeFrames(), self._period, self._device);
+	}
+
+	/// Reserve a bank for a sealed edit after pausing callback admission
+	/// and collecting all late render pins. A stale edit or busy observer
+	/// returns -1 without changing the active order. Keep admission closed
+	/// through finish, including on rollback.
+	public int adopt(HostedChange change) {
+		if (self._closed.load(MemoryOrder.ACQUIRE) || self._staging >= 0 || !change.matches(self._revision)) { return -1; }
+		int bank = self._readers.tryStage();
+		if (bank < 0) { return -1; }
+		self._adopting = change;
+		self._staging = bank;
+		return bank;
+	}
+
+	private void publishConfiguration(HostedChange change, HostedBank? displaced) {
+		self._period = change.periodUs();
+		self._device = change.deviceUid();
+		change.published(self._revision.advance(), displaced);
+		RealtimeControls.storeRelease(self._view.config, 0, change.pipeFrames());
+	}
+
+	/// With the render owner paused, update a sealed configuration that
+	/// leaves the order intact. No new rack bank is needed in this case.
+	public bool commitConfiguration(HostedChange change) {
+		if (self._closed.load(MemoryOrder.ACQUIRE) || self._staging >= 0 || change.reorders() || !change.matches(self._revision)) { return false; }
+		self.publishConfiguration(change, null);
+		return true;
+	}
+
+	/// Synchronous setup. For a live device change use fork and commit
+	/// with applyConfiguration on the device worker.
+	public void configure(int pipeFrames, int periodUs, string deviceUid) {
+		if (self._closed.load(MemoryOrder.ACQUIRE)) { return; }
+		if (self._adopting != null) { throw "A hosted audio change is awaiting publication"; }
+		int width = AudioPipelines.width(pipeFrames);
+		bool updateWorkers = periodUs != self._period || deviceUid != self._device;
+		if (!updateWorkers && width == self.pipeFrames()) { return; }
+		self._revision.advance();
+		self._period = periodUs;
+		self._device = deviceUid;
+		if (updateWorkers) {
+			var mappings = self._banks.get(self._active).mappings;
+			for (int i = 0; i < mappings.count(); i++) { mappings.at(i).configure(periodUs, deviceUid); }
+		}
+		RealtimeControls.storeRelease(self._view.config, 0, width);
+	}
+
+	/// The history job alone mutates the detached list until its completion
+	/// is claimed. It keeps the owner alive even during device teardown.
+	public bool reservePrepared(int count) {
+		if (!HostedBank.fits(count) || self._closed.load(MemoryOrder.ACQUIRE)) { return false; }
+		self._prepared.reserve(count);
+		return true;
+	}
+
+	public bool prepare(string name) {
+		if (name.isEmpty() || self._closed.load(MemoryOrder.ACQUIRE) || self._prepared.index(name) >= 0) { return false; }
+		try {
+			var opened = HostedMapping(name);
+			if (self._closed.load(MemoryOrder.ACQUIRE)) { return false; }
+			self._prepared.append(name, opened);
+			return true;
+		} catch (string error) { return false; }
+	}
+
+	public void clearPrepared() { self._prepared.clear(); }
+
+	private HostedBank writable(int bank) {
+		var target = self._banks.get(bank);
+		if (!target.frozen) { return target; }
+		var fresh = HostedBank();
+		self._banks.set(bank, fresh);
+		struct HostedOrder empty = {};
+		self._view.orders[bank] = empty;
+		return fresh;
+	}
+
+	public bool collect() {
+		if (self._staging >= 0 || self._closed.load(MemoryOrder.ACQUIRE)) { return false; }
+		int bank = self._readers.tryStage();
+		if (bank < 0) { return false; }
+		self.writable(bank).clear(&self._view.orders[bank]);
+		return true;
+	}
+
+	/// A negative result leaves the active order and prepared list intact.
+	public int begin(int expected, bool prepared) {
+		if (!HostedBank.fits(expected) || self._staging >= 0 || self._closed.load(MemoryOrder.ACQUIRE)) { return -1; }
+		if (prepared && self._prepared.count() != expected) { return -1; }
+		int bank = self._readers.tryStage();
+		if (bank < 0) { return -1; }
+		self.writable(bank).reserve(&self._view.orders[bank], expected);
+		self._staging = bank;
+		self._expected = expected;
+		self._usingPrepared = prepared;
+		return bank;
+	}
+
+	/// Preserve the running pipeline across edits. A worker resuming from
+	/// bypass must prime again, so it gets fresh staging memory.
+	public bool route(string name, int node, int position, bool bypassed) {
+		if (self._staging < 0 || self._adopting != null || name.isEmpty() || node < 0 || position < 0) { return false; }
+		var next = self._banks.get(self._staging);
+		if (next.mappings.count() >= self._expected || next.mappings.index(name) >= 0) { return false; }
+		var source = self._usingPrepared ? self._prepared : self._banks.get(self._active).mappings;
+		var processor = source.resolve(name, bypassed, self._view.orders[self._active], self._usingPrepared);
+		if (processor == null) { return false; }
+		processor.configure(self._period, self._device);
+		return next.append(&self._view.orders[self._staging], name, processor, node, position, bypassed);
+	}
+
+	private class int addCount(int prior, int count) {
+		if (prior < 0 || count < 0 || count > 2147483647 - prior) { return 2147483647; }
+		return prior + count;
+	}
+
+	private class void accumulate(struct AudioPipelineStats* total, struct AudioPipelineStats row) {
+		total->late = HostedPipeline.addCount(total->late, row.late);
+		total->waits = HostedPipeline.addCount(total->waits, row.waits);
+		total->completed = HostedPipeline.addCount(total->completed, row.completed);
+		total->faulted = HostedPipeline.addCount(total->faulted, row.faulted);
+	}
+
+	class struct AudioPipelineStats retired(struct AudioPipelineStats previous, HostedMappings prior, HostedMappings next) {
+		for (int i = 0; i < prior.count(); i++) {
+			var old = prior.at(i);
+			int index = next.index(old.name);
+			if (index < 0 || next.at(index) != old) {
+				HostedPipeline.accumulate(&previous, AudioPipelines.stats(old.pipeline.view()));
+			}
+		}
+		return previous;
+	}
+
+	/// Only the control-thread observers follow this selector. Render
+	/// tasks use the bank captured in their own immutable rack.
+	public void finish(bool publish) {
+		int bank = self._staging;
+		if (bank < 0) { return; }
+		self._staging = -1;
+		var change = self._adopting;
+		if (change != null) {
+			self._adopting = null;
+			if (!publish) { return; }
+			self.publishConfiguration(change, self._banks.get(bank));
+			self._banks.set(bank, change.bank());
+			self._view.orders[bank] = change.order();
+			self._active = bank;
+			self._readers.publish(bank);
+			return;
+		}
+		var next = self._banks.get(bank);
+		struct HostedOrder* order = &self._view.orders[bank];
+		if (!publish || order->count != self._expected) {
+			next.clear(order);
+			if (publish) { throw "Incomplete hosted audio order"; }
+			return;
+		}
+		var prior = self._banks.get(self._active);
+		var before = prior.snapshot(self._view.orders[self._active]);
+		order->retired = HostedPipeline.retired(before.retired, prior.mappings, next.mappings);
+		self._revision.advance();
+		self._active = bank;
+		self._readers.publish(bank);
+		if (self._usingPrepared) { self.clearPrepared(); }
+	}
+
+	public struct AudioPipelineStats counters() {
+		struct AudioPipelineStats total = {};
+		int bank = self._readers.enter();
+		if (bank < 0) { return total; }
+		struct HostedOrder* order = &self._view.orders[bank];
+		var snapshot = self._banks.get(bank).snapshot(order[0]);
+		total = snapshot.retired;
+		for (int i = 0; i < order->count; i++) {
+			HostedPipeline.accumulate(&total, AudioPipelines.stats(order->routes[i].worker));
+		}
+		self._readers.leave(bank);
+		return total;
+	}
+
+	/// First submission boundary across the running inserts. A zero
+	/// result means that no worker currently accepts audio.
+	public int framesUntilSubmit() {
+		int bank = self._readers.enter();
+		if (bank < 0) { return 0; }
+		struct HostedOrder* order = &self._view.orders[bank];
+		int width = self.pipeFrames();
+		int nearest = 0;
+		for (int i = 0; i < order->count; i++) {
+			if (order->routes[i].bypassed) { continue; }
+			int room = AudioPipelines.framesUntilSubmit(order->routes[i].worker, width);
+			if (room > 0 && (nearest == 0 || room < nearest)) { nearest = room; }
+		}
+		self._readers.leave(bank);
+		return nearest;
+	}
+
+	/// Wait only between offline chunks, with one shared deadline for
+	/// the entire graph. Never wait on the render callback.
+	@blocking(threadWait)
+	public void waitIdleOffline(int timeoutUs) {
+		int bank = self._readers.enter();
+		if (bank < 0) { return; }
+		try {
+			struct HostedOrder* order = &self._view.orders[bank];
+			long long start = RealtimeWorkers.monotonicNanoseconds();
+			long long budget = (long long)(timeoutUs > 0 ? timeoutUs : 5000) * 1000LL;
+			for (int i = 0; i < order->count; i++) {
+				if (order->routes[i].bypassed) { continue; }
+				while (!AudioPipelines.idle(order->routes[i].worker)) {
+					long long now = RealtimeWorkers.monotonicNanoseconds();
+					if (start <= 0LL || now < start || now - start >= budget) { return; }
+					Timer.sleep(0.00002);
+				}
+			}
+		} finally { self._readers.leave(bank); }
+	}
+
+	/// Close after render tasks and offline observers have drained. The
+	/// detached list belongs to its history job until it calls clearPrepared.
+	public void close() {
+		if (self._closed.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		self._revision.advance();
+		self._adopting = null;
+		self._staging = -1;
+		self._readers.close();
+		self._banks.clear();
+		self._view.orders = null;
+		struct RealtimeControlsView empty = {};
+		self._view.config = empty;
+		if (self._orders != null) { self._orders.close(); }
+		if (self._config != null) { self._config.close(); }
+	}
+
+	public void __del__() { self.close(); }
+}

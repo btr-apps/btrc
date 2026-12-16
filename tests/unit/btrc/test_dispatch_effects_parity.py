@@ -120,6 +120,15 @@ class FileStore implements IStore {
 """,
         "declare `@blocking(io)` on `IStore.load`, which `FileStore.load` requires",
     ),
+    "trace-the-inferred-wait-through-a-helper": (
+        """
+void drain() { waitForPeer(); }
+interface IStore { void load(); }
+class Store implements IStore { public void load() { drain(); } }
+""",
+        "declare `@blocking(threadWait)` on `IStore.load`, which `Store.load` requires "
+        "(reaches 'waitForPeer()' via Store.load -> drain -> waitForPeer)",
+    ),
     "implementation-declares-a-category-the-interface-does-not": (
         """
 interface IStore { @blocking(io) void load(); }

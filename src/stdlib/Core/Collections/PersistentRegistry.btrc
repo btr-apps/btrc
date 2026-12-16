@@ -1,0 +1,60 @@
+//! A snapshot of values in registration order. Replacing a key preserves
+//! its position. A reader can keep the previous version while edits continue.
+
+import Library.Core.Collections.PersistentMap;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+
+/// Keys and order share immutable trees. Registration copies two search
+/// paths. Taking a snapshot is a reference assignment. Treat the values
+/// themselves as immutable while more than one reader holds them.
+class PersistentRegistry<T> {
+	private PersistentMap<string> _positions;
+	private PersistentMap<T> _values;
+
+	public PersistentRegistry() {
+		self._positions = new PersistentMap<string>();
+		self._values = new PersistentMap<T>();
+	}
+
+	public int count() { return self._values.count(); }
+	public bool has(string key) { return self._positions.has(key); }
+
+	public T? get(string key) {
+		var position = self._positions.get(key);
+		if (position == null) { return null; }
+		return self._values.get(position);
+	}
+
+	/// Keep ordinal keys in numeric order across every representable index.
+	public PersistentRegistry<T> put(string key, T value) {
+		var next = new PersistentRegistry<T>();
+		var prior = self._positions.get(key);
+		if (prior != null) {
+			next._positions = self._positions;
+			next._values = self._values.put(prior, value);
+			return next;
+		}
+		int index = self.count();
+		if (index == 2147483647) { throw "Registry is full"; }
+		string digits = f"{index}";
+		string position = digits.zfill(10);
+		next._positions = self._positions.put(key, position);
+		next._values = self._values.put(position, value);
+		return next;
+	}
+
+	/// Read only the requested window, in original registration order.
+	public Vector<T> values(int start = 0, int limit = 2147483647) { return self._values.values(start, limit); }
+
+	/// Stable key order for canonical exports.
+	public Vector<T> valuesByKey() {
+		Vector<T> result = [];
+		for position in self._positions.values() {
+			var value = self._values.get(position);
+			if (value == null) { throw "Missing registry value"; }
+			result.push(value);
+		}
+		return result;
+	}
+}

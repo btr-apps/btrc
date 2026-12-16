@@ -365,8 +365,7 @@ class CallableFlowState implements ICallableAbiEvaluator {
 				joined.environmentFunctions.push(flows.get(0).environmentFunctions.get(environmentIndex));
 				joined.environmentStorage.push(flows.get(0).environmentStorage.get(environmentIndex));
 			} else if (!environmentMatches) {
-				print("An environment-requiring callable value cannot " + "escape through a bare __fn_ptr; a tagged closure " + "representation is required");
-				exit(1);
+				throw "error: An environment-requiring callable value cannot escape through a bare __fn_ptr; a tagged closure representation is required";
 			}
 			index = index + 1;
 		}
@@ -442,13 +441,11 @@ class CallableFlowState implements ICallableAbiEvaluator {
 
 	public void finishExceptionalCapture(CallableExceptionalCapture capture) {
 		if (self.exceptionCaptures.length == 0) {
-			print("internal compiler error: unmatched callable exception capture");
-			exit(1);
+			throw "internal compiler error: unmatched callable exception capture";
 		}
 		CallableExceptionalCapture active = self.exceptionCaptures.pop();
 		if (active != capture) {
-			print("internal compiler error: callable exception captures must be nested");
-			exit(1);
+			throw "internal compiler error: callable exception captures must be nested";
 		}
 	}
 
@@ -476,13 +473,11 @@ class CallableFlowState implements ICallableAbiEvaluator {
 
 	public void finishLoopCapture(CallableLoopCapture capture) {
 		if (self.loopCaptures.length == 0) {
-			print("internal compiler error: unmatched callable loop capture");
-			exit(1);
+			throw "internal compiler error: unmatched callable loop capture";
 		}
 		CallableLoopCapture active = self.loopCaptures.pop();
 		if (active != capture) {
-			print("internal compiler error: callable loop captures must be nested");
-			exit(1);
+			throw "internal compiler error: callable loop captures must be nested";
 		}
 	}
 
@@ -496,13 +491,11 @@ class CallableFlowState implements ICallableAbiEvaluator {
 
 	public void finishSwitchCapture(CallableSwitchCapture capture) {
 		if (self.switchCaptures.length == 0) {
-			print("internal compiler error: unmatched callable switch capture");
-			exit(1);
+			throw "internal compiler error: unmatched callable switch capture";
 		}
 		CallableSwitchCapture active = self.switchCaptures.pop();
 		if (active != capture) {
-			print("internal compiler error: callable switch captures must be nested");
-			exit(1);
+			throw "internal compiler error: callable switch captures must be nested";
 		}
 	}
 
@@ -566,8 +559,7 @@ class CallableFlowState implements ICallableAbiEvaluator {
 			labels = labels + changed.get(index);
 			index = index + 1;
 		}
-		print("Callable ownership ABI must be invariant across a repeated " + "loop " + edge + "; changed binding(s): " + labels);
-		exit(1);
+		throw "error: Callable ownership ABI must be invariant across a repeated loop " + edge + "; changed binding(s): " + labels;
 	}
 
 	private Vector<string> changedBindings(CallableFlowSnapshot expected, CallableFlowSnapshot actual) {
@@ -869,7 +861,7 @@ class CallableFlowState implements ICallableAbiEvaluator {
 			return 0;
 		}
 		if (expression.kind == NK_ASSIGN_EXPR) {
-			if (expression.op == "=" && expression.target != null && expression.target.kind == NK_IDENTIFIER && context.hasVariable(expression.target.name) && values.callableType(context.variableType(expression.target.name), context) && values.lexicalIdentifier(expression.target.name, context)) {
+			if (expression.op == "=" && expression.target != null && expression.target.kind == NK_IDENTIFIER && values.callableBinding(expression.target.name, context)) {
 				self.setBindingAbi(expression.target.name, result);
 				if (self.planningDepth == 0) {
 					self.recordExceptional();
@@ -1012,8 +1004,7 @@ class CallableFlowState implements ICallableAbiEvaluator {
 		} else if (expression.kind == NK_BINARY_EXPR && expression.op == "??") {
 			capture.branchEntry = capture.incoming;
 		} else {
-			print("internal compiler error: callable conditional facts " + "require a ternary or null-coalescing expression");
-			exit(1);
+			throw "internal compiler error: callable conditional facts require a ternary or null-coalescing expression";
 		}
 		return capture;
 	}
@@ -1040,13 +1031,11 @@ class CallableFlowState implements ICallableAbiEvaluator {
 
 	public Vector<string> finishMutationCapture(CallableMutationCapture capture) {
 		if (self.mutationCaptures.length == 0) {
-			print("internal compiler error: unmatched callable mutation capture");
-			exit(1);
+			throw "internal compiler error: unmatched callable mutation capture";
 		}
 		CallableMutationCapture active = self.mutationCaptures.pop();
 		if (active != capture) {
-			print("internal compiler error: callable mutation captures must be nested");
-			exit(1);
+			throw "internal compiler error: callable mutation captures must be nested";
 		}
 		return capture.mutated;
 	}
@@ -1150,8 +1139,7 @@ class CallableFlowState implements ICallableAbiEvaluator {
 			start = self.scopeStarts.pop();
 			recordedEnclosing = self.scopeEnclosings.pop();
 			if (recordedEnclosing != enclosing) {
-				print("internal compiler error: callable lexical scopes " + "must be nested");
-				exit(1);
+				throw "internal compiler error: callable lexical scopes must be nested";
 			}
 		}
 		CallableFlowSnapshot current = self.snapshot();

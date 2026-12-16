@@ -76,7 +76,7 @@ CONSTRUCTORS: tuple[tuple[str, int, tuple[tuple[str, str], ...]], ...] = (
     ("SuperExpr", 63, (("line", "line"), ("col", "column"))),
     ("BinaryExpr", 64, (("left", "node"), ("op", "str"), ("right", "node"), ("line", "line"), ("col", "column"))),
     ("UnaryExpr", 65, (("op", "str"), ("operand", "node"), ("prefix", "bool"), ("line", "line"), ("col", "column"))),
-    ("CallExpr", 66, (("callee", "node"), ("args", "nodelist"), ("arg_names", "strlist"), ("line", "line"), ("col", "column"))),
+    ("CallExpr", 66, (("callee", "node"), ("args", "nodelist"), ("arg_names", "strlist"), ("generic_args", "nodelist"), ("line", "line"), ("col", "column"))),
     ("IndexExpr", 67, (("obj", "node"), ("index", "node"), ("line", "line"), ("col", "column"))),
     ("FieldAccessExpr", 68, (("obj", "node"), ("field", "str"), ("arrow", "bool"), ("optional", "bool"), ("line", "line"), ("col", "column"))),
     ("CastExpr", 69, (("target_type", "node"), ("expr", "node"), ("line", "line"), ("col", "column"))),

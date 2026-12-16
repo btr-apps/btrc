@@ -1,0 +1,309 @@
+//! Ordered CPU mixing on worker-owned sample arrays. Reuse one window
+//! and one input block per worker, regardless of the number of sources.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.Signal;
+
+/// A join can start before the first sample of a short output window.
+struct MixJoin {
+	int start;
+	int length;
+};
+
+/// Select cuts relative to a worker-owned output block. Retain their
+/// original extents so a split block does not shorten the crossfade.
+/// The realtime interval index uses the same transition and gap rules.
+class MixCuts {
+	private Vector<long long> _first = [];
+	private Vector<long long> _end = [];
+	private Vector<int> _lanes = [];
+	private int _fade;
+	private int _frames;
+
+	public MixCuts() {}
+
+	@realtime
+	class int margin(int fadeFrames = 96) {
+		return fadeFrames > 0 ? (fadeFrames >> 1) + (fadeFrames & 1) : 0;
+	}
+
+	public void begin(int frames, int fadeFrames = 96) {
+		if (frames < 0) { throw "Invalid cut window"; }
+		self._frames = frames;
+		self._fade = fadeFrames > 0 ? fadeFrames : 0;
+		self._first.clear();
+		self._end.clear();
+		self._lanes.clear();
+	}
+
+	/// Accept relative, half-open intervals in any order. Equal starts
+	/// stay in author order. Ordered sources append in constant time.
+	public void segment(long long first, long long end, int lane) {
+		long long margin = (long long)MixCuts.margin(self._fade);
+		if (end <= first || first >= (long long)self._frames + margin || end <= -margin) { return; }
+		int i = self._lanes.length;
+		self._first.push(first);
+		self._end.push(end);
+		self._lanes.push(lane);
+		while (i > 0 && self._first.get(i - 1) > first) {
+			self._first.set(i, self._first.get(i - 1));
+			self._end.set(i, self._end.get(i - 1));
+			self._lanes.set(i, self._lanes.get(i - 1));
+			i--;
+		}
+		self._first.set(i, first);
+		self._end.set(i, end);
+		self._lanes.set(i, lane);
+	}
+
+	public int count() { return self._lanes.length; }
+	public int lane(int index) { return self._lanes.get(index); }
+
+	// Clamp a positive interval to a small window before subtracting the
+	// endpoints. The source may cross the origin of a 64-bit timeline.
+	@realtime
+	private class int duration(long long first, long long end, int limit) {
+		if (end <= first || limit <= 0) { return 0; }
+		if (first > 9223372036854775807LL - (long long)limit || end < first + (long long)limit) { return (int)(end - first); }
+		return limit;
+	}
+
+	/// A gap uses a hard boundary with silence in between. Adjacent cuts
+	/// share a centered fade no longer than either side of the boundary.
+	@realtime
+	class struct MixJoin transition(long long previous, long long previousEnd, long long first, long long end, int fadeFrames, int frames) {
+		struct MixJoin edge = {};
+		if (first <= -(long long)MixCuts.margin(fadeFrames)) { return edge; }
+		int fade = previousEnd < first ? 0 : MixCuts.duration(previous, first, fadeFrames);
+		fade = MixCuts.duration(first, end, fade);
+		long long from = first - (long long)(fade >> 1);
+		if (from <= -(long long)fade) { return edge; }
+		edge.start = from >= (long long)frames ? frames : (int)from;
+		edge.length = fade;
+		return edge;
+	}
+
+	private struct MixJoin boundary(int index) {
+		struct MixJoin head = {};
+		if (index == 0) { return head; }
+		return MixCuts.transition(self._first.get(index - 1), self._end.get(index - 1), self._first.get(index), self._end.get(index), self._fade, self._frames);
+	}
+
+	public int start(int index) { return self.boundary(index).start; }
+	public int fade(int index) { return self.boundary(index).length; }
+
+	/// Zero the intersection of one gap with an interleaved block.
+	@realtime
+	class void gap(Span<float> output, int channels, int frames, long long first, long long end) {
+		if (end <= first || first >= (long long)frames || end <= 0LL || channels <= 0) { return; }
+		size_t start = first > 0LL ? (size_t)first * (size_t)channels : (size_t)0;
+		size_t stop = (size_t)(end < (long long)frames ? end : (long long)frames) * (size_t)channels;
+		for (size_t i = start; i < stop; i++) { output.trySet(i, 0.0f); }
+	}
+
+	public void silence(Array<float> output, int channels) {
+		if (channels < 1 || output == null || (long long)self._frames * (long long)channels > (long long)output.length) { throw "Invalid cut destination"; }
+		long long previous = 0LL;
+		for (int i = 0; i < self._lanes.length; i++) {
+			MixCuts.gap(Span(output), channels, self._frames, previous, self._first.get(i));
+			previous = self._end.get(i);
+		}
+		MixCuts.gap(Span(output), channels, self._frames, previous, (long long)self._frames);
+	}
+}
+
+/// Ordered reductions for prepared spans. The worker array adapter and
+/// the live PCM bank both call these kernels. No sample storage is owned.
+class MixSamples {
+	@realtime
+	private class float at(Span<float> samples, size_t i) {
+		float value = 0.0f;
+		samples.tryGet(i, &value);
+		return value;
+	}
+
+	/// One aligned input, already balanced. The first one seeds the
+	/// accumulator. Only weighted sums scale each input by weight.
+	@realtime
+	class void add(Span<float> output, Span<float> input, DspAggregationMode mode, int prior, float weight) {
+		if (!input.isValid() || !output.isValid() || output.length != input.length) { return; }
+		float scale = mode == DSP_AGG_WEIGHTED_SUM ? weight : 1.0f;
+		size_t samples = output.length;
+		if (prior == 0) {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(input, i) * scale); }
+		} else if (mode == DSP_AGG_RING_MOD) {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * MixSamples.at(input, i)); }
+		} else {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) + MixSamples.at(input, i) * scale); }
+		}
+	}
+
+	/// Crossfade aligned planes or interleaved blocks. Read both sources
+	/// before each write so the destination can alias either one.
+	@realtime
+	class void fade(Span<float> a, Span<float> b, Span<float> output, int channels, int frames, int startFrame, int fadeFrames,
+			bool equalPower = true, bool aliasesA = false, bool aliasesB = false) {
+		if (channels < 1 || frames <= 0 || !a.isValid() || !b.isValid() || !output.isValid() ||
+			output.length != a.length || output.length != b.length || (long long)frames * (long long)channels != (long long)output.length) { return; }
+		long long stop = (long long)startFrame + (fadeFrames > 0 ? (long long)fadeFrames : 0LL);
+		int first = startFrame < 0 ? 0 : (startFrame > frames ? frames : startFrame);
+		int after = stop < 0LL ? 0 : (stop > (long long)frames ? frames : (int)stop);
+		size_t index = (size_t)first * (size_t)channels;
+		if (!aliasesA) {
+			for (size_t j = 0u; j < index; j++) { output.trySet(j, MixSamples.at(a, j)); }
+		}
+		for (int f = first; f < after; f++) {
+			float t = fadeFrames > 1 ? (float)(f - startFrame) / (float)(fadeFrames - 1) : 0.5f;
+			float gainA = equalPower ? dspEqualPowerFadeA(t) : 1.0f - t;
+			float gainB = equalPower ? dspEqualPowerFadeB(t) : t;
+			for (int c = 0; c < channels; c++) {
+				output.trySet(index, MixSamples.at(a, index) * gainA + MixSamples.at(b, index) * gainB);
+				index++;
+			}
+		}
+		if (!aliasesB) {
+			for (size_t j = index; j < output.length; j++) { output.trySet(j, MixSamples.at(b, j)); }
+		}
+	}
+
+	/// Count includes silent inputs. Only channels zero and one are
+	/// encoded as mid/side. Apply any output gain after the reduction.
+	@realtime
+	class void finish(Span<float> output, int channels, int frames, bool planar, DspAggregationMode mode, int count, float ceiling, float gain = 1.0f) {
+		if (channels < 1 || frames <= 0 || !output.isValid() || (long long)frames * (long long)channels != (long long)output.length) { return; }
+		size_t samples = output.length;
+		if (count == 0) {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, 0.0f); }
+			return;
+		}
+		if (mode == DSP_AGG_AVERAGE) {
+			float scale = 1.0f / (float)count;
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * scale); }
+		} else if (mode == DSP_AGG_SUM_SOFT_CLIP) {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, dspSoftClip(MixSamples.at(output, i), ceiling)); }
+		} else if (mode == DSP_AGG_MID_SIDE && channels >= 2) {
+			size_t stride = planar ? (size_t)1 : (size_t)channels;
+			size_t right = planar ? (size_t)frames : (size_t)1;
+			for (int f = 0; f < frames; f++) {
+				size_t i = (size_t)f * stride;
+				float l = MixSamples.at(output, i);
+				float r = MixSamples.at(output, i + right);
+				output.trySet(i, DSP_SQRT_HALF * (l + r));
+				output.trySet(i + right, DSP_SQRT_HALF * (l - r));
+			}
+		}
+		if (gain != 1.0f) {
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * gain); }
+		}
+	}
+}
+
+/// The destination is the accumulator. Each input can be overwritten as
+/// soon as add or crossfade returns. Finish before reading the destination.
+class MixWindow {
+	private Array<float>? _output = null;
+	private int _channels;
+	private int _frames;
+	private int _offset;
+	private int _end;
+	private int _count;
+	private bool _planar;
+	private DspAggregationMode _mode;
+	private float _ceiling;
+
+	public MixWindow() {}
+
+	/// Use the interleaved prefix of each buffer. CPUDSP can instead
+	/// select one planar track in identically shaped signal buffers.
+	/// An empty window finishes as silence. The first add writes every
+	/// sample, so populated windows require no preliminary clear.
+	public void begin(Array<float> output, int channels, int frames, DspAggregationMode mode, float ceiling = 0.98f, int planarTrack = -1) {
+		long long samples = (long long)channels * (long long)frames;
+		if (output == null || channels < 1 || frames < 1 || samples > (long long)output.length || planarTrack < -1) {
+			throw "Invalid mix window";
+		}
+		long long offset = planarTrack < 0 ? 0LL : (long long)planarTrack * samples;
+		if (offset + samples > (long long)output.length) { throw "Mix track outside destination"; }
+		self._output = output;
+		self._channels = channels;
+		self._frames = frames;
+		self._offset = (int)offset;
+		self._end = (int)(offset + samples);
+		self._planar = planarTrack >= 0;
+		self._count = 0;
+		self._mode = mode;
+		self._ceiling = ceiling;
+	}
+
+	private Array<float> destination() {
+		var output = self._output;
+		if (output == null || output.length < self._end) { throw "Missing mix destination"; }
+		return output;
+	}
+
+	/// Fold in one aligned input, in caller order. Only weighted sums
+	/// consume the weight. Ring modulation starts with the first signal.
+	public void add(Array<float> input, float weight = 1.0f) {
+		var output = self.destination();
+		int start = self._offset;
+		int end = self._end;
+		if (input == null || input == output || input.length < end) { throw "Invalid mix input"; }
+		if (self._count == 2147483647) { throw "Too many mix inputs"; }
+		if (self._count == 0 && (self._mode != DSP_AGG_WEIGHTED_SUM || weight == 1.0f)) {
+			output.copyFrom(start, input, start, end - start);
+		} else {
+			var a = Span(output);
+			var b = Span(input);
+			size_t count = (size_t)(end - start);
+			MixSamples.add(a.slice((size_t)start, count), b.slice((size_t)start, count), self._mode, self._count, weight);
+		}
+		self._count++;
+	}
+
+	/// Crossfade the running sum to the next lane. Negative start frames
+	/// continue a transition already under way at this window's first frame.
+	public void crossfade(Array<float> input, int startFrame, int fadeFrames, bool equalPower = true) {
+		var output = self.destination();
+		if (self._planar || self._mode != DSP_AGG_SUM || input == null || input == output || input.length < self._end) {
+			throw "Crossfade requires a separate interleaved input and sum destination";
+		}
+		if (self._count == 0) {
+			for (int i = 0; i < self._end; i++) { output[i] = 0.0f; }
+			self._count = 1;
+		}
+		MixWindow.crossfadeInto(output, input, output, 0, self._channels, self._frames, startFrame, fadeFrames, equalPower);
+	}
+
+	/// Crossfade aligned interleaved blocks or a single planar channel.
+	/// Offset counts samples. Reads precede writes so either source can
+	/// also be the destination. A one-frame fade uses its midpoint.
+	class void crossfadeInto(Array<float> a, Array<float> b, Array<float> output, int offset, int channels, int frames, int startFrame, int fadeFrames, bool equalPower = true) {
+		long long end = (long long)offset + (long long)frames * (long long)channels;
+		if (offset < 0 || channels < 1 || frames < 1 || a == null || b == null || output == null
+			|| end > (long long)a.length || end > (long long)b.length || end > (long long)output.length) {
+			throw "Invalid crossfade window";
+		}
+		size_t first = (size_t)offset;
+		size_t length = (size_t)(end - (long long)offset);
+		var left = Span(a);
+		var right = Span(b);
+		var target = Span(output);
+		MixSamples.fade(left.slice(first, length), right.slice(first, length), target.slice(first, length),
+			channels, frames, startFrame, fadeFrames, equalPower, output == a, output == b);
+	}
+
+	/// Apply the chosen reduction once, then output gain. Only the first
+	/// two channels are encoded in mid/side mode. Additional channels
+	/// retain their summed samples. Release the destination at the end.
+	public void finish(float gain = 1.0f) {
+		var output = self.destination();
+		int start = self._offset;
+		int end = self._end;
+		var samples = Span(output);
+		MixSamples.finish(samples.slice((size_t)start, (size_t)(end - start)), self._channels, self._frames,
+			self._planar, self._mode, self._count, self._ceiling, gain);
+		self._output = null;
+	}
+}

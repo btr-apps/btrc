@@ -9,6 +9,7 @@
  * outline, and a flinging grid's update allocates nothing. Exits 77 after
  * the CPU checks when no GPU device opens. */
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
@@ -23,14 +24,17 @@ import Library.GPU.GPUTexture;
 import Library.GPU.GPUTilePool;
 import Library.Media.Image;
 import Library.Media.Image.JPEG;
+import Library.System.Concurrency.Cancellation;
 import Library.System.Concurrency.Parallel;
 import Library.System.Concurrency.ParallelWork;
 import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.TaskSlots;
 import Library.UI.Collections.ContentCache;
 import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailGridView;
 import Library.UI.Collections.ThumbnailSource;
+import Library.UI.Layout.UIId;
 import Library.UI.Native.App;
 import Library.UI.Native.FilmstripScrubber;
 import Library.UI.Native.ImageGrid;
@@ -90,6 +94,138 @@ class SharedSubmitter implements IParallelWork {
 	}
 }
 
+class WindowWork implements ITaskSlotWork {
+	public bool failWorker = false;
+	public bool failOwner = false;
+	public int releases = 0;
+	public int writes = 0;
+
+	public WindowWork() {}
+
+	public void prepare(bool background) {
+		if (background ? self.failWorker : self.failOwner) { throw "Preparation failed"; }
+		self.writes++;
+	}
+
+	public void releaseInput() { self.releases++; }
+}
+
+class InterruptibleRead implements IBackgroundTaskSlotWork {
+	public ICancellationToken? token = null;
+	public Atomic<bool> started;
+	public int releases = 0;
+	public int observed = 0;
+	public bool hold = true;
+
+	public InterruptibleRead() { self.started.init(false); }
+
+	@blocking(io, gpuWait, threadWait, compute)
+	public void prepare() {
+		var token = self.token;
+		if (token == null || token.requested()) { throw "Missing or stale read token"; }
+		self.started.store(true, MemoryOrder.RELEASE);
+		if (!self.hold) { return; }
+		for (int tick = 0; tick < 2000; tick++) {
+			if (token.requested()) { self.observed++; return; }
+			Timer.sleepMillis(1);
+		}
+		throw "Read missed cancellation";
+	}
+
+	public void releaseInput() { self.token = null; self.releases++; }
+}
+
+void collectSlots(TaskSlotPool pool, TaskScheduler scheduler) {
+	while (pool.pending()) {
+		pool.poll();
+		if (pool.pending()) { scheduler.waitForCompletion(5); }
+	}
+}
+
+int interruptibleSlotChecks() {
+	int failures = 0;
+	var scheduler = TaskScheduler(1, 1, 2, 1);
+	var pool = TaskSlotPool(true, 1, scheduler);
+	var source = InterruptibleRead();
+	var slot = pool.addWorker(source);
+	for (int pass = 0; pass < 3; pass++) {
+		source.started.store(false, MemoryOrder.RELEASE);
+		source.token = slot;
+		pool.request(slot, 3LL, TASK_VISIBLE, 0.0, TASK_IO);
+		scheduler.pump();
+		for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+		failures += check(source.started.load(MemoryOrder.ACQUIRE), "fresh token on each loan");
+		if (pass == 0) { pool.retire(slot); }
+		else if (pass == 1) { pool.cancel(); }
+		else { scheduler.close(); }
+		failures += check(slot.requested() && slot.busy() && source.releases == pass * 2, "cancellation keeps input borrowed");
+		collectSlots(pool, scheduler);
+		failures += check(!slot.ready && !slot.failed && source.observed == pass + 1 && source.token == null, "cancel running read");
+		if (pass == 2) { break; }
+		source.hold = false;
+		source.token = slot;
+		pool.request(slot, 3LL, TASK_VISIBLE, 0.0, TASK_IO);
+		collectSlots(pool, scheduler);
+		failures += check(slot.ready && !slot.requested() && source.releases == (pass + 1) * 2, "same subject after cancellation");
+		source.hold = true;
+	}
+	failures += check(pool.close() && source.releases == 5, "retire each read once");
+	return failures;
+}
+
+int slotChecks() {
+	int failures = interruptibleSlotChecks();
+	var scheduler = TaskScheduler(1, 0, 1, 1);
+	var pool = TaskSlotPool(true, 1, scheduler);
+	var first = WindowWork();
+	var second = WindowWork();
+	var a = pool.add(first);
+	var b = pool.add(second);
+	pool.request(a, 9LL, TASK_NEAR, 1.0, TASK_IO);
+	pool.promote(a, 0.0);
+	int loan = a.task;
+	failures += check(pool.reprioritize(a, TASK_PREFETCH, 8.0) && pool.reprioritize(a, TASK_NEAR, 1.0),
+		"a scroll reversal can demote and rerank the same queued read");
+	failures += check(a.task == loan && a.subject == 9LL && first.releases == 0, "ranking preserves the borrowed input");
+	pool.request(b, 10LL, TASK_VISIBLE, 0.0);
+	failures += check(a.busy() && !b.busy() && second.releases == 1, "full queue releases unsubmitted input");
+	pool.retire(a);
+	failures += check(!pool.reprioritize(a, TASK_VISIBLE, 0.0), "reranking cannot revive a retired read");
+	failures += check(a.busy() && first.releases == 0, "retired slot still borrowed");
+	collectSlots(pool, scheduler);
+	failures += check(!a.ready && first.releases == 1 && first.writes == 0, "retirement releases on completion");
+	pool.request(a, 9LL, TASK_VISIBLE, 0.0);
+	scheduler.pump();
+	pool.cancel();
+	collectSlots(pool, scheduler);
+	failures += check(!a.ready && !a.busy() && first.releases == 2, "ignore completion after generation change");
+	pool.request(a, 9LL, TASK_VISIBLE, 0.0);
+	collectSlots(pool, scheduler);
+	failures += check(a.ready && first.releases == 3, "same subject in new generation");
+	failures += check(!pool.reprioritize(a, TASK_IDLE, 1.0) && a.ready, "completed results remain ready");
+	second.failWorker = true;
+	pool.request(b, 10LL, TASK_VISIBLE, 0.0);
+	collectSlots(pool, scheduler);
+	failures += check(a.ready && !b.ready && b.failed && second.releases == 2, "worker failure stays local");
+	bool ready = pool.request(b, 10LL, TASK_VISIBLE, 0.0);
+	failures += check(ready && b.ready && !b.failed && second.releases == 3 && second.writes == 1, "owner retry");
+	pool.request(a, 11LL, TASK_VISIBLE, 0.0);
+	var waiting = TaskSlotPool(true, 1, scheduler);
+	var queued = WindowWork();
+	waiting.request(waiting.add(queued), 12LL, TASK_VISIBLE, 0.0, TASK_IO);
+	failures += check(!waiting.pending() && queued.releases == 1, "rejected request leaves no pending work");
+	scheduler.close();
+	failures += check(waiting.poll() && !waiting.background() && waiting.close(), "queue retry observes closed scheduler");
+	failures += check(pool.close() && pool.close() && first.releases == 4, "closed scheduler releases pending inputs once");
+	var sync = TaskSlotPool(false);
+	var item = sync.add(second);
+	second.failOwner = true;
+	bool failed = false;
+	try { sync.request(item, 7LL, TASK_VISIBLE, 0.0); } catch (string error) { failed = true; }
+	failures += check(failed && !item.ready && second.releases == 4 && sync.close(), "owner exception releases input");
+	return failures;
+}
+
 /* Earliest deadline first with deadlines moved after submission, a ranked
  * cancellation, and a cancel that frees its tasks at the next pump. */
 int deadlines() {
@@ -126,6 +262,18 @@ int deadlines() {
 
 	var shared = TaskScheduler(2, 1, 256, 2, true);
 	int sharedClient = shared.addClient(Squares());
+	// Unlink the middle, head and tail of one client's pending list while a
+	// second client's task with the same subject remains in the shared heap.
+	int neighbor = shared.addClient(Squares());
+	int untouched = shared.submit(neighbor, TASK_VISIBLE, 2.0, 3LL, 0);
+	int tail = shared.submit(sharedClient, TASK_VISIBLE, 5.0, 0LL, 0);
+	int middle = shared.submit(sharedClient, TASK_VISIBLE, 2.0, 3LL, 0);
+	int head = shared.submit(sharedClient, TASK_NEAR, 3.0, 2LL, 0, TASK_IO);
+	failures += check(shared.rescore(sharedClient, DeadlineRanker()) == 2 && shared.poll(sharedClient).task == middle, "rescore removes just one client's matching task");
+	failures += check(shared.cancelTask(head) && shared.poll(sharedClient).task == head, "unlink pending head");
+	failures += check(shared.reprioritize(tail, TASK_IDLE, 0.0) && shared.cancelTask(tail) && shared.poll(sharedClient).task == tail, "unlink moved tail");
+	failures += check(shared.isPending(untouched) && shared.cancelTask(untouched), "neighbor survives reprioritization");
+	shared.removeClient(neighbor);
 	Parallel.forRange(4, ParallelBudget.all(), SharedSubmitter(shared, sharedClient));
 	long long sum = 0LL;
 	int finished = 0;
@@ -151,6 +299,120 @@ class FlatColors implements IThumbnailSource {
 	}
 
 	class int red(int item) { return 40 + (item % 5) * 40; }
+}
+
+/* With a single worker the visible jobs must visit the cached intermediate
+ * before full detail. Reversing the same catalog must not decode again. */
+class ProgressiveTiles implements IThumbnailSource {
+	public Vector<int> stages = [];
+	public ProgressiveTiles() {}
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		self.stages.push(tile.stage);
+		tile.fill(tile.edge, tile.edge, FlatColors.red(item), 90, 180);
+		return true;
+	}
+}
+
+/* A cold disk preview must neither ask the original decoder to do
+ * speculative work nor leave an empty tile in the final decoder's way. */
+class PreviewMiss implements IThumbnailSource {
+	public int requests = 0;
+	public PreviewMiss() {}
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		self.requests++;
+		return false;
+	}
+}
+
+int coldIntermediate(GPUDevice device) {
+	var options = ThumbnailGridOptions();
+	options.target = 300.0f;
+	options.tierCapacities.fill(4);
+	options.focusCapacity = 1;
+	options.focusSize = 128;
+	options.intermediateStage = 3;
+	var cache = PreviewMiss();
+	options.intermediateSource = cache;
+	options.workers = 1;
+	options.jobsInFlight = 4;
+	options.crossfadeSeconds = 0.0;
+	options.prefetchViewports = 0.0;
+	var scheduler = TaskScheduler(1, 0, 32, 1);
+	var source = ProgressiveTiles();
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options, scheduler);
+	Array<unsigned short> aspects = Array(1);
+	aspects.fill(GridLayout.encodeAspect(1.0f));
+	var order = ImageVisibleOrder(1);
+	order.append(0);
+	grid.setPreparedOrder(order, aspects);
+	int failures = 0;
+	int frame = 0;
+	for (int step = 0; step < 2; step++) {
+		if (step == 1) { grid.invalidateItem(0); }
+		grid.resize(304.0, 304.0, step == 0 ? 1.0 : 0.75);
+		bool more = true;
+		for (int tick = 0; tick < 1000 && more; tick++) {
+			grid.driver.clock.setTime((double)frame / 120.0);
+			frame++;
+			more = grid.update();
+			if (grid.pendingCount > 0) { scheduler.waitForCompletion(1); }
+		}
+		failures += check(!more && cache.requests == 1, "a missing preview does not starve the original");
+		if (step == 1) {
+			failures += check(source.stages.length == 4 && source.stages.get(2) == 0 && source.stages.get(3) == 3, "a final request at the preview edge uses the full decoder");
+		} else {
+			failures += check(source.stages.length == 2 && source.stages.get(0) == 0 && source.stages.get(1) == 4, "a preview miss never decodes the original twice");
+		}
+	}
+	grid.close();
+	scheduler.close();
+	return failures;
+}
+
+int progressiveOrder(GPUDevice device) {
+	var options = ThumbnailGridOptions();
+	options.target = 300.0f;
+	options.tierCapacities.fill(4);
+	options.focusCapacity = 1;
+	options.focusSize = 128;
+	options.intermediateStage = 3;
+	options.workers = 1;
+	options.crossfadeSeconds = 0.0;
+	options.prefetchViewports = 0.0;
+	var scheduler = TaskScheduler(1, 0, 32, 1);
+	var source = ProgressiveTiles();
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options, scheduler);
+	Array<unsigned short> aspects = Array(2);
+	aspects.fill(GridLayout.encodeAspect(1.0f));
+	int failures = 0;
+	int frame = 0;
+	for (int step = 0; step < 3; step++) {
+		if (step == 2) { grid.invalidateItem(0); }
+		var order = ImageVisibleOrder(2);
+		order.append(step == 1 ? 1 : 0);
+		order.append(step == 1 ? 0 : 1);
+		grid.setPreparedOrder(order, aspects);
+		grid.resize(612.0, 304.0, 1.0);
+		bool more = true;
+		for (int tick = 0; tick < 1000 && more; tick++) {
+			grid.driver.clock.setTime((double)frame / 120.0);
+			frame++;
+			more = grid.update();
+			if (grid.pendingCount > 0) { scheduler.waitForCompletion(1); }
+		}
+		failures += check(!more && grid.residentStage(0) == 4 && grid.residentStage(1) == 4, "both originals reach full detail");
+		int calls = source.stages.length;
+		if (step == 0) {
+			failures += check(calls == 6 && source.stages.get(0) == 0 && source.stages.get(1) == 0 &&
+				source.stages.get(2) == 3 && source.stages.get(3) == 3 && source.stages.get(4) == 4 &&
+				source.stages.get(5) == 4, "warm previews precede the full decode");
+		} else {
+			failures += check(calls == (step == 1 ? 6 : 9), "reordering retains all unedited physical tiles");
+		}
+	}
+	grid.close();
+	scheduler.close();
+	return failures;
 }
 
 /* Only the coarsest and viewer stages have pictures. Item 1 has none,
@@ -422,6 +684,27 @@ int layers() {
 	SlotLease a = ring.lease(10, 0);
 	SlotLease b = ring.lease(14, 0);
 	failures += check(a.slot == 2 && !ring.commit(a) && ring.commit(b) && ring.find(14, 0) == 2, "ring");
+	ring.reserveRingMap();
+	ring.commit(ring.lease(8, 0));
+	ring.commit(ring.lease(9, 0));
+	SlotLease pending = ring.lease(11, 0);
+	Array<int> movedItems = Array(4);
+	movedItems[0] = 1;
+	movedItems[1] = 6;
+	movedItems[2] = 5;
+	movedItems[3] = 7;
+	ring.remapRing(movedItems, 14, 15);
+	failures += check(ring.find(5, 0) == 2 && ring.find(6, 0) == 1 && ring.find(1, 0) == -1, "remap keeps visible payload on collision");
+	failures += check(!ring.commit(pending) && !ring.isCurrent(b) && ring.residentCount == 2 && ring.loadingCount == 0, "remap retires earlier leases");
+	ring.cancel(b);
+	movedItems[1] = -1;
+	movedItems[2] = 5;
+	ring.remapRing(movedItems, 5, 7);
+	failures += check(ring.find(5, 0) == 2 && ring.residentCount == 1 && ring.find(6, 0) == -1, "filtered tiles cannot reappear on reorder");
+	for (int item = 4; item < 8; item++) {
+		if (item != 5) { ring.commit(ring.lease(item, 0)); }
+	}
+	failures += check(ring.residentCount == 4 && ring.find(5, 0) == 2 && !ring.commit(pending), "new window can still use every physical slot");
 	var keyed = SlotPool(3, SLOT_PLACE_KEYED);
 	for (int item = 0; item < 3; item++) { keyed.commit(keyed.acquire((long long)item * 7, 1)); }
 	failures += check(keyed.find(7, 1) >= 0 && keyed.find(7, 0) == -1 && keyed.residentCount == 3, "keyed find");
@@ -494,6 +777,7 @@ int layers() {
 	}
 	scheduler.close();
 	failures += deadlines();
+	failures += slotChecks();
 	failures += stripFrames();
 	failures += boundedOrderReads();
 	failures += preparedOrders();
@@ -538,8 +822,18 @@ int layers() {
 
 int caches() {
 	int failures = 0;
+	failures += retiredDecode();
 	string directory = TemporaryDirectory.reserveDir("thumbnail-cache");
 	long long first = ContentCache.keyOf("library/a.jpg", 100LL, 64);
+	// Persisted keys include the complete version and variant in little-endian order.
+	failures += check((unsigned long long)first == 0xbacd0219276dd4cdULL, "persisted cache key");
+	failures += check((unsigned long long)ContentCache.keyOf("café", -1LL, -2) == 0xca36d808686e627cULL, "signed cache key fields");
+	var row = UIIds.of("café", -2);
+	failures += check(row.value == 0x1f9de07e696d8f00ULL, "UTF-8 identity and signed index");
+	failures += check(UIIds.child(row, "label", 3).value == 0xbaa19834be294de9ULL, "child identity");
+	failures += check(UIIds.ordinal(row, 3).value == 0xc984e068a39c25aeULL, "ordinal identity");
+	failures += check(Fnv1a64.appendText(Fnv1a64.basis(), "foobar!", 6) == 0x85944171f73967e8ULL, "FNV prefix");
+	failures += check(Fnv1a64.appendText(Fnv1a64.text("foo"), "bar", 8) == Fnv1a64.text("foobar"), "FNV continuation");
 	failures += check(first == ContentCache.keyOf("library/a.jpg", 100LL, 64) && first != ContentCache.keyOf("library/a.jpg", 101LL, 64) && first != ContentCache.keyOf("library/a.jpg", 100LL, 256), "cache keys");
 	var cache = ContentCache(2, directory, 1000000LL);
 	failures += check(cache.get(first) == null && cache.misses == 1LL, "cache miss");
@@ -629,14 +923,14 @@ int failedDraw(GPUDevice device) {
 	options.focusSize = 128;
 	options.coarseOnlySpeed = 0.0;
 	var source = ThrowOnce();
-	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options);
+	var scheduler = TaskScheduler(1, 0, 16, 1);
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options, scheduler);
 	grid.setCount(1);
 	grid.resize(128.0, 128.0, 1.0);
 	grid.driver.clock.setTime(0.0);
 	grid.update();
 	/* Only the grid is registered on this scheduler. Collect its worker
 	 * completion without updating the grid or dispatching a retry. */
-	var scheduler = grid.scheduler;
 	for (int tick = 0; tick < 1000 && scheduler.outstanding(0) > 0; tick++) {
 		scheduler.waitForCompletion(1);
 		scheduler.pump();
@@ -659,6 +953,7 @@ int failedDraw(GPUDevice device) {
 	device.flushUploads();
 	failures += check(grid.residentStage(0) == 0 && scheduler.dispatched == 2LL, "retry reuses the slot after a failed draw");
 	grid.close();
+	scheduler.close();
 	return failures;
 }
 
@@ -924,7 +1219,7 @@ class GalleryPhotos implements IImageGridSource {
 
 	public void onAspectRatioResolved(int index, float aspectRatio) { if (index == 4) { self.resolved = aspectRatio; } }
 
-	public Image decodeItem(int index, int maxEdge) {
+	public Image decodeItem(int index, int maxEdge, ICancellationToken? cancel) {
 		if (index == 7) {
 			self.started.store(true, MemoryOrder.RELEASE);
 			for (int tick = 0; tick < 2000 && !self.resume.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
@@ -950,14 +1245,20 @@ int movingWindow(GPUDevice device) {
 	options.focusCapacity = 1;
 	options.coarseOnlySpeed = 0.0;
 	options.prefetchViewports = 1.0;
-	options.crossfadeSeconds = 0.0;
+	options.crossfadeSeconds = 0.12;
 	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, FlatColors(), options, scheduler);
 	grid.setCount(100000);
 	grid.placeViewport(72.0f, 68.0f, 0.0f, -1);
+	grid.prefetchViewport();
+	int queued = grid.pendingCount;
+	long long prefetched = grid.windowGeneration;
+	failures += check(queued >= 2 && grid.visibleCount == 0 && scheduler.dispatched == 0LL, "prefetch queues the viewport without drawing");
+	grid.prefetchViewport();
+	failures += check(grid.pendingCount == queued && grid.windowGeneration == prefetched, "repeated prefetch reuses pending work");
 	grid.driver.clock.setTime(0.0);
 	grid.update();
 	long long initial = grid.windowGeneration;
-	failures += check(grid.pendingCount >= 2 && scheduler.dispatched == 0LL, "visible and nearby work queued");
+	failures += check(grid.pendingCount == queued && initial == prefetched && scheduler.dispatched == 0LL, "first frame reuses the prefetched window");
 	grid.driver.clock.setTime(1.0 / 120.0);
 	grid.placeViewport(72.0f, 68.0f, 68.0f, -1);
 	grid.update();
@@ -977,6 +1278,7 @@ int movingWindow(GPUDevice device) {
 		if (grid.residentStage(1) < 0) { scheduler.waitForCompletion(1); }
 	}
 	failures += check(grid.residentStage(1) == 0 && grid.residentStage(2) < 0, "current item outranks paused prefetch");
+	failures += check(grid.visibleCount > 0 && grid.instanceAt(0).stage == 0 && grid.instanceAt(0).fade == 1.0f, "first decoded pixels draw immediately");
 	grid.close();
 	failures += check(scheduler.freeTasks == 64, "pending prefetch retired without draining other clients");
 	scheduler.close();
@@ -990,6 +1292,9 @@ class OrderedPhotos implements IImageGridSource {
 	public Atomic<bool> started;
 	public Atomic<bool> resume;
 	public Vector<int> called = [];
+
+	public bool observedRetirement = false;
+	public weak ImageTileWork? retireOnRead = null;
 
 	public OrderedPhotos(int count = 16) {
 		self._count = count;
@@ -1010,8 +1315,14 @@ class OrderedPhotos implements IImageGridSource {
 
 	public void onAspectRatioResolved(int index, float aspectRatio) {}
 
-	public Image decodeItem(int index, int maxEdge) {
+	public Image decodeItem(int index, int maxEdge, ICancellationToken? cancel) {
 		self.called.push(index);
+		var retire = self.retireOnRead;
+		if (retire != null) {
+			retire.retired.store(true, MemoryOrder.RELEASE);
+			self.retireOnRead = null;
+			self.observedRetirement = cancel != null && cancel.requested();
+		}
 		if (index == 13) {
 			self.started.store(true, MemoryOrder.RELEASE);
 			for (int tick = 0; tick < 2000 && !self.resume.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
@@ -1022,13 +1333,28 @@ class OrderedPhotos implements IImageGridSource {
 	}
 }
 
+int retiredDecode() {
+	var source = OrderedPhotos();
+	var job = ImageTileWork(source, 2, 1, 64, 16, 1ULL);
+	source.retireOnRead = job;
+	bool ok = ImageTileStreamer.decodeWork(job);
+	int failures = check(!ok && source.observedRetirement && job.decoded == null && job.decodedMicro == null && job.decodedAspect == 0.0f, "retired while reading, no derived pixels");
+	ImageTileStreamer.decodeWork(job);
+	failures += check(source.called.length == 1, "retired slot skips the codec");
+	job.retired.store(false, MemoryOrder.RELEASE);
+	ok = ImageTileStreamer.decodeWork(job);
+	failures += check(ok && job.decoded != null && job.decodedMicro != null && source.called.length == 2, "reused slot can refine again");
+	return failures;
+}
+
 int streamOrder(GPUDevice device) {
 	int failures = 0;
 	var source = OrderedPhotos();
 	var micro = ImageMicroAtlas(device, 16, 64, 16);
 	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
 	var previews = ImagePreviewCache(device, 2);
-	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
+	var borrowed = TaskScheduler(3, 0, 32, 2, true);
+	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4, borrowed);
 	Vector<int> order = [10, 11, 12, 13, 14, 15];
 	Map<int, int> positions = {};
 	for (int i = 0; i < order.length; i++) { positions.put(order[i], i); }
@@ -1041,6 +1367,7 @@ int streamOrder(GPUDevice device) {
 	failures += check(stream.pumpDispatch() == 4, "visible, two leading and one trailing queued");
 	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
 	failures += check(source.started.load(MemoryOrder.ACQUIRE), "visible runs first");
+	failures += check(borrowed.dispatched == 1LL, "one decode at a time even with three CPU workers");
 	stream.requestWindow(order, positions, 2, 3, -3.0);
 	stream.requestMicro(12);
 	failures += check(stream.scrollGeneration() == generation + 1ULL, "reverse one position advances generation");
@@ -1079,6 +1406,8 @@ int streamOrder(GPUDevice device) {
 	stream.requestPreview(3, 128);
 	stream.requestWindow(order, positions, 2, 3, 1.0);
 	failures += check(stream.pendingCount() == 0 && stream.pumpDispatch() == 0, "closed streamer rejects new requests");
+	failures += check(!borrowed.isClosed && borrowed.freeTasks == 32, "streamer detaches from shared scheduler");
+	borrowed.close();
 	previews.close();
 	thumbs.close();
 	micro.close();
@@ -1619,6 +1948,8 @@ int main() {
 	gpu += frames(device);
 	gpu += residency(device);
 	gpu += movingWindow(device);
+	gpu += progressiveOrder(device);
+	gpu += coldIntermediate(device);
 	gpu += truncatedSource(device);
 	gpu += streamOrder(device);
 	gpu += editedThumbnails(device);

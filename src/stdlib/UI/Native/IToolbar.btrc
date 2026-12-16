@@ -88,11 +88,26 @@ interface IToolbar {
 	void addToggle(string id, string label, string symbol, bool checked);
 	/// Appends an item that shows `menu`; a chosen menu item reaches `handler` until `owner` or the returned registration is cancelled.
 	ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner);
+	/// Updates menu choices without replacing the item or its registration.
+	/// Returns false if the registration has closed or the host requires a fixed menu.
+	bool setItemMenu(string id, Menu menu);
 	/// Appends a search field.
 	void addSearch(string id, string placeholder);
 	/// Restores or clears a search field without sending a change event.
 	void setSearchText(string id, string text);
-	/// Hints which items to keep visible on toolbars with priority-based overflow.
+	/// Requests keyboard focus without changing the query. On macOS, Find
+	/// reveals the same native field from overflow and gives it priority
+	/// until editing ends. Disabled searches stay inactive.
+	void focusSearch(string id);
+	/// Marks a navigation command, such as Back or Forward. Platforms
+	/// with a navigation area place it there. AppKit keeps the group
+	/// together at high priority while any direction is available.
+	/// A wholly disabled group yields space. Explicit priorities win.
+	/// Fixed bars retain insertion order.
+	void setItemNavigation(string id, bool navigation);
+	/// Overrides automatic overflow priority. AppKit gives selected modes and
+	/// open inspectors precedence over ordinary controls. Inactive disabled
+	/// commands yield space. An active Find editor takes precedence.
 	void setItemPriority(string id, ToolbarItemPriority priority);
 	/// Appends a space, flexible to push the items after it to the far end.
 	void addSpace(bool flexible);

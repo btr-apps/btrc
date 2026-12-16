@@ -856,17 +856,22 @@
 
   postfix_op     = "(" arg_list ")"         (* function call *)
                  | "[" expr "]"             (* indexing *)
-                 | "." member_name         (* field access *)
+                 | "." member_name [ method_type_call ]
                  | "." INT_LIT             (* tuple field: .0, .1, .2; chained
                                               x.0.1 selects twice, because digits
                                               after "." lex as a field index *)
                  | FLOAT_LIT               (* only a plain ".N" after ")" or
                                               "}": the tuple field N, as in
                                               f().0; see @literals *)
-                 | "?." member_name        (* optional chaining *)
-                 | "->" member_name        (* arrow access *)
+                 | "?." member_name [ method_type_call ] (* optional chaining *)
+                 | "->" member_name [ method_type_call ] (* arrow access *)
                  | "++"                     (* postfix increment *)
                  | "--"                     (* postfix decrement *) ;
+
+  method_type_call = "<" type_expr { "," type_expr } ">" "(" arg_list ")"
+                     (* Explicit type arguments bind the method, independent
+                        of the receiver's class parameters. Only a complete
+                        list followed by "(" starts such a call. *) ;
 
   member_name = IDENT | KEYWORD ;
   (* KEYWORD denotes any token from @keywords, only in this qualified member

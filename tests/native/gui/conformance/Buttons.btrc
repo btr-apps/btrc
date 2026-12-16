@@ -1,6 +1,12 @@
 import Library.Interop.Callback;
 import Library.UI.Native;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.ISelect;
+import Library.UI.Native.ISlider;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.Menu;
 import Library.UI.Native.ToolbarGroup;
 import Library.UI.Native.ViewportMetrics;
 import Library.Testing;
@@ -17,6 +23,331 @@ class CountedAction implements IButtonAction {
 /* IButton's own state: what is set is what is read, and no setter acts. */
 class ButtonState implements IConformanceCase {
 	public string name() { return "button.state"; }
+
+	private void tabStrip() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var action = CountedAction();
+		var tabs = ToolbarGroup.scrollable(parent, scope);
+		var library = tabs.appendTab("Media library", "folder", "Open the media library", action, scope);
+		var other = tabs.appendTab("Other tools", "unavailable.test.symbol", "Show other tools", action, scope);
+		var more = tabs.appendOverflow(scope);
+		var trailing = ToolbarGroup(parent);
+		var meter = trailing.appendReadout("0", "888.88 dB");
+		var closeButton = trailing.appendAction("Close", "xmark", "Close", action, scope);
+		long long tree = parent.treeRevision();
+		double full = tabs.fittingWidth() + trailing.fittingWidth() + 2.0 * ToolbarGroup.padding();
+		tabs.selectChoice(library);
+		tabs.arrangeTabs(0.0, 0.0, full, trailing, meter);
+		Expect.isTrue(meter.isVisible() && library.title() == "Media library" && library.isSelected());
+		tabs.arrangeTabs(0.0, 0.0, full - 1.0, trailing, meter);
+		Expect.isTrue(!meter.isVisible() && library.title() == "Media library", "a readout never crowds the tabs");
+		double compact = trailing.fittingWidth() + 2.0 * ToolbarGroup.padding() + tabs.widthFor(more) + 2.0 * ToolbarGroup.padding();
+		tabs.arrangeTabs(0.0, 0.0, compact, trailing, meter);
+		Expect.isTrue(library.title().isEmpty() == library.supportsSystemSymbol("folder") && other.title() == "Other tools");
+		Expect.isTrue(library.accessibilityLabel() == "Media library" && closeButton.isVisible());
+		tabs.selectChoice(other);
+		if (GUI.hasNativeContextMenus()) {
+			Expect.isTrue(more.isVisible() && !library.isVisible() && !other.isVisible());
+			var menu = tabs.overflowMenu();
+			Expect.isTrue(!menu.items.get(0).checked && menu.items.get(1).checked && menu.items.get(1).title == "Other tools");
+		} else {
+			Expect.isTrue(library.isVisible() && other.isVisible() && !more.isVisible(), "tabs remain reachable by scrolling");
+		}
+		tabs.arrangeTabs(0.0, 0.0, full, trailing, meter);
+		Expect.isTrue(meter.isVisible() && !more.isVisible() && other.isSelected() && library.title() == "Media library");
+		Expect.isTrue(tree == parent.treeRevision() && action.count == 0);
+		scope.cancel();
+		parent.close();
+	}
+
+	private void anchoredActions() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var action = CountedAction();
+		var leading = ToolbarGroup(parent);
+		var pinned = leading.appendAction("Library", "folder", "Library", action, scope);
+		var edit = leading.appendAction("Edit", "", "Edit", action, scope, title="Mode", secondary=true);
+		var mix = leading.appendAction("Mix", "", "Mix", action, scope, title="Mode", secondary=true);
+		var play = leading.appendAction("Play", "", "Play", action, scope, title="Mode", secondary=true);
+		var modes = leading.appendOverflow(scope, "More modes");
+		var center = ToolbarGroup(parent);
+		var primary = center.appendAction("Start", "play.fill", "Start", action, scope);
+		var trailing = ToolbarGroup(parent);
+		var settings = trailing.appendAction("Settings", "", "Settings", action, scope, title="Recording settings", secondary=true);
+		var options = trailing.appendOverflow(scope, "More options");
+		double gap = ToolbarGroup.padding();
+		var row = ToolbarRow();
+		double fixedWidth = center.fittingWidth() + 4.0 * gap;
+		double full = fixedWidth + leading.expandedWidth() + trailing.expandedWidth();
+		double minimum = fixedWidth + leading.widthFitting(0.0) + trailing.widthFitting(0.0);
+		long long tree = parent.treeRevision();
+		leading.selectChoice(play);
+		row.arrange(full, 0.0, leading, center, trailing=trailing, gap=gap);
+		Expect.isTrue(row.minimumWidth == minimum && row.expandedWidth == full && !modes.isVisible() && !options.isVisible());
+		if (GUI.hasNativeContextMenus()) {
+			row.arrange(fixedWidth + leading.expandedWidth() + trailing.widthFitting(0.0), 0.0, leading, center, trailing=trailing, gap=gap);
+			Expect.isTrue(!modes.isVisible() && options.isVisible() && !settings.isVisible(), "the trailing group moves first");
+			row.arrange(minimum + leading.widthFor(play) + ToolbarGroup.spacing(), 0.0, leading, center, trailing=trailing, gap=gap);
+			Expect.isTrue(modes.isVisible() && play.isVisible() && !edit.isVisible() && !mix.isVisible());
+			leading.selectChoice(mix);
+			Expect.isTrue(!play.isVisible() && mix.isVisible() && mix.isSelected(), "the selected mode uses the existing space");
+			row.arrange(minimum, 0.0, leading, center, trailing=trailing, gap=gap);
+			Expect.isTrue(leading.overflowMenu().items.get(1).checked && pinned.isVisible() && primary.isVisible());
+			Expect.isTrue(row.centerY == row.sideY && row.width == minimum, "both anchors compact before wrapping");
+		}
+		row.arrange(minimum - 1.0, 0.0, leading, center, trailing=trailing, gap=gap);
+		Expect.isTrue(row.centerY > row.sideY && row.minimumWidth == minimum && row.expandedWidth == full);
+		row.arrange(full, 0.0, leading, center, trailing=trailing, gap=gap);
+		Expect.isTrue(edit.isVisible() && mix.isVisible() && play.isVisible() && settings.isVisible() && !modes.isVisible() && !options.isVisible());
+		Expect.isTrue(tree == parent.treeRevision() && action.count == 0, "reflow never rebuilds the groups or dispatches a command");
+		scope.cancel();
+		parent.close();
+	}
+
+	private void centeredActions() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var action = CountedAction();
+		var leading = ToolbarGroup(parent);
+		leading.appendAction("Library", "folder", "Library", action, scope);
+		var primary = ToolbarGroup(parent);
+		var play = primary.appendAction("Play", "play.fill", "Play", action, scope);
+		var editor = GUI.createTextField("Draft");
+		parent.attach(editor);
+		var secondary = ToolbarGroup(parent);
+		var label = secondary.appendAction("Options", "", "Options", action, scope, title="More presentation options", secondary=true);
+		var more = secondary.appendOverflow(scope);
+		var trailing = ToolbarGroup(parent);
+		trailing.appendAction("Settings", "gearshape", "Settings", action, scope);
+		var row = ToolbarRow();
+		double fieldWidth = ControlMetrics.fit(0.0, editor.fittingWidth());
+		double fieldHeight = ControlMetrics.fit(0.0, editor.fittingHeight());
+		double gap = ToolbarGroup.padding();
+		double fixedWidth = leading.fittingWidth() + primary.fittingWidth() + fieldWidth + trailing.fittingWidth() + 6.0 * gap;
+		double full = fixedWidth + secondary.expandedWidth();
+		double minimum = fixedWidth + secondary.widthFitting(0.0);
+		long long tree = parent.treeRevision();
+		double height = row.arrange(full, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.expandedWidth == full && row.minimumWidth == minimum && row.sideY == row.centerY);
+		Expect.isTrue(row.x == leading.fittingWidth() + 2.0 * gap && label.isVisible() && !more.isVisible());
+		row.arrange(minimum, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.height == height && row.width == minimum && more.isVisible() == (minimum < full), "use menu before wrapping");
+		row.arrange(minimum - 1.0, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.sideY < row.centerY && row.height > height && row.minimumWidth == minimum && row.expandedWidth == full);
+		row.arrange(1.0, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.x >= gap && row.width >= minimum - leading.fittingWidth() - trailing.fittingWidth() - 2.0 * gap, "keep a scrollable minimum");
+		leading.setVisible(false);
+		row.arrange(full, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.expandedWidth == full - leading.fittingWidth() - gap && row.height == height);
+		leading.setVisible(true);
+		secondary.setVisible(false);
+		row.arrange(full, fieldHeight, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap);
+		Expect.isTrue(row.minimumWidth == fixedWidth - gap && row.expandedWidth == row.minimumWidth, "hidden actions leave no gap");
+		secondary.setVisible(true);
+		var flow = ToolbarFlow();
+		flow.arrange(full, height, leading, fieldWidth, fieldWidth * 2.0, primary, trailing, secondary, gap);
+		Expect.isTrue(flow.height == height && flow.contentWidth == fieldWidth && flow.actionsY == 0.0);
+		flow.arrange(minimum - 0.5, height, leading, fieldWidth, fieldWidth * 2.0, primary, trailing, secondary, gap);
+		double inset = flow.height;
+		double anchor = flow.actionsX;
+		primary.setVisible(false);
+		flow.arrange(minimum - 0.5, height, leading, fieldWidth, fieldWidth * 2.0, primary, trailing, secondary, gap);
+		Expect.isTrue(inset > height && flow.height == inset && flow.actionsX == anchor, "mode changes preserve the workspace inset");
+		primary.setVisible(true);
+		flow.arrange(full, height, leading, fieldWidth, fieldWidth * 2.0, primary, trailing, secondary, gap);
+		Expect.isTrue(parent.treeRevision() == tree && play.isVisible() && label.isVisible() && !more.isVisible(), "reuse the mounted controls");
+		Expect.isTrue(editor.text() == "Draft" && action.count == 0, "reflow preserves editing without dispatch");
+		scope.cancel();
+		parent.close();
+		Expect.isTrue(row.arrange(full, height, leading, primary, editor, fieldWidth, fieldHeight, secondary, trailing, gap) == 0.0);
+		Expect.isTrue(flow.arrange(full, height, leading, fieldWidth, fieldWidth, primary, trailing, secondary, gap) == 0.0);
+	}
+
+	private void prioritizedActions() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var group = ToolbarGroup.scrollable(parent, scope);
+		var viewport = (IScrollView?)parent.childAt(0);
+		if (viewport == null) { throw "Missing native horizontal toolbar viewport"; }
+		var selector = GUI.createSelect();
+		selector.setItems(["One", "Two"], 1);
+		group.appendControl(selector);
+		var action = CountedAction();
+		var pinned = group.appendAction("View", "", "View", action, scope, title="View");
+		var early = group.appendAction("Earlier", "", "Earlier", action, scope, title="Change selection", secondary=true, priority=TOOLBAR_PRIORITY_LOW);
+		var other = group.appendAction("Other", "", "Other", action, scope, title="Change selection", secondary=true);
+		var late = group.appendAction("Later", "", "Later", action, scope, title="Change selection", secondary=true, priority=TOOLBAR_PRIORITY_HIGH);
+		var more = group.appendOverflow(scope);
+		var material = viewport.childAt(0);
+		double height = group.outerHeight();
+		double full = group.expandedWidth();
+		double pair = group.widthFor(selector) + group.widthFor(pinned);
+		double compact = ToolbarGroup.width(pair + group.widthFor(more), 3);
+		double one = compact + ToolbarGroup.spacing() + group.widthFor(late);
+		Expect.isTrue(group.arrangeIn(0.0, 0.0, full, height) == full && !more.isVisible());
+		Expect.isTrue(group.widthFor(selector) >= selector.fittingWidth() && group.offsetFor(selector) == ToolbarGroup.padding());
+		if (GUI.hasNativeContextMenus()) {
+			Expect.isTrue(group.arrangeIn(0.0, 0.0, one, height) == one);
+			Expect.isTrue(late.isVisible() && !other.isVisible() && !early.isVisible(), "high priority outlasts earlier commands");
+			group.setPriority(early, TOOLBAR_PRIORITY_HIGH);
+			group.setPriority(late, TOOLBAR_PRIORITY_LOW);
+			group.arrangeIn(0.0, 0.0, one, height);
+			Expect.isTrue(early.isVisible() && !other.isVisible() && !late.isVisible());
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(1)) == 0 && group.replayOverflow(MenuRecording().choose(3)) == 1, "reprioritizing preserves menu identity");
+			early.setEnabled(false);
+			group.arrangeIn(0.0, 0.0, one, height);
+			Expect.isTrue(!early.isVisible() && other.isVisible() && !late.isVisible(), "enabled commands precede disabled high priority actions");
+			early.setEnabled(true);
+		}
+		double narrow = group.widthFor(selector);
+		double extent = group.arrangeIn(0.0, 0.0, narrow, height);
+		Expect.isTrue(extent == (GUI.hasNativeContextMenus() ? compact : full));
+		Expect.isTrue(selector.isVisible() && pinned.isVisible(), "pinned controls stay in the scroll document");
+		var offset = viewport.offset();
+		offset.x = extent - narrow;
+		viewport.scrollToOffset(offset);
+		group.arrangeIn(0.0, 0.0, narrow, height);
+		Expect.isTrue(viewport.offset().x > 0.0, "the end of the narrowest row is reachable and survives another layout");
+		group.arrangeIn(0.0, 0.0, full, height);
+		Expect.isTrue(viewport.childAt(0) == material && selector.selectedTitle() == "Two" && !more.isVisible(), "the same selection survives collapse and expansion");
+		scope.cancel();
+		parent.close();
+		Expect.isTrue(group.arrangeIn(0.0, 0.0, full, height) == 0.0);
+	}
+
+	private void sliderReadings() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var group = ToolbarGroup.scrollable(parent, scope);
+		var shift = ToolbarSlider(group, "Shift", "c", -2.0, 12.0, 0.0, scale=100.0, accessibleUnit="semitones");
+		var amount = ToolbarSlider(group, "Amount", "%", 0.0, 100.0, 50.0);
+		var offset = ToolbarSlider(group, "Offset", " st", -12.0, 12.0, 0.0, accessibleUnit="semitones", decimals=2);
+		offset.control.bindValue(-0.036);
+		offset.show(offset.control.value());
+		Expect.strEq(offset.label.text(), "Offset -0.04 st");
+		Expect.isTrue(offset.control.value() == -0.036 && offset.control.range().step == 0.0, "readout precision leaves the loaded model intact");
+		offset.show(12.0);
+		Expect.strEq(offset.label.text(), "Offset +12.00 st");
+		Expect.isTrue(offset.label.fittingWidth() <= group.widthFor(offset.label));
+		double extent = group.fittingWidth();
+		double start = group.offsetFor(amount.control);
+		group.arrangeIn(0.0, 0.0, extent * 0.5, group.outerHeight());
+		shift.show(12.0);
+		Expect.strEq(shift.label.text(), "Shift +1200c");
+		Expect.isTrue(shift.label.fittingWidth() <= group.widthFor(shift.label));
+		Expect.isTrue(shift.control.value() == 0.0 && amount.control.defaultValue() == 50.0);
+		shift.show(-2.0);
+		Expect.strEq(shift.label.text(), "Shift -200c");
+		shift.clear();
+		Expect.strEq(shift.label.text(), "Shift");
+		shift.show(-2.0);
+		group.arrangeIn(0.0, 0.0, extent, group.outerHeight());
+		Expect.strEq(shift.label.text(), "Shift -200c");
+		Expect.isTrue(group.fittingWidth() == extent && group.offsetFor(amount.control) == start);
+		scope.cancel();
+		parent.close();
+	}
+
+	private void pairedReadings() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var action = CountedAction();
+		var row = ToolbarRow();
+		var viewport = row.mount(parent, scope);
+		var primary = ToolbarGroup(viewport);
+		primary.appendAction("Start", "play.fill", "Start", action, scope);
+		var display = ToolbarGroup(viewport);
+		var position = ToolbarReadout("Position", "004", "888");
+		var time = position.pair("Time", "01:04", "88:88");
+		display.appendDisplay(position);
+		var speed = ToolbarReadout("Rate", "90", "180");
+		var editor = speed.editor("Playback rate");
+		display.appendDisplay(speed);
+		double full = display.readoutWidth(false);
+		double narrow = display.readoutWidth(true);
+		Expect.isTrue(full > narrow && position.caption.isVisible());
+		long long tree = viewport.treeRevision();
+		double wide = full + primary.fittingWidth() + 24.0;
+		double minimum = wide - (full - narrow);
+		double height = row.arrange(wide, 0.0, null, primary, readout=display);
+		Expect.isTrue(row.expandedWidth == wide && row.minimumWidth == minimum);
+		speed.body.setVisible(false);
+		editor.setText("97");
+		editor.setVisible(true);
+		row.arrange(minimum, 0.0, null, primary, readout=display);
+		Expect.isTrue(row.height == height && row.width == minimum && !position.caption.isVisible());
+		Expect.isTrue(position.value.isVisible() && time.isVisible() && time.accessibilityLabel() == "Time");
+		Expect.isTrue(editor.isVisible() && !speed.body.isVisible() && editor.text() == "97");
+		time.setText("01:05");
+		row.arrange(wide, 0.0, null, primary, readout=display);
+		Expect.isTrue(position.caption.isVisible() && time.text() == "01:05" && editor.text() == "97");
+		Expect.isTrue(viewport.treeRevision() == tree && action.count == 0, "readouts reflow without remounting or dispatching");
+		scope.cancel();
+		parent.close();
+	}
+
+	private void compactActions() {
+		var parent = GUI.createContainer();
+		var scope = CallbackScope();
+		var group = ToolbarGroup(parent);
+		var first = CountedAction();
+		var second = CountedAction();
+		var pinned = group.appendAction("Play", "play.fill", "Play", first, scope);
+		var optional = group.appendAction("Metronome", "metronome", "Metronome", first, scope, secondary=true);
+		optional.setSelected(true);
+		var extra = GUI.createButton("");
+		var registration = extra.onAction(second, scope);
+		group.appendButton(extra, "More settings", "gearshape", "Settings");
+		group.allowOverflow(extra, second, registration);
+		var more = group.appendOverflow(scope, "More commands");
+		double full = group.fittingWidth();
+		double top = group.moveCentered(8.0, 40.0);
+		Expect.isTrue(top + group.fittingHeight() * 0.5 == 40.0);
+		Expect.isTrue(group.outerHeight() == group.fittingHeight() + 2.0 * ToolbarGroup.padding());
+		Expect.isTrue(group.fittingHeight() >= ControlMetrics.minimumHitTarget());
+		Expect.isTrue(!group.fit(full) && !more.isVisible() && group.expandedWidth() == full);
+		double compactWidth = ToolbarGroup.width(group.widthFor(pinned) + group.widthFor(more), 2);
+		double minimum = GUI.hasNativeContextMenus() ? compactWidth : full;
+		Expect.isTrue(group.widthFitting(0.0) == minimum && group.widthFitting(compactWidth) == minimum);
+		Expect.isTrue(group.widthFitting(0.0, compactWidth, full) == minimum, "wrapping only displaces controls with a native menu");
+		Expect.isTrue(group.widthFitting(0.0, 0.0, 0.0) == minimum, "tiny rows keep primary actions at their minimum width");
+		Expect.isTrue(group.fittingWidth() == full && optional.isVisible() && !more.isVisible(), "measuring a wrap preserves the expanded group");
+		bool compact = group.fit(compactWidth);
+		Expect.isTrue(compact == GUI.hasNativeContextMenus() && pinned.isVisible());
+		if (compact) {
+			Expect.isTrue(group.widthFitting(full) == full && group.widthFitting(compactWidth - 1.0) == compactWidth);
+			Expect.isTrue(!optional.isVisible() && !extra.isVisible() && more.isVisible());
+			Expect.isTrue(group.expandedWidth() == full && group.offsetFor(optional) < 0.0);
+			var menu = group.overflowMenu();
+			Expect.isTrue(menu.items.length == 2 && menu.items.get(0).checked && menu.items.get(1).title == "More settings");
+			group.setVisible(false);
+			Expect.isTrue(!group.isVisible() && group.fittingWidth() == compactWidth);
+			Expect.isTrue(group.overflowMenu().items.isEmpty() && group.replayOverflow(MenuRecording().choose(1)) == 0);
+			group.overflowChoice(1);
+			Expect.isTrue(first.count == 0);
+			group.setVisible(true);
+			Expect.isTrue(group.isVisible() && group.fittingWidth() == compactWidth && more.isVisible() && !optional.isVisible());
+			optional.setEnabled(false);
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(1)) == 0);
+			optional.setEnabled(true);
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(1).choose(2)) == 1);
+			Expect.isTrue(first.count == 1 && second.count == 0);
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(2)) == 1);
+			registration.cancel();
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(2)) == 0);
+			Expect.isTrue(second.count == 1 && !group.fit(full));
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(1)) == 0);
+			Expect.isTrue(group.fittingWidth() == full && group.fit(compactWidth));
+			scope.cancel();
+			Expect.isTrue(group.replayOverflow(MenuRecording().choose(1)) == 0);
+			Expect.isTrue(group.widthFitting(compactWidth) == full, "a closed menu cannot displace controls");
+			Expect.isFalse(group.fit(compactWidth));
+		}
+		Expect.isTrue(optional.isVisible() && extra.isVisible() && !more.isVisible(), "no inaccessible commands without an overflow menu");
+		scope.cancel();
+		parent.close();
+	}
 
 	private void measuredActions(CountedAction action, CallbackScope scope) {
 		var parent = GUI.createContainer();
@@ -36,12 +367,19 @@ class ButtonState implements IConformanceCase {
 		group.updateAction(first, "Choose a preset", "unavailable.test.symbol", "Browse", fallbackTitle="A much longer preset name for testing");
 		Expect.isTrue(first.title() == "A much longer preset name for testing" && first.toolTip() == "Browse");
 		Expect.isTrue(group.widthFor(first) >= first.fittingWidth() && group.offsetFor(next) == ToolbarGroup.padding() + group.widthFor(first) + ToolbarGroup.spacing(), "title growth moves the next action");
+		group.updateAction(first, "Count in", "", "One bar", title="1234");
+		Expect.isTrue(group.widthFor(first) == reserved, "a shorter title restores only the explicit reservation");
 		group.updateAction(next, "Recording", "stop.circle.fill", "Stop recording");
 		Expect.isTrue(next.isSelected() && next.role() == BUTTON_ROLE_RECORD && next.title().isEmpty(), "record state and symbol-only presentation");
 		group.updateAction(next, "More commands", "unavailable.test.symbol", "Open options", fallbackSymbol="gearshape", fallbackTitle="More");
 		Expect.isTrue(next.title().isEmpty(), "try the secondary symbol before text");
 		group.updateAction(next, "More commands", "", "Open options", fallbackTitle="More");
 		Expect.isTrue(next.title() == "More" && next.accessibilityLabel() == "More commands" && next.isSelected());
+		double original = group.widthFor(next);
+		group.updateAction(next, "Weitere Optionen", "", "Weitere Optionen");
+		Expect.isTrue(group.widthFor(next) >= next.fittingWidth());
+		group.updateAction(next, "More commands", "", "Open options", fallbackTitle="More");
+		Expect.isTrue(group.widthFor(next) == original && next.isSelected(), "changing languages restores the original width without losing selection");
 		double full = group.fittingWidth();
 		first.setVisible(false);
 		group.move(10.0, 8.0);
@@ -85,6 +423,13 @@ class ButtonState implements IConformanceCase {
 		try { ButtonPresentation.apply(button, "", "play.fill", "Start"); } catch (string error) { refused = true; }
 		Expect.isTrue(refused && button.title() == visible && button.accessibilityLabel() == visible, "refuse an unnamed action before changing the button");
 		self.measuredActions(action, scope);
+		self.centeredActions();
+		self.anchoredActions();
+		self.tabStrip();
+		self.sliderReadings();
+		self.pairedReadings();
+		self.compactActions();
+		self.prioritizedActions();
 		turns.settle();
 		Expect.intEq((long long)action.count, 0LL, "setting a button's state never invokes its action");
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);

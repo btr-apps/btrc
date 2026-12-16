@@ -1,0 +1,290 @@
+//! Ordered screen-space images, fills and coverage masks. Place a SceneLayer
+//! on a GameObject and reserve its assets once. Coordinates are framebuffer
+//! pixels measured from the upper-left corner.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.Image.Pixels;
+
+/// One image slot owned by a layer. The producer retains ownership of its
+/// pixels until replacement. Image changes are consumed on the view thread.
+class SceneImage {
+	public int slot;
+	public Image? pixels = null;
+	public unsigned long long version = 0ULL;
+	public int left = 0;
+	public int top = 0;
+	public int dirtyWidth = 0;
+	public int dirtyHeight = 0;
+	private unsigned long long _revision = 0ULL;
+	private int _width = 0;
+	private int _height = 0;
+
+	public SceneImage(int slot) { self.slot = slot; }
+
+	public bool ready() { return self.pixels != null; }
+	public int width() { return self._width; }
+	public int height() { return self._height; }
+
+	/// Replace the source or clear the slot. Reusing the same revision
+	/// means the pixels have not changed.
+	public void setImage(Image? image, unsigned long long revision) {
+		self.setImageRegion(image, revision, 0, 0, 0, 0);
+	}
+
+	/// Update a rectangle in a full-size source. A resize or a skipped
+	/// revision causes the renderer to upload the complete latest source.
+	public void setImageRegion(Image? image, unsigned long long revision, int x, int y, int width, int height) {
+		if (image == null || image.isEmpty()) {
+			if (self.pixels != null) { self.version++; }
+			self.pixels = null;
+			self._width = 0;
+			self._height = 0;
+			return;
+		}
+		bool sameSize = image.width == self._width && image.height == self._height;
+		if (sameSize && revision == self._revision) { return; }
+		if (!sameSize || width <= 0 || height <= 0) {
+			x = 0;
+			y = 0;
+			width = image.width;
+			height = image.height;
+		}
+		if (x < 0 || y < 0 || x > image.width - width || y > image.height - height) { throw "Changed region lies outside its scene image"; }
+		self.left = x;
+		self.top = y;
+		self.dirtyWidth = width;
+		self.dirtyHeight = height;
+		self._width = image.width;
+		self._height = image.height;
+		self._revision = revision;
+		self.pixels = image;
+		self.version++;
+	}
+}
+
+/// One plane in the instance stream. Zero UV extent denotes a solid fill.
+struct ScenePlane {
+	Float4 rect;
+	Float4 uv;
+	Float4 color;
+	Float4 effects;
+};
+
+/// A bounded display list. Adjacent uses of one image share a draw. Fills
+/// continue the current run so a background never reorders a later image.
+class SceneLayer {
+	public Array<ScenePlane> planes;
+	private Array<int> _slots;
+	private Array<int> _first;
+	private Vector<SceneImage> _assets = [];
+	private int _runs = 0;
+	private int _count = 0;
+	private bool _overflowed = false;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _scaleX = 1.0;
+	private double _scaleY = 1.0;
+	/// Changes only when the display list is discarded. Atlas pins use this
+	/// lifetime while instance uploads track each edit through revision.
+	public unsigned long long generation = 0ULL;
+	public unsigned long long revision = 0ULL;
+
+	public SceneLayer(int capacity) {
+		if (capacity <= 0) { throw "SceneLayer needs a positive capacity"; }
+		self.planes = Array(capacity);
+		self._slots = Array(capacity);
+		self._first = Array(capacity);
+	}
+
+	public int capacity() { return self.planes.length; }
+	public int count() { return self._count; }
+	public int runs() { return self._runs; }
+	public bool overflowed() { return self._overflowed; }
+
+	/// Reserve a reusable source before populating the layer. Asset slots
+	/// survive reset and may be reassigned with SceneImage.setImage.
+	public SceneImage asset() {
+		if (self._assets.length >= self.capacity()) { throw "SceneLayer asset capacity exceeded"; }
+		var image = SceneImage(self._assets.length);
+		self._assets.push(image);
+		return image;
+	}
+
+	public SceneImage assetAt(int slot) { return self._assets.get(slot); }
+	public int assetCount() { return self._assets.length; }
+	public int runSlot(int run) { return self._slots.get(run); }
+	public int runStart(int run) { return self._first.get(run); }
+	public int runEnd(int run) { return run + 1 < self._runs ? self._first.get(run + 1) : self._count; }
+
+	/// Map subsequent local rectangles into framebuffer pixels. A placement
+	/// replaces the previous one. Source rectangles stay in atlas pixels,
+	/// and changing placement leaves previously recorded planes untouched.
+	public void place(double x, double y, double scaleX = 1.0, double scaleY = 1.0) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(scaleX) || !Math.isFinite(scaleY) || scaleX <= 0.0 || scaleY <= 0.0) {
+			throw "Scene placement needs a finite origin and positive scale";
+		}
+		self._x = x;
+		self._y = y;
+		self._scaleX = scaleX;
+		self._scaleY = scaleY;
+	}
+
+	public void reset() {
+		self.place(0.0, 0.0);
+		self._count = 0;
+		self._runs = 0;
+		self._overflowed = false;
+		self.generation++;
+		self.revision++;
+	}
+
+	/// Draw a source rectangle in image pixels. Omitted destination extents
+	/// use the source size. Clips preserve the scale and origin of the image.
+	public bool imageRegion(SceneImage asset, int left, int top, int sourceWidth, int sourceHeight, double x, double y, double width = -1.0, double height = -1.0, double opacity = 1.0, RGBA? tint = null) {
+		if (!asset.ready() || sourceWidth <= 0 || sourceHeight <= 0) { return false; }
+		double pixelsWide = (double)asset.width();
+		double pixelsHigh = (double)asset.height();
+		if (width == -1.0) { width = (double)sourceWidth; }
+		if (height == -1.0) { height = (double)sourceHeight; }
+		return self.image(asset, x, y, width, height, (double)left / pixelsWide, (double)top / pixelsHigh, (double)sourceWidth / pixelsWide, (double)sourceHeight / pixelsHigh, opacity, tint);
+	}
+
+	/// Draw a whole image or a normalized subrectangle.
+	public bool image(SceneImage asset, double x, double y, double width, double height, double cropX = 0.0, double cropY = 0.0, double cropWidth = 1.0, double cropHeight = 1.0, double opacity = 1.0, RGBA? tint = null) {
+		return self.append(asset, x, y, width, height, cropX, cropY, cropWidth, cropHeight, opacity, tint, 0.0f, 0.0f, 0.0f);
+	}
+
+	public bool fill(double x, double y, double width, double height, RGBA color, double opacity = 1.0) {
+		return self.append(null, x, y, width, height, 0.0, 0.0, 0.0, 0.0, opacity, color, 0.0f, 0.0f, 0.0f);
+	}
+
+	/// Draw a glyph or icon using its alpha as coverage. Outline and shadow
+	/// are independent strengths in the range zero to one.
+	public bool mask(SceneImage asset, double x, double y, double width, double height, double cropX, double cropY, double cropWidth, double cropHeight, RGBA color, double opacity = 1.0, float outline = 0.0f, float shadow = 0.0f) {
+		return self.append(asset, x, y, width, height, cropX, cropY, cropWidth, cropHeight, opacity, color, 1.0f, outline, shadow);
+	}
+
+	private bool append(SceneImage? asset, double x, double y, double width, double height, double u, double v, double du, double dv, double opacity, RGBA? color, float mask, float outline, float shadow) {
+		x = self._x + x * self._scaleX;
+		y = self._y + y * self._scaleY;
+		width *= self._scaleX;
+		height *= self._scaleY;
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || !Math.isFinite(u) || !Math.isFinite(v) || !Math.isFinite(du) || !Math.isFinite(dv) || !Math.isFinite(opacity)) { throw "Scene planes require finite coordinates and opacity"; }
+		if (width <= 0.0 || height <= 0.0 || opacity <= 0.0) { return false; }
+		int slot = -1;
+		if (asset != null) {
+			slot = asset.slot;
+			if (slot < 0 || slot >= self._assets.length || self._assets.get(slot) != asset) { throw "Image belongs to another scene layer"; }
+			if (!asset.ready()) { return false; }
+			if (du <= 0.0 || dv <= 0.0 || u >= 1.0 || v >= 1.0 || u + du <= 0.0 || v + dv <= 0.0) { return false; }
+			if (u < 0.0) {
+				double clipped = width * (-u / du);
+				x += clipped;
+				width -= clipped;
+				du += u;
+				u = 0.0;
+			}
+			if (v < 0.0) {
+				double clipped = height * (-v / dv);
+				y += clipped;
+				height -= clipped;
+				dv += v;
+				v = 0.0;
+			}
+			if (u + du > 1.0) { width *= (1.0 - u) / du; du = 1.0 - u; }
+			if (v + dv > 1.0) { height *= (1.0 - v) / dv; dv = 1.0 - v; }
+		}
+		if (self._count >= self.capacity()) { self._overflowed = true; return false; }
+		if (self._runs == 0 || (slot >= 0 && self._slots.get(self._runs - 1) != slot)) {
+			self._slots.set(self._runs, slot);
+			self._first.set(self._runs, self._count);
+			self._runs++;
+		}
+		float alpha = opacity > 1.0 ? 1.0f : (float)opacity;
+		ScenePlane plane;
+		plane.rect = Float4((float)x, (float)y, (float)width, (float)height);
+		plane.uv = Float4((float)u, (float)v, (float)du, (float)dv);
+		plane.effects = Float4(mask, outline, shadow, 0.0f);
+		plane.color = Float4(1.0f, 1.0f, 1.0f, alpha);
+		if (color != null) {
+			plane.color = Float4((float)RGBA.channel(color.red) / 255.0f, (float)RGBA.channel(color.green) / 255.0f, (float)RGBA.channel(color.blue) / 255.0f, alpha * (float)RGBA.channel(color.alpha) / 255.0f);
+		}
+		self.planes.set(self._count, plane);
+		self._count++;
+		self.revision++;
+		return true;
+	}
+}
+
+/// The visible span of one ordered draw. A span containing only fills
+/// needs no image, even if it shares its run with an offscreen mask.
+struct SceneLayerSpan {
+	int first;
+	int count;
+	int slot;
+};
+
+/// Keep a separate window per target. Resizing a capture must not change
+/// the live view's selection. Pixel updates leave the selection intact.
+class SceneLayerWindow {
+	private SceneLayer _layer;
+	private Array<SceneLayerSpan> _spans;
+	private Array<int> _sources;
+	private Array<bool> _selected;
+	private int _width = -1;
+	private int _height = -1;
+	private unsigned long long _revision = 0ULL;
+	private int _draws = 0;
+	private int _uploads = 0;
+
+	public SceneLayerWindow(SceneLayer layer) {
+		self._layer = layer;
+		self._spans = Array(layer.capacity());
+		self._sources = Array(layer.capacity());
+		self._selected = Array(layer.capacity());
+	}
+
+	public int draws() { return self._draws; }
+	public int uploads() { return self._uploads; }
+	public SceneLayerSpan span(int index) { return self._spans.get(index); }
+	public int source(int index) { return self._sources.get(index); }
+
+	public bool update(int width, int height) {
+		if (self._width == width && self._height == height && self._revision == self._layer.revision) { return false; }
+		self._width = width;
+		self._height = height;
+		self._revision = self._layer.revision;
+		for (int i = 0; i < self._uploads; i++) { self._selected.set(self._sources.get(i), false); }
+		self._uploads = 0;
+		self._draws = 0;
+		if (width <= 0 || height <= 0) { return true; }
+		for (int run = 0; run < self._layer.runs(); run++) {
+			self.selectRun(run, (float)width, (float)height);
+		}
+		return true;
+	}
+
+	private void selectRun(int run, float width, float height) {
+		int end = self._layer.runEnd(run);
+		SceneLayerSpan span;
+		span.first = -1;
+		span.slot = -1;
+		span.count = 0;
+		for (int i = self._layer.runStart(run); i < end; i++) {
+			ScenePlane plane = self._layer.planes.get(i);
+			Float4 box = plane.rect;
+			if (box.x >= width || box.y >= height || box.x + box.z <= 0.0f || box.y + box.w <= 0.0f) { continue; }
+			if (span.first < 0) { span.first = i; }
+			span.count = i - span.first + 1;
+			if (plane.uv.z > 0.0f) { span.slot = self._layer.runSlot(run); }
+		}
+		if (span.count == 0) { return; }
+		self._spans.set(self._draws, span);
+		self._draws++;
+		if (span.slot < 0 || self._selected.get(span.slot)) { return; }
+		self._selected.set(span.slot, true);
+		self._sources.set(self._uploads, span.slot);
+		self._uploads++;
+	}
+}

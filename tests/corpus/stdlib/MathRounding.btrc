@@ -3,6 +3,11 @@
 
 import Library.Testing.Expect;
 
+@realtime
+bool finitePair(float sample, double value) {
+	return Math.isFiniteFloat(sample) && Math.isFinite(value);
+}
+
 int main() {
 	// ceil rounds up toward +inf
 	Expect.isTrue(Math.fabs(Math.ceil(2.1f) - 3.0f) < 0.0001f);
@@ -31,8 +36,21 @@ int main() {
 	Expect.isTrue(Math.maximumFiniteFloat() > 3.0e38);
 	Expect.isFalse(Math.isFinite((double)INFINITY));
 	Expect.isFalse(Math.isFinite((double)NAN));
+	Expect.isTrue(finitePair(-0.0f, -0.0));
+	Expect.isTrue(finitePair(uintBitsToFloat(1u), 1.0e300));
+	Expect.isTrue(finitePair(uintBitsToFloat(0x7F7FFFFFu), -1.0e300));
+	Expect.isTrue(finitePair(uintBitsToFloat(0xFF7FFFFFu), 0.0));
+	Expect.isFalse(finitePair(Math.INF(), 0.0));
+	Expect.isFalse(finitePair(-Math.INF(), 0.0));
+	Expect.isFalse(finitePair(uintBitsToFloat(0x7FC00001u), 0.0));
+	Expect.isFalse(finitePair(uintBitsToFloat(0xFFC00001u), 0.0));
+	Expect.isFalse(finitePair(1.0f, -Math.INFDouble()));
+	Expect.isFalse(finitePair(1.0f, (double)NAN));
 
 	// round returns int (cast of libc round)
+	Expect.intEq(Math.round(0.49999997f), 0);
+	Expect.intEq(Math.round(-0.49999997f), 0);
+	Expect.intEq(Math.round(8388609.0f), 8388609);
 	Expect.intEq(Math.round(2.4f), 2);
 	Expect.intEq(Math.round(2.5f), 3);
 	Expect.intEq(Math.round(2.6f), 3);

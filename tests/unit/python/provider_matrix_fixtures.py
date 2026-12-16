@@ -28,8 +28,7 @@ import os
 import re
 import shutil
 import subprocess
-import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +39,7 @@ from src.compiler.python.frontend.packages import (
     PackageImportPolicy,
     PackageTarget,
     PackageUniverse,
+    StdlibComposition,
 )
 from src.compiler.python.frontend.sources import (
     ConditionalEnvironment,
@@ -198,34 +198,31 @@ class ProviderMatrix(MatrixWorkspace):
             shutil.copytree(REPO / tree, root / "packages" / tree, dirs_exist_ok=True)
 
     @staticmethod
-    def stdlib_exports() -> dict[str, tuple[str, str]]:
-        """Every stdlib export by inventory id: its group ("" at the root) and its import."""
+    def _stdlib_modules(*, providers: bool = False) -> Iterator[tuple[str, str, str]]:
+        """Use the compiler's owners and keep the path-based group and facade names."""
 
-        root = tomllib.loads((STDLIB / "btrc.toml").read_text(encoding="utf-8"))
-        exports = {f"Library.{name}": ("", f"Library.{name}") for name in root["package"]["exports"]}
-        for group, dependency in root["dependencies"].items():
-            manifest = tomllib.loads((STDLIB / dependency["path"] / "btrc.toml").read_text(encoding="utf-8"))
-            module_group = dependency["path"].replace("/", ".")
-            leaf = module_group.rsplit(".", 1)[-1]
-            for name in manifest["package"]["exports"]:
-                identifier = f"Library.{module_group}" if name == leaf else f"Library.{module_group}.{name}"
-                exports[identifier] = (group, f"Library.{module_group}.{name}")
-        return exports
+        for owner in StdlibComposition.load(str(STDLIB)):
+            relative = Path(owner.root).relative_to(STDLIB)
+            group = "_".join(relative.parts)
+            prefix = ".".join(("Library", *relative.parts))
+            package = owner.manifest["package"]
+            names = (item["module"] for item in package.get("providers", ())) if providers else package["exports"]
+            for name in names:
+                spelled = f"{prefix}.{name}"
+                identifier = prefix if name == relative.name else spelled
+                yield identifier, group, spelled
 
-    @staticmethod
-    def provider_exports() -> frozenset[str]:
-        """The exports that are configured modules: the module of a [[package.providers]] entry."""
+    @classmethod
+    def stdlib_exports(cls) -> dict[str, tuple[str, str]]:
+        """Every stdlib export by inventory ID, with its group and full import."""
 
-        root = tomllib.loads((STDLIB / "btrc.toml").read_text(encoding="utf-8"))
-        configured = set()
-        for _group, dependency in root["dependencies"].items():
-            manifest = tomllib.loads((STDLIB / dependency["path"] / "btrc.toml").read_text(encoding="utf-8"))
-            module_group = dependency["path"].replace("/", ".")
-            leaf = module_group.rsplit(".", 1)[-1]
-            for provider in manifest["package"].get("providers", ()):
-                module = provider["module"]
-                configured.add(f"Library.{module_group}" if module == leaf else f"Library.{module_group}.{module}")
-        return frozenset(configured)
+        return {key: (group, spelled) for key, group, spelled in cls._stdlib_modules()}
+
+    @classmethod
+    def provider_exports(cls) -> frozenset[str]:
+        """The module of every configured target provider."""
+
+        return frozenset(key for key, _, _ in cls._stdlib_modules(providers=True))
 
     @staticmethod
     def package_trees() -> tuple[str, ...]:

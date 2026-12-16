@@ -81,6 +81,7 @@ import Library.UI.Collections.ThumbnailSource;
 import Library.UI.Interaction.MotionDriver;
 import Library.UI.Native.App;
 import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
 import Library.UI.Scroll.ScrollBody;
 import Library.UI.Scroll.ScrollPhysics;
 
@@ -244,14 +245,19 @@ class ThumbnailGridOptions {
 	public double coarseOnlySpeed = 6000.0;
 	/// Scrolling faster than this asks for nothing finer than a middle tier.
 	public double fineSpeed = 1500.0;
+	/// Optional cached tier to request before a finer visible tile. Set to
+	/// a grid tier between the coarsest and finest, or -1 for direct refinement.
+	public int intermediateStage = -1;
+	/// Optional cache-only decoder for this tier when a finer tile is the
+	/// target. Return false on a miss. Final requests use the main source.
+	public IThumbnailSource? intermediateSource = null;
 	/// How far ahead of motion to fill, in viewports.
 	public double prefetchViewports = 1.5;
 	/// Items to place outside the visible band per frame after a resize or pinch.
 	public int layoutItemsPerFrame = 1024;
 	/// How long a finer stage takes to fade in, in seconds; 0 switches at once.
 	public double crossfadeSeconds = 0.12;
-	/// Computation workers of the grid's own scheduler; 0 picks the core
-	/// count less two.
+	/// Maximum simultaneous decodes. Zero uses the scheduler's CPU budget.
 	public int workers = 0;
 
 	/// The defaults: tiers of 32, 64, 128, 256 and 512 pixels holding 16384,
@@ -280,7 +286,6 @@ class ThumbnailGrid {
 	private MotionDriver _driver;
 	private ScrollBody _scroll;
 	private TaskScheduler _scheduler;
-	private bool _ownsScheduler;
 	private int _client;
 	private ThumbnailLoader _loader;
 	private GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> _pipeline;
@@ -311,6 +316,9 @@ class ThumbnailGrid {
 	/* Per-slot facts, at `_stageSlotBase[stage] + slot`: when the tile
 	 * became resident, for the crossfade. */
 	private Array<double> _residentSince;
+	private Array<int> _residentSource;
+	private Array<int> _nextPosition;
+	private int _catalogCount = 0;
 	/* Work and leases use positions. Only the source reads catalog indices. */
 	private Array<int>? _sourceOrder = null;
 	private Vector<int>? _catalogOrder = null;
@@ -369,6 +377,10 @@ class ThumbnailGrid {
 	private bool _closed = false;
 	private double _coarseOnlySpeed;
 	private double _fineSpeed;
+	private int _intermediateStage;
+	/* One miss tag per intermediate ring position. No negative cache
+	 * entry may masquerade as a resident tile after a zoom. */
+	private Array<int> _previewMiss;
 	private double _prefetch;
 	private double _crossfade;
 	private double _lastResident = -1000.0;
@@ -397,8 +409,7 @@ class ThumbnailGrid {
 	/// @param format the color format of the targets it draws into
 	/// @param source draws items on worker threads
 	/// @param options sizes and behaviour; the defaults when null
-	/// @param scheduler a shared scheduler to run on; the grid starts its
-	/// own when null
+	/// @param scheduler the borrowed scheduler, defaulting to TaskScheduler.shared()
 	/// @param prepareAsync prepare the render pipeline on a capable GPU worker, requiring readyForFormat before drawing
 	public ThumbnailGrid(GPUDevice device, GPUTextureFormat format, IThumbnailSource source, ThumbnailGridOptions? options = null, TaskScheduler? scheduler = null, bool prepareAsync = false) {
 		var settings = options ?? ThumbnailGridOptions();
@@ -410,6 +421,10 @@ class ThumbnailGrid {
 		self._scroll.vertical.overscroll = settings.overscroll;
 		self._coarseOnlySpeed = settings.coarseOnlySpeed;
 		self._fineSpeed = settings.fineSpeed;
+		self._intermediateStage = settings.intermediateStage;
+		if (self._intermediateStage != -1 && (self._intermediateStage < 1 || self._intermediateStage >= THUMBNAIL_FOCUS_STAGE - 1)) {
+			throw "Intermediate thumbnails need a tier between the coarsest and finest grid tiers";
+		}
 		self._prefetch = settings.prefetchViewports;
 		self._layoutBudget = settings.layoutItemsPerFrame > 0 ? settings.layoutItemsPerFrame : 1;
 		self._crossfade = settings.crossfadeSeconds;
@@ -447,10 +462,13 @@ class ThumbnailGrid {
 		self._tilesPerRow = Array(THUMBNAIL_STAGES);
 		self._tilesPerLayer = Array(THUMBNAIL_STAGES);
 		int base = 0;
+		int largest = 0;
 		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 			var pool = pools[stage];
 			self._stageSlotBase[stage] = base;
 			base += pool.capacity;
+			if (pool.capacity > largest) { largest = pool.capacity; }
+			pool.slots.reserveRingMap();
 			self._pageWidth[stage] = (float)pool.pageWidth;
 			self._pageHeight[stage] = (float)pool.pageHeight;
 			self._tilesPerRow[stage] = pool.tilesPerRow;
@@ -458,9 +476,9 @@ class ThumbnailGrid {
 		}
 		self._stageSlotBase[THUMBNAIL_STAGES] = base;
 		self._residentSince = Array(base);
-		var ownScheduler = scheduler == null;
-		self._ownsScheduler = ownScheduler;
-		self._scheduler = scheduler ?? TaskScheduler(settings.workers, 0, 1024, 2);
+		self._residentSource = Array(base);
+		self._nextPosition = Array(largest);
+		self._scheduler = scheduler ?? TaskScheduler.shared();
 		int jobs = settings.jobsInFlight < 4 ? 4 : settings.jobsInFlight;
 		self._jobCapacity = jobs;
 		self._freeJobs = Array(jobs);
@@ -469,8 +487,13 @@ class ThumbnailGrid {
 		self._jobItem = Array(jobs);
 		for (int job = 0; job < jobs; job++) { self._freeJobs[job] = jobs - 1 - job; }
 		self._freeJobCount = jobs;
-		self._loader = ThumbnailLoader(source, pools, jobs, self._scheduler.workerCount);
-		self._client = self._scheduler.addClient(self._loader);
+		int workers = self._scheduler.cpuWorkerCount;
+		if (settings.workers > 0 && settings.workers < workers) { workers = settings.workers; }
+		if (jobs < workers) { workers = jobs; }
+		int middle = self._intermediateStage;
+		self._previewMiss = Array(middle > 0 && settings.intermediateSource != null ? self._stageCapacity[middle] : 0);
+		self._previewMiss.fill(-1);
+		self._loader = ThumbnailLoader(source, pools, jobs, workers, settings.intermediateSource);
 		self._format = format;
 		self._background = prepareAsync && device.supportsRenderPreparation();
 		self._pipeline = ThumbnailGrid.pipeline(device, format, self._background);
@@ -483,24 +506,37 @@ class ThumbnailGrid {
 		self._stageFirst = Array(THUMBNAIL_STAGES);
 		self._stageEnd = Array(THUMBNAIL_STAGES);
 		self._visibleResident = Array(THUMBNAIL_STAGES);
+		// Register only after every resource the jobs can touch is ready.
+		int limit = settings.workers > 0 || workers < self._scheduler.cpuWorkerCount ? workers : 0;
+		self._client = self._scheduler.addClient(self._loader, limit, true);
 	}
 
 	/* ---- per-stage dispatch: fields, never a collection lookup ---- */
 
 	@alloc(none)
-	private int ringSlot(int stage, int item) { return item % self._stageCapacity[stage]; }
+	private int ringSlot(int stage, int item) {
+		long long key = (long long)item;
+		switch (stage) {
+			case 0: return self._slots0.ringSlot(key);
+			case 1: return self._slots1.ringSlot(key);
+			case 2: return self._slots2.ringSlot(key);
+			case 3: return self._slots3.ringSlot(key);
+			case 4: return self._slots4.ringSlot(key);
+			case 5: return self._slots5.ringSlot(key);
+		}
+		return -1;
+	}
 
 	@alloc(none)
 	private bool stageHolds(int stage, int item) {
-		int slot = item % self._stageCapacity[stage];
 		long long key = (long long)item;
 		switch (stage) {
-			case 0: return self._slots0.holds(slot, key, 0);
-			case 1: return self._slots1.holds(slot, key, 0);
-			case 2: return self._slots2.holds(slot, key, 0);
-			case 3: return self._slots3.holds(slot, key, 0);
-			case 4: return self._slots4.holds(slot, key, 0);
-			case 5: return self._slots5.holds(slot, key, 0);
+			case 0: return self._slots0.find(key, 0) >= 0;
+			case 1: return self._slots1.find(key, 0) >= 0;
+			case 2: return self._slots2.find(key, 0) >= 0;
+			case 3: return self._slots3.find(key, 0) >= 0;
+			case 4: return self._slots4.find(key, 0) >= 0;
+			case 5: return self._slots5.find(key, 0) >= 0;
 		}
 		return false;
 	}
@@ -675,7 +711,7 @@ class ThumbnailGrid {
 	}
 
 	/// Host bytes the workers hold for tiles they derive coarser tiers from:
-	/// one tile of the largest size each worker has needed.
+	/// one tile of the largest size each active decode slot has needed.
 	public long long scratchBytes { get { return self._loader.scratchBytes; } }
 
 	/// Tiles that became resident so far.
@@ -787,10 +823,9 @@ class ThumbnailGrid {
 	@alloc(none)
 	private void dropSuffix(SlotPool slots, int first) {
 		int removed = self.length - first;
-		int slot = slots.ringSlot((long long)first);
 		for (int i = 0; i < removed && i < slots.capacity; i++) {
+			int slot = slots.ringSlot((long long)first + i);
 			if (slots.itemAt(slot) >= (long long)first) { slots.evict(slot); }
-			slot = slot + 1 == slots.capacity ? 0 : slot + 1;
 		}
 	}
 
@@ -816,13 +851,50 @@ class ThumbnailGrid {
 	public void setCatalogOrder(Vector<int> order, Array<unsigned short> aspects) {
 		if (order.length > aspects.length) { throw "ThumbnailGrid order exceeds its catalog"; }
 		self.useSourceOrder(null);
+		self.bindCatalog(order, aspects);
+	}
+
+	private void bindCatalog(Vector<int> order, Array<unsigned short> aspects) {
+		self._catalogCount = aspects.length;
 		self._catalogOrder = order;
 		self.resizeSelection(aspects.length);
 		self._layout.setCatalogOrder(order, aspects);
 	}
 
+	/// Reorder the same source without moving GPU tiles. Source IDs remain
+	/// stable as the catalog grows. Invalidate edited items before publishing.
+	public void setPreparedOrder(ImageVisibleOrder order, Array<unsigned short> aspects) {
+		if (!order.complete || order.catalogCount != aspects.length) { throw "Thumbnail order does not match its catalog"; }
+		if (self._catalogOrder == null || order.catalogCount < self._catalogCount) {
+			self.setCatalogOrder(order.items(), aspects);
+			return;
+		}
+		self.cancelJobs();
+		self.remapStage(0, self._slots0, order);
+		self.remapStage(1, self._slots1, order);
+		self.remapStage(2, self._slots2, order);
+		self.remapStage(3, self._slots3, order);
+		self.remapStage(4, self._slots4, order);
+		self.remapStage(5, self._slots5, order);
+		self.resetOrder(null);
+		self.bindCatalog(order.items(), aspects);
+	}
+
+	private void remapStage(int stage, SlotPool slots, ImageVisibleOrder order) {
+		int base = self._stageSlotBase[stage];
+		for (int slot = 0; slot < slots.capacity; slot++) {
+			self._nextPosition[slot] = slots.stateAt(slot) == SLOT_RESIDENT
+				? order.positionOf(self._residentSource[base + slot]) : -1;
+		}
+		slots.remapRing(self._nextPosition, self._visibleFirst, self._visibleEnd);
+	}
+
 	private void useSourceOrder(Array<int>? order) {
 		self.invalidate();
+		self.resetOrder(order);
+	}
+
+	private void resetOrder(Array<int>? order) {
 		self._sourceOrder = order;
 		self._catalogOrder = null;
 		self.clearSelection();
@@ -856,13 +928,18 @@ class ThumbnailGrid {
 		}
 	}
 
-	/// Drops every tile and work in flight, for a source whose pictures all
-	/// changed. The next frames refill coarse to fine.
-	public void invalidate() {
+	private void cancelJobs() {
+		self._previewMiss.fill(-1);
 		self._scheduler.cancel(self._client);
 		for (int job = 0; job < self._jobCapacity; job++) {
 			if (self._jobTask[job] >= 0) { self._loader.setWanted(job, false); }
 		}
+	}
+
+	/// Drops every tile and work in flight, for a source whose pictures all
+	/// changed. The next frames refill coarse to fine.
+	public void invalidate() {
+		self.cancelJobs();
 		self._slots0.clear();
 		self._slots1.clear();
 		self._slots2.clear();
@@ -877,6 +954,10 @@ class ThumbnailGrid {
 	@alloc(none)
 	public void invalidateItem(int item) {
 		if (item < 0 || item >= self.length) { return; }
+		if (self._previewMiss.length > 0) {
+			int at = item % self._previewMiss.length;
+			if (self._previewMiss[at] == item) { self._previewMiss[at] = -1; }
+		}
 		for (int job = 0; job < self._jobCapacity; job++) {
 			if (self._jobTask[job] >= 0 && self._jobItem[job] == item) { self.retireJob(job); }
 		}
@@ -1204,6 +1285,30 @@ class ThumbnailGrid {
 
 	/* ---- the frame ---- */
 
+	/// Starts coarse requests for the placed viewport before the first draw.
+	/// Leaves motion, frame time, uploads and draw instances to update().
+	public void prefetchViewport() {
+		if (self._closed || self._viewerItem >= 0 || self.length == 0 || self._width <= 1.0 || self._height <= 1.0) { return; }
+		self.updateWindow(false);
+		self.schedule(true);
+		self._scheduler.pump();
+	}
+
+	private void updateWindow(bool sampleMotion) {
+		int first = self._visibleFirst;
+		int end = self._visibleEnd;
+		int direction = self._direction;
+		int stage = self.requestedStage();
+		if (sampleMotion) { self.measureMotion(); }
+		self.measureVisible();
+		bool moved = self.placeWindows();
+		if (moved || first != self._visibleFirst || end != self._visibleEnd || direction != self._direction || stage != self.requestedStage() || self._rankedViewer != self._viewerItem) {
+			self._windowGeneration++;
+			self._rankedViewer = self._viewerItem;
+			self.rankWindow();
+		}
+	}
+
 	/// Advances one frame: scroll motion to the driver's clock, windows,
 	/// finished work, new work and the instances `draw` reads. Allocates
 	/// nothing on the steady path.
@@ -1216,20 +1321,10 @@ class ThumbnailGrid {
 		self._scroll.update();
 		if (self._zoomFactor != 1.0) { self.applyZoom(); }
 		else if (self._layout.needsUpdate) { self.continueLayout(); }
-		int first = self._visibleFirst;
-		int end = self._visibleEnd;
-		int direction = self._direction;
-		int stage = self.requestedStage();
-		self.measureMotion();
-		bool moved = self.placeWindows();
-		if (moved || first != self._visibleFirst || end != self._visibleEnd || direction != self._direction || stage != self.requestedStage() || self._rankedViewer != self._viewerItem) {
-			self._windowGeneration++;
-			self._rankedViewer = self._viewerItem;
-			self.rankWindow();
-		}
+		self.updateWindow(true);
 		self.collectFinished();
 		self._retry = false;
-		self.schedule();
+		self.schedule(false);
 		self._scheduler.pump();
 		self.buildInstances();
 		return self.isBusy || self._driver.isRunning;
@@ -1250,6 +1345,10 @@ class ThumbnailGrid {
 		}
 		self._velocity = velocity;
 		self._direction = velocity > 1.0 ? 1 : (velocity < -1.0 ? -1 : 0);
+	}
+
+	@alloc(none)
+	private void measureVisible() {
 		double offset = self._scroll.offsetY;
 		self._visibleFirst = self._layout.firstVisible((float)offset);
 		self._visibleEnd = self._layout.endVisible((float)(offset + self._height));
@@ -1351,15 +1450,17 @@ class ThumbnailGrid {
 				else { self._scheduler.reprioritize(task, distance == 0 ? TASK_INTERACTIVE : TASK_NEAR, (double)distance); }
 				continue;
 			}
-			int stage = coarse ? 0 : target;
+			int middle = self._intermediateStage;
+			bool preview = middle > 0 && middle < target && (mask >> middle) == 1;
+			int stage = coarse ? 0 : (preview ? middle : target);
 			bool visible = item >= self._visibleFirst && item < self._visibleEnd;
 			bool above = item < self._visibleFirst;
 			bool ahead = above == (self._direction < 0);
-			if (focus || item < self._stageFirst[stage] || item >= self._stageEnd[stage] || (!coarse && (target == 0 || (mask >> target) != 1 || (!visible && !ahead)))) {
+			if (focus || item < self._stageFirst[stage] || item >= self._stageEnd[stage] || (!coarse && (target == 0 || (mask >> stage) != 1 || (!visible && (preview || !ahead))))) {
 				self.retireJob(job);
 			} else if (visible) {
 				int distance = self._direction > 0 ? self._visibleEnd - 1 - item : item - self._visibleFirst;
-				self._scheduler.reprioritize(task, TASK_VISIBLE, (coarse ? 0.0 : 1000000.0) + (double)distance);
+				self._scheduler.reprioritize(task, TASK_VISIBLE, (coarse ? 0.0 : (preview ? 500000.0 : 1000000.0)) + (double)distance);
 			} else {
 				int distance = above ? self._visibleFirst - 1 - item : item - self._visibleEnd;
 				self._scheduler.reprioritize(task, ahead && coarse ? TASK_NEAR : TASK_PREFETCH, (ahead ? 0.0 : 1000000.0) + (double)distance);
@@ -1378,19 +1479,27 @@ class ThumbnailGrid {
 			int job = finished.argument;
 			int item = (int)finished.subject;
 			int mask = self._loader.jobMask[job];
-			bool wanted = finished.ran && self._loader.wanted(job);
+			bool wanted = finished.ran && finished.generation == self._scheduler.generation(self._client) && self._loader.wanted(job);
 			bool drawn = wanted && finished.result == (int)THUMBNAIL_JOB_DRAWN;
 			bool empty = wanted && finished.result == (int)THUMBNAIL_JOB_EMPTY;
+			bool missed = empty && self._loader.jobPreview[job] != 0;
 			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 				if ((mask & (1 << stage)) == 0) { continue; }
 				int at = job * THUMBNAIL_STAGES + stage;
 				SlotLease lease = self.leaseOf(self._loader.jobSlot[at], (long long)item, self._loader.jobGeneration[at]);
-				if ((drawn || empty) && self.stageCurrent(stage, lease)) {
+				if (missed) {
+					if (stage == self._intermediateStage && self.stageCurrent(stage, lease)) {
+						self._previewMiss[item % self._previewMiss.length] = item;
+					}
+					self.stageCancel(stage, lease);
+				} else if ((drawn || empty) && self.stageCurrent(stage, lease)) {
 					/* No picture: resident with nothing in it, so the walk
 					 * stops asking and the cell keeps its placeholder. */
 					self.stageSetExtent(stage, lease.slot, empty ? 0 : self._loader.jobExtent[at]);
 					if (self.stageCommit(stage, lease)) {
-						self._residentSince[self._stageSlotBase[stage] + lease.slot] = self._now;
+						int physical = self._stageSlotBase[stage] + lease.slot;
+						self._residentSince[physical] = self._now;
+						self._residentSource[physical] = self._loader.jobSource[job];
 						self._lastResident = self._now;
 						if (drawn) { self._uploadedTiles++; }
 					}
@@ -1424,7 +1533,7 @@ class ThumbnailGrid {
 	 * ring slots now and handing the job their claims. Returns false when
 	 * the job table or the scheduler is full. */
 	@alloc(none)
-	private bool submitJob(int item, int mask, TaskPriority priority, double score) {
+	private bool submitJob(int item, int mask, TaskPriority priority, double score, bool cacheOnly = false) {
 		if (self._freeJobCount == 0) { return false; }
 		/* Validate the mapping before taking a job or leasing any slot. */
 		var order = self._sourceOrder;
@@ -1432,6 +1541,7 @@ class ThumbnailGrid {
 		self._freeJobCount--;
 		int job = self._freeJobs[self._freeJobCount];
 		self._loader.jobMask[job] = mask;
+		self._loader.jobPreview[job] = cacheOnly ? 1 : 0;
 		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 			if ((mask & (1 << stage)) == 0) { continue; }
 			SlotLease lease = self.stageLease(stage, item);
@@ -1472,22 +1582,31 @@ class ThumbnailGrid {
 	 * resident nor loading. Returns false once nothing more can be submitted
 	 * this frame. */
 	@alloc(none)
-	private bool walk(int stage, int first, int end, bool descending, bool fine, TaskPriority priority, double baseScore) {
+	private bool walk(int stage, int first, int end, bool descending, bool fine, TaskPriority priority, double baseScore, int skipResident = -1) {
 		int count = end - first;
+		bool cacheOnly = skipResident >= 0 && self._previewMiss.length > 0;
 		for (int step = 0; step < count; step++) {
 			int item = descending ? end - 1 - step : first + step;
-			if (self.stageClaimed(stage, item)) { continue; }
+			if (self.stageClaimed(stage, item) || (skipResident >= 0 && self.stageHolds(skipResident, item))) { continue; }
+			if (cacheOnly && self._previewMiss[item % self._previewMiss.length] == item) { continue; }
 			int mask = fine ? self.fineMask(item, stage) : (1 << stage);
-			if (!self.submitJob(item, mask, priority, baseScore + (double)step)) { return false; }
+			if (!self.submitJob(item, mask, priority, baseScore + (double)step, cacheOnly)) { return false; }
 		}
 		return true;
+	}
+
+	@alloc(none)
+	private bool refineVisible(int stage, double score, int skipResident) {
+		int first = self._visibleFirst > self._stageFirst[stage] ? self._visibleFirst : self._stageFirst[stage];
+		int end = self._visibleEnd < self._stageEnd[stage] ? self._visibleEnd : self._stageEnd[stage];
+		return self.walk(stage, first, end, self._direction > 0, true, TASK_VISIBLE, score, skipResident);
 	}
 
 	/* Coarse first across what is visible, from the leading edge of motion;
 	 * then the tier matching the cell size when motion is slow enough to see
 	 * it; then the margins, ahead of motion before behind. */
 	@alloc(none)
-	private void schedule() {
+	private void schedule(bool coarseOnly) {
 		if (self._viewerItem >= 0) {
 			self.scheduleViewer();
 			return;
@@ -1501,16 +1620,14 @@ class ThumbnailGrid {
 		if (!self.walk(0, coarseFirst, coarseEnd, self._direction > 0, false, TASK_VISIBLE, 0.0)) { return; }
 		int aheadFirst0 = up ? self._stageFirst[0] : end;
 		int aheadEnd0 = up ? first : self._stageEnd[0];
-		if (speed >= self._coarseOnlySpeed) {
+		if (coarseOnly || speed >= self._coarseOnlySpeed) {
 			self.walk(0, aheadFirst0, aheadEnd0, up, false, TASK_NEAR, 0.0);
 			return;
 		}
 		int target = self.requestedStage();
-		if (target > 0) {
-			int clipFirst = first > self._stageFirst[target] ? first : self._stageFirst[target];
-			int clipEnd = end < self._stageEnd[target] ? end : self._stageEnd[target];
-			if (!self.walk(target, clipFirst, clipEnd, self._direction > 0, true, TASK_VISIBLE, 1000000.0)) { return; }
-		}
+		int middle = self._intermediateStage;
+		if (middle > 0 && middle < target && !self.refineVisible(middle, 500000.0, target)) { return; }
+		if (target > 0 && !self.refineVisible(target, 1000000.0, -1)) { return; }
 		if (!self.walk(0, aheadFirst0, aheadEnd0, up, false, TASK_NEAR, 0.0)) { return; }
 		if (target > 0) {
 			int aheadFirst = up ? self._stageFirst[target] : end;
@@ -1606,9 +1723,10 @@ class ThumbnailGrid {
 			for (int counted = 0; counted <= stage; counted++) { self._visibleResident[counted]++; }
 			double age = self._now - self._residentSince[self._stageSlotBase[stage] + slot];
 			if (self._crossfade > 0.0 && age < self._crossfade) {
-				instance.fade = (float)(age / self._crossfade);
 				int under = self.finest(item, stage - 1);
 				if (under >= 0) {
+					// Only fade between two images. Show the first pixels immediately.
+					instance.fade = (float)(age / self._crossfade);
 					int underSlot = self.ringSlot(under, item);
 					instance.fallbackStage = under;
 					instance.fallbackLayer = self.layerOf(under, underSlot);
@@ -1712,17 +1830,11 @@ class ThumbnailGrid {
 		}
 	}
 
-	/// Stops the workers and releases the pools, buffers and pipeline.
-	/// If a join fails, retain the grid and retry close. With a shared
-	/// scheduler, retry its failed close before releasing this client.
+	/// Retires this client before releasing the pools, buffers and pipeline.
+	/// After a failed scheduler shutdown, retry that shutdown first.
 	public void close() {
 		if (self._closed) { return; }
-		if (self._ownsScheduler) {
-			self._scheduler.close();
-		} else {
-			/* A cancelled generation can still be decoding into our pools. */
-			self._scheduler.removeClient(self._client);
-		}
+		self._scheduler.removeClient(self._client);
 		self._closed = true;
 		self._loader.close();
 		self._pool0.close();

@@ -10,11 +10,9 @@ import ./OpenTypeHorizontalMetrics.btrc;
 import ./OpenTypeLineMetrics.btrc;
 import ./SFNTDirectory.btrc;
 import ./TrueTypeGlyphs.btrc;
-import ./WOFF2Font.btrc;
-import ./WOFFFont.btrc;
 
 /* First-party TrueType outline reader, bytecode interpreter and grayscale
- * rasterizer covering hinted and unhinted SFNT, TTC, WOFF and WOFF2 faces. */
+ * rasterizer covering hinted and unhinted SFNT and TTC faces. */
 class HintedTrueTypeFace implements IFontFace {
 	private TrueTypeGlyphs outlines;
 	private OpenTypeCharacterMap characters;
@@ -30,12 +28,8 @@ class HintedTrueTypeFace implements IFontFace {
 	public HintedTrueTypeFace(Bytes bytes, int pixels, bool byGlyphIndex = false, int faceOffset = 0) {
 		self.gate.init(0u);
 		if (pixels < 1 || pixels > 65535) { throw "Invalid TrueType pixel size"; }
-		unsigned int format = bytes.length >= 4 ? bytes.readU32BE(0) : 0U;
-		Bytes sfnt = bytes;
-		if (format == 0x774f4632U) { sfnt = WOFF2Font().unpack(bytes); }
-		else if (format == 0x774f4646U) { sfnt = WOFFFont().unpack(bytes); }
-		var data = OpenTypeData(sfnt);
-		int offset = faceOffset == 0 ? SFNTDirectory.firstFaceOffset(data) : faceOffset;
+		var data = OpenTypeData(bytes);
+		int offset = faceOffset == 0 ? SFNTDirectory.faceOffset(data) : faceOffset;
 		var directory = SFNTDirectory(data, offset);
 		var head = directory.required(0x68656164LL, 54);
 		int units = data.u16(head.offset + 18);

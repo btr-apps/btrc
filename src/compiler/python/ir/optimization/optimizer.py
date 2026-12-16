@@ -129,6 +129,7 @@ class IROptimizer:
         module_unit: bool = False,
         program_cyclable_release: bool | None = None,
         unneeded_instances: frozenset[str] = frozenset(),
+        kept_instances: frozenset[str] = frozenset(),
         preserve_error_guards: bool = False,
         error_solution: ErrorEffectSolution | None = None,
         for_archive: bool = False,
@@ -145,6 +146,7 @@ class IROptimizer:
         # and whether any unit releases a cyclable value is a program fact.
         self._module_unit = module_unit
         self._unneeded_instances = unneeded_instances
+        self._kept_instances = kept_instances
         self._program_cyclable_release = program_cyclable_release
         self._runtime_catalog = runtime_catalog or RuntimeHelperCatalog()
         self._freestanding_runtime = freestanding_runtime or FreestandingRuntime()
@@ -253,7 +255,7 @@ class IROptimizer:
             if fn.role in ("foreign_entry", "native_adapter") or fn.c_export:
                 return False
         for g in self._module.global_decls:
-            if g.is_extern:
+            if g.is_extern or g.c_export:
                 return False
         for decl in self._module.preprocessor_decls:
             if isinstance(decl, IRInclude):
@@ -762,7 +764,7 @@ class IROptimizer:
         live_globals = {
             name
             for name, declarations in self._globals_by_name.items()
-            if any(
+            if name in self._kept_instances or any(
                 self._is_global_root(declaration) or (self._for_archive and not declaration.is_static)
                 for declaration in declarations
             )
@@ -1129,12 +1131,7 @@ class IROptimizer:
         self._scan_macro_replacements(value_pattern, self._module.preprocessor_decls, referenced_values)
         keep = self._provider_keys(referenced_types, type_providers)
         keep.update(self._provider_keys(referenced_values, value_providers))
-        proofs = [
-            key
-            for key, declaration in declarations.items()
-            if isinstance(declaration, IREnumDef)
-            and any(value.name.startswith("__btrc_atomic_lock_free_") for value in declaration.values)
-        ]
+        proofs = [definition for definition in self._module.enum_defs if definition.atomic_payload]
         worklist = list(keep)
         while worklist:
             declaration = declarations[worklist.pop()]
@@ -1153,19 +1150,17 @@ class IROptimizer:
         # The lock-free proofs guard `_Atomic` types the output still spells;
         # an Atomic<T> that only a pruned declaration used needs none.
         atomic_payloads = self._surviving_atomic_payloads(declarations, keep) if proofs else set()
-        surviving_proofs = [key for key in proofs if self._atomic_proof_needed(declarations[key], atomic_payloads)]
-        surviving_proof_set = set(surviving_proofs)
-        surviving_proof_names = {declarations[key].values[0].name: declarations[key] for key in surviving_proofs}
+        surviving_proofs = sorted(
+            (proof for proof in proofs if proof.atomic_payload in atomic_payloads),
+            key=lambda proof: proof.values[0].name,
+        )
         for kind, field_name in _DECLARATION_GROUPS:
             values = getattr(self._module, field_name)
             if field_name == "enum_defs":
-                sorted_proofs = [surviving_proof_names[name] for name in sorted(surviving_proof_names)]
                 others = [
-                    value
-                    for index, value in enumerate(values)
-                    if (kind, index) in keep and (kind, index) not in surviving_proof_set
+                    value for index, value in enumerate(values) if (kind, index) in keep and not value.atomic_payload
                 ]
-                setattr(self._module, field_name, [*sorted_proofs, *others])
+                setattr(self._module, field_name, [*surviving_proofs, *others])
             else:
                 setattr(
                     self._module,
@@ -1213,41 +1208,6 @@ class IROptimizer:
                 if isinstance(node, CType):
                     self._extract_atomic_payloads(node.text, payloads)
         return payloads
-
-    @staticmethod
-    def _atomic_proof_needed(declaration: IREnumDef, payloads: set[str]) -> bool:
-        if not payloads or not declaration.values:
-            return False
-        value = declaration.values[0]
-        symbol = value.name.removeprefix("__btrc_atomic_lock_free_")
-        macro = ""
-        if isinstance(value.value, IRNode):
-            for node in IRNode.walk_value(value.value):
-                if isinstance(node, IRVar) and node.name.startswith("ATOMIC_"):
-                    macro = node.name
-                    break
-        if macro == "ATOMIC_BOOL_LOCK_FREE":
-            return "bool" in payloads
-        if macro == "ATOMIC_INT_LOCK_FREE":
-            if symbol in {"btrc_Atomic_uint", "btrc_Atomic_unsigned"} or (
-                symbol.startswith("btrc_ZQg") and "756e7369676e6564" in symbol
-            ):
-                return bool(payloads & {"unsigned int", "unsigned", "uint"})
-            if symbol in {"btrc_Atomic_int", "btrc_Atomic_signed"} or (
-                symbol.startswith("btrc_ZQg") and ("696e74" in symbol or "7369676e6564" in symbol)
-            ):
-                return bool(payloads & {"int", "signed", "signed int"})
-            alias = symbol.removeprefix("btrc_Atomic_")
-            return alias in payloads or bool(payloads & {"int", "unsigned int", "signed", "unsigned", "signed int"})
-        if macro == "ATOMIC_POINTER_LOCK_FREE":
-            pointer_payloads = [item for item in payloads if item.endswith("*")]
-            if not pointer_payloads:
-                return False
-            if symbol.startswith("btrc_Atomic_"):
-                base = symbol.removeprefix("btrc_Atomic_").split("_", 1)[0]
-                return any(base in item or (base == "uint" and "unsigned int" in item) for item in pointer_payloads)
-            return True
-        return bool(payloads)
 
     def _reachable_type_declarations(self) -> dict[DeclarationKey, object]:
         return {

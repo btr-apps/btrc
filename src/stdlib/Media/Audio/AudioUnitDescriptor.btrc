@@ -1,0 +1,17 @@
+/// The same component identifier is valid as either an identifier or a
+/// location in a saved session. No installation path is required.
+class AudioUnitDescriptor {
+	public string id;
+	public string path;
+	public string name;
+	public string vendor;
+	public string category;
+
+	public AudioUnitDescriptor(string id, string name, string vendor, string category) {
+		self.id = id;
+		self.path = id;
+		self.name = name;
+		self.vendor = vendor;
+		self.category = category;
+	}
+}

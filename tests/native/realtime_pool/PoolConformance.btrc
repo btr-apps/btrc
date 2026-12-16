@@ -5,8 +5,10 @@
  * it. Every task reads its prerequisites' outputs, so a task run early, twice
  * or not at all changes the result. */
 
+import Library.Media.Audio.RealtimeWorkerBinding;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeWorkerPool;
+import Library.System.Concurrency.TaskScheduler;
 
 import ./AllocationProbe.btrc;
 
@@ -224,8 +226,89 @@ void checkArguments() {
 	if (RealtimeWorkers.run(noPool, sealed.view(), evaluate, (void*)&model, 1LL) != REALTIME_RUN_INVALID) { throw "a closed graph ran"; }
 }
 
+@realtime
+bool renderBoundPeriod(struct RealtimeWorkerBindingView view, struct Engine* engine) {
+	var lease = RealtimeWorkerBindings.acquire(view);
+	engine->pool = lease.pool;
+	processPeriod(engine);
+	RealtimeWorkerBindings.leave(lease);
+	return engine->matched == 2;
+}
+
+void checkWorkerBinding(Random random) {
+	struct RealtimeWorkerLease empty = {};
+	if (RealtimeWorkerBindings.finishLate(empty)) { throw "An inline run retained a pool"; }
+	RealtimeWorkerBindings.leave(empty);
+	var scheduler = TaskScheduler(1, 1, 16);
+	var binding = RealtimeWorkerBinding(scheduler);
+	var view = binding.view();
+	var graph = GraphCase(17, 3, 0, random);
+	struct GraphModel model = graph.describe();
+	struct Engine engine = {};
+	engine.graph = graph.graph.view();
+	engine.model = &model;
+	if (!renderBoundPeriod(view, &engine)) { throw "The empty binding lost its inline graph"; }
+	if (!binding.prepareReplacement(null) || binding.prepareReplacement(null)) { throw "Inline worker reservation was not exclusive"; }
+	binding.commitReplacement();
+	var first = RealtimeWorkerPool(1, 0LL);
+	binding.replace(first);
+	var pin = RealtimeWorkerBindings.acquire(view);
+	var second = RealtimeWorkerPool(0, 0LL);
+	if (!binding.prepareReplacement(second) || binding.prepareReplacement(null)) { throw "Lost an outstanding worker reservation"; }
+	var during = RealtimeWorkerBindings.acquire(view);
+	if (during.pool.storage != first.view().storage) { throw "A reader saw an uncommitted worker"; }
+	RealtimeWorkerBindings.leave(during);
+	binding.cancelReplacement();
+	binding.cancelReplacement();
+	if (!binding.collect() || second.view().storage == null || first.view().storage == null) { throw "Rolling back a graph took worker ownership"; }
+	if (!binding.prepareReplacement(second)) { throw "The candidate could not be reserved again"; }
+	binding.commitReplacement();
+	if (binding.collect() || first.view().storage != pin.pool.storage) { throw "Retirement passed a pinned callback"; }
+	// Even a running callback that has yet to submit its first task owns
+	// the complete old pool. Replacing it does not redirect its run.
+	engine.pool = pin.pool;
+	engine.matched = 0;
+	processPeriod(&engine);
+	if (engine.matched != 2 || engine.pool.storage != first.view().storage) { throw "The old graph lost its workers"; }
+	RealtimeWorkerBindings.leave(pin);
+	var next = RealtimeWorkerBindings.acquire(view);
+	if (next.pool.storage != second.view().storage || RealtimeWorkerBindings.finishLate(next)) { throw "An idle replacement retained a late pin"; }
+	var third = RealtimeWorkerPool(1, 0LL);
+	binding.replace(third);
+	var late = RealtimeWorkerBindings.acquire(view);
+	if (!binding.prepareReplacement(null)) { throw "Unable to stage serial playback"; }
+	binding.commitReplacement();
+	if (RealtimeWorkerBindings.finishLate(RealtimeWorkerBindings.acquire(view))) { throw "Inline playback kept a late worker pin"; }
+	// Whether the real deadline expired before or after workers claimed
+	// their tasks, the graph and context must survive the final barrier.
+	var outcome = RealtimeWorkers.run(late.pool, engine.graph, evaluate, (void*)&model, 1LL);
+	bool held = RealtimeWorkerBindings.finishLate(late);
+	if (outcome == REALTIME_RUN_INVALID || held != RealtimeWorkerBindings.hasLate(view)) { throw "Lost the timed run's worker lease"; }
+	binding.close();
+	if (!binding.collect() || RealtimeWorkerBindings.hasLate(view) || !RealtimeWorkerBindings.collectLate(view)) { throw "A late pool outlived teardown"; }
+	if (first.view().storage != null || second.view().storage != null || third.view().storage != null) { throw "A replaced pool remained open"; }
+	binding.close();
+	var staged = RealtimeWorkerBinding(scheduler);
+	var original = RealtimeWorkerPool(0, 0LL);
+	var abandoned = RealtimeWorkerPool(0, 0LL);
+	staged.replace(original);
+	if (!staged.prepareReplacement(abandoned)) { throw "Unable to prepare a replacement before shutdown"; }
+	staged.close();
+	if (original.view().storage != null || abandoned.view().storage == null) { throw "Shutdown lost track of the committed owner"; }
+	abandoned.close();
+	scheduler.close();
+	// A detached renderer can close its sole idle pool without creating
+	// or submitting work to a scheduler on the thread that owns the job.
+	var offline = RealtimeWorkerBinding();
+	var sole = RealtimeWorkerPool(0, 0LL);
+	offline.replace(sole);
+	offline.close();
+	if (sole.view().storage != null || !offline.collect()) { throw "Offline pool did not join"; }
+}
+
 int main() {
 	checkArguments();
+	checkWorkerBinding(Random(0x317aULL));
 	var random = Random(0x9e3779b97f4a7c15ULL);
 	long allocations[1] = {0L};
 	int checked = 0;

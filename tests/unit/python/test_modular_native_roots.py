@@ -13,7 +13,7 @@ def test_prior_generation_without_module_roots_is_a_miss() -> None:
     gen = ModularGenerationRecord(program_module_roots=["persistent"])
     text = gen.to_text()
     assert ModularGenerationRecord.from_text(text) == gen
-    assert ModularGenerationRecord.from_text(text.replace("btrc-modgen-v9", "btrc-modgen-v7", 1)) is None
+    assert ModularGenerationRecord.from_text(text.replace("btrc-modgen-v13", "btrc-modgen-v7", 1)) is None
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

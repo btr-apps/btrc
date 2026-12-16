@@ -83,44 +83,34 @@
 	return item;
 }
 
-+ (NSToolbarItem *)btrcMenu:(NSString *)identifier menu:(NSMenu *)menu {
-	NSMenuToolbarItem *item = [[NSMenuToolbarItem alloc] initWithItemIdentifier:identifier];
-	item.menu = menu;
-#if !__has_feature(objc_arc)
-	[item autorelease];
-#endif
-	return item;
-}
-
-+ (NSToolbarItem *)btrcSearch:(NSString *)identifier {
-	NSSearchToolbarItem *item = [[NSSearchToolbarItem alloc] initWithItemIdentifier:identifier];
-	item.searchField.sendsSearchStringImmediately = YES;
-#if !__has_feature(objc_arc)
-	[item autorelease];
-#endif
-	return item;
-}
-
-- (NSSearchField *)btrcSearchField {
-	return [self isKindOfClass:NSSearchToolbarItem.class] ? ((NSSearchToolbarItem *)self).searchField : nil;
-}
-
 - (void)btrcSetLabel:(NSString *)label {
+	NSString *previous = self.label;
+	NSSearchField *field = [self isKindOfClass:NSSearchToolbarItem.class] ? ((NSSearchToolbarItem *)self).searchField : nil;
+	/* Keep automatic help in sync when the locale or action changes.
+	 * Preserve custom help, including any keyboard shortcut. */
+	if (!field && (!self.toolTip.length || [self.toolTip isEqualToString:previous])) {
+		self.toolTip = label;
+	}
+	/* Keep alternating text actions stable without retaining a history
+	 * of every prior localization. AppKit measures the two labels. */
+	if (@available(macOS 13.0, *)) {
+		if (!field && !self.image && previous.length && ![previous isEqualToString:label]) {
+			self.possibleLabels = [NSSet setWithObjects:previous, label, nil];
+		}
+	}
 	self.label = label;
 	self.paletteLabel = label;
-	NSSearchField *field = self.btrcSearchField;
 	if (field) {
 		field.placeholderString = label;
 		field.accessibilityLabel = label;
 	} else if ([self isKindOfClass:NSToolbarItemGroup.class]) {
 		NSToolbarItem *segment = ((NSToolbarItemGroup *)self).subitems.firstObject;
 		segment.label = label;
+		segment.paletteLabel = label;
+		segment.toolTip = self.toolTip;
 		if (!segment.image) { segment.title = label; }
 	} else if (!self.image) {
 		self.title = label;
 	}
 }
-
-- (BOOL)btrcChecked { return [(NSToolbarItemGroup *)self isSelectedAtIndex:0]; }
-- (void)btrcSetChecked:(BOOL)checked { [(NSToolbarItemGroup *)self setSelected:checked atIndex:0]; }
 @end

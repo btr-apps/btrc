@@ -68,8 +68,7 @@
 //!     	float levels[7];
 //!     };
 //!
-//!     @realtime void render(void* context, int task, int worker) {
-//!     	struct Mix* mix = (struct Mix*)context;
+//!     @realtime void render(struct Mix* mix, int task, int worker) {
 //!     	if (task < 4) { mix->levels[task] = (float)(task + 1); }
 //!     	else if (task == 4) { mix->levels[4] = mix->levels[0] + mix->levels[1]; }
 //!     	else if (task == 5) { mix->levels[5] = mix->levels[2] + mix->levels[3]; }
@@ -87,10 +86,12 @@
 //!     	if (!graph.seal() || graph.levelCount() != 3) { return 1; }
 //!     	var pool = RealtimeWorkerPool(2, 2666667LL);
 //!     	struct Mix mix;
-//!     	var status = RealtimeWorkers.runOffline(pool.view(), graph.view(), render, (void*)&mix);
+//!     	var status = RealtimeWorkers.runOffline(pool.view(), graph.view(), render, &mix);
 //!     	if (status != REALTIME_RUN_COMPLETE || mix.levels[6] != 10.0f) { return 1; }
 //!     	return pool.waitIdle(1000) ? 0 : 1;
 //!     }
+
+import Library.Core.Time.Timer;
 
 /// One task of a run: the context the run was given, the task's index in
 /// the graph, and the worker slot running it.
@@ -289,11 +290,14 @@ class RealtimeWorkerPool {
 	/// @throws "RealtimeWorkerPool: ..." when an argument is out of range or
 	/// memory runs out
 	public RealtimeWorkerPool(int workers, long long periodNanoseconds) {
-		if (workers < 0 || workers > BTRC_REALTIME_MAX_WORKERS) { throw f"RealtimeWorkerPool: {workers} workers is out of range"; }
+		if (workers < 0 || workers > RealtimeWorkerPool.maxWorkerCount()) { throw f"RealtimeWorkerPool: {workers} workers is out of range"; }
 		if (periodNanoseconds < 0LL) { throw "RealtimeWorkerPool: the period is negative"; }
 		self._pool = btrcRealtimePoolOpen(workers, periodNanoseconds);
 		if (self._pool == null) { throw "RealtimeWorkerPool: out of memory"; }
 	}
+
+	/// The largest explicit pool size supported by the target.
+	class int maxWorkerCount() { return BTRC_REALTIME_MAX_WORKERS; }
 
 	/// A worker count that suits this machine: one fewer than its
 	/// performance cores, since the thread calling the runs is the last one,
@@ -430,14 +434,13 @@ class RealtimeWorkerPool {
 ///     	float gains[8];
 ///     };
 ///
-///     @realtime void scale(void* context, int task, int worker) {
-///     	struct Engine* engine = (struct Engine*)context;
+///     @realtime void scale(struct Engine* engine, int task, int worker) {
 ///     	engine->gains[task] = engine->gains[task] * 0.5f;
 ///     }
 ///
 ///     @realtime bool process(struct Engine* engine) {
 ///     	RealtimeWorkers.beginPeriod(engine->pool);
-///     	var status = RealtimeWorkers.run(engine->pool, engine->graph, scale, (void*)engine, 1000000LL);
+///     	var status = RealtimeWorkers.run(engine->pool, engine->graph, scale, engine, 1000000LL);
 ///     	RealtimeWorkers.endPeriod(engine->pool);
 ///     	return status == REALTIME_RUN_COMPLETE;
 ///     }
@@ -450,8 +453,11 @@ class RealtimeWorkerPool {
 ///     	engine.pool = pool.view();
 ///     	engine.graph = graph.view();
 ///     	for (int i = 0; i < 8; i++) { engine.gains[i] = 1.0f; }
-///     	if (!process(&engine) || engine.gains[7] != 0.5f) { return 1; }
-///     	return pool.waitIdle(1000) ? 0 : 1;
+///     	bool complete = process(&engine);
+///     	// Back on the control thread, join any late reader before
+///     	// the stack storage for engine goes out of scope.
+///     	pool.close();
+///     	return complete && engine.gains[7] == 0.5f ? 0 : 1;
 ///     }
 class RealtimeWorkers {
 	/// Checks whether a completed or timed-out run has released its graph,
@@ -468,6 +474,11 @@ class RealtimeWorkers {
 	///
 	/// The calling thread runs tasks too. With no pool, or a pool of no
 	/// workers, it runs them all, in level order.
+	///
+	/// Pass a named task and its matching struct pointer directly. The
+	/// compiler checks the context type for run, runLevel and runOffline.
+	/// On timeout keep the context, graph and scratch alive and unchanged
+	/// until isIdle reports true for the pool that started the run.
 	///
 	/// @param pool the workers, or a view with null storage for none
 	/// @param graph a sealed graph
@@ -525,6 +536,33 @@ class RealtimeWorkers {
 	/// A monotonic clock for timing callbacks, in nanoseconds.
 	@realtime
 	class long long nowNanoseconds() { return btrcRealtimeNowNanoseconds(); }
+
+	/// Transport timestamps use CLOCK_MONOTONIC or the Windows performance
+	/// counter. Do not subtract a callback budget clock from a transport time.
+	@realtime
+	class long long monotonicNanoseconds() { return btrcRealtimeMonotonicNanoseconds(); }
+
+	/// CPU time used by this thread, excluding waits. Zero if unavailable.
+	@realtime
+	class long long threadCpuNanoseconds() { return btrcRealtimeCpuNanoseconds(0); }
+
+	/// Process CPU time across all cores. Zero if unavailable.
+	@realtime
+	class long long processCpuNanoseconds() { return btrcRealtimeCpuNanoseconds(1); }
+
+	/// Pace an offline driver on the transport clock. Bound each sleep
+	/// before converting to seconds so distant deadlines keep their precision.
+	@blocking(threadWait)
+	class void sleepUntilNanoseconds(long long deadline) {
+		long long now = RealtimeWorkers.monotonicNanoseconds();
+		while (now > 0LL && now < deadline) {
+			long long left = deadline - now;
+			Timer.sleep(left > 1000000000LL ? 1.0 : (double)left / 1000000000.0);
+			long long next = RealtimeWorkers.monotonicNanoseconds();
+			if (next <= now) { return; }
+			now = next;
+		}
+	}
 }
 
 /// Realtime scheduling for threads the pool does not own.
@@ -536,6 +574,10 @@ class RealtimeThreads {
 	/// (macOS and iOS then assume 128 frames at 48 kHz)
 	/// @returns true when the system granted it
 	class bool promoteCurrentThread(long long periodNanoseconds) { return btrcRealtimePromoteCurrentThread(periodNanoseconds) != 0; }
+
+	/// Leave realtime scheduling on the thread that requested it.
+	/// Call this before returning to control work, outside the callback.
+	class bool demoteCurrentThread() { return btrcRealtimeDemoteCurrentThread() != 0; }
 
 	/// The machine's performance cores: Apple silicon's P-cores, the cores of
 	/// the highest efficiency class on Windows, the CPUs with the highest

@@ -1,0 +1,162 @@
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.EffectLanes;
+import Library.Media.DSP.HostedPipeline;
+import Library.Media.MIDI.TempoMap;
+import Library.Media.Realtime.AudioExchange;
+import Library.Media.Realtime.AudioPipeline;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.System.IPC.SharedRegion;
+import Library.System.Platform;
+
+#include <assert.h>
+
+// No process or device is needed. The exchange exposes exactly what an
+// isolated processor would see between preparation, publication and cleanup.
+void exerciseHostedChanges(HostedPipeline host, string name, struct AudioPipelineMapping* mapping) {
+	host.configure(128, 2100, "old");
+	int running = host.begin(1, false);
+	assert(running >= 0 && host.route(name, 3, 2, false));
+	host.finish(true);
+	struct AudioPipelineConfiguration config = {};
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config) && config.periodUs == 2100u);
+	uint initial = config.revision;
+	var view = host.view();
+	var cursor = view.orders[running].routes[0].worker;
+	// A nonresponding worker must not cause a dry or partial publication.
+	AudioPipelines.publish(&mapping->liveMode, 1u);
+	var failed = host.fork();
+	failed.configure(256, 1000, "unavailable");
+	failed.seal();
+	bool timedOut = false;
+	try { failed.prepareRate(48000, 96000, 0); } catch (string error) { timedOut = true; }
+	assert(timedOut && !host.commitConfiguration(failed) && host.pipeFrames() == 128);
+	assert(view.orders[running].routes[0].worker._state == cursor._state);
+	assert(AudioPipelines.acquire(&mapping->rtConfigSeq) == initial);
+	AudioPipelines.publish(&mapping->liveMode, 0u);
+	var stale = host.fork();
+	var edit = host.fork();
+	edit.configure(64, 780, "new");
+	assert(edit.begin(1));
+	bool incomplete = false;
+	try { edit.seal(); } catch (string error) { incomplete = true; }
+	assert(incomplete && host.adopt(edit) < 0);
+	assert(edit.route(name, 5, 4, false) && !edit.route(name, 5, 6, true));
+	edit.seal();
+	assert(!host.commitConfiguration(edit));
+	assert(host.adopt(edit) >= 0 && !host.collect());
+	host.finish(false);
+	edit.applyConfiguration();
+	assert(host.pipeFrames() == 128 && view.orders[running].routes[0].node == 3);
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config) && config.revision == initial);
+	int selected = host.adopt(edit);
+	assert(selected >= 0 && selected != running);
+	host.finish(true);
+	assert(host.pipeFrames() == 64 && view.orders[selected].routes[0].node == 5);
+	assert(view.orders[selected].routes[0].worker._state == cursor._state);
+	assert(!edit.begin(0) && host.adopt(edit) < 0);
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config) && config.revision == initial);
+	edit.applyConfiguration();
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config));
+	assert(config.periodUs == 780u && strcmp(config.deviceUid, "new") == 0);
+
+	// The old index can be collected and reused while the detached job
+	// finishes reading its original layout. Publication must reject it.
+	assert(host.collect());
+	assert(stale.begin(1) && stale.route(name, 1, 0, false));
+	stale.seal();
+	assert(host.adopt(stale) < 0);
+	var changed = host.fork();
+	changed.configure(256, 1250, "other");
+	changed.seal();
+	assert(host.commitConfiguration(changed) && host.pipeFrames() == 256);
+	assert(!host.commitConfiguration(changed));
+	changed.applyConfiguration();
+	assert(AudioPipelines.tryReadConfiguration(mapping, &config) && config.periodUs == 1250u);
+
+	// Bypass transitions require a fresh cursor even for the same name.
+	var bypass = host.fork();
+	assert(bypass.begin(1) && bypass.route(name, 5, 4, true));
+	bypass.seal();
+	// The old cursor can still complete work before admission closes.
+	cursor._state->cells[AUDIO_PIPE_COMPLETED].store(1u, MemoryOrder.RELEASE);
+	int silent = host.adopt(bypass);
+	assert(silent >= 0 && silent != selected);
+	host.finish(true);
+	assert(view.orders[silent].routes[0].bypassed);
+	assert(view.orders[silent].routes[0].worker._state != cursor._state);
+	bypass.applyConfiguration();
+	assert(host.counters().completed == 1);
+	var empty = host.fork();
+	assert(empty.begin(0));
+	empty.seal();
+	int cleared = host.adopt(empty);
+	assert(cleared >= 0);
+	host.finish(true);
+	empty.applyConfiguration();
+	assert(view.orders[cleared].count == 0 && host.framesUntilSubmit() == 0 && host.counters().completed == 1);
+
+	// Late cleanup may release a displaced bank, never send stale hints.
+	host.configure(64, 2500, "current");
+	initial = AudioPipelines.acquire(&mapping->rtConfigSeq);
+	changed.applyConfiguration();
+	assert(AudioPipelines.acquire(&mapping->rtConfigSeq) == initial);
+	var closing = host.fork();
+	closing.seal();
+	host.close();
+	assert(!host.commitConfiguration(closing) && host.adopt(closing) < 0);
+}
+
+void exercisePacketClock() {
+	var exchange = AudioExchange.create(f"hostedclock{Platform.pid()}");
+	var region = SharedRegion.open(exchange.name());
+	var host = HostedPipeline();
+	try {
+		var mapping = AudioPipeline.layout(region.borrow(), region.size());
+		host.configure(32, 667, "clock");
+		int active = host.begin(1, false);
+		assert(active >= 0 && host.route(exchange.name(), 2, 1, false));
+		host.finish(true);
+		AudioPipelines.publish(&mapping->liveMode, 1u);
+		var tempo = TempoMap(48000, 480, 120.0, 1);
+		// The second packet starts on a rounded change. Extrapolating
+		// the first fragment's BPM would misplace this authored beat.
+		double beat = 31.75 / 24000.0;
+		tempo.add(beat, 60.0);
+		var map = tempo.view();
+		var view = HostedPipelines.transport(host.view(), 48000, 120.0f, 0.0f, true);
+		struct EffectLanePacket packet = {};
+		float head[14] = {};
+		float tail[114] = {};
+		unsigned long long before = RuntimeCounters.allocations();
+		var start = HostedPipelines.mapped(view, map, 0LL);
+		var rest = HostedPipelines.mapped(view, map, 7LL);
+		assert(HostedPipelines.insert(start, active, 2, 1, 0, 0.0, Span(head), 7, packet) > 0);
+		assert(HostedPipelines.insert(rest, active, 2, 1, 0, 7.0 / 24000.0, Span(tail), 57, packet) > 0);
+		assert(RuntimeCounters.allocationsSince(before) == 0ULL);
+		assert(AudioPipelines.acquire(&mapping->pipeNextReqSeq) == 2u);
+		assert(mapping->pipeSlots[0].songPosBeats == 0.0 && mapping->pipeSlots[0].tempoBpm == 120.0);
+		assert(mapping->pipeSlots[1].songPosBeats == beat && mapping->pipeSlots[1].tempoBpm == 60.0);
+		assert(mapping->pipeSlots[0].frameCount == 32u && mapping->pipeSlots[1].frameCount == 32u);
+		AudioPipelines.publish(&mapping->liveMode, 0u);
+	} finally {
+		host.close();
+		region.close();
+		assert(exchange.close());
+	}
+}
+
+int main() {
+	exercisePacketClock();
+	var exchange = AudioExchange.create(f"hostedchange{Platform.pid()}");
+	var region = SharedRegion.open(exchange.name());
+	var host = HostedPipeline();
+	try {
+		exerciseHostedChanges(host, exchange.name(), AudioPipeline.layout(region.borrow(), region.size()));
+	} finally {
+		host.close();
+		region.close();
+		assert(exchange.close());
+	}
+	print("PASS HostedPipelineContract");
+	return 0;
+}

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from src.compiler.python.analyzer.flow import JumpScopeIndex
     from src.compiler.python.analyzer.reachability import StdlibReachabilityPlan
     from src.compiler.python.frontend.sources import SourceMap
+    from src.compiler.python.syntax.ast.generated import VarDeclStmt
 
     from .generics import SpecializationView, SpecializedDeclarationView
 
@@ -33,6 +34,52 @@ class TemporaryNames:
     def fresh(self, prefix: str) -> str:
         self.counter += 1
         return f"{prefix}_{self.counter}"
+
+
+@dataclass(slots=True)
+class MethodShardPlan:
+    """One class's placement, including loads carried forward from earlier classes."""
+
+    methods: list[MethodDecl]
+    before: list[int]
+    after: list[int]
+    assigned: list[int]
+
+    @classmethod
+    def place(cls, methods: list[MethodDecl], weights: list[int], loads: list[int]) -> MethodShardPlan:
+        after = loads.copy()
+        after[0] += 25  # Struct, constructor, destructor and wrappers belong to shard zero.
+        assigned = [0] * len(methods)
+        # Equal weights retain declaration order. Equal loads choose the first shard.
+        for index in sorted(range(len(methods)), key=weights.__getitem__, reverse=True):
+            shard = min(range(len(after)), key=after.__getitem__)
+            assigned[index] = shard
+            after[shard] += weights[index]
+        return cls(methods, loads, after, assigned)
+
+    def matches(self, methods: list[MethodDecl], loads: list[int]) -> bool:
+        return (
+            self.before == loads
+            and len(methods) == len(self.methods)
+            and all(a is b for a, b in zip(methods, self.methods, strict=True))
+        )
+
+
+@dataclass(slots=True)
+class ProgramSourceIndex:
+    """Source ordinals preserve declaration order across owners and directives."""
+
+    by_group: dict[str, list[int]] = field(default_factory=dict)
+    directives: list[int] = field(default_factory=list)
+    native_headers: dict[str, None] = field(default_factory=dict)
+    native_declarations: list[int] = field(default_factory=list)
+    native_interfaces: set[str] = field(default_factory=set)
+    dispatcher_symbols: set[str] = field(default_factory=set)
+    dispatcher_owners: dict[str, list[str]] = field(default_factory=dict)
+    active_interfaces: dict[str, None] = field(default_factory=dict)
+    globals_by_name: dict[str, list[VarDeclStmt]] = field(default_factory=dict)
+    class_indices: dict[str, list[int]] = field(default_factory=dict)
+    method_indices: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -58,6 +105,9 @@ class ProgramLoweringFacts:
         return int(digest[:8], 16) % shard_count
 
     error_definitions: dict[str, IRFunctionDef] = field(default_factory=dict)
+    source_index: ProgramSourceIndex | None = None
+    pack_alignments: dict[int, int] | None = None
+    gpu_types: frozenset[str] | None = None
     stdlib_reachability: StdlibReachabilityPlan | None = None
     stdlib_reachability_computed: bool = False
     tuple_types: dict[str, list[TypeExpr]] | None = None
@@ -67,6 +117,7 @@ class ProgramLoweringFacts:
     method_views: tuple[SpecializedDeclarationView[MethodDecl], ...] | None = None
     class_view_by_symbol: dict[str, SpecializedDeclarationView[ClassDecl]] | None = None
     method_view_by_symbol: dict[str, SpecializedDeclarationView[MethodDecl]] | None = None
+    method_shards: dict[int, MethodShardPlan] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -122,6 +173,7 @@ class LoweringSession:
     source_file: str = ""
     freestanding: bool = False
     source_map: SourceMap | None = None
+    diagnostic_line: int = field(default=0, init=False)
     function_declarations: list[IRVarDecl] = field(default_factory=list)
     owning_overrides: dict[int, object] = field(default_factory=dict)
     ownership_overrides: dict[int, bool] = field(default_factory=dict)

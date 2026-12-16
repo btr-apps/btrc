@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_interop"
+exports = []
+children = ["COM", "Callback", "DBus", "Java", "MCP"]

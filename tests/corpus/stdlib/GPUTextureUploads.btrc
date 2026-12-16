@@ -33,6 +33,18 @@ void strideBytes(GPUDevice device) {
 	texture.uploadBytes(source, 5);
 	var back = texture.readbackBytes();
 	print(f"stride: {back.length} bytes: {bytesText(back, 0, back.length)}");
+	texture.uploadBytes(source, 5, 2);
+	if (bytesText(texture.readbackBytes(), 0, 6) != "12 13 14 17 18 19") { throw "R8 window used the wrong source pitch"; }
+	bool rejected = false;
+	try { texture.uploadBytes(source, 5, 3); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "R8 window read beyond the last row"; }
+	texture.uploadBytes(source, 5);
+	var raw = GPUTexture2D.create(device, 2, 2, GPU_FORMAT_R16_UINT, READABLE, false);
+	var plane = new Array<unsigned short>(6);
+	for (int i = 0; i < 6; i++) { plane[i] = (unsigned short)(256 + i); }
+	raw.uploadUInt16(plane, 3, 1);
+	if (bytesText(raw.readbackBytes(), 0, 8) != "1 1 2 1 4 1 5 1") { throw "R16_UINT source window lost sample precision"; }
+	raw.close();
 	var patch = new Array<unsigned char>(2);
 	patch.fill((unsigned char)99);
 	texture.uploadRegionBytes(patch, 1, 1, 2, 1, 2);
@@ -60,6 +72,19 @@ void images(GPUDevice device) {
 	tile.data[3] = (unsigned char)4;
 	rgba.uploadImageRegion(tile, 1, 1);
 	print(f"image region: {bytesText(rgba.readbackBytes(), 12, 4)}");
+	var larger = Image(4, 3);
+	for (int i = 0; i < 48; i++) { larger.data[i] = (unsigned char)i; }
+	rgba.uploadImageWindow(larger, 2, 1);
+	bgra.uploadImageWindow(larger, 2, 1);
+	var color = rgba.readbackImage();
+	var swapped = bgra.readbackImage();
+	for (int i = 0; i < 16; i++) {
+		int index = (i < 8 ? 24 : 32) + i;
+		if (color.data[i] != larger.data[index] || swapped.data[i] != larger.data[index]) { throw "Image window lost a row or channel"; }
+	}
+	bool rejected = false;
+	try { rgba.uploadImageWindow(larger, 2147483647, 1); } catch (string error) { rejected = true; }
+	if (!rejected) { throw "Image window accepted a wrapped offset"; }
 	var fromImage = GPUTexture2D.fromImage(device, image);
 	print(f"from image: {fromImage.width()}x{fromImage.height()} {fromImage.format() == GPU_FORMAT_RGBA8_UNORM}");
 	try { fromImage.readbackImage(); } catch (string error) { print(error); }
@@ -77,9 +102,24 @@ void floatFormats(GPUDevice device) {
 	var half = GPUTexture2D.create(device, 2, 1, GPU_FORMAT_RGBA16_FLOAT, READABLE);
 	half.uploadFloats(values);
 	print(f"rgba16: {floatsText(half.readbackFloats())}");
+	var strided = new Array<float>(12);
+	for (int i = 0; i < 12; i++) { strided[i] = (float)i; }
+	var cropped = GPUTexture2D.create(device, 1, 2, GPU_FORMAT_RGBA16_FLOAT, READABLE);
+	cropped.uploadFloats(strided, 6, 2);
+	var packed = cropped.readbackFloats();
+	if (packed[0] != 2.0f || packed[3] != 5.0f || packed[4] != 8.0f || packed[7] != 11.0f) { throw "Half-float window included padding"; }
+	cropped.close();
 	var pair = GPUTexture2D.create(device, 2, 2, GPU_FORMAT_RG32_FLOAT, READABLE);
 	pair.uploadFloats(values);
 	print(f"rg32: {floatsText(pair.readbackFloats())}");
+	var column = pair.readbackRegionFloats(1, 0, 1, 2);
+	if (column.length != 4 || column[0] != values[2] || column[1] != values[3] ||
+		column[2] != values[6] || column[3] != values[7]) { throw "A cropped readback must pack adjacent rows"; }
+	var texel = half.readbackRegionFloats(1, 0, 1, 1);
+	if (texel.length != 4 || texel[0] != values[4] || texel[3] != values[7]) { throw "Half readback must widen the selected texel"; }
+	bool rejected = false;
+	try { pair.readbackRegionFloats(1, 0, 2147483647, 1); } catch (string failure) { rejected = true; }
+	if (!rejected) { throw "An out-of-bounds readback was accepted"; }
 	print(f"half bits: {GPUTextureFormats.floatToHalf(1.0f)} {GPUTextureFormats.halfToFloat((unsigned short)0x3555)} {GPUTextureFormats.floatToHalf(65520.0f)}");
 	var bytes = GPUTexture2D.create(device, 2, 1, GPU_FORMAT_RGBA8_UNORM, READABLE);
 	try { bytes.uploadFloats(values); } catch (string error) { print(error); }

@@ -1,5 +1,6 @@
 //! Scoped display-link handler registration with re-entrant-safe cancellation.
 
+import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
 import Library.UI.Native.IWindow;
 
@@ -10,7 +11,9 @@ interface IDisplayFrameLifecycle {
 }
 
 /// Scoped display-frame handler registration whose cancellation defers cleanup while a tick is active.
-class DisplayFrameRegistration implements ICallbackRegistration {
+class DisplayFrameRegistration implements ICallbackRegistration, IDisplayFrameDemand {
+	private bool _independent = false;
+	private bool _requested = false;
 	private IWindowDisplayFrameHandler? _handler;
 	private IDisplayFrameLifecycle? _owner;
 	private bool _open = true;
@@ -20,6 +23,43 @@ class DisplayFrameRegistration implements ICallbackRegistration {
 	public DisplayFrameRegistration(IDisplayFrameLifecycle owner, IWindowDisplayFrameHandler handler) {
 		self._owner = owner;
 		self._handler = handler;
+	}
+
+	public void setFrameDemand(bool active) {
+		if (!self._open || (self._independent && self._requested == active)) { return; }
+		self._independent = true;
+		self._requested = active;
+		var owner = self._owner;
+		if (owner != null) { owner.displayFrameHandlersChanged(); }
+	}
+
+	class bool needed(Vector<DisplayFrameRegistration> handlers, bool windowActive) {
+		for reg in handlers {
+			if (reg._open && (reg._independent ? reg._requested : windowActive)) { return true; }
+		}
+		return false;
+	}
+
+	// A window owns both vectors. Snapshot once so a handler may retire or
+	// subscribe during a tick. Apply application updates before presentation
+	// even when the presenting view was registered first.
+	class void dispatch(IWindow window, Vector<DisplayFrameRegistration> handlers, Vector<DisplayFrameRegistration> snapshot, DisplayFrameEvent event) {
+		snapshot.clear();
+		for (int i = handlers.length - 1; i >= 0; i--) {
+			var reg = handlers.get(i);
+			if (reg._open) { snapshot.push(reg); }
+			else if (reg.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { handlers.remove(i); }
+		}
+		for (int i = snapshot.length - 1; i >= 0; i--) {
+			if (!window.isOpen() || !window.isDisplayFrameActive()) { break; }
+			var reg = snapshot.get(i);
+			if (!reg._independent) { reg.invoke(event); }
+		}
+		for (int i = snapshot.length - 1; i >= 0; i--) {
+			if (!window.isOpen()) { break; }
+			var reg = snapshot.get(i);
+			if (reg._requested) { reg.invoke(event); }
+		}
 	}
 
 	/// Reports whether this display-frame registration remains open.

@@ -261,10 +261,31 @@ class NativeOutputOffset:
 
 
 @dataclass(frozen=True)
+class NativePropertyField:
+    name: str
+    value_type: ast.TypeExpr
+    guard: str = ""
+    constant: str = ""
+    masked: bool = False
+    text: bool = False
+
+
+@dataclass(frozen=True)
+class NativeRecordProperty:
+    record: str
+    selector_index: int
+    selector: str
+    owner_field: str
+    owner_flag: str
+    fields: tuple[NativePropertyField, ...]
+
+
+@dataclass(frozen=True)
 class NativeSizedResourceOutput:
     size_index: int
     size_type: ast.TypeExpr
     native_function: str
+    record_property: NativeRecordProperty | None = None
 
 
 @dataclass(frozen=True)
@@ -297,6 +318,10 @@ class NativeOwnedOutput:
             index == self.parameter_index
             or bool(self.offset and index == self.offset.parameter_index)
             or bool(self.sized_resource and index == self.sized_resource.size_index)
+            or bool(
+                self.sized_resource and self.sized_resource.record_property
+                and index == self.sized_resource.record_property.selector_index
+            )
         )
 
 
@@ -577,6 +602,11 @@ class NativeCallContract:
     span_parameters: tuple[NativeSpanProjection, ...] = ()
     native_callee: str = ""
     vtable_call: NativeVtableCall | None = None
+
+    @staticmethod
+    def toll_free_class(resource: str) -> str:
+        """Exact Core Foundation object pairs eligible for a borrowed ARC bridge."""
+        return {"CFDictionaryRef": "NSDictionary", "CFStringRef": "NSString", "CFURLRef": "NSURL"}.get(resource, "")
 
     @property
     def returns_owned(self):

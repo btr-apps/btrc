@@ -49,8 +49,12 @@ enum AudioTapCursor {
 	AUDIO_TAP_FILLED = 2,
 	/// How many times a reader asked the writer to forget what it wrote.
 	AUDIO_TAP_CLEAR_REQUESTS = 3,
+	/// Even while fill and commit describe the same write.
+	AUDIO_TAP_PUBLICATION = 4,
+	/// Clear generation that produced the published window.
+	AUDIO_TAP_CLEARS_APPLIED = 5,
 	/// How many cursors a tap has.
-	AUDIO_TAP_CURSOR_COUNT = 4
+	AUDIO_TAP_CURSOR_COUNT = 6
 };
 
 /// The owner token of one raw tap: its sample cells and cursors.
@@ -64,7 +68,6 @@ struct AudioTapStorage {
 	uint capacity;
 	uint mask;
 	uint channelCount;
-	uint clearsSeen;
 };
 
 /// The raw tap boundary: open, write, snapshot and close an
@@ -140,7 +143,6 @@ class AudioTaps {
 		tap->capacity = capacity;
 		tap->mask = capacity - 1u;
 		tap->channelCount = channelCount;
-		tap->clearsSeen = 0u;
 		*output = tap;
 		return AUDIO_TAP_OPENED;
 	}
@@ -157,14 +159,33 @@ class AudioTaps {
 	@realtime
 	class void write(struct AudioTapStorage* tap, const float* interleaved, uint frameCount) {
 		if (tap == null || interleaved == null || frameCount == 0u) { return; }
+		if (tap->channelCount == 0u || (unsigned long long)frameCount * (unsigned long long)tap->channelCount > (unsigned long long)(size_t)(-1)) { return; }
+		AudioTaps.writeSpan(tap, Span(interleaved, (size_t)frameCount * (size_t)tap->channelCount), frameCount);
+	}
+
+	/// Publishes complete interleaved frames. A short input leaves the tap unchanged.
+	@realtime
+	class void writeSpan(struct AudioTapStorage* tap, Span<const float> interleaved, uint frameCount) {
+		if (tap == null || frameCount == 0u || !interleaved.isValid() ||
+			tap->channelCount == 0u || (unsigned long long)frameCount * (unsigned long long)tap->channelCount > (unsigned long long)interleaved.length) { return; }
+		AudioTaps.publish(tap, interleaved, frameCount, tap->channelCount, 0u);
+	}
+
+	/// Feed a mono tap directly from one interleaved input channel.
+	@realtime
+	class void writeChannel(struct AudioTapStorage* tap, Span<const float> input, uint frames, int channels, int channel) {
+		if (tap == null || tap->channelCount != 1u || frames == 0u || channels < 1 || channel < 0 || channel >= channels ||
+			!input.isValid() || (unsigned long long)frames * (unsigned long long)channels > (unsigned long long)input.length) { return; }
+		AudioTaps.publish(tap, input, frames, (uint)channels, (uint)channel);
+	}
+
+	@realtime
+	private class void publish(struct AudioTapStorage* tap, Span<const float> interleaved, uint frameCount, uint stride, uint offset) {
 		uint capacity = tap->capacity;
 		uint channels = tap->channelCount;
 		uint filled = tap->cursors[AUDIO_TAP_FILLED].load(MemoryOrder.RELAXED);
 		uint clears = tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE);
-		if (clears != tap->clearsSeen) {
-			tap->clearsSeen = clears;
-			filled = 0u;
-		}
+		if (clears != tap->cursors[AUDIO_TAP_CLEARS_APPLIED].load(MemoryOrder.RELAXED)) { filled = 0u; }
 		uint committed = tap->cursors[AUDIO_TAP_COMMITTED].load(MemoryOrder.RELAXED);
 		uint end = committed + frameCount;
 		/* Readers compare this mark with the frames they copied, so it is
@@ -174,17 +195,20 @@ class AudioTaps {
 		uint kept = frameCount - skipped;
 		for (uint frame = 0u; frame < kept; frame++) {
 			size_t cell = (size_t)((committed + skipped + frame) & tap->mask) * (size_t)channels;
-			size_t source = (size_t)(skipped + frame) * (size_t)channels;
+			size_t source = (size_t)(skipped + frame) * (size_t)stride + (size_t)offset;
 			for (uint channel = 0u; channel < channels; channel++) {
 				tap->cells[cell + (size_t)channel].store(AudioTaps.bitsOf(interleaved[source + (size_t)channel]), MemoryOrder.RELEASE);
 			}
 		}
 		filled = capacity - filled < kept ? capacity : filled + kept;
-		/* A reader takes the fill count first and the frame count second, so
-		 * the fill count is published last: the frames it counts are then
-		 * already committed. */
+		// A clear can shrink filled. Never combine the previous fill with
+		// the new committed count, or a reader could return pre-clear audio.
+		uint version = tap->cursors[AUDIO_TAP_PUBLICATION].load(MemoryOrder.RELAXED);
+		tap->cursors[AUDIO_TAP_PUBLICATION].store(version + 1u, MemoryOrder.RELEASE);
 		tap->cursors[AUDIO_TAP_COMMITTED].store(end, MemoryOrder.RELEASE);
 		tap->cursors[AUDIO_TAP_FILLED].store(filled, MemoryOrder.RELEASE);
+		tap->cursors[AUDIO_TAP_CLEARS_APPLIED].store(clears, MemoryOrder.RELEASE);
+		tap->cursors[AUDIO_TAP_PUBLICATION].store(version + 2u, MemoryOrder.RELEASE);
 	}
 
 	/// Copies the newest frames, oldest first, from any thread but the
@@ -202,11 +226,46 @@ class AudioTaps {
 	@realtime
 	class uint snapshot(struct AudioTapStorage* tap, float* interleaved, uint maximumFrames) {
 		if (tap == null || interleaved == null || maximumFrames == 0u) { return 0u; }
+		if (tap->channelCount == 0u || (unsigned long long)maximumFrames * (unsigned long long)tap->channelCount > (unsigned long long)(size_t)(-1)) { return 0u; }
+		return AudioTaps.snapshotSpan(tap, Span(interleaved, (size_t)maximumFrames * (size_t)tap->channelCount), maximumFrames);
+	}
+
+	/// Copies complete frames. A short destination returns zero without modifying the buffer.
+	@realtime
+	class uint snapshotSpan(struct AudioTapStorage* tap, Span<float> interleaved, uint maximumFrames) {
+		if (tap == null || maximumFrames == 0u || !interleaved.isValid() ||
+			tap->channelCount == 0u || (unsigned long long)maximumFrames * (unsigned long long)tap->channelCount > (unsigned long long)interleaved.length) { return 0u; }
+		return AudioTaps.copyLatest(tap, interleaved, maximumFrames, null, null);
+	}
+
+	/// Copy only unread frames and advance the reader's cursor to the end
+	/// of this exact snapshot. Initialize it with framesWritten at attach.
+	/// A pending clear suppresses delivery until the writer starts a new window.
+	/// A gap means unread frames were cleared, overwritten or did not fit.
+	/// Each reader must poll at least once per 2^32 incoming frames.
+	@realtime
+	class uint snapshotSince(struct AudioTapStorage* tap, Span<float> destination, uint* cursor, bool* gap) {
+		if (gap != null) { *gap = false; }
+		if (tap == null || cursor == null || !destination.isValid() || tap->channelCount == 0u) { return 0u; }
+		size_t room = destination.length / (size_t)tap->channelCount;
+		if (room == 0) { return 0u; }
+		return AudioTaps.copyLatest(tap, destination, room < (size_t)tap->capacity ? (uint)room : tap->capacity, cursor, gap);
+	}
+
+	@realtime
+	private class uint copyLatest(struct AudioTapStorage* tap, Span<float> interleaved, uint maximumFrames, uint* cursor, bool* gap) {
 		uint channels = tap->channelCount;
 		for (int attempt = 0; attempt < 8; attempt++) {
+			uint version = tap->cursors[AUDIO_TAP_PUBLICATION].load(MemoryOrder.ACQUIRE);
+			if ((version & 1u) != 0u) { continue; }
 			uint filled = tap->cursors[AUDIO_TAP_FILLED].load(MemoryOrder.ACQUIRE);
 			uint end = tap->cursors[AUDIO_TAP_COMMITTED].load(MemoryOrder.ACQUIRE);
+			uint applied = cursor == null ? 0u : tap->cursors[AUDIO_TAP_CLEARS_APPLIED].load(MemoryOrder.ACQUIRE);
+			if (version != tap->cursors[AUDIO_TAP_PUBLICATION].load(MemoryOrder.ACQUIRE)) { continue; }
+			if (cursor != null && applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return 0u; }
 			uint count = maximumFrames < filled ? maximumFrames : filled;
+			uint unread = cursor == null ? count : end - *cursor;
+			if (unread < count) { count = unread; }
 			if (count == 0u) { return 0u; }
 			uint start = end - count;
 			for (uint frame = 0u; frame < count; frame++) {
@@ -219,7 +278,14 @@ class AudioTaps {
 			/* The writer has touched no frame at or after `start` unless it
 			 * reserved past `start + capacity`. */
 			uint reserved = tap->cursors[AUDIO_TAP_RESERVED].load(MemoryOrder.ACQUIRE);
-			if (reserved - start <= tap->capacity) { return count; }
+			if (reserved - start <= tap->capacity) {
+				if (cursor != null) {
+					if (applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return 0u; }
+					*cursor = end;
+				}
+				if (gap != null) { *gap = unread > count; }
+				return count;
+			}
 		}
 		return 0u;
 	}

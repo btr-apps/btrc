@@ -529,11 +529,13 @@ class DspHelpers {
 	/// Builds the shared ITU-R BS.1770-4 K-weighted loudness and 4x true-peak metering parameters.
 	class DspLufsGPUParams buildLufsParams(SignalSpec spec) {
 		int chunkFrames = 64;
-		int chunksPerTrack = (spec.frames + chunkFrames - 1) / chunkFrames;
+		int chunksPerTrack = 1 + (spec.frames - 1) / chunkFrames;
 		int subBlockFrames = spec.sampleRate / 10;
 		if (subBlockFrames < 1) { subBlockFrames = 1; }
-		int numSubBlocks = (spec.frames + subBlockFrames - 1) / subBlockFrames;
-		if (numSubBlocks < 1) { numSubBlocks = 1; }
+		// A trailing fraction of a hop must not get the same weight as
+		// 100 ms in a gating window. Estimate only before the first hop.
+		int numSubBlocks = spec.frames / subBlockFrames;
+		if (numSubBlocks == 0) { numSubBlocks = 1; }
 		DspLufsGPUParams out = {
 			spec.tracks,
 			spec.channels,

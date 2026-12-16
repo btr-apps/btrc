@@ -132,6 +132,41 @@ def test_objective_c_runtime_binding_links_without_appkit(native_project, native
     assert "AppKit" not in plan.read_text()
 
 
+@pytest.mark.parametrize(
+    ("slot", "failure"),
+    [
+        ("unsigned char * _Nullable", ""),
+        ("unsigned char * _Nonnull", "nested native non-null contracts require native-type lowering"),
+        ("unsigned char *const", "unsupported Objective-C pointer qualifiers"),
+        ("NSObject * _Nullable", "Objective-C objects, pointers and aggregates require managed native lowering"),
+    ],
+)
+def test_direct_objective_c_scalar_pointer_slots(native_project, native_compile, slot, failure):
+    source, _, _ = native_project
+    root = source.parent.parent
+    (root / "Planes.h").write_text(
+        "#import <Foundation/Foundation.h>\n@interface Planes : NSObject\n"
+        f"+ (void)borrow:({slot} * _Nonnull)planes;\n@end\n"
+    )
+    (root / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "pixelPlanes"\n'
+        '[[native.bindings]]\nmodule = "Image"\nheader = "Planes.h"\n'
+        'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
+        'symbols = ["+[Planes borrow:]"]\n'
+    )
+    (source.parent / "Image.btrc").write_text("")
+    source.write_text(
+        "import ./Image.btrc;\n"
+        "int main() { unsigned char* planes[2] = {null, null}; Planes.borrow(&planes[0]); return 0; }\n"
+    )
+    compiled = native_compile(source)
+    diagnostics = str(compiled.failure) + str(compiled.diagnostics)
+    if failure:
+        assert not compiled.successful and failure in diagnostics, diagnostics
+    else:
+        assert compiled.successful, diagnostics
+
+
 @pytest.mark.parametrize("storage", ["sdk", "missing", "integer", "void", "complete"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_objective_c_selectors_require_sdk_pointer_storage(native_project, native_compile, storage, reverse):
@@ -1119,15 +1154,130 @@ def test_objective_c_id_rejects_unproven_type_information(objective_c_id_project
     assert not result.successful
 
 
-def test_objective_c_source_rejects_protocol_return_without_erasing_ownership(objective_c_project, native_compile):
+def test_objective_c_protocol_return_does_not_prove_a_concrete_class(objective_c_project, native_compile):
     source = objective_c_project
     manifest = source.parent.parent / "btrc.toml"
     header = source.parent.parent / "Foundation.h"
     header.write_text(header.read_text().replace("NSString* _Nullable", "id<NSCopying> _Nullable"), encoding="utf-8")
     manifest.write_text(
-        manifest.read_text().replace('"+[NativeProbe live]"', '"+[NativeProbe text]"'), encoding="utf-8"
+        manifest.read_text().replace('"+[NativeProbe live]"', '"+[NativeProbe text]", "+[NSString string]"'),
+        encoding="utf-8",
     )
-    source.write_text("import ./Foundation.btrc;\nint main() { return 0; }\n", encoding="utf-8")
+    source.write_text("import ./Foundation.btrc;\nint main() { NSCopying? value = NativeProbe.text(); return 0; }\n")
     result = native_compile(source)
-    assert not result.successful
-    assert "managed native lowering" in str(result.failure)
+    assert result.successful, result.failure
+    source.write_text(source.read_text().replace("NSCopying? value", "NSString? value"))
+    result = native_compile(source)
+    assert not result.successful and not result.c_source
+
+
+_CF_INPUTS = """[[native.bindings]]
+module = "Resources"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
+standard = "c11"
+symbols = ["CFRetain", "CFRelease", "CFStringRef", "CFDictionaryRef", "CFURLRef", "CGColorSpaceRef", "CGRectIntegral"]
+""" + "".join(
+    f'[native.bindings.resources.{name}]\nownership = "reference-counted"\nretain = "CFRetain"\nrelease = "CFRelease"\n'
+    for name in ("CFStringRef", "CFDictionaryRef", "CFURLRef", "CGColorSpaceRef")
+)
+
+_IMAGE_BINDINGS = """[[native.bindings]]
+module = "Renderer"
+sdk-header = "Metal/Metal.h"
+language = "objective-c"
+standard = "c11"
+symbols = ["MTLCreateSystemDefaultDevice", "-[MTLDevice newTextureWithDescriptor:]",
+           "+[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:width:height:mipmapped:]", "MTLPixelFormatRGBA16Float"]
+[[native.bindings]]
+module = "Renderer"
+sdk-header = "CoreImage/CoreImage.h"
+language = "objective-c"
+standard = "c11"
+symbols = ["+[CIContext contextWithMTLDevice:options:]", "+[CIRAWFilter filterWithImageURL:]",
+           "-[CIRAWFilter nativeSize]", "-[CIRAWFilter outputImage]", "-[CIImage extent]",
+           "-[CIRenderDestination initWithMTLTexture:commandBuffer:]", "-[CIRenderDestination setColorSpace:]",
+           "-[CIContext startTaskToRender:fromRect:toDestination:atPoint:error:]",
+           "-[CIRenderTask waitUntilCompletedAndReturnError:]", "kCIContextWorkingFormat"]
+error-outputs = ["-[CIContext startTaskToRender:fromRect:toDestination:atPoint:error:].error",
+                 "-[CIRenderTask waitUntilCompletedAndReturnError:].error"]
+[native.bindings.resource-parameters]
+"+[CIContext contextWithMTLDevice:options:].options" = "CFDictionaryRef"
+"+[CIRAWFilter filterWithImageURL:].url" = "CFURLRef"
+"-[CIRenderDestination setColorSpace:].colorSpace" = "CGColorSpaceRef"
+[native.bindings.resource-results]
+kCIContextWorkingFormat = "CFStringRef"
+"""
+
+
+def _image_project(source, bindings):
+    (source.parent.parent / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "renderer"\n' + bindings)
+    (source.parent / "Resources.btrc").write_text("")
+    (source.parent / "Renderer.btrc").write_text("import ./Resources.btrc;\n")
+    source.write_text("""import ./Resources.btrc;
+import ./Renderer.btrc;
+int render(CFURLRef? url, CFDictionaryRef? options, CGColorSpaceRef? space) {
+    CFStringRef? key = kCIContextWorkingFormat;
+    MTLDevice? device = MTLCreateSystemDefaultDevice();
+    if (device == null || key == null) { return 1; }
+    if (url == null || options == null || space == null) { return 0; }
+    var filter = CIRAWFilter.filterWithImageURL(url);
+    if (filter == null) { return 2; }
+    var size = filter.nativeSize();
+    var image = filter.outputImage();
+    if (image == null || size.width <= 0.0) { return 3; }
+    var rect = CGRectIntegral(image.extent());
+    var descriptor = MTLTextureDescriptor.texture2DDescriptorWithPixelFormat(
+        MTLPixelFormatRGBA16Float, (unsigned long)rect.size.width, (unsigned long)rect.size.height, false);
+    MTLTexture? texture = device.newTextureWithDescriptor(descriptor);
+    if (texture == null) { return 4; }
+    var destination = CIRenderDestination.initWithMTLTexture(texture, null);
+    destination.setColorSpace(space);
+    var context = CIContext.contextWithMTLDevice(device, options);
+    if (context == null) { return 5; }
+    CGPoint origin = {0.0, 0.0};
+    var task = context.startTaskToRender(image, rect, destination, origin);
+    return task == null || task.waitUntilCompletedAndReturnError() == null ? 6 : 0;
+}
+int main() { return render(null, null, null); }
+""")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_objective_c_metal_factory_and_framework_bridges(native_project, native_compile, reverse):
+    source, _, _ = native_project
+    _image_project(source, _IMAGE_BINDINGS + _CF_INPUTS if reverse else _CF_INPUTS + _IMAGE_BINDINGS)
+    plan = source.parent / "render.json"
+    compiled = native_compile(source, plan_path=plan)
+    assert compiled.successful, compiled.failure
+    reference = compile_source(source)
+    assert reference.successful, reference.failure
+    assert compiled.c_source == reference.c_source
+    payload = json.loads(plan.read_text())
+    assert payload == reference.native_plan.as_dict()
+    (adapter,) = (unit["source"] for unit in payload["generated-units"] if unit["language"] == "objective-c")
+    assert "MTLCreateSystemDefaultDevice()" in adapter and "__bridge_retained" in adapter
+    assert "id<MTLDevice>" in adapter and "id<MTLTexture>" in adapter
+    assert "__bridge NSDictionary" in adapter and "__bridge NSURL" in adapter
+    assert "CGColorSpaceRef" in adapter and "nativeError" in adapter
+    assert "__btrc_native_MTLCreateSystemDefaultDevice" in compiled.c_source
+    source.write_text(source.read_text().replace("initWithMTLTexture(texture,", "initWithMTLTexture(device,"))
+    invalid = native_compile(source)
+    assert not invalid.successful and not invalid.c_source
+
+
+@pytest.mark.parametrize(
+    ("bindings", "message"),
+    [
+        (_IMAGE_BINDINGS, "requires a selected reference-counted C resource"),
+        (_CF_INPUTS + _IMAGE_BINDINGS.replace('= "CFDictionaryRef"', '= "CFURLRef"'), "does not match"),
+        (_CF_INPUTS + _IMAGE_BINDINGS.replace('= "CFStringRef"', '= "CFDictionaryRef"'), "does not match"),
+        (_CF_INPUTS + _IMAGE_BINDINGS.replace('= "CGColorSpaceRef"', '= "CFStringRef"'), "does not match"),
+    ],
+)
+def test_objective_c_bridge_rejects_missing_or_incompatible_owners(native_project, native_compile, bindings, message):
+    source, _, _ = native_project
+    _image_project(source, bindings)
+    result = native_compile(source)
+    assert not result.successful and not result.c_source
+    assert message in str(result.failure)

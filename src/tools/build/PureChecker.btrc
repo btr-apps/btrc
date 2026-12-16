@@ -5,11 +5,10 @@
 //! numbers), rejecting raw C leakage and enforcing `[checks].layers` import
 //! boundaries without any external scripts or per-repo `CheckPure.btrc`.
 
-import Library.Core.Data.TOML;
 import Library.Core.Text.Glob;
+import Library.Crypto.Hash.SHA256;
 import Library.System.FileSystem;
 
-import ./TomlParser.btrc;
 import ./WorkspaceManifest.btrc;
 
 /// Structured result of running pure-BTRC, package-layering, and class-LOC checks.
@@ -28,6 +27,98 @@ class PureCheckReport {
 
 	/// Whether zero hard violations were recorded.
 	public bool ok() { return self.violations.length == 0; }
+}
+
+/// Audit source files independently of raw-token exclusions and layer roots.
+/// Application exceptions name a single file and freeze its exact bytes.
+/// The SDK pins the sorted set of native source paths and digests under src/.
+class SourcePolicy {
+	class void check(WorkspaceManifest manifest, PureCheckReport report) {
+		var checks = manifest.checks;
+		bool app = checks.btrcOnly;
+		bool sdk = !checks.nativeSourceHash.isEmpty();
+		if (!app && !sdk) { return; }
+		Map<string, string> frozen = {};
+		for item in checks.legacySources {
+			if (item.key != WorkspacePackages.normalizeRelPath(item.key) || item.key.startsWith("/") || item.key.contains("..") || item.key.contains("*") || item.key.contains("?") || item.key.contains("[") || item.value.length != 64) {
+				report.violations.push(f"{item.key}: expected one relative legacy source path and a SHA-256 digest");
+				continue;
+			}
+			frozen.put(item.key, item.value);
+		}
+		Vector<string> paths = [];
+		string output = WorkspacePackages.normalizeRelPath(manifest.workspace.buildDir);
+		SourcePolicy.collect(manifest.rootDir, app ? "." : "src", output, app, paths, report);
+		paths.sort();
+		var snapshot = SHA256();
+		for path in paths {
+			string digest = SHA256.digestBytes(FileSystem.readBytes(PathTools.join(manifest.rootDir, path)));
+			if (app) {
+				if (!frozen.has(path)) {
+					report.violations.push(f"{path}: application source must be btrc");
+				} else {
+					if (frozen.get(path) != digest) {
+						report.violations.push(f"{path}: frozen legacy source changed; replace it in btrc");
+					}
+					frozen.remove(path);
+				}
+			}
+			if (sdk && path.startsWith("src/") && SourcePolicy.nativeFile(path)) {
+				snapshot.appendText(f"{digest}  {path}\n");
+			}
+		}
+		// Deleting a provider also retires permission to bring it back.
+		for item in checks.legacySources {
+			if (frozen.has(item.key)) {
+				report.violations.push(f"{item.key}: remove the unused entry from [checks.legacy_sources]");
+			}
+		}
+		if (sdk && snapshot.finish() != checks.nativeSourceHash) {
+			report.violations.push("SDK native source changed. Review the runtime or platform boundary before updating native_source_hash.");
+		}
+	}
+
+	private class bool nativeFile(string path) {
+		string lower = path.toLower();
+		if (lower.endsWith(".in")) { lower = lower.substring(0, lower.length - 3); }
+		int dot = Strings.rfind(lower, ".");
+		if (dot < 0) { return false; }
+		string ext = lower.substring(dot, lower.length - dot);
+		return "|.c|.cc|.cpp|.cxx|.c++|.h|.hh|.hpp|.hxx|.h++|.inc|.inl|.ipp|.m|.mm|.swift|.s|.asm|.cu|.cuh|.rs|.zig|.rc|".contains(f"|{ext}|");
+	}
+
+	/* Application files are data or btrc. Unknown extensions, executable
+	 * launchers and extensionless scripts require review as source. */
+	private class bool appData(string name) {
+		if (name == "LICENSE" || name == "README" || name == ".gitignore" || name == ".gitattributes" || name == ".DS_Store") { return true; }
+		string lower = name.toLower();
+		if (lower.endsWith(".in")) { lower = lower.substring(0, lower.length - 3); }
+		int dot = Strings.rfind(lower, ".");
+		if (dot < 0) { return false; }
+		string ext = lower.substring(dot, lower.length - dot);
+		return "|.btrc|.toml|.lock|.nix|.md|.txt|.json|.xml|.plist|.entitlements|.yml|.yaml|.sha256|.desktop|.pc|.csv|".contains(f"|{ext}|") ||
+			"|.png|.jpeg|.jpg|.heic|.gif|.svg|.ppm|.icns|.ico|.dng|.arw|.cr3|.nef|.raf|.icc|.iccp|.ogg|.wav|.flac|.mp3|.psarc|.ttf|.otf|".contains(f"|{ext}|");
+	}
+
+	private class void collect(string root, string dir, string output, bool app, Vector<string> paths, PureCheckReport report) {
+		string folder = dir == "." ? root : PathTools.join(root, dir);
+		Vector<string> entries = FileSystem.listDir(folder);
+		entries.sort();
+		for name in entries {
+			string rel = dir == "." ? name : f"{dir}/{name}";
+			if (rel == ".git" || rel == output || name == ".btrc-cache" || name == "__pycache__") { continue; }
+			var info = FileSystem.stat(PathTools.join(root, rel));
+			if (info.isSymlink()) {
+				report.violations.push(f"{rel}: source links cannot be audited");
+			} else if (info.isDir()) {
+				SourcePolicy.collect(root, rel, output, app, paths, report);
+			} else if (!info.isFile()) {
+				report.violations.push(f"{rel}: expected a regular source file");
+			} else if (app ? !SourcePolicy.appData(name) : SourcePolicy.nativeFile(name)) {
+				paths.push(rel);
+			}
+		}
+	}
 }
 
 /// Directory-prefix to layer-name binding for resolving a file's owning layer.
@@ -67,6 +158,7 @@ class PureChecker {
 	/// Runs the configured audit across all discovered `.btrc` source files.
 	public PureCheckReport run() {
 		PureCheckReport report = PureCheckReport();
+		if (self.checkPure) { SourcePolicy.check(self.manifest, report); }
 		Vector<string> files = PureChecker.collectSourceFiles(self.manifest);
 		for rel in files {
 			bool skipPure = self.isPureAllowPath(rel);
@@ -83,7 +175,7 @@ class PureChecker {
 	class Vector<string> collectSourceFiles(WorkspaceManifest manifest) {
 		Vector<string> roots = [];
 		if (manifest.checks.pureRoots.length > 0) {
-			for r in manifest.checks.pureRoots { roots.push(PureChecker.normalizeRelPath(r)); }
+			for r in manifest.checks.pureRoots { roots.push(WorkspacePackages.normalizeRelPath(r)); }
 		} else {
 			Vector<string> defaults = ["src", "packages", "plugins", "tests", "tools"];
 			for d in defaults {
@@ -95,19 +187,12 @@ class PureChecker {
 		}
 		Vector<string> files = [];
 		Map<string, bool> seen = {};
-		string buildRel = PureChecker.normalizeRelPath(manifest.workspace.buildDir);
+		string buildRel = WorkspacePackages.normalizeRelPath(manifest.workspace.buildDir);
 		for root in roots {
 			PureChecker.walkDir(manifest.rootDir, root, buildRel, seen, files);
 		}
 		files.sort();
 		return files;
-	}
-
-	class string normalizeRelPath(string path) {
-		string clean = path.trim().replace("\\", "/");
-		while (clean.startsWith("./")) { clean = clean.substring(2, clean.length - 2); }
-		while (clean.length > 1 && clean.endsWith("/")) { clean = clean.substring(0, clean.length - 1); }
-		return clean;
 	}
 
 	class void walkDir(string rootDir, string relDir, string buildRel, Map<string, bool> seen, Vector<string> outFiles) {
@@ -122,6 +207,7 @@ class PureChecker {
 			string relPath = relDir == "." ? name : f"{relDir}/{name}";
 			if (relPath == buildRel || relPath == "build") { continue; }
 			string fullPath = PathTools.join(rootDir, relPath);
+			if (FileSystem.isSymlink(fullPath)) { continue; }
 			if (FileSystem.isDir(fullPath)) {
 				PureChecker.walkDir(rootDir, relPath, buildRel, seen, outFiles);
 			} else if (name.endsWith(".btrc") && !seen.has(relPath)) {
@@ -327,62 +413,19 @@ class PureChecker {
 		}
 		if (!self.manifest.checks.hasLayers()) { return; }
 
-		// Map [dependencies] path entries to matching layer names.
-		for dep in self.manifest.dependencyPaths {
-			string relDir = PureChecker.normalizeRelPath(dep.path);
-			string baseName = PathTools.basenameFor(relDir, false);
-			if (self.allowedDepsByLayer.has(baseName)) {
-				self.registerLayerDir(relDir, baseName);
-				self.packageToLayer.put(dep.alias, baseName);
-			}
-		}
-
-		// Discover directories under workspace.members globs and packages/.
-		Vector<string> candidateDirs = [];
-		Map<string, bool> seenDirs = {};
-		for pattern in self.manifest.workspace.members {
-			for matchDir in PureChecker.expandDirGlob(self.manifest.rootDir, pattern) {
-				if (!seenDirs.has(matchDir)) {
-					seenDirs.put(matchDir, true);
-					candidateDirs.push(matchDir);
-				}
-			}
-		}
-		for matchDir in PureChecker.expandDirGlob(self.manifest.rootDir, "packages/*") {
-			if (!seenDirs.has(matchDir)) {
-				seenDirs.put(matchDir, true);
-				candidateDirs.push(matchDir);
-			}
-		}
+		WorkspacePackages packages = self.manifest.packages(true);
+		packages.addPattern("packages/*");
 		for rule in self.manifest.checks.layers {
-			string direct = PureChecker.normalizeRelPath(rule.key);
-			if (FileSystem.isDir(PathTools.join(self.manifest.rootDir, direct)) && !seenDirs.has(direct)) {
-				seenDirs.put(direct, true);
-				candidateDirs.push(direct);
-			}
+			string direct = WorkspacePackages.normalizeRelPath(rule.key);
+			if (FileSystem.isDir(PathTools.join(self.manifest.rootDir, direct))) { packages.add(direct); }
 		}
-
-		for relDir in candidateDirs {
-			string baseName = PathTools.basenameFor(relDir, false);
-			string layerName = self.allowedDepsByLayer.has(baseName) ? baseName : (self.allowedDepsByLayer.has(relDir) ? relDir : "");
-			if (layerName.isEmpty()) { continue; }
-			self.registerLayerDir(relDir, layerName);
-			// Read the member package's [package].name to map real BTRC imports!
-			string pkgManifest = PathTools.join(PathTools.join(self.manifest.rootDir, relDir), "btrc.toml");
-			if (FileSystem.isFile(pkgManifest)) {
-				try {
-					TOMLTable pkgDoc = TOMLDocument.load(pkgManifest);
-					TOMLTable? pkgSec = ManifestToml.optionalTable(pkgDoc, "package");
-					if (pkgSec != null) {
-						string pkgName = ManifestToml.optionalString(pkgSec, "name", "").trim();
-						if (!pkgName.isEmpty()) {
-							self.packageToLayer.put(pkgName, layerName);
-						}
-					}
-				} catch (string ignoredError) {
-					// Ignore unreadable member manifests during layer indexing.
-				}
-			}
+		for member in packages.entries {
+			string base = PathTools.basenameFor(member.relDir, false);
+			string layer = self.allowedDepsByLayer.has(member.relDir) ? member.relDir : base;
+			if (!self.allowedDepsByLayer.has(layer)) { continue; }
+			self.registerLayerDir(member.relDir, layer);
+			if (!member.name.isEmpty()) { self.packageToLayer.put(member.name, layer); }
+			for alias in member.aliases { self.packageToLayer.put(alias, layer); }
 		}
 	}
 
@@ -392,28 +435,6 @@ class PureChecker {
 			if (existing.relPrefix == prefix) { return; }
 		}
 		self.dirBindings.push(LayerDirectoryBinding(prefix, layerName));
-	}
-
-	class Vector<string> expandDirGlob(string rootDir, string pattern) {
-		Vector<string> result = [];
-		string norm = PureChecker.normalizeRelPath(pattern);
-		if (norm.isEmpty()) { return result; }
-		int slash = Strings.rfind(norm, "/");
-		string parentRel = slash >= 0 ? norm.substring(0, slash) : ".";
-		string leafPat = slash >= 0 ? norm.substring(slash + 1, norm.length - slash - 1) : norm;
-		string parentFull = parentRel == "." ? rootDir : PathTools.join(rootDir, parentRel);
-		if (!FileSystem.isDir(parentFull)) { return result; }
-		Vector<string> entries = FileSystem.listDir(parentFull);
-		entries.sort();
-		for name in entries {
-			if (name.startsWith(".")) { continue; }
-			if (!Glob.matches(leafPat, name)) { continue; }
-			string rel = parentRel == "." ? name : f"{parentRel}/{name}";
-			if (FileSystem.isDir(PathTools.join(rootDir, rel))) {
-				result.push(rel);
-			}
-		}
-		return result;
 	}
 
 	class bool matchesAllowPaths(string rel, Vector<string> allowPaths) {

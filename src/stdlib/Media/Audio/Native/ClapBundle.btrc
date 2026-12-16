@@ -1,0 +1,4 @@
+//! Other targets load flat libraries directly.
+class ClapBundle {
+	class string executable(string path) { return ""; }
+}

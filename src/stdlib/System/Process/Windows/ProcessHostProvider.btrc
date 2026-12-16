@@ -35,6 +35,27 @@ class NativePipeState {
 }
 
 class ProcessHostProvider {
+	// The invocation name can differ from the image path.
+	class string executablePath() {
+		// A filled buffer is truncated even when the last code unit is NUL.
+		// Retry through the Win32 extended-length path bound.
+		for (int capacity = 256; capacity <= 32768; capacity *= 2) {
+			WCHAR* wide = (WCHAR*)malloc((size_t)capacity * sizeof(WCHAR));
+			if (wide == null) { return ""; }
+			DWORD length = GetModuleFileNameW(null, wide, (DWORD)capacity);
+			if (length == 0) { free(wide); return ""; }
+			if (length >= (DWORD)capacity) { free(wide); continue; }
+			int size = WideCharToMultiByte((UINT)CP_UTF8, (DWORD)WC_ERR_INVALID_CHARS, wide, (int)length, null, 0, null, null);
+			if (size <= 0) { free(wide); return ""; }
+			var text = Bytes.zeros(size);
+			int written = WideCharToMultiByte((UINT)CP_UTF8, (DWORD)WC_ERR_INVALID_CHARS, wide, (int)length, text.rawPointer(), size, null, null);
+			free(wide);
+			return written == size ? text.toString() : "";
+		}
+		return "";
+	}
+	class void lowerPriority() {}
+
 	/* A Windows exit code is the child's own DWORD, bit for bit; there is no
 	 * wait status to decode. */
 	class int exitCode(int raw) { return raw; }
@@ -347,6 +368,28 @@ class ProcessHostProvider {
 			free(raw);
 		}
 		return out;
+	}
+
+	class int receiveInput(Bytes input, long long deadline) {
+		HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+		if (pipe == null || pipe == INVALID_HANDLE_VALUE) { throw "Missing command pipe"; }
+		char buffer[8192];
+		while (deadline <= 0LL || MonotonicClock.before(deadline)) {
+			DWORD available = 0;
+			if (!PeekNamedPipe(pipe, null, 0, null, &available, null)) {
+				if (GetLastError() == ERROR_BROKEN_PIPE) { return 0; }
+				throw "Cannot inspect command pipe";
+			}
+			if (available == 0) { Sleep(1); continue; }
+			DWORD count = 0;
+			if (!ReadFile(pipe, buffer, available < 8192 ? available : (DWORD)8192, &count, null)) {
+				if (GetLastError() == ERROR_BROKEN_PIPE) { return 0; }
+				throw "Cannot read command pipe";
+			}
+			if (count > 0) { input.appendRaw(buffer, (int)count); }
+			return (int)count;
+		}
+		return -1;
 	}
 
 	class Bytes? readPipe(NativePipeState state, long long deadline = 0LL) {

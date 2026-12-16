@@ -1,22 +1,317 @@
+import Library.Core.Math;
 import Library.Core.Collections.Map;
+import Library.Core.Collections.Set;
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
 import Library.UI.Native.ControlEventQueue;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.Menu;
+import Library.UI.Native.ViewportMetrics;
+import Library.UI.Native.MacOS.MacOSRunLoop;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSMenu;
+import Library.UI.Native.MacOS.MacOSTextField;
 import Library.UI.Native.MacOS.MacOSViewState;
+import Library.UI.Native.MacOS.MacOSViewInput;
+
+/* One toolbar command has one overflow action. A singleton toggle is a
+ * checked entry, not a group with a submenu containing the same command. */
+class MacOSToolbarOverflow implements IAppKitMenuItemAction {
+	private weak MacOSToolbarItem? _item;
+	public MacOSToolbarOverflow(MacOSToolbarItem item) { self._item = item; }
+	public void invoke() {
+		var item = self._item;
+		if (item != null) { item.capture(true); }
+	}
+}
+
+class MacOSToolbarSearch implements IAppKitNotificationObserver {
+	private weak MacOSToolbar? _owner;
+	private NSSearchToolbarItem _item;
+	private double _preferredWidth;
+	private double _fittedAt = 0.0;
+	private double _edge;
+	private bool _editing = false;
+	private bool _promoting = false;
+	private NSView? _returnFocus = null;
+	private string? _capturedText;
+	private string _deliveredText = "";
+	private bool _delivering = false;
+	private bool _publishing = false;
+	private bool _composing = false;
+	public weak MacOSToolbarItem? target = null;
+	private ToolbarItemPriority _priority = TOOLBAR_PRIORITY_NORMAL;
+
+	public MacOSToolbarSearch(MacOSToolbar owner, NSSearchToolbarItem item, NSWindow window, CallbackScope scope) {
+		self._owner = owner;
+		self._item = item;
+		var field = item.searchField();
+		self._preferredWidth = item.preferredWidthForSearchField();
+		self._edge = Math.maxDouble(ControlMetrics.minimumHitTarget(), field.fittingSize().height);
+		var center = NSNotificationCenter.defaultCenter();
+		center.addObserverForName(NSControlTextDidBeginEditingNotification, field, null, self, scope);
+		center.addObserverForName(NSControlTextDidChangeNotification, field, null, self, scope);
+		center.addObserverForName(NSControlTextDidEndEditingNotification, field, null, self, scope);
+		center.addObserverForName(NSWindowDidResizeNotification, window, null, self, scope);
+	}
+
+	// A disabled field has no keyboard destination. Let usable commands
+	// stay inline, then restore the caller's priority on reactivation.
+	public void setPriority(ToolbarItemPriority priority) {
+		self._priority = priority;
+		self.restorePriority();
+	}
+
+	public void restorePriority() {
+		if (self._editing) { return; }
+		NSToolbarItem command = self._item;
+		MacOSToolbarItem.applyPriority(command, command.isEnabled() ? self._priority : TOOLBAR_PRIORITY_LOW);
+	}
+
+	private void releaseSearch() {
+		self._returnFocus = null;
+		self._composing = false;
+		if (!self._editing) { return; }
+		self._editing = false;
+		self._fittedAt = 0.0;
+		self.restorePriority();
+		self._item.setPreferredWidthForSearchField(self._preferredWidth);
+	}
+
+	// AppKit shares a field editor between controls. The responder's class
+	// alone cannot distinguish Find from a document or inspector text field.
+	public bool ownsEditor(NSWindow window, NSTextView editor) {
+		NSToolbarItem item = self._item;
+		var field = self._item.searchField();
+		return item.isEnabled() && field.window() == window && (NSTextView?)field.currentEditor() == editor;
+	}
+
+	private bool hasFocus(NSWindow window) {
+		var editor = (NSTextView?)window.firstResponder();
+		return editor != null && self.ownsEditor(window, editor);
+	}
+
+	// AppKit's shared field editor can represent a different control by
+	// the time Find closes. Only restore a visible view in this document.
+	private NSView? destination(NSWindow window, NSView? view) {
+		var content = window.contentView();
+		if (content == null || view == null || view.window() != window || !view.isDescendantOf(content)) { return null; }
+		var control = (NSControl?)view;
+		if (control != null && !control.isEnabled()) { return null; }
+		var bounds = view.visibleRect();
+		if (view.isHiddenOrHasHiddenAncestor() || bounds.size.width <= 0.0 || bounds.size.height <= 0.0) { return null; }
+		return view;
+	}
+
+	public void deactivate() {
+		self._publishing = true;
+		try { self.endInteraction(); }
+		finally { self._publishing = false; }
+	}
+
+	private void endInteraction() {
+		var field = self._item.searchField();
+		var window = field.window();
+		var previous = self._returnFocus;
+		bool focused = window != null && self.hasFocus(window);
+		if (focused || self._editing) { self._item.endSearchInteraction(); }
+		self.releaseSearch();
+		// Ending the search can deliver its own action. Discard that draft,
+		// including changes captured while the field was leaving overflow.
+		self._capturedText = null;
+		self.restoreIdleText();
+		if (!focused || window == null) { return; }
+		// Native tracking may already have handed off to another editor.
+		var current = (NSView?)window.firstResponder();
+		if (current != null && current != field && current != (NSView?)field.currentEditor()) { return; }
+		var target = self.destination(window, previous);
+		if (target != null && window.makeFirstResponder(target)) { return; }
+		if (current != null) { window.makeFirstResponder(null); }
+	}
+
+	// A toolbar item can leave the visible list without receiving a final
+	// editing notification. Reconcile only a detached or idle editor.
+	public void restoreIdleText() {
+		var field = self._item.searchField();
+		if (field.currentEditor() != null) { return; }
+		string text = self.currentText();
+		if (AppKitText.ownedValue(field.stringValue()) != text) { field.setStringValue(AppKitText.nativeValue(text)); }
+	}
+
+	public string currentText() { return self._capturedText ?? self._deliveredText; }
+
+	public bool captureDraft() {
+		if (self._publishing) { return false; }
+		var field = self._item.searchField();
+		var editor = (NSTextView?)field.currentEditor();
+		self._composing = editor != null && editor.hasMarkedText();
+		if (self._composing) { return false; }
+		string text = AppKitText.ownedValue(field.stringValue());
+		if (self.currentText() == text) { return false; }
+		self._capturedText = text;
+		return true;
+	}
+
+	public void deliver(IToolbarHandler handler, ToolbarEvent event) {
+		self._deliveredText = event.text;
+		self._delivering = true;
+		try { handler.toolbarEvent(event); }
+		finally { self._delivering = false; }
+	}
+
+	/// True means an older capture must be retired from the semantic queue.
+	public bool replaceText(string text) {
+		if (self._deliveredText == text && (self._delivering || self._capturedText == null)) { return false; }
+		bool replace = self.currentText() != text;
+		bool retire = self._capturedText != null;
+		self._deliveredText = text;
+		self._capturedText = null;
+		// Undo may already have returned the native draft to the new model.
+		if (!replace) { return retire; }
+		var field = self._item.searchField();
+		bool editing = field.currentEditor() != null;
+		var previous = self._returnFocus;
+		self._publishing = true;
+		try {
+			if (editing) { field.abortEditing(); }
+			field.setStringValue(AppKitText.nativeValue(text));
+			if (editing) {
+				self.focusSearch();
+				if (self._editing) { self._returnFocus = previous; }
+			}
+		} finally { self._publishing = false; }
+		return retire;
+	}
+
+	// A symbol, a translated text button and a segmented control do not
+	// reserve the same width. Let AppKit place them before shortening Find.
+	private void fitEditor(MacOSToolbar owner, NSView content, bool expand) {
+		var frame = content.superview();
+		if (frame == null) { return; }
+		NSToolbarItem item = self._item;
+		double viewport = content.bounds().size.width;
+		double available = Math.maxDouble(self._edge, viewport - 2.0 * self._edge);
+		double minimum = Math.minDouble(available, ControlMetrics.searchWidth(self._edge));
+		// Once a narrower layout has displaced a command, do not inflate
+		// the editor again on every shrinking live-resize notification.
+		if (expand && viewport > self._fittedAt) {
+			double width = Math.maxDouble(minimum, Math.minDouble(self._preferredWidth, available));
+			if (self._item.preferredWidthForSearchField() != width) { self._item.setPreferredWidthForSearchField(width); }
+		}
+		self._fittedAt = viewport;
+		frame.layoutSubtreeIfNeeded();
+		if (self._item.preferredWidthForSearchField() > minimum && (!item.isVisible() || owner.priorityItemClipped())) {
+			self._item.setPreferredWidthForSearchField(minimum);
+			frame.layoutSubtreeIfNeeded();
+		}
+		// A normal search field can still split Back and Forward after
+		// AppKit has moved ordinary commands into More. Keep room for the
+		// magnifier, insertion point and clear button. Only accept this
+		// tighter fit when the whole navigation group comes back.
+		double compact = 3.0 * self._edge;
+		double previous = self._item.preferredWidthForSearchField();
+		if (previous <= compact || !owner.priorityItemClipped(true)) { return; }
+		self._item.setPreferredWidthForSearchField(compact);
+		frame.layoutSubtreeIfNeeded();
+		if (!item.isVisible() || owner.priorityItemClipped(true)) {
+			self._item.setPreferredWidthForSearchField(previous);
+			frame.layoutSubtreeIfNeeded();
+		}
+	}
+
+	public void invoke(NSNotification note) {
+		if (self._promoting) { return; }
+		var owner = self._owner;
+		if (owner == null || !owner.isOpen()) { return; }
+		try {
+			if (note.name() == NSControlTextDidChangeNotification) {
+				// Target action and control notification may both describe this
+				// change. captureDraft compares the text before publishing.
+				var command = self.target;
+				if (command != null) { command.invoke(); }
+				return;
+			}
+			if (note.name() == NSControlTextDidEndEditingNotification) {
+				// A committed candidate can have the same spelling as its
+				// marked text. AppKit need not send another change action.
+				var command = self.target;
+				if (self._composing && command != null) { command.invoke(); }
+				self.releaseSearch();
+				return;
+			}
+			self.updateEditor(false);
+		} catch (string error) { owner.failed(error); }
+	}
+
+	// Navigation, selection and locale can change without a window resize.
+	// Relayout must never reveal a hidden toolbar or steal keyboard focus.
+	public void placementChanged() {
+		if (self._editing) { self._fittedAt = 0.0; self.updateEditor(false); }
+	}
+
+	public void focusSearch() { self.updateEditor(true); }
+
+	private void updateEditor(bool requestFocus) {
+		var owner = self._owner;
+		if (self._promoting || owner == null || !owner.isOpen()) { return; }
+		var window = owner.window();
+		if (window == null) { return; }
+		NSToolbarItem item = self._item;
+		if (!item.isEnabled()) { self.releaseSearch(); return; }
+		bool focused = self.hasFocus(window);
+		var toolbar = item.toolbar();
+		if (!requestFocus && !focused) { self.releaseSearch(); return; }
+		if (requestFocus && focused && self._editing && toolbar != null && toolbar.isVisible() && item.isVisible()) { return; }
+		if (!focused) { self._returnFocus = self.destination(window, MacOSViewInput.documentResponder(window)); }
+
+		// Each layout and beginSearchInteraction can synchronously emit
+		// resize or editing notifications. Only the outer request owns focus.
+		self._promoting = true;
+		try {
+			if (requestFocus && toolbar != null && !toolbar.isVisible()) { toolbar.setVisible(true); }
+			if (!self._editing) {
+				self._editing = true;
+				item.setVisibilityPriority(NSToolbarItemVisibilityPriorityUser - 1);
+			}
+			var content = window.contentView();
+			if (content != null) { self.fitEditor(owner, content, true); }
+			if (!requestFocus || self.hasFocus(window)) { return; }
+			self.restoreIdleText();
+			var previous = (NSTextView?)window.firstResponder();
+			self._item.beginSearchInteraction();
+			if (!self.hasFocus(window)) {
+				// A validating editor may refuse to resign. Never ask twice.
+				if (previous != null && (NSTextView?)window.firstResponder() == previous) { return; }
+				var field = self._item.searchField();
+				if (item.isVisible() && field.window() == window) { window.makeFirstResponder(field); }
+			}
+			// A collapsed magnifier acquires its full preferred width only
+			// after AppKit installs the field editor. Keep its marked range.
+			if (content != null && self.hasFocus(window)) { self.fitEditor(owner, content, false); }
+		} finally {
+			self._promoting = false;
+			if (!self.hasFocus(window)) { self.releaseSearch(); }
+		}
+	}
+
+}
 
 /* AppKit targets only capture state. Each subscription receives its own
  * ordered records through the window's semantic queue after native dispatch. */
 class MacOSToolbarItem implements IAppKitToolbarAction, IAppKitToolbarSearch {
 	private weak MacOSToolbar? _owner;
 	private string _id;
-	private string _lastText = "";
+	private bool _navigation = false;
+	private bool _placed = false;
+	private bool _explicitPriority = false;
+	private ToolbarItemPriority _priority = TOOLBAR_PRIORITY_NORMAL;
+	private NSMenuItem? _overflow = null;
+	public MacOSToolbarSearch? search;
+	public MacOSMenuSession? menu;
 	public NSToolbarItem native;
 	public ToolbarEventKind kind;
+	public long long generation = 0LL;
 
 	public MacOSToolbarItem(MacOSToolbar owner, string id, NSToolbarItem item, ToolbarEventKind kind) {
 		self._owner = owner;
@@ -25,27 +320,188 @@ class MacOSToolbarItem implements IAppKitToolbarAction, IAppKitToolbarSearch {
 		self.kind = kind;
 	}
 
-	public void setSearchText(string text) {
-		var field = self.native.btrcSearchField();
-		if (field == null) { throw f"Toolbar item '{self._id}' is not a search field"; }
-		if (self._lastText == text) { return; }
-		self._lastText = text;
-		field.setStringValue(AppKitText.nativeValue(text));
+	public NSSearchToolbarItem searchItem() {
+		var item = (NSSearchToolbarItem?)self.native;
+		if (item == null) { throw f"Toolbar item '{self._id}' is not a search field"; }
+		return item;
 	}
 
-	public void invoke() {
+	private NSToolbarItemGroup toggleItem() {
+		var item = (NSToolbarItemGroup?)self.native;
+		if (self.kind != TOOLBAR_TOGGLE_CHANGED || item == null) { throw f"Toolbar item '{self._id}' is not a toggle"; }
+		return item;
+	}
+
+	public void installOverflow(CallbackScope scope) {
+		var action = NSMenuItem.new();
+		if (action == null) { throw "Cannot create a toolbar overflow action"; }
+		action.setTitle(self.native.label());
+		action.setTarget(MacOSToolbarOverflow(self), scope);
+		self.native.setMenuFormRepresentation(action);
+		self._overflow = action;
+		if (self.kind == TOOLBAR_TOGGLE_CHANGED) { self.markOverflow(self.toggleItem().isSelectedAtIndex(0L)); }
+	}
+
+	private void markOverflow(bool checked) {
+		var action = self._overflow;
+		if (action != null) { action.setState(checked ? NSControlStateValueOn : NSControlStateValueOff); }
+	}
+
+	public void setChecked(bool checked) {
+		var item = self.toggleItem();
+		if (item.isSelectedAtIndex(0L) != checked) {
+			item.setSelected(checked, 0L);
+			self.markOverflow(checked);
+		}
+		if (!self._navigation) { self.updatePlacement(); }
+	}
+
+	public void setLabel(NSString label) {
+		self.native.btrcSetLabel(label);
+		var action = self._overflow;
+		if (action != null) { action.setTitle(label); }
+		// Localized navigation can change the reserved width while the
+		// document and the active editor remain at the same size.
+		var owner = self._owner;
+		if (owner != null && self.reservesSpace()) { owner.placementChanged(); }
+	}
+
+	public void setEnabled(bool enabled) {
+		if (self.native.isEnabled() == enabled) { return; }
+		var find = self.search;
+		if (find != null) {
+			if (!enabled) { find.deactivate(); }
+			self.searchItem().searchField().setEnabled(enabled);
+		}
+		var action = self._overflow;
+		if (action != null) { action.setEnabled(enabled); }
+		self.native.setEnabled(enabled);
+		if (find != null) {
+			find.restorePriority();
+			if (enabled) { find.restoreIdleText(); }
+		}
+		if (!self._navigation) { self.updatePlacement(); }
+		var session = self.menu;
+		if (session != null) { session.setEnabled(enabled); }
+		// Ending a native edit can itself send a final action. Retire it
+		// too, even if the application re-enables this item immediately.
+		var owner = self._owner;
+		if (self._navigation && owner != null) { owner.refreshNavigation(); }
+		if (!enabled && owner != null) { owner.renew(self); }
+	}
+
+	public void updatePlacement(bool navigationAvailable = false) {
+		if (self._explicitPriority || self.search != null) { return; }
+		ToolbarItemPriority priority = self.native.isEnabled() ? TOOLBAR_PRIORITY_NORMAL : TOOLBAR_PRIORITY_LOW;
+		if (self._navigation) { priority = navigationAvailable ? TOOLBAR_PRIORITY_HIGH : TOOLBAR_PRIORITY_LOW; }
+		else if (self.kind == TOOLBAR_TOGGLE_CHANGED && self.native.isEnabled() && self.toggleItem().isSelectedAtIndex(0L)) {
+			// Keep a selected mode or the way back out of an open inspector
+			// before ordinary commands, below explicit priorities and navigation.
+			priority = TOOLBAR_PRIORITY_HIGH;
+		}
+		if (!self._placed || priority != self._priority) {
+			bool wasHigh = self._priority == TOOLBAR_PRIORITY_HIGH;
+			if (priority == TOOLBAR_PRIORITY_HIGH && !self._navigation) {
+				self.native.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh - 1);
+			} else { MacOSToolbarItem.applyPriority(self.native, priority); }
+			self._priority = priority;
+			self._placed = true;
+			var owner = self._owner;
+			if (!self._navigation && self.generation != 0LL && owner != null && (wasHigh || priority == TOOLBAR_PRIORITY_HIGH)) { owner.placementChanged(); }
+		}
+	}
+
+	public bool isNavigation() { return self._navigation; }
+
+	public bool reservesSpace() {
+		if (self.search != null || self._priority == TOOLBAR_PRIORITY_LOW) { return false; }
+		return self._navigation || self._priority == TOOLBAR_PRIORITY_HIGH;
+	}
+
+	public bool setNavigation(bool navigation) {
+		if (navigation == self._navigation) { return false; }
+		self.native.setNavigational(navigation);
+		self._navigation = navigation;
+		self._placed = false;
+		if (!navigation) { self.updatePlacement(); }
+		return true;
+	}
+
+	public void setPriority(ToolbarItemPriority priority) {
+		var find = self.search;
+		if (find != null) { find.setPriority(priority); return; }
+		bool changed = self._priority != priority || !self._explicitPriority;
+		self._explicitPriority = true;
+		MacOSToolbarItem.applyPriority(self.native, priority);
+		self._priority = priority;
+		var owner = self._owner;
+		if (changed && owner != null) { owner.placementChanged(); }
+	}
+
+	class void applyPriority(NSToolbarItem item, ToolbarItemPriority priority) {
+		if (priority == TOOLBAR_PRIORITY_HIGH) { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh); }
+		else if (priority == TOOLBAR_PRIORITY_LOW) { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityLow); }
+		else { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityStandard); }
+	}
+
+	public void focusSearch() {
+		var search = self.search;
+		if (search == null) { throw f"Toolbar item '{self._id}' is not a search field"; }
+		search.focusSearch();
+	}
+
+	public void setSearchText(string text) {
+		var find = self.search;
+		if (find == null) { throw f"Toolbar item '{self._id}' is not a search field"; }
+		var owner = self._owner;
+		if (find.replaceText(text) && owner != null) { owner.renew(self); }
+	}
+
+	public void deliver(IToolbarHandler handler, ToolbarEvent event) {
+		var find = self.search;
+		if (find != null) { find.deliver(handler, event); return; }
+		handler.toolbarEvent(event);
+		var owner = self._owner;
+		if (owner != null && owner.isOpen() && !self._navigation) { self.updatePlacement(); }
+	}
+
+	public void invoke() { self.capture(false); }
+
+	public void capture(bool fromOverflow) {
 		var owner = self._owner;
 		if (owner == null || !owner.isOpen() || !self.native.isEnabled()) { return; }
 		try {
-			var field = self.native.btrcSearchField();
-			if (field != null) {
-				string text = AppKitText.ownedValue(field.stringValue());
-				if (self._lastText == text) { return; }
-				self._lastText = text;
+			var find = self.search;
+			if (fromOverflow && find != null) { find.focusSearch(); return; }
+			if (find != null && !find.captureDraft()) { return; }
+			bool checked = false;
+			if (self.kind == TOOLBAR_TOGGLE_CHANGED) {
+				var item = self.toggleItem();
+				checked = item.isSelectedAtIndex(0L);
+				// Inline clicks have already changed the segment. A menu
+				// choice changes it here, without reflow during tracking.
+				if (fromOverflow) { checked = !checked; item.setSelected(checked, 0L); }
+				self.markOverflow(checked);
 			}
-			bool checked = self.kind == TOOLBAR_TOGGLE_CHANGED && self.native.btrcChecked();
-			owner.capture(ToolbarEvent(self.kind, self._id, checked, self._lastText));
+			owner.capture(ToolbarEvent(self.kind, self._id, checked, find == null ? "" : find.currentText()), self.generation);
 		} catch (string error) { owner.failed(error); }
+	}
+}
+
+/* Update the accepted query and toggle placement only after native tracking.
+ * Command rejection may restore the old selection during delivery. */
+class MacOSToolbarObserver implements IToolbarHandler {
+	private weak MacOSToolbar? _owner;
+	private IToolbarHandler _handler;
+
+	public MacOSToolbarObserver(MacOSToolbar owner, IToolbarHandler handler) {
+		self._owner = owner;
+		self._handler = handler;
+	}
+
+	public void toolbarEvent(ToolbarEvent event) {
+		var owner = self._owner;
+		if (owner != null && owner.isOpen()) { owner.deliverChange(self._handler, event); }
 	}
 }
 
@@ -63,13 +519,18 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	private weak IApplication? _application;
 	private NSWindow? _window;
 	private bool _ownsSearchRow = false;
+	private Vector<MacOSToolbarItem> _commands = [];
+	private bool _navigationAvailable = false;
 	private BTRCWindowToolbar _bar;
 	private MacOSViewContext _context;
 	private ControlEventQueue _queue;
 	private CallbackScope _scope = CallbackScope();
 	private Map<string, MacOSToolbarItem> _items = {};
+	private Vector<MacOSToolbarSearch> _searches = [];
 	private Vector<MacOSToolbarSubscription> _subscriptions = [];
 	private long long _interaction = 0LL;
+	private long long _nextGeneration = 0LL;
+	private Set<long long> _current = {};
 
 	public MacOSToolbar(IApplication application, NSWindow window, MacOSViewContext context, ControlEventQueue queue) {
 		var bar = BTRCWindowToolbar.new();
@@ -90,6 +551,17 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	public double contentInset() { return 0.0; }
 
 	public bool isOpen() { return self._window != null; }
+
+	public NSWindow? window() { return self._window; }
+
+	public bool ownsEditor(NSTextView editor) {
+		var window = self._window;
+		if (window == null || !editor.isFieldEditor()) { return false; }
+		for (int i = 0; i < self._searches.length; i++) {
+			if (self._searches.get(i).ownsEditor(window, editor)) { return true; }
+		}
+		return false;
+	}
 
 	private void requireOpen() {
 		if (!NSThread.isMainThread()) { throw "AppKit toolbars require the main thread"; }
@@ -114,13 +586,27 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 		return NSImage.imageWithSystemSymbolName(AppKitText.nativeValue(symbol), AppKitText.nativeValue(label));
 	}
 
-	private void append(string id, NSToolbarItem item, ToolbarEventKind kind, bool menu = false) {
+	private void append(string id, NSToolbarItem item, ToolbarEventKind kind, MacOSMenuSession? menu = null, MacOSToolbarSearch? search = null, bool checked = false) {
 		var target = MacOSToolbarItem(self, id, item, kind);
-		var field = item.btrcSearchField();
-		if (field != null) { field.setTarget(target, self._scope); }
-		else if (!menu) { item.setTarget(target, self._scope); }
+		if (search != null) {
+			target.search = search;
+			search.target = target;
+			target.searchItem().searchField().setTarget(target, self._scope);
+		} else if (menu != null) {
+			target.menu = menu;
+		} else { item.setTarget(target, self._scope); }
+		if (kind == TOOLBAR_TOGGLE_CHANGED) { target.setChecked(checked); }
+		// Commands in AppKit's separate navigation area also need the
+		// live title, enabled state and original target in the overflow
+		// menu. NSMenuToolbarItem already owns its own submenu.
+		if (menu == null) { target.installOverflow(self._scope); }
+		self.renew(target);
 		self._bar.appendItem(item);
 		self._items.put(id, target);
+		if (search == null) {
+			self._commands.push(target);
+			if (target.reservesSpace()) { self.placementChanged(); }
+		}
 	}
 
 	public void addButton(string id, string label, string symbol, string toolTip) {
@@ -131,8 +617,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 
 	public void addToggle(string id, string label, string symbol, bool checked) {
 		var item = NSToolbarItem.btrcCommand(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), true);
-		item.btrcSetChecked(checked);
-		self.append(id, item, TOOLBAR_TOGGLE_CHANGED);
+		self.append(id, item, TOOLBAR_TOGGLE_CHANGED, checked=checked);
 	}
 
 	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) {
@@ -145,21 +630,42 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 		try {
 			owner.track(session);
 			self._scope.track(session);
-			var item = NSToolbarItem.btrcMenu(identifier, session.build(menu));
-			item.setImage(MacOSToolbar.symbolImage(symbol, label));
-			item.btrcSetLabel(AppKitText.nativeValue(label));
-			self.append(id, item, TOOLBAR_ITEM_PRESSED, true);
+			var item = NSMenuToolbarItem.initWithItemIdentifier(identifier);
+			if (item == null) { throw "Cannot create a toolbar menu"; }
+			item.setMenu(session.build(menu, true));
+			NSToolbarItem command = item;
+			command.setImage(MacOSToolbar.symbolImage(symbol, label));
+			command.btrcSetLabel(AppKitText.nativeValue(label));
+			self.append(id, command, TOOLBAR_ITEM_PRESSED, session);
 		} catch (string error) { session.cancel(); throw error; }
 		return session;
 	}
 
+	public bool setItemMenu(string id, Menu menu) {
+		var target = self.item(id);
+		var item = (NSMenuToolbarItem?)target.native;
+		var session = target.menu;
+		if (item == null || session == null || menu == null) { throw f"Toolbar item '{id}' needs a menu"; }
+		if (!session.isOpen()) { return false; }
+		var replacement = session.refresh(menu);
+		if (replacement != null) { item.setMenu(replacement); }
+		return true;
+	}
+
 	public void addSearch(string id, string placeholder) {
-		var item = NSToolbarItem.btrcSearch(self.identifier(id));
-		item.btrcSetLabel(AppKitText.nativeValue(placeholder));
-		self.append(id, item, TOOLBAR_SEARCH_CHANGED);
-		// A changing document name must not move actions or collapse the search field.
+		var item = NSSearchToolbarItem.initWithItemIdentifier(self.identifier(id));
+		if (item == null) { throw "Cannot create a toolbar search field"; }
+		item.setResignsFirstResponderWithCancel(false);
+		item.searchField().setSendsSearchStringImmediately(true);
 		var window = self._window;
-		if (window != null && window.toolbarStyle() == NSWindowToolbarStyleAutomatic) {
+		if (window == null) { throw "The toolbar is closed"; }
+		NSToolbarItem command = item;
+		command.btrcSetLabel(AppKitText.nativeValue(placeholder));
+		var search = MacOSToolbarSearch(self, item, window, self._scope);
+		self.append(id, command, TOOLBAR_SEARCH_CHANGED, search=search);
+		self._searches.push(search);
+		// A changing document name must not move actions or collapse the search field.
+		if (window.toolbarStyle() == NSWindowToolbarStyleAutomatic) {
 			window.setToolbarStyle(NSWindowToolbarStyleExpanded);
 			self._ownsSearchRow = true;
 		}
@@ -167,12 +673,45 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 
 	public void setSearchText(string id, string text) { self.item(id).setSearchText(text); }
 
-	public void setItemPriority(string id, ToolbarItemPriority priority) {
-		var item = self.item(id).native;
-		if (priority == TOOLBAR_PRIORITY_HIGH) { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh); }
-		else if (priority == TOOLBAR_PRIORITY_LOW) { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityLow); }
-		else { item.setVisibilityPriority(NSToolbarItemVisibilityPriorityStandard); }
+	public void focusSearch(string id) { self.item(id).focusSearch(); }
+
+	// Reserve both directions even at the beginning or end of a sequence.
+	// A workspace with no available direction can use that space for Find.
+	// Resolve the priorities before asking AppKit which commands fit.
+	public void refreshNavigation(bool placementChanged = false) {
+		bool available = false;
+		for item in self._commands {
+			if (item.isNavigation() && item.native.isEnabled()) { available = true; break; }
+		}
+		// Moving away from an endpoint changes enabled state, but the pair
+		// already has its reserved space. Keep the editor where it is.
+		if (!placementChanged && self._navigationAvailable == available) { return; }
+		self._navigationAvailable = available;
+		for item in self._commands {
+			if (item.isNavigation()) { item.updatePlacement(available); }
+		}
+		self.placementChanged();
 	}
+
+	public void placementChanged() {
+		for search in self._searches { search.placementChanged(); }
+	}
+
+	public bool priorityItemClipped(bool navigationOnly = false) {
+		for item in self._commands {
+			if (navigationOnly && !item.isNavigation()) { continue; }
+			if (item.reservesSpace() && !item.native.isVisible()) { return true; }
+		}
+		return false;
+	}
+
+	public void setItemNavigation(string id, bool navigation) {
+		var item = self.item(id);
+		if (!item.setNavigation(navigation)) { return; }
+		self.refreshNavigation(true);
+	}
+
+	public void setItemPriority(string id, ToolbarItemPriority priority) { self.item(id).setPriority(priority); }
 
 	public void addSpace(bool flexible) { self.requireOpen(); self._bar.appendSpace(flexible); }
 
@@ -180,28 +719,25 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	 * separates adjacent groups and lets the system style them. */
 	public void addSeparator() { self.addSpace(false); }
 
-	public void setItemEnabled(string id, bool enabled) {
-		var native = self.item(id).native;
-		native.setEnabled(enabled);
-		var field = native.btrcSearchField();
-		if (field != null) { field.setEnabled(enabled); }
-	}
+	public void setItemEnabled(string id, bool enabled) { self.item(id).setEnabled(enabled); }
 
-	public void setItemChecked(string id, bool checked) {
-		var item = self.item(id);
-		if (item.kind != TOOLBAR_TOGGLE_CHANGED) { throw f"Toolbar item '{id}' is not a toggle"; }
-		item.native.btrcSetChecked(checked);
-	}
+	public void setItemChecked(string id, bool checked) { self.item(id).setChecked(checked); }
 
-	public void setItemLabel(string id, string label) { self.item(id).native.btrcSetLabel(AppKitText.nativeValue(label)); }
+	public void setItemLabel(string id, string label) { self.item(id).setLabel(AppKitText.nativeValue(label)); }
 
 	public bool hasItem(string id) { return self._items.has(id); }
 
 	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_ITEM_PRESSED, handler, owner); }
 
-	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_TOGGLE_CHANGED, handler, owner); }
+	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) {
+		return self.observe(TOOLBAR_TOGGLE_CHANGED, MacOSToolbarObserver(self, handler), owner);
+	}
 
-	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) { return self.observe(TOOLBAR_SEARCH_CHANGED, handler, owner); }
+	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) {
+		return self.observe(TOOLBAR_SEARCH_CHANGED, MacOSToolbarObserver(self, handler), owner);
+	}
+
+	public void deliverChange(IToolbarHandler handler, ToolbarEvent event) { self.item(event.itemId).deliver(handler, event); }
 
 	private ICallbackRegistration observe(ToolbarEventKind kind, IToolbarHandler handler, CallbackScope owner) {
 		self.requireOpen();
@@ -220,17 +756,30 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 
 	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
 
-	public ControlEventDisposition admission(long long generation) { return self.isOpen() ? CONTROL_EVENT_DELIVERED : CONTROL_EVENT_CLOSED; }
+	/* Registrations span the whole bar, but replacing a query or disabling
+	 * one item must never drop a queued press on another item. Keep one
+	 * active generation per item, independent of its overflow position. */
+	public void renew(MacOSToolbarItem item) {
+		if (item.generation != 0LL) { self._current.remove(item.generation); }
+		self._nextGeneration++;
+		item.generation = self._nextGeneration;
+		self._current.add(item.generation);
+	}
+
+	public ControlEventDisposition admission(long long generation) {
+		if (!self.isOpen()) { return CONTROL_EVENT_CLOSED; }
+		return self._current.contains(generation) ? CONTROL_EVENT_DELIVERED : CONTROL_EVENT_STALE_GENERATION;
+	}
 
 	public void failed(string error) { self._context.recordNativeFailure(error); }
 
-	public void capture(ToolbarEvent event) {
+	public void capture(ToolbarEvent event, long long generation) {
 		self._interaction++;
 		for entry in self._subscriptions {
 			if (entry.kind != event.kind || !entry.channel.isOpen()) { continue; }
 			var ticket = entry.channel.beginInteraction();
 			if (ticket == null) { throw "Toolbar event capacity exhausted"; }
-			try { entry.channel.publishTerminal(event, 1LL, self._interaction, ticket); }
+			try { entry.channel.publishTerminal(event, generation, self._interaction, ticket); }
 			catch (string error) { ticket.retire(); throw error; }
 		}
 	}
@@ -245,7 +794,10 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 				window.setToolbarStyle(NSWindowToolbarStyleAutomatic);
 			}
 			self._subscriptions.clear();
+			self._commands.clear();
+			self._searches.clear();
 			self._items.clear();
+			self._current.clear();
 		}
 		return self._scope.cancel();
 	}

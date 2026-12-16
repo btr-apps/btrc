@@ -102,6 +102,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private bool _displayFrameActive = false;
 	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
 	private Vector<DisplayFrameRegistration> _displayFrameRegistrations = [];
+	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
 	private WindowPresentationTracker _presentations = WindowPresentationTracker(GPU_PRESENTATION_SOURCE_WEB);
 	private bool _liveResizing = false;
 	private int _batchDepth = 0;
@@ -270,11 +271,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		self.requestClose(WINDOW_CLOSE_NATIVE_REQUEST);
 	}
 
-	private bool hasLiveDisplayFrameHandlers() {
-		for reg in self._displayFrameRegistrations {
-			if (reg.isOpen()) { return true; }
-		}
-		return false;
+	private bool needsDisplayFrame() {
+		return DisplayFrameRegistration.needed(self._displayFrameRegistrations, self._displayFrameActive);
 	}
 
 	private void pruneDisplayFrameHandlers() {
@@ -289,22 +287,16 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public void displayFrameHandlersChanged() {
 		if (!self._open || self._elementId <= 0) { return; }
 		self.pruneDisplayFrameHandlers();
-		bool shouldRun = self._displayFrameActive && self.hasLiveDisplayFrameHandlers();
+		bool shouldRun = self.needsDisplayFrame();
 		btrcWebDomWindowSetDisplayFrameActive(self._elementId, shouldRun);
 	}
 
 	/// Delivers a display-frame tick to all live display-frame handlers on this window.
 	public void handleDisplayFrame(DisplayFrameEvent event) {
-		if (!self._open || !self._displayFrameActive) { return; }
+		if (!self._open || !self.needsDisplayFrame()) { return; }
 		self._presentations.beginDisplayFrame(event.timestampNs);
-		Vector<DisplayFrameRegistration> snapshot = [];
-		for reg in self._displayFrameRegistrations {
-			if (reg.isOpen()) { snapshot.push(reg); }
-		}
-		for reg in snapshot {
-			if (!self._open || !self._displayFrameActive) { break; }
-			reg.invoke(event);
-		}
+		DisplayFrameRegistration.dispatch(self, self._displayFrameRegistrations, self._displayFrameSnapshot, event);
+		self._displayFrameSnapshot.clear();
 		long long submittedNs = MonotonicClock.nanoseconds();
 		self._presentations.endDisplayFrame(submittedNs, event.targetTimestampNs, event.refreshRateMillihertz, 1ULL);
 		self.displayFrameHandlersChanged();

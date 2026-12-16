@@ -179,7 +179,6 @@ class RealtimeIRVerifier {
 	}
 
 	private void fail(string operation, string path) {
-		fprintf(stderr, "internal compiler error: IR realtime backstop rejected %s via %s\n", operation, path);
-		exit(1);
+		throw f"internal compiler error: IR realtime backstop rejected {operation} via {path}";
 	}
 }

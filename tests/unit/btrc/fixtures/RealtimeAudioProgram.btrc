@@ -1,3 +1,6 @@
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.RuntimeCounters;
 import Library.Media.Audio.RealtimeAudio;
 
 #include <assert.h>
@@ -31,7 +34,188 @@ struct GainContext {
 	context->flags = block.flags;
 }
 
+int recordingSamples() {
+	// One preroll frame, two captured frames, a missing frame, and a late
+	// fourth frame. All microphones must keep the same hole in their take.
+	Vector<float> pre = [0.125f, 0.25f, 0.375f, 0.5f];
+	Vector<float> pass = [0.25f, 0.5f, 0.75f, 0.875f, -0.25f, -0.5f, -0.75f, -0.875f];
+	if (RecordingSamples.padToFrame(pass, 4, 2) != 0 || RecordingSamples.padToFrame(pass, 4, 3) != 1) { return 1; }
+	if (RecordingSamples.padToFrame(pass, 4, 1) != 0 || pass.length != 12) { return 2; }
+	for (int i = 8; i < 12; i++) { if (pass.get(i) != 0.0f) { return 3; } }
+	pass.push(0.375f);
+	pass.push(0.625f);
+	pass.push(0.875f);
+	pass.push(1.0e-9f);
+	Array<float> output = Array(8);
+	output.fill(9.0f);
+	// The trim spans a whole block and reaches one frame into the next.
+	int cursor = RecordingSamples.appendStereo(pre, 4, 3, 1, output, -2);
+	if (cursor != -1 || output.get(0) != 9.0f) { return 4; }
+	cursor = RecordingSamples.appendStereo(pass, 4, 3, 1, output, cursor);
+	if (cursor != 3 || output.get(0) != -0.875f || output.get(1) != -0.5f) { return 5; }
+	if (output.get(2) != 0.0f || output.get(3) != 0.0f || output.get(4) != 1.0e-9f || output.get(5) != 0.625f) { return 6; }
+	Vector<float> mono = [-0.125f];
+	cursor = RecordingSamples.appendStereo(mono, 1, 0, 0, output, cursor);
+	if (cursor != 4 || output.get(6) != -0.125f || output.get(7) != -0.125f) { return 7; }
+	// No partial write on bad extents, stale channels or cursor overflow.
+	Vector<float> partial = [1.0f, 2.0f, 3.0f];
+	try { RecordingSamples.appendStereo(partial, 2, 0, 1, output); return 8; } catch (string reason) {}
+	try { RecordingSamples.appendStereo(pre, 4, 0, 4, output); return 9; } catch (string reason) {}
+	try { RecordingSamples.appendStereo(pass, 4, 0, 1, output, 1); return 10; } catch (string reason) {}
+	try { RecordingSamples.appendStereo(pre, 4, 0, 1, output, 2147483647); return 11; } catch (string reason) {}
+	try { RecordingSamples.padToFrame(partial, 2, 4); return 12; } catch (string reason) {}
+	try { RecordingSamples.padToFrame(pass, 4, 1073741824); return 13; } catch (string reason) {}
+	if (RecordingSamples.appendStereo(mono, 1, 0, 0, output, -2147483647 - 1) != -2147483647) { return 14; }
+	if (pass.length != 16 || partial.length != 3 || output.get(0) != -0.875f || output.get(2) != 0.0f || output.get(7) != -0.125f) { return 15; }
+	return 0;
+}
+
+int recordingProgress() {
+	var meter = RecordingProgressMeter();
+	var writer = meter.view();
+	struct RecordingProgressView empty = {};
+	unsigned long long before = RuntimeCounters.allocations();
+	if (RecordingProgressMeter.publish(empty, 1, 0, 1, 0)) { return 16; }
+	if (!RecordingProgressMeter.publish(writer, 1, 1, 0, 0, -1, 1)) { return 17; }
+	if (!RecordingProgressMeter.publish(writer, 1, 2, 1, 2, 0, 3)) { return 18; }
+	var head = meter.snapshot(1);
+	if (head.acceptedFrames != 4LL || head.preRollFrames != 3 || head.capturedFrames != 1 || head.droppedFrames != 2) { return 19; }
+	if (RecordingProgressMeter.publish(writer, 1, 0, -1, 0)) { return 20; }
+	if (meter.snapshot(1).acceptedFrames != head.acceptedFrames) { return 21; }
+	if (!RecordingProgressMeter.publish(writer, 1, 0, 7, 1, 1, 8)) { return 22; }
+	var stopped = meter.snapshot(1);
+	if (stopped.acceptedFrames != 11LL || stopped.passIndex != 1 || stopped.passFrames != 8 || stopped.droppedFrames != 3) { return 23; }
+	// A finishing old callback cannot extend the owner's frozen position or
+	// contribute to the next recording, even if no new frames have arrived.
+	if (!RecordingProgressMeter.publish(writer, 1, 0, 2, 0, 1, 10)) { return 24; }
+	if (meter.snapshot(2).epoch != 0 || stopped.acceptedFrames != 11LL) { return 25; }
+	if (!RecordingProgressMeter.publish(writer, 2, 2147483647, 2147483647, 2147483647)) { return 26; }
+	if (!RecordingProgressMeter.publish(writer, 2, 2, 3, 1, 1, 4)) { return 27; }
+	var wide = meter.snapshot(2);
+	if (wide.acceptedFrames != 4294967299LL || wide.capturedFrames != 2147483650LL || wide.droppedFrames != 2147483648LL || wide.preRollFrames != 2147483649LL) { return 28; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 29; }
+
+	// Race one producer with one reader. Each publication has an exact
+	// relationship between its counters and its position in the pass.
+	int rounds = 12000;
+	Thread<int> producer = spawn(() => {
+			var view = meter.view();
+			for (int i = 1; i <= rounds; i++) {
+				if (!RecordingProgressMeter.publish(view, 3, 0, 3, 1, 0, 4 * i)) { return 1; }
+			}
+			return 0;
+		});
+	long long previous = 0LL;
+	bool coherent = true;
+	for (int read = 0; read < 2 * rounds && previous < rounds; read++) {
+		var current = meter.snapshot(3);
+		if (current.droppedFrames < previous || current.capturedFrames != 3LL * current.droppedFrames || current.passFrames != 4LL * current.droppedFrames || current.acceptedFrames != current.capturedFrames) { coherent = false; }
+		previous = current.droppedFrames;
+	}
+	if (producer.join() != 0 || !coherent) { return 30; }
+	var finalReport = meter.snapshot(3);
+	if (finalReport.passFrames != 4 * rounds || finalReport.acceptedFrames != 3LL * (long long)rounds || finalReport.droppedFrames != rounds) { return 31; }
+	return 0;
+}
+
+@realtime
+bool publishReport(struct AudioSnapshotView writer, int frame) {
+	float value = (float)frame;
+	if (!AudioSnapshots.beginMeters(writer, 3)) { return false; }
+	if (!AudioSnapshots.writeTrackMeter(writer, 1, value, -value, value, -value)) { return false; }
+	if (!AudioSnapshots.endMeters(writer, value, value, value, value, value, value, value, value, value, value, value, value)) { return false; }
+	return AudioSnapshots.publishTransport(writer, 5000000000LL + (long long)frame, (double)frame + 0.125, 48000, 120.25, frame, -5000000000LL, 9000000000LL, 8000000000LL + (long long)frame, 2);
+}
+
+int snapshotReader(AudioSnapshots reports, int rounds) {
+	Array<float> track = Array(4);
+	Array<float> master = Array(12);
+	long long previous = 0LL;
+	for (int i = 0; i < rounds; i++) {
+		var t = reports.readTransport();
+		if (t.seq != 0LL) {
+			if (t.seq < previous || t.playheadFrame != 5000000000LL + t.seq || t.playheadBeats != (double)t.seq + 0.125 || t.sampleRate != 48000) { return 1; }
+			if (t.bpm != 120.25 || (long long)t.flags != t.seq || t.loopStartFrame != -5000000000LL || t.loopEndFrame != 9000000000LL) { return 2; }
+			if (t.publishedAtNanos != 8000000000LL + t.seq || t.lowLatencyBypassedSlots != 2) { return 3; }
+			previous = t.seq;
+		}
+		float level = (float)reports.readMeters(1, 1, track, master);
+		if (track.get(0) != level || track.get(1) != -level || track.get(2) != level || track.get(3) != -level) { return 4; }
+		for (int j = 0; j < master.length; j++) { if (master.get(j) != level) { return 6; } }
+		if (reports.readPeaks(1, 1, track, master) != 1 || track.get(0) != master.get(0) || track.get(1) != -master.get(11)) { return 7; }
+		if (reports.readMaster(master)) {
+			for (int j = 1; j < master.length; j++) { if (master.get(j) != master.get(0)) { return 5; } }
+		}
+	}
+	return 0;
+}
+
+int audioSnapshots() {
+	var reports = AudioSnapshots(3);
+	var writer = reports.view();
+	struct AudioSnapshotView empty = {};
+	Array<float> levels = Array(9);
+	Array<float> prefix = Array(3);
+	Array<int> clips = Array(2);
+	levels.fill(7.0f);
+	unsigned long long before = RuntimeCounters.allocations();
+	if (reports.readTransport().seq != 0LL || reports.readMaster(prefix)) { return 32; }
+	if (AudioSnapshots.silence(empty) || AudioSnapshots.beginMeters(writer, 4) || AudioSnapshots.writeTrackMeter(writer, 0, 1.0f, 0.0f, 0.0f, 0.0f)) { return 33; }
+	if (!AudioSnapshots.beginMeters(writer, 3) || AudioSnapshots.beginMeters(writer, 1)) { return 34; }
+	if (!AudioSnapshots.writeTrackMeter(writer, 2, 0.25f, 1.0f, 0.125f, 0.5f)) { return 35; }
+	if (!AudioSnapshots.endMeters(writer, 1.0f, 0.75f, 0.375f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.125f, 0.25f, 0.5f, 1.1f)) { return 36; }
+	if (!reports.readMaster(prefix) || prefix.get(0) != 1.0f || prefix.get(1) != 0.75f || prefix.get(2) != 0.375f) { return 37; }
+	if (reports.readPeaks(2, 2147483647, prefix) != 1 || prefix.get(0) != 0.25f || prefix.get(1) != 1.0f || prefix.get(2) != 0.375f) { return 49; }
+	if (reports.readPeaks(3, 1, prefix) != 0 || reports.readPeaks(-1, 2, prefix) != 0) { return 50; }
+	if (reports.readPeaks(0, 0, levels, prefix) != 0 || levels.get(0) != 7.0f || prefix.get(0) != 1.0f || prefix.get(2) != 0.375f) { return 57; }
+	if (reports.readMeters(1, 2147483647, levels) != 1LL || levels.get(0) != 0.0f || levels.get(4) != 0.25f || levels.get(7) != 0.5f || levels.get(8) != 7.0f) { return 38; }
+	if (reports.readMeters(-1, 0, levels) != 1LL || levels.get(4) != 0.25f) { return 39; }
+	if (!AudioSnapshots.silence(writer) || reports.readMeters(2, 1, levels) != 2LL || levels.get(0) != 0.0f) { return 40; }
+	if (reports.readPeaks(0, 3, levels) != 3 || levels.get(4) != 0.0f || levels.get(5) != 0.0f || levels.get(7) != 0.5f) { return 51; }
+	if (!reports.masterClipLatched() || reports.readClipLatches(1, 9, clips) != 2 || clips.get(0) != 0 || clips.get(1) != 1) { return 41; }
+	reports.clearClipLatch(3);
+	if (reports.masterClipLatched() || reports.readClipLatches(2, 1, clips) != 1 || clips.get(0) != 1) { return 42; }
+	// Reuse the original bank after shrinking then growing. The unwritten
+	// track must stay silent even when a stale value is still in storage.
+	if (!AudioSnapshots.silence(writer) || !AudioSnapshots.silence(writer) || !publishReport(writer, 1)) { return 43; }
+	if (reports.readMeters(2, 1, levels) != 5LL || levels.get(0) != 0.0f || levels.get(1) != 0.0f) { return 44; }
+	reports.clearClipLatch(1);
+	if (reports.readClipLatches(1, 2, clips) != 2 || clips.get(0) != 0 || clips.get(1) != 1 || !reports.masterClipLatched()) { return 45; }
+	reports.clearClipLatch(-1);
+	if (reports.masterClipLatched() || reports.readClipLatches(1, 2, clips) != 2 || clips.get(1) != 0) { return 46; }
+	// Closing a route can intersect publication. Keep the borrowed view
+	// alive but stop admitting further writes, even through an earlier pin.
+	if (!AudioSnapshots.beginMeters(writer, 2) || !AudioSnapshots.writeTrackMeter(writer, 0, 1.0f, 0.0f, 0.0f, 0.0f)) { return 52; }
+	reports.close();
+	reports.close();
+	if (!reports.isClosed() || reports.readTransport().seq != 0LL || reports.readPeaks(0, 1, prefix) != 0 || reports.readClipLatches(0, 1, clips) != 0) { return 53; }
+	prefix.fill(1.0f);
+	if (reports.readPeaks(0, 1, levels, prefix) != 0 || prefix.get(0) != 0.0f || prefix.get(2) != 0.0f) { return 58; }
+	if (AudioSnapshots.endMeters(writer, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f) || AudioSnapshots.silence(writer)) { return 54; }
+	if (AudioSnapshots.publishTransport(writer, 1LL, 1.0, 48000, 120.0, 0, 0LL, 0LL, 1LL, 0)) { return 55; }
+	if (reports.readMeters(0, 1, levels, prefix) != 0LL || prefix.get(0) != 0.0f || prefix.get(1) != 0.0f || reports.readMaster(prefix)) { return 56; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 47; }
+
+	var shared = AudioSnapshots(3);
+	var producer = shared.view();
+	int rounds = 4096;
+	Thread<int> first = spawn(() => { return snapshotReader(shared, rounds); });
+	Thread<int> second = spawn(() => { return snapshotReader(shared, rounds); });
+	bool published = true;
+	for (int i = 1; i <= rounds; i++) { if (!publishReport(producer, i)) { published = false; } }
+	int a = first.join();
+	int b = second.join();
+	if (!published || a != 0 || b != 0 || shared.readTransport().seq != (long long)rounds) { return 48; }
+	return snapshotReader(shared, 1);
+}
+
 int main() {
+	int snapshots = audioSnapshots();
+	if (snapshots != 0) { return snapshots; }
+	int recording = recordingSamples();
+	if (recording != 0) { return recording; }
+	recording = recordingProgress();
+	if (recording != 0) { return recording; }
 	const float inputSamples[3] = {1.0f, -2.0f, 0.5f};
 	GainContext context = {2.0f, 0.0f, 0, 0ULL, 0ULL, 0ULL, 0ULL, 0u};
 

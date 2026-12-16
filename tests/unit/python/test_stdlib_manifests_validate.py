@@ -14,32 +14,37 @@ from pathlib import Path
 
 from src.compiler.python.frontend.packages import (
     NativeLinkPlan,
-    PackageManifestReader,
     PackageManifestValidator,
+    StdlibComposition,
 )
 
 REPO = Path(__file__).resolve().parents[3]
 STDLIB = REPO / "src" / "stdlib"
 
 
-def _manifests() -> list[Path]:
-    return sorted(STDLIB.rglob("btrc.toml"))
-
-
 def test_every_stdlib_manifest_finishes_its_native_blocks_and_bindings() -> None:
-    reader = PackageManifestReader()
     validator = PackageManifestValidator()
-    manifests = _manifests()
-    assert len(manifests) >= 17, manifests
-    for path in manifests:
-        manifest, _ = reader.read_document(str(path))
-        name = validator.validate_identity(manifest, str(path))
-        assert name.startswith(NativeLinkPlan.STDLIB_PACKAGE_PREFIX), (path, name)
-        root = os.path.dirname(str(path))
-        validator.dependencies(manifest, str(path))
-        validator.native(manifest, root, name, str(path))
-        validator.bindings(manifest, root, name, str(path))
-        validator.exported_modules(manifest, str(path))
+    for owner in StdlibComposition.load(str(STDLIB)):
+        validator.native(owner.manifest, owner.root, owner.name, owner.path)
+        validator.bindings(owner.manifest, owner.root, owner.name, owner.path)
+        validator.exported_modules(owner.manifest, owner.path)
+
+
+def test_every_package_is_owned_by_its_immediate_parent() -> None:
+    """A dependency alone must never conceal a missing ownership edge."""
+
+    roots = {path.parent for path in STDLIB.rglob("btrc.toml")}
+    owners = StdlibComposition.load(str(STDLIB))
+    assert {Path(owner.root) for owner in owners} == roots
+    validator = PackageManifestValidator()
+    for owner in owners:
+        directory = Path(owner.root)
+        children = validator.children(owner.manifest, owner.path)
+        assert set(children) == {root.name for root in roots if root.parent == directory}, directory
+        if directory == STDLIB:
+            assert not owner.dependencies
+        else:
+            assert directory.parent in roots, directory
 
 
 def test_unreached_stdlib_packages_are_not_finished_but_reached_ones_are(tmp_path: Path) -> None:

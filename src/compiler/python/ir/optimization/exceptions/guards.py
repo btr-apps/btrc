@@ -328,11 +328,13 @@ class ErrorGuardPruner:
 
         functions = self._analysis.functions()
         c11_functions = {id(function) for function in self._module.function_defs}
-        for violation in self._function_map(
-            functions, lambda function: self._violation(function, id(function) in c11_functions)
-        ):
+
+        def verify_function(function: IRFunctionDef) -> None:
+            violation = self._violation(function, id(function) in c11_functions)
             if violation is not None:
                 raise ErrorEffectError(violation)
+
+        self._function_map(functions, verify_function)
 
     def _violation(self, function: IRFunctionDef, c11: bool) -> str | None:
         """The first way ``function`` breaks the protocol, or None."""

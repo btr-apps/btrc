@@ -12,7 +12,17 @@ import Library.UI.Native.IView;
 import Library.UI.Native.RecycledViewList;
 
 /* A slot's view: what it shows, and where the list put it. */
-class RowView implements IView {
+class RowView implements IView, IRecycledSlotFocus {
+	public IView? focused;
+	public bool hasSlotFocus(IView slot) { return self.focused == slot; }
+	public bool validating = false;
+	public bool resignSlotFocus(IView slot) {
+		if (!self.hasSlotFocus(slot)) { return true; }
+		if (self.validating) { return false; }
+		self.focused = null;
+		return true;
+	}
+
 	public int kind;
 	public long long boundKey = -1LL;
 	public bool bound = false;
@@ -74,7 +84,7 @@ class RowView implements IView {
 
 /* A scroll view without a window: an offset, a size and a document. */
 class ScriptedViewport implements IRecycledViewport {
-	private RowView _root = RowView(0);
+	public RowView host = RowView(0);
 	public double top = 0.0;
 	public double viewWidth = 320.0;
 	public double viewHeight = 600.0;
@@ -83,7 +93,7 @@ class ScriptedViewport implements IRecycledViewport {
 	public int placed = 0;
 	public RecycledRing? ring = null;
 
-	public IView root() { return self._root; }
+	public IView root() { return self.host; }
 
 	public double offset() { return self.top; }
 
@@ -316,7 +326,335 @@ int entering(int previousFirst, int previousEnd, int first, int end) {
 	return count;
 }
 
+class UniformRows implements IUniformRecycledRows {
+	public int prefix = 0;
+	public int keyReads = 0;
+	public int total = 0;
+	public int reads = 0;
+	public int count() { return self.total; }
+	public int kind(int index) { return 0; }
+	public double uniformHeight() { return 30.0; }
+	public double height(int index) { self.reads++; return self.uniformHeight(); }
+	public long long key(int index) {
+		self.keyReads++;
+		return index < self.prefix ? (long long)self.total + (long long)index : (long long)(index - self.prefix);
+	}
+	public IView create(int kind) { return RowView(kind); }
+	@ui
+	public void bind(IView slot, int kind, int index) {}
+	@ui
+	public void unbind(IView slot, int kind, int index) {}
+}
+
+void uniformWindow() {
+	var source = UniformRows();
+	var viewport = ScriptedViewport();
+	var ring = RecycledRing(source, viewport);
+	double pitch = source.uniformHeight();
+	ring.arrange(0.0, 0.0, 300.0, 4.0 * pitch);
+	Expect.intEq(ring.slots().length, 0);
+	source.total = 100000;
+	ring.reload(true);
+	int opened = ring.slots().length;
+	Expect.intEq(opened, 4 + 1 + 2 * ring.margin, "warm both margins and the partial item before scrolling");
+	Expect.intEq(source.reads, opened, "loading data reads only resident heights");
+	long long binds = ring.slots().binds;
+	int placements = viewport.placed;
+	viewport.scrollTo(pitch * 0.5);
+	ring.scrolled(viewport.top);
+	Expect.intEq(ring.slots().binds, binds);
+	Expect.intEq(viewport.placed, placements);
+	viewport.scrollTo(pitch * (double)opened + 0.5);
+	ring.scrolled(viewport.top);
+	Expect.intEq(ring.slots().length, opened, "the first fractional window inside the document needs no new slots");
+	int anchor = ring.firstRow() + ring.margin;
+	int held = -1;
+	for (int i = 0; i < opened; i++) {
+		if (ring.slots().rowOf(i) == anchor) { held = i; }
+	}
+	Expect.isTrue(held >= 0);
+	double offset = viewport.top;
+	source.total *= 2;
+	ring.reload(false);
+	Expect.isTrue(viewport.top == offset && ring.slots().rowOf(held) == anchor, "data growth keeps the anchor and its view");
+	Expect.intEq(ring.slots().length, opened);
+
+	// A snapshot can prepend a batch larger than the resident window.
+	// The same control and its fractional position must survive both ways.
+	var control = ring.slots().view(held);
+	viewport.host.focused = control;
+	int added = ring.capacity * 3;
+	source.prefix = added;
+	source.total += added;
+	source.keyReads = 0;
+	binds = ring.slots().binds;
+	ring.reload(false);
+	Expect.intEq(ring.slots().rowOf(held), anchor + added);
+	Expect.isTrue(viewport.top == offset + (double)added * pitch && viewport.host.hasSlotFocus(control));
+	Expect.isTrue(source.keyReads <= 2 * opened, "batch shift uses at most two probes per resident key");
+	source.prefix = 0;
+	source.total -= added;
+	ring.reload(false);
+	Expect.isTrue(viewport.top == offset && viewport.host.hasSlotFocus(control));
+	Expect.intEq(ring.slots().binds, binds, "no surviving row was rebound");
+	ring.scrollToRow(source.total - 1, RECYCLED_ROW_END);
+	Expect.isTrue(viewport.host.focused == null, "keyboard focus does not transfer to a pooled replacement");
+	Expect.intEq(ring.endRow(), source.total);
+	Expect.intEq(ring.slots().length, opened);
+	ring.arrange(0.0, 0.0, 300.0, 0.0);
+	for (int i = 0; i < opened; i++) {
+		Expect.intEq(ring.slots().rowOf(i), -1);
+		Expect.intEq(ring.slots().keyOf(i), -1LL, "free slots have no stale model identity");
+	}
+	ring.arrange(0.0, 0.0, 300.0, 4.0 * pitch);
+	Expect.intEq(ring.slots().length, opened, "restoring the viewport reuses slots");
+	ring.scrollToRow(anchor, RECYCLED_ROW_START);
+	long long retired = ring.slots().unbinds;
+	int previousCapacity = ring.capacity;
+	ring.arrange(0.0, 0.0, 300.0, (double)previousCapacity * pitch);
+	Expect.isTrue(ring.capacity > previousCapacity);
+	Expect.intEq(ring.slots().unbinds, retired, "widening the window never retires a retained control");
+	ring.close();
+}
+
+void nestedWindow() {
+	var rows = UniformRows();
+	var viewport = ScriptedViewport();
+	var list = RecycledViewList(rows, viewport, 0);
+	double pitch = rows.uniformHeight();
+	list.arrange(0.0, 0.0, 300.0, 4.0 * pitch);
+	int mounted = list.slotCount;
+	long long growths = list.growths;
+	Expect.isTrue(mounted > 4 && viewport.adopted == mounted);
+	Expect.intEq(rows.reads, 0, "a parked strip needs no model");
+	Expect.intEq(list.bindCount, 0LL);
+	for (int i = 0; i < mounted; i++) {
+		Expect.isTrue(list.rowOfSlot(i) == -1 && !list.slotView(i).isVisible());
+	}
+	rows.total = mounted * 3;
+	list.reload(false);
+	Expect.intEq(list.endRow, mounted);
+	list.scrollToRow(rows.total - 1, RECYCLED_ROW_END);
+	Expect.intEq(list.endRow, rows.total);
+	Expect.intEq(list.growths, growths, "binding a full strip uses the controls mounted by layout");
+	rows.total = 0;
+	list.reload(false);
+	Expect.intEq(list.unbindCount, list.bindCount);
+	list.arrange(0.0, 0.0, 300.0, pitch * (double)mounted);
+	int wider = list.slotCount;
+	Expect.isTrue(wider > mounted);
+	rows.total = wider * 2;
+	list.reload(false);
+	Expect.intEq(viewport.adopted, wider, "widening an empty strip prepares the next visible window");
+	Expect.intEq(list.endRow, wider);
+	list.close();
+}
+
+class IndexedRows implements IUniformRecycledRows, IRecycledRowIndex, INamedRecycledRows {
+	public int total = 0;
+	public int rotation = 0;
+	public int probes = 0;
+	public bool stale = false;
+	public int leading = 0;
+
+	public string rowName(int index) {
+		var id = self.key(index);
+		if (id == (long long)self.leading) { return "leading"; }
+		if (id == 0LL) { return "selected"; }
+		return "";
+	}
+
+	public int indexOfRow(string name) {
+		if (name == "selected") { return self.rotation; }
+		if (name != "leading") { return -1; }
+		return (self.leading + self.rotation + (self.stale ? 1 : 0)) % self.total;
+	}
+
+	public int count() { return self.total; }
+	public int kind(int index) { return 0; }
+	public double uniformHeight() { return 20.0; }
+	public double height(int index) { return self.uniformHeight(); }
+	public long long key(int index) { return (long long)((index + self.total - self.rotation) % self.total); }
+	public int locateRow(IView slot, long long key) {
+		self.probes++;
+		return ((int)key + self.rotation + (self.stale ? 1 : 0)) % self.total;
+	}
+	public IView create(int kind) { return RowView(kind); }
+	@ui
+	public void bind(IView slot, int kind, int index) {}
+	@ui
+	public void unbind(IView slot, int kind, int index) {}
+}
+
+void distantReorder() {
+	var source = IndexedRows();
+	var viewport = ScriptedViewport();
+	var ring = RecycledRing(source, viewport, 0);
+	double pitch = source.uniformHeight();
+	ring.arrange(0.0, 0.0, 280.0, 4.0 * pitch);
+	int pool = ring.slots().length;
+	source.total = 8 * pool;
+	ring.replaceRows(0.25, -1, pool);
+	var anchor = ring.position();
+	Expect.isTrue(anchor.row == pool && anchor.inset == 0.25);
+	source.leading = pool;
+	var parked = RecycledRowBookmark();
+	parked.remember(anchor, source, 0);
+	int held = -1;
+	for (int i = 0; i < pool; i++) {
+		if (ring.slots().rowOf(i) == anchor.row) { held = i; }
+	}
+	Expect.isTrue(held >= 0);
+	var control = ring.slots().view(held);
+	viewport.host.focused = control;
+	long long binds = ring.slots().binds;
+	source.rotation = 3 * pool;
+	ring.reload(false);
+	Expect.intEq(source.probes, pool, "resolve only bound rows, once each");
+	Expect.intEq(ring.slots().binds, binds);
+	Expect.intEq(ring.slots().rowOf(held), anchor.row + source.rotation);
+	Expect.isTrue(viewport.host.hasSlotFocus(control));
+	Expect.isTrue(viewport.top == (double)(anchor.row + source.rotation) * pitch + anchor.inset);
+	source.stale = true;
+	source.rotation = 0;
+	ring.reload(false);
+	Expect.isTrue(viewport.host.focused == null, "an outdated index cannot transfer focus to a different row");
+	Expect.intEq(ring.slots().length, pool);
+	// The parent returns this viewport to its pool. The old model disappears
+	// while the row is parked, then a different snapshot restores it.
+	source.total = 0;
+	ring.replaceRows();
+	parked.remember(ring.position(), source);
+	var replacement = IndexedRows();
+	replacement.total = 8 * pool;
+	replacement.leading = pool;
+	replacement.rotation = 2 * pool;
+	var restored = parked.resolve(replacement);
+	Expect.isTrue(restored.row == replacement.rotation + pool && restored.inset == anchor.inset);
+	Expect.intEq(parked.reveal(replacement, replacement.rotation), -1, "the same selection must not move the restored window");
+	Expect.intEq(parked.reveal(replacement, restored.row), restored.row, "a changed selection can request visibility");
+	replacement.stale = true;
+	var successor = parked.resolve(replacement);
+	Expect.isTrue(successor.row == anchor.row && successor.inset == 0.0, "a stale identity lookup cannot transfer an inset");
+	ring.close();
+}
+
+void collapsedDocument() {
+	var source = IndexedRows();
+	var viewport = ScriptedViewport();
+	var ring = RecycledRing(source, viewport, 0);
+	double pitch = source.uniformHeight();
+	ring.arrange(0.0, 0.0, 260.0, pitch * 3.0);
+	int pool = ring.slots().length;
+	source.total = 8 * pool;
+	source.leading = 2 * pool;
+	ring.replaceRows(0.75, -1, source.leading);
+	ring.arrange(0.0, 0.0, 0.0, pitch * 3.0);
+	long long binds = ring.slots().binds;
+	source.total = 0;
+	ring.reload(false);
+	source.total = 8 * pool;
+	source.rotation = pool;
+	ring.reload(true);
+	Expect.isTrue(ring.position().row == 3 * pool && ring.position().inset == 0.75, "a parked anchor follows a replacement through an empty model");
+	source.rotation = pool * 2;
+	ring.reload(true);
+	Expect.isTrue(ring.slots().binds == binds && ring.firstRow() == ring.endRow(), "no slots bind while collapsed");
+	ring.arrange(0.0, 0.0, 260.0, pitch * 3.0);
+	Expect.isTrue(viewport.top == (double)(4 * pool) * pitch + 0.75 && ring.slots().binds - binds == pool, "one bind pass restores the new anchor and inset");
+	ring.arrange(0.0, 0.0, 260.0, 0.0);
+	ring.scrollToRow(source.rotation, RECYCLED_ROW_START);
+	source.rotation = 3 * pool;
+	ring.reload(true);
+	ring.arrange(0.0, 0.0, 260.0, pitch * 3.0);
+	Expect.isTrue(viewport.top == (double)source.rotation * pitch, "a deferred reveal follows its identity");
+	ring.close();
+}
+
+void restoredDocument() {
+	var source = UniformRows();
+	var viewport = ScriptedViewport();
+	var ring = RecycledRing(source, viewport, 0);
+	double pitch = source.uniformHeight();
+	ring.arrange(0.0, 0.0, 260.0, pitch * 3.0);
+	int pool = ring.slots().length;
+	source.total = pool * 5;
+	double saved = pitch * (double)pool + 0.5;
+	ring.replaceRows(saved);
+	Expect.isTrue(viewport.top == saved && ring.firstRow() == pool - ring.margin);
+	Expect.intEq(ring.slots().binds, pool, "bind the restored window once");
+	viewport.host.focused = ring.slots().view(0);
+	ring.replaceRows(saved);
+	Expect.isTrue(viewport.host.focused == null, "a matching key in a new document starts a new editing session");
+	Expect.intEq(ring.slots().unbinds, pool);
+	source.total = 1;
+	ring.replaceRows(saved);
+	Expect.isTrue(viewport.top == 0.0 && ring.endRow() == 1);
+	source.total = pool * 5;
+	ring.replaceRows(saved);
+	Expect.isTrue(viewport.top == saved && ring.slots().length == pool, "returning keeps the fractional offset and pool");
+	long long binds = ring.slots().binds;
+	ring.replaceRows(saved, source.total - 1);
+	Expect.isTrue(ring.endRow() == source.total && viewport.top == viewport.content - viewport.height());
+	Expect.intEq(ring.slots().binds - binds, pool, "a selected item outside the restored window needs only one bind pass");
+	ring.close();
+}
+
+void validationVeto() {
+	var rows = UniformRows();
+	rows.total = 100;
+	var viewport = ScriptedViewport();
+	var ring = RecycledRing(rows, viewport);
+	double height = 3.0 * rows.uniformHeight();
+	ring.arrange(0.0, 0.0, 300.0, height);
+	int opened = ring.slots().length;
+	var editing = ring.slots().view(0);
+	viewport.host.focused = editing;
+	viewport.host.validating = true;
+	ring.scrollToRow(rows.total - 1, RECYCLED_ROW_END);
+	Expect.isTrue(viewport.host.hasSlotFocus(editing) && ring.slots().rowOf(0) == -1, "a validation veto parks the slot without a model");
+	Expect.intEq(ring.slots().length, opened + 1);
+	ring.scrollToRow(0, RECYCLED_ROW_START);
+	Expect.intEq(ring.slots().rowOf(0), -1, "an active editor stays out of the free pool");
+	viewport.host.validating = false;
+	viewport.host.focused = null;
+	ring.arrange(0.0, 0.0, 300.0, height + rows.uniformHeight());
+	Expect.isTrue(ring.slots().rowOf(0) >= 0 && ring.slots().length == opened + 1, "editing ended and the same control is reusable");
+	ring.close();
+}
+
+void movedFocus() {
+	var rows = Rows(80);
+	var viewport = ScriptedViewport();
+	var list = RecycledViewList(rows, viewport);
+	list.arrange(0.0, 0.0, 300.0, 120.0);
+	int held = -1;
+	for (int i = 0; i < list.slotCount; i++) {
+		if (list.rowOfSlot(i) == 1) { held = i; }
+	}
+	Expect.isTrue(held >= 0);
+	var control = list.slotView(held);
+	viewport.host.focused = control;
+	int last = rows.count() - 1;
+	rows.move(1, last);
+	list.moveRow(1, last);
+	Expect.intEq(list.rowOfSlot(held), last);
+	Expect.isTrue(viewport.host.hasSlotFocus(control) && list.endRow == rows.count(), "reorder follows the focused native control");
+	rows.remove(last, 1);
+	list.removeRows(last, 1);
+	Expect.isTrue(viewport.host.focused == null, "deleting a focused item retires input before reuse");
+	list.close();
+	Expect.intEq(rows.failures, 0);
+}
+
 int main() {
+	movedFocus();
+	validationVeto();
+	uniformWindow();
+	distantReorder();
+	nestedWindow();
+	restoredDocument();
+	collapsedDocument();
 	var rows = Rows(100000);
 	var viewport = ScriptedViewport();
 	var list = RecycledViewList(rows, viewport);

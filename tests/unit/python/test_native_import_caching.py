@@ -556,23 +556,37 @@ sys.exit(result.returncode)
     assert len(events) == (2 if large and failure else 8 if failure else 12)
 
 
-def test_native_sdk_cache_survives_a_new_shell_scratch_directory(native_project, native_compile, monkeypatch):
-    """Every nix develop shell has its own TMPDIR; the reader must not key on it."""
+@pytest.mark.parametrize("shared", [False, True])
+def test_native_sdk_cache_survives_a_new_shell_scratch_directory(native_project, native_compile, monkeypatch, shared):
+    """The same SDK read survives a shell change and separate app caches."""
     import tempfile
 
     source, _, _ = native_project
     with tempfile.TemporaryDirectory(prefix=".btrc-sdk-scratch-", dir=Path.home()) as directory:
         root = Path(directory)
         monkeypatch.setenv("BTRC_CACHE_DIR", str(root / "cache"))
+        if shared:
+            monkeypatch.setenv("BTRC_MODULE_CACHE_DIR", str(root / "modules"))
+            manifest = source.parent.parent / "btrc.toml"
+            manifest.write_text(
+                manifest.read_text().replace('header = "Foundation.h"', 'sdk-header = "CoreFoundation/CoreFoundation.h"')
+            )
+        else:
+            monkeypatch.delenv("BTRC_MODULE_CACHE_DIR", raising=False)
         for name in ("first-shell", "second-shell"):
             (root / name).mkdir()
         monkeypatch.setenv("TMPDIR", str(root / "first-shell"))
         cold = native_compile(source)
         assert cold.successful, cold.failure
-        sdk_cache = root / "cache" / "native-headers-v1"
+        sdk_cache = root / ("modules" if shared else "cache") / "native-headers-v1"
         receipts = sorted(sdk_cache.glob("*.receipt"))
         assert len(receipts) == 1, "the real frontend did not populate its SDK cache"
         before = receipts[0].stat().st_ino
+        if shared:
+            (projection,) = (sdk_cache.parent / "native-projections-v1").glob("*.h")
+            assert projection.read_text() == "#pragma once\n#include <CoreFoundation/CoreFoundation.h>\n"
+            projection_before = projection.stat().st_ino
+            monkeypatch.setenv("BTRC_CACHE_DIR", str(root / "other-app"))
         monkeypatch.setenv("TMPDIR", str(root / "second-shell"))
         # An edit, so the emitted-artifact cache cannot answer for the reader.
         source.write_text(source.read_text(encoding="utf-8") + "// edited in another shell\n", encoding="utf-8")
@@ -580,6 +594,11 @@ def test_native_sdk_cache_survives_a_new_shell_scratch_directory(native_project,
         assert warm.successful, warm.failure
         assert sorted(sdk_cache.glob("*.receipt")) == receipts, "a new scratch directory missed the SDK cache"
         assert receipts[0].stat().st_ino == before
+        if shared:
+            assert projection.stat().st_ino == projection_before
+            for name in ("cache", "other-app"):
+                assert not (root / name / "native-projections-v1").exists()
+                assert not (root / name / "native-headers-v1").exists()
 
 
 def test_native_sdk_cache_frontend_cold_warm_invalidation(native_project, native_compile, monkeypatch):
@@ -591,6 +610,7 @@ def test_native_sdk_cache_frontend_cold_warm_invalidation(native_project, native
     with tempfile.TemporaryDirectory(prefix=".btrc-sdk-frontend-", dir=Path.home()) as directory:
         cache = Path(directory) / "cache"
         monkeypatch.setenv("BTRC_CACHE_DIR", str(cache))
+        monkeypatch.delenv("BTRC_MODULE_CACHE_DIR", raising=False)
         # --no-cache must bypass preparation, storage and reuse, not just the
         # later emitted-artifact cache.
         uncached = native_compile(source, use_cache=False)

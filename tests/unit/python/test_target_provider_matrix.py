@@ -186,10 +186,11 @@ def test_the_matrix_covers_every_manifest() -> None:
             modules = {path.relative_to(REPO).as_posix() for path in manifest.parent.rglob("*.btrc")}
             assert modules and modules <= packages, manifest
     groups = {program.key.removeprefix("group:") for program in programs if program.key.startswith("group:")}
+    reader = PackageManifestReader()
     assert groups == {
         path.parent.relative_to(STDLIB).as_posix().replace("/", "_")
         for path in STDLIB.rglob("*/btrc.toml")
-        if path != STDLIB / "btrc.toml"
+        if reader.read(str(path))["package"]["exports"]
     }
     assert set(EXPECTED_REFUSALS) <= {program.key for program in programs}
 

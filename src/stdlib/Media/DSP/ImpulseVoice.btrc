@@ -1,0 +1,343 @@
+//! Stereo convolution with a direct head and two overlap-save stages.
+//! Compile the response once on the control thread. Each renderer owns
+//! its FFT scratch, input spectra and delay history. The audio callback
+//! uses only the borrowed view and can stop between any two samples.
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealFft;
+import Library.Media.DSP.RealtimeEffectMath;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+// Each stage begins two hops into the response. One hop collects input,
+// the next computes the delayed output. The first 64 taps are immediate.
+const int IMPULSE_EARLY_HOP = 32;
+const int IMPULSE_LATE_HOP = 512;
+const int IMPULSE_HEAD = 2 * IMPULSE_EARLY_HOP;
+const int IMPULSE_WINDOW = 2 * IMPULSE_LATE_HOP;
+const int IMPULSE_SPECTRUM = IMPULSE_WINDOW + 2;
+
+struct ImpulsePartition {
+	int hop;
+	int partitions;
+	int quota;
+	int filterStart;
+	int historyStart;
+};
+
+struct ImpulseLayout {
+	int frames;
+	int filterFloats;
+	int historyFloats;
+	struct ImpulsePartition early;
+	struct ImpulsePartition late;
+	struct OwnedBufferStorage filters;
+};
+
+/// Prepared direct taps and immutable frequency-domain coefficients. The
+/// planes are independent. Each left tap affects only the left input.
+class ImpulseKernel {
+	private OwnedBuffer<float> _filters;
+	private struct ImpulseLayout _layout;
+
+	// Within a plane, each stage stores the two-hop input window, the
+	// inverse transform, the accumulator and a ring of input spectra.
+	private class struct ImpulsePartition append(struct ImpulseLayout* layout, int hop, int end) {
+		struct ImpulsePartition p = {};
+		int length = end - 2 * hop;
+		if (length <= 0) { return p; }
+		p.hop = hop;
+		p.partitions = 1 + (length - 1) / hop;
+		// Forward and inverse transforms have their own sample slots.
+		p.quota = 1 + (p.partitions - 1) / (hop - 2);
+		p.filterStart = layout->filterFloats;
+		p.historyStart = layout->historyFloats;
+		long long spectra = (long long)p.partitions * (long long)(2 * hop + 2);
+		long long filterEnd = (long long)p.filterStart + spectra;
+		long long historyEnd = (long long)p.historyStart + 6LL * hop + 2LL + spectra;
+		if (historyEnd > 2147483647LL || filterEnd > 2147483647LL) { throw "Impulse storage exceeds the sample range"; }
+		layout->filterFloats = (int)filterEnd;
+		layout->historyFloats = (int)historyEnd;
+		return p;
+	}
+
+	private class void transform(struct ImpulsePartition p, Array<float> samples, float* filters, RealFft fft) {
+		float window[IMPULSE_WINDOW] = {};
+		int stride = 2 * p.hop + 2;
+		for (int part = 0; part < p.partitions; part++) {
+			int first = (part + 2) * p.hop;
+			for (int i = 0; i < p.hop; i++) {
+				float tap = first + i < samples.length ? samples.get(first + i) : 0.0f;
+				if (!Math.isFiniteFloat(tap)) { throw "Non-finite impulse tap"; }
+				window[i] = tap;
+			}
+			fft.forward(window, filters + p.filterStart + part * stride);
+		}
+	}
+
+	private class void prepareStage(struct ImpulsePartition p, Array<float> left, Array<float> right, float* a, float* b) {
+		if (p.partitions == 0) { return; }
+		var fft = RealFft(2 * p.hop);
+		ImpulseKernel.transform(p, left, a, fft);
+		ImpulseKernel.transform(p, right, b, fft);
+		fft.close();
+	}
+
+	public ImpulseKernel(Array<float> left, Array<float> right) {
+		if (left == null || right == null || left.length == 0 || left.length != right.length) { throw "Invalid stereo impulse"; }
+		struct ImpulseLayout layout = {};
+		layout.frames = left.length;
+		layout.filterFloats = IMPULSE_HEAD;
+		layout.historyFloats = IMPULSE_HEAD;
+		layout.early = ImpulseKernel.append(&layout, IMPULSE_EARLY_HOP, Math.min(left.length, IMPULSE_WINDOW));
+		layout.late = ImpulseKernel.append(&layout, IMPULSE_LATE_HOP, left.length);
+		self._filters = new OwnedBuffer<float>((size_t)layout.filterFloats * (size_t)2);
+		if (!self._filters.opened()) { throw "Cannot allocate impulse spectra"; }
+		self._filters.prefault();
+		float* a = self._filters.borrow();
+		float* b = a + layout.filterFloats;
+		int head = Math.min(IMPULSE_HEAD, left.length);
+		for (int i = 0; i < head; i++) {
+			a[i] = left.get(i);
+			b[i] = right.get(i);
+			if (!Math.isFiniteFloat(a[i]) || !Math.isFiniteFloat(b[i])) { throw "Non-finite impulse tap"; }
+		}
+		ImpulseKernel.prepareStage(layout.early, left, right, a, b);
+		ImpulseKernel.prepareStage(layout.late, left, right, a, b);
+		layout.filters.values = (unsigned char*)a;
+		layout.filters.count = self._filters.length;
+		layout.filters.valueSize = sizeof(float);
+		self._layout = layout;
+	}
+
+	public struct ImpulseLayout view() { return self._layout; }
+}
+
+struct ImpulseClock {
+	struct RealFftView fft;
+	int position;
+	int newest;
+	int filled;
+	int next;
+	bool captured;
+	bool ready;
+};
+
+struct ImpulseState {
+	struct ImpulseLayout layout;
+	struct SamplePlane left;
+	struct SamplePlane right;
+	struct ImpulseClock early;
+	struct ImpulseClock late;
+	int cursor;
+	int written;
+	int remaining;
+};
+
+/// A non-owning renderer handle. A zero view produces silence.
+struct ImpulseVoiceView {
+	struct OwnedBufferStorage _state;
+};
+
+/// Retain this owner until its final callback retires. A second owner
+/// created with the same kernel can render a bounce on another thread.
+class ImpulseVoice {
+	private ImpulseKernel _kernel;
+	private RealtimeVoice<struct ImpulseState> _storage;
+	private RealFft? _early = null;
+	private RealFft? _late = null;
+
+	public ImpulseVoice(ImpulseKernel kernel) {
+		if (kernel == null) { throw "Missing impulse kernel"; }
+		self._kernel = kernel;
+		var layout = kernel.view();
+		self._storage = new RealtimeVoice<struct ImpulseState>(1, layout.historyFloats, 2);
+		var state = self._storage.state();
+		state->layout = layout;
+		state->left = self._storage.planeView(0);
+		state->right = self._storage.planeView(1);
+		// Warm both transform directions before publication. The same FFT
+		// may work on either channel, never on two concurrent renderers.
+		if (layout.early.partitions > 0) {
+			var fft = ImpulseVoice.prepareFft(layout.early.hop);
+			state->early.fft = fft.view();
+			self._early = fft;
+		}
+		if (layout.late.partitions > 0) {
+			var fft = ImpulseVoice.prepareFft(layout.late.hop);
+			state->late.fft = fft.view();
+			self._late = fft;
+		}
+	}
+
+	private class RealFft prepareFft(int hop) {
+		var fft = RealFft(2 * hop);
+		float input[IMPULSE_WINDOW] = {};
+		float spectrum[IMPULSE_SPECTRUM];
+		fft.forward(input, spectrum);
+		fft.inverse(spectrum, input);
+		return fft;
+	}
+
+	public struct ImpulseVoiceView view() {
+		struct ImpulseVoiceView result = {};
+		result._state.values = (unsigned char*)self._storage.state();
+		result._state.count = (size_t)1;
+		result._state.valueSize = sizeof(struct ImpulseState);
+		return result;
+	}
+}
+
+/// The early and late clocks count samples, independent of host block size.
+class ImpulseVoices {
+	@realtime
+	private class struct ImpulseState* borrow(struct ImpulseVoiceView view) {
+		return (struct ImpulseState*)OwnedBuffers.borrow(&view._state, sizeof(struct ImpulseState));
+	}
+
+	@realtime
+	private class void rewind(struct ImpulseClock* clock) {
+		clock->position = 0;
+		clock->newest = 0;
+		clock->filled = 0;
+		clock->next = 0;
+		clock->captured = false;
+		clock->ready = false;
+	}
+
+	/// Invalidate the entire delay line, including partial FFT windows,
+	/// without walking its storage. Keep the immutable spectra and FFTs.
+	@realtime
+	class void reset(struct ImpulseVoiceView view) {
+		var state = ImpulseVoices.borrow(view);
+		if (state == null) { return; }
+		state->cursor = 0;
+		state->written = 0;
+		state->remaining = 0;
+		ImpulseVoices.rewind(&state->early);
+		ImpulseVoices.rewind(&state->late);
+	}
+
+	@realtime
+	class int frames(struct ImpulseVoiceView view) {
+		var state = ImpulseVoices.borrow(view);
+		return state == null ? 0 : state->layout.frames;
+	}
+
+	// Combine the newest input spectrum with the earliest delayed taps,
+	// then older inputs with later taps. The first product overwrites stale
+	// accumulator data after each reset or completed hop.
+	@realtime
+	private class void accumulate(float* sum, float* x, float* h, int bins, bool first) {
+		for (int i = 0; i < bins; i++) {
+			int j = 2 * i;
+			float real = x[j] * h[j] - x[j + 1] * h[j + 1];
+			float imag = x[j] * h[j + 1] + x[j + 1] * h[j];
+			sum[j] = first ? real : sum[j] + real;
+			sum[j + 1] = first ? imag : sum[j + 1] + imag;
+		}
+	}
+
+	@realtime
+	private class struct EffectStereoFrame advance(struct ImpulseClock* clock, struct ImpulsePartition* p, float* left, float* right, float* hL, float* hR, float l, float r) {
+		int hop = p->hop;
+		int pos = clock->position;
+		int size = 2 * hop;
+		int stride = size + 2;
+		float* a = left + p->historyStart;
+		float* b = right + p->historyStart;
+		float* sumL = a + 2 * size;
+		float* sumR = b + 2 * size;
+		struct EffectStereoFrame out = {};
+		if (clock->ready) {
+			out.left = a[size + hop + pos];
+			out.right = b[size + hop + pos];
+		}
+		if (pos == 0 && clock->captured) {
+			int newest = clock->newest + 1;
+			if (newest == p->partitions) { newest = 0; }
+			clock->newest = newest;
+			if (clock->filled < p->partitions) { clock->filled++; }
+			clock->next = 0;
+			int offset = (newest + 1) * stride;
+			RealFfts.forward(clock->fft, a, sumL + offset);
+			RealFfts.forward(clock->fft, b, sumR + offset);
+		} else if (pos == hop - 1) {
+			// The last sample of the previous output was consumed above.
+			// Overlap-save discards the first half of the new inverse.
+			clock->ready = clock->filled != 0;
+			if (clock->ready) {
+				RealFfts.inverse(clock->fft, sumL, a + size);
+				RealFfts.inverse(clock->fft, sumR, b + size);
+			}
+		} else if (clock->next < clock->filled) {
+			int count = p->quota;
+			for (int i = 0; i < count; i++) {
+				int part = clock->next;
+				if (part == clock->filled) { break; }
+				int slot = clock->newest - part;
+				if (slot < 0) { slot += p->partitions; }
+				int offset = (slot + 1) * stride;
+				int taps = p->filterStart + part * stride;
+				ImpulseVoices.accumulate(sumL, sumL + offset, hL + taps, hop + 1, part == 0);
+				ImpulseVoices.accumulate(sumR, sumR + offset, hR + taps, hop + 1, part == 0);
+				clock->next++;
+			}
+		}
+		// Shift one sample per tick. During the first hop after a seek the
+		// older half is all zero, regardless of what was in the old ring.
+		a[pos] = clock->captured ? a[hop + pos] : 0.0f;
+		b[pos] = clock->captured ? b[hop + pos] : 0.0f;
+		a[hop + pos] = l;
+		b[hop + pos] = r;
+		clock->position = (pos + 1) & (hop - 1);
+		if (clock->position == 0) { clock->captured = true; }
+		return out;
+	}
+
+	/// One pair of input samples produces one pair of wet samples. The first
+	/// tap is audible immediately. History expires at the last possible tap.
+	@realtime
+	class struct EffectStereoFrame processFrame(struct ImpulseVoiceView view, float left, float right) {
+		struct EffectStereoFrame wet = {};
+		var s = ImpulseVoices.borrow(view);
+		if (s == null) { return wet; }
+		left = RealtimeEffectMath.studioSample(left, false);
+		right = RealtimeEffectMath.studioSample(right, false);
+		if (left == 0.0f && right == 0.0f) {
+			if (s->remaining == 0) { return wet; }
+			s->remaining--;
+		} else { s->remaining = s->layout.frames - 1; }
+		float* a = (float*)s->left._storage.values;
+		float* b = (float*)s->right._storage.values;
+		float* hL = (float*)s->layout.filters.values;
+		float* hR = hL + s->layout.filterFloats;
+		int pos = s->cursor;
+		a[pos] = left;
+		b[pos] = right;
+		s->cursor = (pos + 1) & (IMPULSE_HEAD - 1);
+		if (s->written < IMPULSE_HEAD && s->written < s->layout.frames) { s->written++; }
+		int count = s->written;
+		for (int i = 0; i < count; i++) {
+			int tap = (pos - i) & (IMPULSE_HEAD - 1);
+			wet.left += a[tap] * hL[i];
+			wet.right += b[tap] * hR[i];
+		}
+		if (s->layout.early.partitions > 0) {
+			var early = ImpulseVoices.advance(&s->early, &s->layout.early, a, b, hL, hR, left, right);
+			wet.left += early.left;
+			wet.right += early.right;
+		}
+		if (s->layout.late.partitions > 0) {
+			var late = ImpulseVoices.advance(&s->late, &s->layout.late, a, b, hL, hR, left, right);
+			wet.left += late.left;
+			wet.right += late.right;
+		}
+		if (s->remaining == 0) { ImpulseVoices.reset(view); }
+		wet.left = RealtimeEffectMath.studioSample(wet.left, false);
+		wet.right = RealtimeEffectMath.studioSample(wet.right, false);
+		return wet;
+	}
+}

@@ -2,8 +2,11 @@ import Library.Core.AOP.CallSite;
 import Library.Interop.Callback;
 import Library.Core.Collections.Vector;
 import Library.UI.Native.ApplicationNativeWake;
+import Library.UI.Native.App;
 import Library.UI.Native.IView;
 import Library.UI.Native.ControlEventQueue;
+import Library.UI.Native.MacOS.AppKitEvents;
+import Library.UI.Native.MacOS.MacOSCursor;
 import Library.UI.Native.MacOS.MacOSRunLoop;
 
 class MacOSSemanticWake implements IControlEventWake {
@@ -46,6 +49,13 @@ class MacOSNativeFailure implements IMacOSRunLoopFailure {
 }
 
 interface IMacOSNativeSettlement { void settleNative(); }
+
+// Only a control with a live preview can reserve Escape. Observe its
+// responder during delivery even if AppKit moved focus without a key-up.
+interface IMacOSControlTracking {
+	bool tracksWindow(NSWindow window);
+	void cancelIfUnfocused(bool displaced);
+}
 
 /* Acyclic counter shared by MacOSViewContext and its settlements so idle turns
  * skip scanning every control without creating a reference cycle. */
@@ -105,10 +115,43 @@ class MacOSNativeSettlementRegistration implements ICallbackRegistration {
 	}
 }
 
+/* Keep the native stream's routing decision across a change of subscriptions.
+ * A replacement view must never inherit a running gesture or its momentum.
+ * Only the monitor knows the recipient, so nothing here retains a view. */
+class MacOSGestureStream {
+	public bool consumed = false;
+	public bool active = false;
+	public bool lifted = false;
+	public AppScrollPhase direct = APP_SCROLL_NONE;
+	public AppScrollPhase momentum = APP_SCROLL_NONE;
+
+	public bool advance(AppScrollPhase direct, AppScrollPhase momentum, bool wheel) {
+		bool inertia = momentum != APP_SCROLL_NONE;
+		var phase = inertia ? momentum : direct;
+		bool starts = phase == APP_SCROLL_BEGAN || phase == APP_SCROLL_MAY_BEGIN;
+		// Momentum belongs to the direct scroll, even if the last
+		// sample cancelled it and the monitor has dropped its owner.
+		bool continuing = inertia ?
+			self.lifted || self.direct == APP_SCROLL_CANCELLED || (self.active && (!starts || self.momentum == APP_SCROLL_NONE)) :
+			self.active && self.momentum == APP_SCROLL_NONE && !starts && phase != APP_SCROLL_NONE;
+		self.direct = direct;
+		self.momentum = momentum;
+		self.active = phase == APP_SCROLL_BEGAN || phase == APP_SCROLL_CHANGED || phase == APP_SCROLL_STATIONARY;
+		self.lifted = wheel && !inertia && phase == APP_SCROLL_ENDED;
+		if (!continuing) { self.consumed = false; }
+		return continuing;
+	}
+}
+
 /* Application-owned terminal credits and one semantic stream per window.
  * Detached controls use the same pool, so attachment never changes credits. */
 @RequireMainThread("Native view state requires the main thread")
 class MacOSViewContext {
+	// Only live scroll and magnify subscriptions keep the monitor alive.
+	public weak IAppKitEventMonitor? gestureMonitor;
+	public weak IMacOSControlTracking? trackingControl;
+	public MacOSGestureStream scrollGesture = MacOSGestureStream();
+	public MacOSGestureStream magnifyGesture = MacOSGestureStream();
 	public ControlEventQueue detachedEvents;
 	public IControlEventWake wake;
 	private ControlEventTerminalPool _pool;
@@ -204,6 +247,8 @@ class MacOSViewContext {
 		self._dispatching = true;
 		bool delivered = false;
 		try {
+			var tracking = self.trackingControl;
+			if (tracking != null) { tracking.cancelIfUnfocused(false); }
 			if (self._nativeTurn) { delivered = self.dispatchSettlement(); if (delivered) { self._nativeTurn = false; } }
 			if (!delivered && (self._pool.queuedRecords() > 0 || self._pool.hasQueueFailure())) {
 				for (int examined = 0; examined < self._queues.length && !delivered; examined++) {
@@ -345,6 +390,7 @@ class MacOSViewRoutes {
 }
 
 class MacOSViewState implements IControlEventTarget {
+	private MacOSCursor? _cursor;
 	private MacOSViewContext? _context;
 	private ControlEventQueue? _queue;
 	private IMacOSViewEligibility? _owner;
@@ -382,6 +428,28 @@ class MacOSViewState implements IControlEventTarget {
 	}
 
 	public void requireMutation() { self.requireOpen(); }
+
+	private MacOSCursor cursor(NSView view) {
+		if (self._cursor == null) {
+			var cursor = MacOSCursor(view);
+			try { self._callbacks.track(cursor); }
+			catch (string error) { cursor.cancel(); throw error; }
+			self._cursor = cursor;
+		}
+		return self._cursor;
+	}
+
+	public void setCursor(NSView view, ViewCursorKind kind) {
+		self.requireOpen();
+		if (self._cursor == null && kind == VIEW_CURSOR_DEFAULT) { return; }
+		self.cursor(view).select(kind);
+	}
+
+	public bool setPixelCursor(NSView view, CursorImage? image) {
+		self.requireOpen();
+		if (self._cursor == null && image == null) { return true; }
+		return self.cursor(view).selectPixels(image);
+	}
 
 	public MacOSViewContext? context() { return self._context; }
 

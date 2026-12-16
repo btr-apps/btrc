@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING
 
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.analyzer.program import AnalysisSession, DeclarationIndex, SymbolInfo
@@ -47,6 +50,9 @@ from src.compiler.python.syntax.ast.generated import (
     VarDeclStmt,
     WhileStmt,
 )
+
+if TYPE_CHECKING:
+    from src.compiler.python.analyzer.realtime import VerificationRunner
 
 
 @dataclass(frozen=True, eq=False)
@@ -251,6 +257,9 @@ class ControlFlowAnalyzer:
         self._potential = False
         self._potential_nonreturning: set[int] | None = None
         self._divergence_bodies: list = []
+        self._divergence_locals: dict[int, frozenset[str]] = {}
+        self._divergence_indices: dict[int, int] = {}
+        self._divergence_reads: list[int] = []
         self._noreturn_function_names: set[str] = set()
         # The dispatched statement calls of the callable being analyzed whose
         # method is not @noreturn, pending a nullable diagnostic; and the call
@@ -404,7 +413,7 @@ class ControlFlowAnalyzer:
             return False
         return True
 
-    def compute_nonreturning_callables(self, program) -> None:
+    def compute_nonreturning_callables(self, program, runner: VerificationRunner | None = None) -> None:
         """Find every function and method that cannot return to its caller.
 
         A callable never returns when every path through its body ends in a
@@ -445,12 +454,88 @@ class ControlFlowAnalyzer:
                                 self._external_diverging_ids.add(id(member))
                         else:
                             candidates.append((member, declaration.name))
-        self._divergence_bodies = [
-            (callable_, owner, frozenset(self._callable_local_names(callable_))) for callable_, owner in candidates
-        ]
+        self._divergence_bodies = candidates
+        self._divergence_locals.clear()
         self._potential_nonreturning = None
-        self._nonreturning_callables = self._solve_divergence(potential=False)
+        self._nonreturning_callables = self._solve_divergence(potential=False, runner=runner)
         self._diverging = self._nonreturning_callables
+
+    def _divergence_status(self, callable_, owner, *, remember: bool) -> str:
+        """Only a negative answer that read an unresolved callee can change in a later round."""
+        names = self._divergence_locals.get(id(callable_))
+        if names is None:
+            # A local binding can only suppress a syntactic callee. If even
+            # the unshadowed calls cannot prove divergence, skip the full
+            # body walk for local names. Revisit any unsettled answer.
+            self._divergence_reads.clear()
+            if not self._statements_diverge(callable_.body.statements, owner, frozenset()):
+                return "?" if self._divergence_reads else "-"
+            names = frozenset(self._callable_local_names(callable_))
+        self._divergence_reads.clear()
+        if self._statements_diverge(callable_.body.statements, owner, names):
+            return "+"
+        if not self._divergence_reads:
+            return "-"
+        if remember:
+            self._divergence_locals[id(callable_)] = names
+        return "?"
+
+    def _divergence_slice(self, pending: Sequence[int], start: int, end: int) -> str:
+        # One byte for a settled answer. Only unresolved calls carry edges,
+        # by stable declaration ordinal, never a process-local AST identity.
+        row = []
+        for cursor in range(start, end):
+            body = self._divergence_bodies[pending[cursor]]
+            status = self._divergence_status(*body, remember=False)
+            row.append(status)
+            if status == "?":
+                row.append(",".join(map(str, self._divergence_reads)))
+                row.append(";")
+        return "".join(row)
+
+    def _parallel_divergence(self, runner: VerificationRunner, pending: Sequence[int], phase: str):
+        count = len(pending)
+        slices = min(2 * runner.jobs, count // 64)
+        if runner.jobs < 2 or slices < 2 or self.session.errors:
+            return None
+        width = (count - 1) // slices + 1
+        checks = [
+            partial(self._divergence_slice, pending, start, min(start + width, count))
+            for start in range(0, count, width)
+        ]
+        answers: list[str] = []
+        if not runner.run(checks, self.session, phase=phase, results=answers) or len(answers) != len(checks):
+            return None
+        # Check every range before publishing either a proof or a new wait.
+        proved = []
+        reads = []
+        for index, row in enumerate(answers):
+            offset = 0
+            start = index * width
+            for cursor in range(start, min(start + width, count)):
+                if offset >= len(row):
+                    return None
+                status = row[offset]
+                offset += 1
+                if status == "+":
+                    proved.append(pending[cursor])
+                elif status == "?":
+                    end = row.find(";", offset)
+                    if end < 0:
+                        return None
+                    for token in row[offset:end].split(","):
+                        if len(token) > 10 or not token.isascii() or not token.isdecimal():
+                            return None
+                        callee = int(token)
+                        if callee >= len(self._divergence_bodies):
+                            return None
+                        reads.append((callee, pending[cursor]))
+                    offset = end + 1
+                elif status != "-":
+                    return None
+            if offset != len(row):
+                return None
+        return proved, reads
 
     def nonreturning_callable_ids(self) -> frozenset[int]:
         """``id`` of each function and method with a body no call to which returns."""
@@ -472,7 +557,7 @@ class ControlFlowAnalyzer:
             inside = {id(body[0]) for body in bodies}
             seed = {key for key in self._nonreturning_callables if key not in inside}
             composed = self._solve_divergence(potential=False, bodies=bodies, seed=seed)
-            for callable_, _owner, _names in bodies:
+            for callable_, _owner in bodies:
                 if (id(callable_) in composed) != (id(callable_) in self._nonreturning_callables):
                     verdict = "diverges" if id(callable_) in composed else "returns"
                     mismatches.append(
@@ -481,32 +566,63 @@ class ControlFlowAnalyzer:
         return mismatches
 
     def _solve_divergence(
-        self, *, potential: bool, bodies=None, seed: frozenset[int] | set[int] = frozenset()
+        self,
+        *,
+        potential: bool,
+        bodies=None,
+        seed: frozenset[int] | set[int] = frozenset(),
+        runner: VerificationRunner | None = None,
     ) -> set[int]:
         """The least fixed point of the bodies that diverge, reading ``_diverging`` as it grows.
 
         ``bodies`` limits the solve to those callables, with ``seed`` the
         others already known to diverge.
         """
-        previous = (self._diverging, self._potential, self._noreturn_walk)
+        previous = (self._diverging, self._potential, self._noreturn_walk, self._divergence_indices)
         self._diverging, self._potential, self._noreturn_walk = (
             set(seed) | self._external_diverging_ids,
             potential,
             False,
         )
         try:
-            changed = True
-            while changed:
-                changed = False
-                for callable_, owner, local_names in self._divergence_bodies if bodies is None else bodies:
-                    if id(callable_) in self._diverging:
-                        continue
-                    if self._statements_diverge(callable_.body.statements, owner, local_names):
-                        self._diverging.add(id(callable_))
-                        changed = True
+            candidates = self._divergence_bodies if bodies is None else bodies
+            self._divergence_indices = {id(body): index for index, (body, _) in enumerate(candidates)}
+            pending: Sequence[int] = range(len(candidates))
+            waiting: dict[int, dict[int, None]] = {}
+            phase = "divergence"
+            while pending:
+                wave = None
+                if runner is not None and bodies is None:
+                    wave = self._parallel_divergence(runner, pending, phase)
+                if wave is None:
+                    proved = []
+                    reads = []
+                    for index in pending:
+                        status = self._divergence_status(*candidates[index], remember=True)
+                        if status == "+":
+                            proved.append(index)
+                        elif status == "?":
+                            reads.extend((callee, index) for callee in self._divergence_reads)
+                else:
+                    proved, reads = wave
+                if not proved:
+                    break
+                # All answers see the same snapshot. Install the newly read
+                # edges before waking callers, even for a later declaration.
+                for callee, caller in reads:
+                    waiting.setdefault(callee, {})[caller] = None
+                ready = {}
+                for callee in proved:
+                    self._diverging.add(id(candidates[callee][0]))
+                    callers = waiting.pop(callee, None)
+                    if callers:
+                        ready.update(callers)
+                pending = [index for index in ready if id(candidates[index][0]) not in self._diverging]
+                phase = "divergence-ready"
             return self._diverging
         finally:
-            self._diverging, self._potential, self._noreturn_walk = previous
+            self._diverging, self._potential, self._noreturn_walk, self._divergence_indices = previous
+            self._divergence_reads.clear()
 
     def _potential_set(self) -> set[int]:
         """The callables that would never return if every dispatched method whose body diverges were @noreturn."""
@@ -601,7 +717,7 @@ class ControlFlowAnalyzer:
             if callee.name in self._noreturn_function_names:
                 return True
             function = self.index.function_table.get(callee.name)
-            return function is not None and id(function) in self._diverging
+            return function is not None and self._body_diverges(function)
         if not isinstance(callee, FieldAccessExpr) or callee.optional or callee.arrow:
             return False
         if isinstance(callee.obj, SelfExpr):
@@ -620,7 +736,14 @@ class ControlFlowAnalyzer:
         return False
 
     def _declared_or_diverging(self, callable_) -> bool:
-        return callable_.is_noreturn or id(callable_) in self._diverging
+        return callable_.is_noreturn or self._body_diverges(callable_)
+
+    def _body_diverges(self, callable_) -> bool:
+        if id(callable_) in self._diverging:
+            return True
+        if self._divergence_indices and (index := self._divergence_indices.get(id(callable_))) is not None:
+            self._divergence_reads.append(index)
+        return False
 
     def _dispatch_never_returns(self, owner: str, name: str) -> bool:
         """Whether ``self.name()`` from class ``owner`` never returns: its method is declared ``@noreturn``.
@@ -635,7 +758,7 @@ class ControlFlowAnalyzer:
         if method.is_noreturn:
             return True
         if self._potential:
-            return id(method) in self._diverging
+            return self._body_diverges(method)
         if self._hint_call is not None:
             declaring = info.method_owners.get(name, owner) if info is not None else owner
             self._hint_sites.append((method, f"{declaring}.{name}"))

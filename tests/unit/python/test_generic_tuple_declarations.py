@@ -36,6 +36,49 @@ def test_tuple_declarations_do_not_depend_on_body_discovery_order() -> None:
     assert declarations[0] == declarations[1]
 
 
+def test_layout_workers_skip_scalar_owners_and_retry_discovery_in_order(monkeypatch):
+    from src.compiler.python.application.modules import ProgramInterface
+    from src.compiler.python.application.pipeline import CompilationPipeline
+    from src.compiler.python.ir.lowering.lowerer import IRLowerer
+    from src.compiler.python.ir.lowering.translation_unit import TranslationUnitLowerer
+    from tests.unit.python.reference_pipeline import analyze
+
+    source = """
+        int scale(int value) { return value + 1; }
+        int read(int value) { var pair = (scale(value), 'q'); return pair._0; }
+        int main() { return read(1) - 2; }
+    """
+    registered = []
+    collect = TranslationUnitLowerer._collect_declaration_tuple_types
+
+    def observe(self, declaration, seen, **kwargs):
+        if seen is not None:
+            registered.append(declaration.name)
+        collect(self, declaration, seen, **kwargs)
+
+    def lower(selector):
+        registered.clear()
+        analyzed = analyze(source)
+        assert not analyzed.errors
+        module = IRLowerer(analyzed).lower(shape_selector=selector)
+        return [definition.name for definition in module.struct_defs]
+
+    monkeypatch.setattr(TranslationUnitLowerer, "_collect_declaration_tuple_types", observe)
+    expected = lower(None)
+    assert registered == ["scale", "read", "main"]
+    selector = CompilationPipeline._shape_selector(2, None)
+    assert lower(selector) == expected
+    assert registered == ["read"]
+
+    def interrupted(*args, **kwargs):
+        yield [1]
+        raise RuntimeError("worker failed after partial discovery")
+
+    monkeypatch.setattr(ProgramInterface, "render_groups", staticmethod(interrupted))
+    assert lower(selector) == expected
+    assert registered == ["scale", "read", "main"]
+
+
 _INTERNAL_GENERIC_TUPLE_SOURCES = (
     pytest.param(
         """

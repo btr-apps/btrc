@@ -581,19 +581,37 @@ final class ShimViews {
                     }
                     break;
                 case 3:
-                    if (menuItem.getActionView() instanceof SearchView) {
-                        SearchView field = (SearchView) menuItem.getActionView();
-                        if (!TextUtils.equals(field.getQuery(), label)) {
-                            restoringQuery = true;
-                            try {
-                                field.setQuery(label, false);
-                            } finally {
-                                restoringQuery = false;
-                            }
+                case 4:
+                    if (!(menuItem.getActionView() instanceof SearchView)) {
+                        return;
+                    }
+                    SearchView field = (SearchView) menuItem.getActionView();
+                    boolean focus = what == 4;
+                    if (focus && !menuItem.isEnabled()) {
+                        return;
+                    }
+                    // Expanding a SearchView clears its query. Restore it before
+                    // accepting user edits and leave a live selection alone.
+                    String query = focus ? field.getQuery().toString() : label;
+                    restoringQuery = true;
+                    try {
+                        if (focus && !menuItem.isActionViewExpanded()) {
+                            menuItem.expandActionView();
                         }
+                        if (!TextUtils.equals(field.getQuery(), query)) {
+                            field.setQuery(query, false);
+                        }
+                    } finally {
+                        restoringQuery = false;
+                    }
+                    if (focus) {
+                        field.requestFocus();
                     }
                     break;
                 default:
+                    if (menuItem.getActionView() instanceof SearchView) {
+                        ((SearchView) menuItem.getActionView()).setQueryHint(label);
+                    }
                     if (!TextUtils.equals(menuItem.getTitle(), label)) {
                         menuItem.setTitle(label);
                         menuItem.setContentDescription(label);

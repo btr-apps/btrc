@@ -26,6 +26,7 @@ from src.compiler.python.artifacts.stdlib import StdlibArchivePublisher
 from src.compiler.python.cli.compiler import CompilerCommand
 from src.compiler.python.frontend.packages import PackageTarget
 from src.compiler.python.frontend.sources import CompilerStdlibSource, ConditionalEnvironment, StdlibRepository
+from src.compiler.python.frontend.stage import FrontendStage
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TOOL_TIMEOUT, TRANSPILE_TIMEOUT, host_c_compiler
 
 REPO = Path(__file__).resolve().parents[3]
@@ -525,6 +526,46 @@ def test_reference_catches_stdlib_throw(tmp_path, monkeypatch, capsys):
 
     assert ref_out.returncode == 0, ref_out.stderr
     assert ref_out.stdout.strip() == "caught"
+
+
+def test_nested_exports_stay_separate_from_the_prelude_archive(tmp_path: Path) -> None:
+    library = tmp_path / "stdlib"
+    core = library / "Core"
+    leaf = core / "More"
+    leaf.mkdir(parents=True)
+    (library / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_runtime"\nexports = []\nchildren = ["Core"]\n'
+    )
+    (core / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_core"\nexports = ["Base"]\n'
+        'prelude = ["Base"]\nchildren = ["More"]\n'
+    )
+    (leaf / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "btrc_stdlib_core_more"\nexports = ["More"]\n'
+        '[dependencies]\ncore = { path = ".." }\n'
+    )
+    base = core / "Base.btrc"
+    optional = leaf / "More.btrc"
+    base.write_text("int preludeValue() { return 37; }\n")
+    optional.write_text("import Library.Core.Base;\nint extraValue() { return preludeValue() + 1; }\n")
+    (leaf / "Private.btrc").write_text("int privateValue() { return 0; }\n")
+    sources = StdlibRepository(directory=str(library))
+    assert set(sources.discover_files()) == {"Core/Base.btrc", "Core/More/More.btrc"}
+    assert sources.relaxed_files() == ["Core/Base.btrc"]
+
+    archive = sa.StdlibArtifactRepository(_archive_publisher())
+    compiler = Compiler(CompilationPipeline(frontend=FrontendStage(sources), archive_repository=archive))
+    output = str(tmp_path / "archive")
+    target = PackageTarget.parse(None).label
+    result = compiler.build_stdlib_archive(output, target)
+    assert result.successful, result.failure
+    optional.write_text(optional.read_text().replace("+ 1", "+ 2"))
+    manifest = archive.load(output, sources.source(), target)
+    assert "preludeValue" in manifest["functions"]
+    assert "extraValue" not in manifest["functions"]
+    base.write_text("int preludeValue() { return 38; }\n")
+    with pytest.raises(sa.ArchiveVersionError, match="different standard library source"):
+        archive.load(output, sources.source(), target)
 
 
 def test_relaxed_composition_never_drops_a_module_it_composes() -> None:

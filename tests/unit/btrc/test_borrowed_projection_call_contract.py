@@ -4,11 +4,139 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.btrc.dual_frontend_harness import compile_snippet_pair
 from tests.unit.btrc.runtime_ownership_harness import (
     require_sanitizers,
     sanitized_build_and_run,
 )
 from tests.unit.btrc.selfhost_snippet_harness import compile_reference_source, compile_source, strict_build_and_run
+
+
+_REPLACE_DURING_CALL = """
+#include <assert.h>
+
+int drops = 0;
+
+class Item {
+    public int value;
+    public Item(int value) { self.value = value; }
+    public void __del__() { drops += 1; }
+    public int detach(Slot owner) {
+        owner.replace();
+        assert(drops == 1);
+        return self.value;
+    }
+}
+
+class Slot {
+    public Item current;
+    public Slot() { self.current = new Item(7); }
+    public void replace() { self.current = new Item(self.current.value + 1); }
+}
+
+Item take(Slot alias, Item value) {
+    alias.replace();
+    assert(drops == 0);
+    assert(value.value == 7);
+    return value;
+}
+
+void failAfterReplacement(Slot alias, Item value) {
+    alias.replace();
+    assert(drops == 2);
+    assert(value.value == 9);
+    throw "done";
+}
+
+int readItem(Item item) { return item.value; }
+int readProjection(Slot slot) { return readItem(slot.current); }
+
+int main() {
+    Slot slot = new Slot();
+    assert(readProjection(slot) == 7);
+    Item first = take(slot, slot.current);
+    assert(first.value == 7);
+    assert(drops == 0);
+    delete first;
+    assert(drops == 1);
+    int second = slot.current.detach(slot);
+    assert(second == 8);
+    assert(drops == 2);
+    try {
+        failAfterReplacement(slot, slot.current);
+        assert(false);
+    } catch (string error) {
+        assert(error == "done");
+    }
+    assert(drops == 3);
+    delete slot;
+    assert(drops == 4);
+    return 0;
+}
+"""
+
+
+_CLEAR_THROUGH_ALIAS = """
+#include <assert.h>
+int drops = 0;
+class Payload {
+    public int number = 41;
+    public void __del__() { drops += 1; }
+}
+class Work {
+    public Payload? result;
+    public Work() { self.result = new Payload(); }
+    public void clear() { self.result = null; }
+}
+class Queue {
+    public Work active;
+    public Queue(Work work) { self.active = work; }
+    public Payload? finish(int expected, Payload? result) {
+        self.active.clear();
+        assert(drops == 0);
+        if (result == null) { return null; }
+        assert(result.number == expected);
+        return result;
+    }
+    public Payload? poll(Work work) { return self.finish(41, work.result); }
+}
+int main() {
+    Work work = new Work();
+    Queue queue = new Queue(work);
+    Payload? value = queue.poll(work);
+    assert(drops == 0);
+    if (value == null) { return 1; }
+    assert(value.number == 41);
+    delete value;
+    assert(drops == 1);
+    return 0;
+}
+"""
+
+
+def test_nullable_field_survives_clear_through_alias(semantic_btrcc: Path, tmp_path: Path) -> None:
+    compiled = compile_snippet_pair(semantic_btrcc, tmp_path, _CLEAR_THROUGH_ALIAS, "program")
+    selfhost, reference = (path.read_text() for _, path in compiled)
+    assert selfhost == reference
+    start = reference.rindex("Payload* Queue_poll(")
+    body = reference[start : reference.index("\n}", start)]
+    assert body.count("__btrc_arc_retain(") == 1
+    assert body.index("__btrc_arc_retain(") < body.index("Queue_finish(") < body.index("__btrc_arc_release")
+    for frontend, generated in compiled:
+        strict_build_and_run(generated, tmp_path / f"clear-through-alias-{frontend}")
+
+
+def test_mutable_managed_slot_survives_callee_replacement(semantic_btrcc: Path, tmp_path: Path) -> None:
+    """Keep the last argument and receiver alive until return or unwind, exactly once."""
+    compiled = compile_snippet_pair(semantic_btrcc, tmp_path, _REPLACE_DURING_CALL, "program")
+    selfhost, reference = (path.read_bytes() for _, path in compiled)
+    assert selfhost == reference
+    start = reference.rindex(b"int readProjection(")
+    read_only = reference[start : reference.index(b"\n}", start)]
+    assert b"__btrc_arc_retain" not in read_only
+    assert b"__btrc_arc_release" not in read_only
+    for frontend, generated in compiled:
+        strict_build_and_run(generated, tmp_path / f"replace-during-call-{frontend}")
 
 
 def _source(*, generic: bool) -> str:

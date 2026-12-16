@@ -1,11 +1,37 @@
 //! Owns provider-native image data that can be reused across image views.
 
+import Library.Media.Image;
+
+/// The same backing-pixel limit applies to handles, direct uploads and canvases.
+class ImagePublication {
+	/// Check before allocating a drawing buffer, including on very large displays.
+	class void requireSize(int width, int height, int maximumPixels = 16777216) {
+		if (width <= 0 || height <= 0 || maximumPixels <= 0 || maximumPixels > 16777216 || (long long)width * (long long)height > (long long)maximumPixels) {
+			throw "Native artwork exceeds image limits";
+		}
+	}
+
+	/// Validate decoded pixels before a provider reads the buffer.
+	class void requirePixels(Image pixels, int maximumPixels) {
+		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
+		ImagePublication.requireSize(pixels.width, pixels.height, maximumPixels);
+	}
+
+	/// A reusable handle on a provider without a thread-safe native image object
+	/// needs its own copy. A direct upload already snapshots in the native view.
+	class Image snapshot(Image pixels, int maximumPixels) {
+		ImagePublication.requirePixels(pixels, maximumPixels);
+		var copy = Image(pixels.width, pixels.height);
+		memcpy(copy.data, pixels.data, (size_t)pixels.storageBytes());
+		return copy;
+	}
+}
+
 /// A decoded image already converted to the platform's native image object.
 /// Create it on any thread from decoded pixels, before or after
 /// GUI.initialize: creation never touches the application. Hand it to image
-/// views on the UI thread: presenting it is a pointer assignment, never an
-/// encode or decode. Close releases the native object; views keep their own
-/// reference. Close and presentation are linearized: a closed handle cannot
+/// views on the UI thread. Publication needs no encode or decode. The view
+/// retains its own presentation when the handle closes. A closed handle cannot
 /// publish, but closing one never revokes an already retained presentation.
 ///
 /// @example Reuse decoded pixels across views
@@ -25,6 +51,10 @@ interface IImageHandle {
 	int width();
 	/// Height of the pixel data in backing pixels.
 	int height();
+	/// Pixel storage held by this handle, including provider row padding.
+	/// A closed handle retains zero bytes. Views may still retain a presentation.
+	/// Count the source Image separately if the caller keeps it.
+	long long storageBytes();
 	/// Reports whether the underlying native resource remains open.
 	bool isOpen();
 	/// Releases the native image resources held by the handle.

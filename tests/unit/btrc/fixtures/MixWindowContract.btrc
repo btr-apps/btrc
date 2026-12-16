@@ -1,0 +1,315 @@
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.MixWindow;
+import Library.Media.DSP.Signal;
+import Library.Media.Transport.PcmRegionBank;
+
+int reductions(MixWindow mix, Array<float> lane, Array<float> out) {
+	out.fill(42.0f);
+	mix.begin(out, 3, 2, DSP_AGG_AVERAGE);
+	mix.finish();
+	if (out[0] != 0.0f || out[5] != 0.0f || out[6] != 42.0f) { return 1; }
+	mix.begin(out, 3, 2, DSP_AGG_WEIGHTED_SUM);
+	lane.fill(2.0f);
+	mix.add(lane, -0.25f);
+	lane.fill(0.25f);
+	mix.add(lane, 3.0f);
+	lane.fill(0.0f);
+	mix.finish(2.0f);
+	if (out[0] != 0.5f || out[5] != 0.5f || out[6] != 42.0f) { return 2; }
+	mix.begin(out, 1, 1, DSP_AGG_RING_MOD);
+	lane[0] = -2.0f;
+	mix.add(lane, 0.0f);
+	lane[0] = 0.25f;
+	mix.add(lane);
+	mix.add(lane);
+	mix.finish();
+	if (out[0] != -0.125f || out[1] != 0.5f) { return 3; }
+	mix.begin(out, 1, 1, DSP_AGG_AVERAGE);
+	mix.add(lane);
+	lane[0] = 0.75f;
+	mix.add(lane, -1.0f);
+	mix.finish(0.5f);
+	if (out[0] != 0.25f) { return 4; }
+	mix.begin(out, 1, 1, DSP_AGG_SUM_SOFT_CLIP, 0.5f);
+	mix.add(lane);
+	mix.add(lane);
+	mix.finish(2.0f);
+	if (Math.fabs(out[0] - 0.99505475f) > 0.000001f) { return 5; }
+	mix.begin(out, 3, 2, DSP_AGG_MID_SIDE);
+	lane.fill(1.0f);
+	lane[4] = -1.0f;
+	mix.add(lane);
+	mix.finish();
+	if (Math.fabs(out[0] - 1.41421356f) > 0.000001f || out[1] != 0.0f || out[2] != 1.0f) { return 6; }
+	if (out[3] != 0.0f || out[4] != out[0] || out[5] != 1.0f || out[6] != 42.0f) { return 7; }
+	return 0;
+}
+
+int fades(MixWindow mix, Array<float> lane, Array<float> out, Array<float> whole) {
+	lane.fill(0.75f);
+	mix.begin(whole, 2, 5, DSP_AGG_SUM);
+	mix.add(lane);
+	lane.fill(-0.25f);
+	mix.crossfade(lane, 1, 4);
+	mix.finish();
+	int lengths[3] = {2, 1, 2};
+	int offset = 0;
+	for (int i = 0; i < 3; i++) {
+		int frames = lengths[i];
+		lane.fill(0.75f);
+		mix.begin(out, 2, frames, DSP_AGG_SUM);
+		mix.add(lane);
+		lane.fill(-0.25f);
+		mix.crossfade(lane, 1 - offset, 4);
+		mix.finish();
+		for (int j = 0; j < frames * 2; j++) {
+			if (out[j] != whole[offset * 2 + j]) { return 8; }
+		}
+		offset += frames;
+	}
+	mix.begin(out, 1, 4, DSP_AGG_SUM);
+	lane.fill(1.0f);
+	mix.crossfade(lane, 1, 1, false);
+	lane.fill(2.0f);
+	mix.crossfade(lane, 3, 0);
+	mix.finish();
+	if (out[0] != 0.0f || out[1] != 0.5f || out[2] != 1.0f || out[3] != 2.0f) { return 9; }
+	mix.begin(out, 1, 4, DSP_AGG_SUM);
+	mix.crossfade(lane, 2, 2147483647, false);
+	mix.finish();
+	if (out[2] != 0.0f || out[3] <= 0.0f || out[3] >= 0.000001f) { return 10; }
+	return 0;
+}
+
+int planar() {
+	var cpu = CPUDSP(1);
+	var spec = SignalSpec(2, 3, 2);
+	var a = SignalBuffer(spec);
+	var b = SignalBuffer(spec);
+	a.data.fill(1.0f);
+	b.data.fill(0.5f);
+	a.data[9] = -2.0f;
+	var sum = cpu.aggregate([a, b], [], DSP_AGG_MID_SIDE);
+	if (sum.data[2] != 0.0f || sum.data[7] != 0.0f || sum.data[9] != sum.data[0] || sum.data[11] != 1.5f) { return 11; }
+	cpu.crossfade(a, b, b, 1, 1, false);
+	if (b.data[0] != 1.0f || b.data[1] != 0.75f || b.data[9] != -0.75f) { return 12; }
+	cpu.crossfade(a, b, a, 1, 0);
+	if (a.data[0] != 1.0f || a.data[9] != -0.75f) { return 13; }
+	sum.close();
+	a.close();
+	b.close();
+	cpu.close();
+	return 0;
+}
+
+struct PcmRegion placed(long long start, long long end, float gain) {
+	return PcmRegions.placement(start, end, 0LL, gain, 1.0, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL);
+}
+
+int groupedInputs(MixWindow mix) {
+	long long origin = 4294967296LL;
+	var bank = PcmRegionBank(9, 16);
+	Array<float> lane = Array(32);
+	Array<float> actual = Array(32);
+	Array<float> expected = Array(32);
+	lane.fill(0.5f);
+	int a = bank.resident("mono a", lane, 1, 16);
+	lane.fill(-0.25f);
+	int b = bank.resident("mono b", lane, 1, 16);
+	for (int m = (int)DSP_AGG_SUM; m <= (int)DSP_AGG_WEIGHTED_SUM; m++) {
+		bank.inputMix(m, 2, (DspAggregationMode)m, 0.75f);
+		bank.input(m, 0, 0.5f, -1.0f, -0.25f);
+		bank.input(m, 1, 2.0f, 0.25f, 3.0f);
+		// Deliberately register the direct layer and later input first.
+		bank.place(m, a, placed(origin, origin + 16LL, 0.25f));
+		bank.place(m, b, placed(origin, origin + 16LL, 1.0f), 1);
+		bank.place(m, a, placed(origin + 3LL, origin + 16LL, 1.0f), 0);
+		bank.place(m, a, placed(origin, origin + 16LL, 0.5f), 0);
+	}
+	bank.inputMix(6, 3, DSP_AGG_AVERAGE);
+	bank.inputMix(7, 3, DSP_AGG_RING_MOD);
+	bank.inputMix(8, 0, DSP_AGG_SUM);
+	bank.place(6, a, placed(origin, origin + 16LL, 1.0f), 2);
+	bank.place(7, a, placed(origin, origin + 16LL, 1.0f), 2);
+	try { bank.place(8, a, placed(origin, origin + 1LL, 1.0f), 0); return 18; } catch (string error) {}
+	try { bank.cut(6, 0, origin, origin + 1LL); return 19; } catch (string error) {}
+	bank.seal();
+	try { bank.input(7, 0, 0.0f, 0.0f); return 20; } catch (string error) {}
+	var view = bank.view();
+	if (!PcmRegions.has(view, 6) || PcmRegions.has(view, 8)) { return 21; }
+	if (!PcmRegions.intersects(view, 6, origin - 1LL, 2) || PcmRegions.intersects(view, 6, origin - 1LL, 1) ||
+		PcmRegions.intersects(view, 6, origin + 16LL, 1) || PcmRegions.intersects(view, 6, origin, 0) ||
+		PcmRegions.intersects(view, 8, origin, 16) || PcmRegions.intersects(view, 6, 9223372036854775806LL, 4)) { return 50; }
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int m = (int)DSP_AGG_SUM; m <= (int)DSP_AGG_WEIGHTED_SUM; m++) {
+		mix.begin(expected, 2, 16, (DspAggregationMode)m, 0.75f);
+		for (int f = 0; f < 16; f++) {
+			float sample = f < 3 ? 0.25f : 0.75f;
+			lane[2 * f] = sample * 0.5f;
+			lane[2 * f + 1] = -sample;
+		}
+		mix.add(lane, -0.25f);
+		for (int f = 0; f < 16; f++) {
+			lane[2 * f] = -0.5f;
+			lane[2 * f + 1] = -0.0625f;
+		}
+		mix.add(lane, 3.0f);
+		mix.finish();
+		PcmRegions.read(view, m, origin, Span(actual));
+		for (int i = 0; i < actual.length; i++) {
+			if (actual[i] != expected[i] + 0.125f) { return 22; }
+		}
+	}
+	PcmRegions.read(view, 6, origin, Span(actual));
+	if (actual[0] != 0.5f / 3.0f) { return 23; }
+	PcmRegions.read(view, 7, origin, Span(actual));
+	if (actual[0] != 0.0f || actual[31] != 0.0f) { return 24; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 25; }
+	var shared = PcmRegionBank(9, 16, bank);
+	if (!shared.reuseLane(bank, 6) || !shared.reuseLane(bank, 8)) { return 48; }
+	shared.seal();
+	bank.close();
+	if (shared.assetCount() != 1 || PcmRegions.has(shared.view(), 8)) { return 49; }
+	PcmRegions.read(shared.view(), 6, origin, Span(actual));
+	if (actual[0] != 0.5f / 3.0f) { return 50; }
+	shared.close();
+	return 0;
+}
+
+int slicedInputs(MixWindow mix) {
+	long long origin = 4294967296LL;
+	var bank = PcmRegionBank(2, 16);
+	Array<float> lane = Array(32);
+	Array<float> expected = Array(32);
+	Array<float> actual = Array(32);
+	Array<float> split = Array(32);
+	lane.fill(0.75f);
+	int a = bank.resident("left take", lane, 1, 16);
+	lane.fill(-0.25f);
+	int b = bank.resident("right take", lane, 1, 16);
+	bank.inputMix(0, 2, DSP_AGG_SUM, 0.98f, true, 4);
+	bank.inputMix(1, 1, DSP_AGG_SUM, 0.98f, true);
+	bank.place(0, a, placed(origin, origin + 16LL, 1.0f), 0);
+	bank.place(0, b, placed(origin, origin + 16LL, 1.0f), 1);
+	bank.place(1, a, placed(origin, origin + 16LL, 1.0f), 0);
+	var cuts = MixCuts();
+	cuts.begin(16, 4);
+	int starts[4] = {11, 5, 1, 12};
+	int ends[4] = {12, 9, 5, 14};
+	int take[4] = {0, 1, 0, 1};
+	for (int i = 0; i < 4; i++) {
+		bank.cut(0, take[i], origin + (long long)starts[i], origin + (long long)ends[i]);
+		cuts.segment((long long)starts[i], (long long)ends[i], take[i]);
+	}
+	if (cuts.count() != 4 || cuts.lane(0) != 0 || cuts.start(1) != 3 || cuts.fade(1) != 4 ||
+		cuts.fade(2) != 0 || cuts.fade(3) != 1) { return 26; }
+	mix.begin(expected, 2, 16, DSP_AGG_SUM);
+	for (int i = 0; i < cuts.count(); i++) {
+		lane.fill(cuts.lane(i) == 0 ? 0.75f : -0.25f);
+		if (i == 0) { mix.add(lane); }
+		else { mix.crossfade(lane, cuts.start(i), cuts.fade(i)); }
+	}
+	mix.finish();
+	cuts.silence(expected, 2);
+	if (expected[0] != 0.0f || expected[2] != 0.75f || expected[18] != 0.0f ||
+		expected[21] != 0.0f || expected[22] != 0.75f || expected[28] != 0.0f) { return 27; }
+	cuts.begin(3, 4);
+	cuts.segment(-3LL, 1LL, 0);
+	cuts.segment(1LL, 5LL, 1);
+	if (cuts.start(1) != -1 || cuts.fade(1) != 4) { return 28; }
+	bank.seal();
+	var view = bank.view();
+	if (!PcmRegions.has(view, 0) || PcmRegions.has(view, 1)) { return 29; }
+	if (!PcmRegions.intersects(view, 0, origin + 4LL, 2) || PcmRegions.intersects(view, 0, origin + 9LL, 2) ||
+		PcmRegions.intersects(view, 1, origin, 16) || !PcmRegions.intersects(view, 0, origin + 10LL, 2)) { return 51; }
+	unsigned long long before = RuntimeCounters.allocations();
+	PcmRegions.read(view, 0, origin, Span(actual));
+	var samples = Span(split);
+	for (int f = 0; f < 16; f++) {
+		PcmRegions.read(view, 0, origin + (long long)f, samples.slice((size_t)(2 * f), (size_t)2));
+	}
+	for (int i = 0; i < actual.length; i++) {
+		if (actual[i] != expected[i] || actual[i] != split[i]) { return 30; }
+	}
+	PcmRegions.read(view, 1, origin, Span(actual));
+	if (actual[2] != 0.0f || actual[26] != 0.0f) { return 31; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 32; }
+	var wrongBlock = PcmRegionBank(2, 8, bank);
+	if (wrongBlock.reuseLane(bank, 0)) { return 38; }
+	wrongBlock.close();
+	var edited = PcmRegionBank(2, 16, bank);
+	if (!edited.reuseLane(bank, 0) || edited.reuseLane(bank, 0)) { return 39; }
+	// One input remains in a reused sliced mix and is also placed on
+	// the edited lane. Its resident planes must only be counted once.
+	lane.fill(0.75f);
+	int shared = edited.resident("left take", lane, 1, 16);
+	try { edited.place(0, shared, placed(origin, origin + 16LL, 1.0f)); return 40; } catch (string error) {}
+	try { edited.inputMix(0, 1, DSP_AGG_SUM); return 41; } catch (string error) {}
+	edited.place(1, shared, placed(origin, origin + 16LL, 0.5f));
+	if (edited.reuseLane(bank, 1)) { return 42; }
+	edited.seal();
+	var moved = edited.view();
+	if (edited.assetCount() != 2 || moved.lanes[0].nodes != view.lanes[0].nodes ||
+		moved.lanes[0].regions != view.lanes[0].regions || moved.lanes[0].bus == view.lanes[0].bus) { return 43; }
+	bank.close();
+	var next = PcmRegionBank(2, 16, edited);
+	if (!next.reuseLane(edited, 0) || !next.reuseLane(edited, 1)) { return 44; }
+	next.seal();
+	if (next.storageBytes() != edited.storageBytes()) { return 45; }
+	edited.close();
+	before = RuntimeCounters.allocations();
+	PcmRegions.read(next.view(), 0, origin, Span(actual));
+	for (int i = 0; i < actual.length; i++) { if (actual[i] != expected[i]) { return 46; } }
+	PcmRegions.read(next.view(), 1, origin, Span(actual));
+	if (actual[0] != 0.375f || actual[31] != 0.375f || RuntimeCounters.allocationsSince(before) != 0ULL) { return 47; }
+	next.close();
+	return 0;
+}
+
+int mixOrder() {
+	var index = PcmRegionIndex(4);
+	index.append(placed(8LL, 16LL, 1.0f));
+	index.append(placed(1LL, 19LL, 0.25f));
+	index.append(placed(1LL, 15LL, -1.0f));
+	index.append(placed(-5LL, 9LL, -0.5f));
+	index.build();
+	if (index.query(8LL, 9LL) != 4 || index.resultAt(0) != 0 || index.resultAt(3) != 3) { return 33; }
+	index.build(true);
+	unsigned long long before = RuntimeCounters.allocations();
+	if (index.query(8LL, 9LL) != 4 || index.resultAt(0) != 3 || index.resultAt(1) != 1 ||
+		index.resultAt(2) != 2 || index.resultAt(3) != 0) { return 34; }
+	if (index.query(9LL, 10LL) != 3 || index.resultAt(0) != 1 || index.resultAt(2) != 0 || index.resultAt(3) != -1) { return 35; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL || index.region(0).start != 8LL) { return 36; }
+	index.build();
+	if (index.query(8LL, 9LL) != 4 || index.resultAt(0) != 0 || index.resultAt(3) != 3) { return 37; }
+	return 0;
+}
+
+int main() {
+	var mix = MixWindow();
+	Array<float> lane = Array(10);
+	Array<float> out = Array(7);
+	Array<float> whole = Array(10);
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = reductions(mix, lane, out);
+	if (result != 0) { return result; }
+	result = fades(mix, lane, out, whole);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 14; }
+	try { mix.begin(out, 2, 2147483647, DSP_AGG_SUM); return 15; } catch (string error) {}
+	mix.begin(out, 2, 3, DSP_AGG_SUM);
+	try { mix.add(out); return 16; } catch (string error) {}
+	mix.finish();
+	try { mix.add(lane); return 17; } catch (string error) {}
+	result = groupedInputs(mix);
+	if (result != 0) { return result; }
+	result = slicedInputs(mix);
+	if (result != 0) { return result; }
+	result = mixOrder();
+	if (result != 0) { return result; }
+	return planar();
+}

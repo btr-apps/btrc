@@ -1,0 +1,303 @@
+//! Render planar signals with the same prepared insert used on the audio
+//! thread. Keep one batch per stream. A seek resets history, while changing
+//! the render range, block length or bank preserves it.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.DSP.DspCpuWorkers;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.IDSP;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.DSP.Signal;
+import Library.Media.DSP.StudioVoice;
+#if !defined(BTRC_PLATFORM_WEB)
+import Library.System.Concurrency.ParallelWork;
+#endif
+
+// Two interleaved stereo tiles per worker, irrespective of session length.
+const int STUDIO_TILE_FRAMES = 128;
+
+/// One writer serializes control edits and renders. Independent tracks can
+/// run in parallel. Channels 0 and 1 share a stereo voice. Each additional
+/// channel has its own mono history.
+class StudioBatch implements IStudioBatch, IParallelWork {
+	private Vector<StudioVoice> _voices = [];
+	private int _tracks;
+	private int _channels;
+	private int _rate;
+	private int _perTrack;
+	private bool _keyed;
+	private bool _linkFirstPair;
+	private Array<float> _reduction;
+	private Array<float> _peakInput;
+	private Array<float> _scales;
+	private SignalBuffer? _input = null;
+	private SignalBuffer? _output = null;
+	private SignalBuffer? _key = null;
+	private int _bank;
+	private int _first;
+	private int _count;
+
+	public StudioBatch(string model, SignalSpec spec, int planeFrames = 0, int maxTap = 0, int preCapacity = 0, int diffuserCapacity = 0, int lineCapacity = 0, StudioImpulse? impulse = null) {
+		self._tracks = spec.tracks;
+		self._channels = spec.channels;
+		self._rate = spec.sampleRate;
+		self._perTrack = spec.channels > 1 ? spec.channels - 1 : 1;
+		self._keyed = StudioVoice.acceptsSidechain(model);
+		self._linkFirstPair = model == EffectModels.studioDeEsser() && self._channels > 2;
+		self._reduction = Array(spec.tracks);
+		self._peakInput = Array(spec.tracks);
+		for (int i = 0; i < spec.tracks; i++) { self._peakInput[i] = -96.0f; }
+		self._scales = Array(model == EffectModels.studioGainPan() ? spec.tracks * spec.channels : 0);
+		bool standard = planeFrames == 0 && maxTap == 0 && preCapacity == 0 && diffuserCapacity == 0 && lineCapacity == 0;
+		for (int i = 0; i < self._tracks * self._perTrack; i++) {
+			if (standard) { self._voices.push(StudioVoice.standard(model, self._rate, impulse)); }
+			else { self._voices.push(StudioVoice(model, self._rate, planeFrames, maxTap, preCapacity, diffuserCapacity, lineCapacity, impulse)); }
+		}
+	}
+
+	/// Frame counts can vary freely between calls, including the last block.
+	public bool matches(SignalSpec spec) {
+		return !self._voices.isEmpty() && spec.tracks == self._tracks && spec.channels == self._channels && spec.sampleRate == self._rate;
+	}
+
+	/// Borrow for StudioVoices automation and tempo changes between renders.
+	/// The borrow expires at close or when this owner is released.
+	public struct StudioVoiceView view(int track = 0, int channel = 0) {
+		if (track < 0 || track >= self._tracks || channel < 0 || channel >= self._channels || self._voices.isEmpty()) { throw "Invalid studio batch channel"; }
+		return self._voices.get(track * self._perTrack + (channel < 2 ? 0 : channel - 1)).view();
+	}
+
+	public void prepare(int bank, Span<float> values, float beatMs = 500.0f) {
+		if (self._voices.isEmpty()) { throw "Closed studio batch"; }
+		for (int i = 0; i < self._voices.length; i++) {
+			if (!StudioVoices.prepare(self._voices.get(i).view(), bank, values, beatMs, self._rate)) { throw "Invalid studio batch controls"; }
+		}
+	}
+
+	/// Complete controls in StudioAutomation.fields order for every track.
+	public void prepareBank(int bank, Vector<float> values, float beatMs = 500.0f) {
+		if (values == null || values.length > STUDIO_VOICE_FIELDS) { throw "Invalid studio batch controls"; }
+		float data[STUDIO_VOICE_FIELDS];
+		for (int i = 0; i < values.length; i++) { data[i] = values.get(i); }
+		self.prepare(bank, Span(data, (size_t)values.length), beatMs);
+	}
+
+	public void reset() {
+		for (int i = 0; i < self._voices.length; i++) { StudioVoices.reset(self._voices.get(i).view()); }
+		for (int i = 0; i < self._tracks; i++) {
+			self._reduction[i] = 0.0f;
+			self._peakInput[i] = -96.0f;
+		}
+	}
+
+	public void close() {
+		for (int i = 0; i < self._voices.length; i++) { self._voices.get(i).close(); }
+		self._voices.clear();
+	}
+
+	/// Peak attenuation over all channels and tiles in the last nonempty range.
+	public float reductionDb(int track = 0) {
+		if (track < 0 || track >= self._tracks || self._voices.isEmpty()) { throw "Invalid studio batch track"; }
+		return self._reduction[track];
+	}
+
+	/// Peak compressor detector level across the complete processed range.
+	public float compressorInputDb(int track = 0) {
+		if (track < 0 || track >= self._tracks || self._voices.isEmpty()) { throw "Invalid studio batch track"; }
+		return self._peakInput[track];
+	}
+
+	private void requireBank(SignalSpec spec, int bank) {
+		if (!self.matches(spec)) { throw "Studio batch layout changed"; }
+		for (int i = 0; i < self._voices.length; i++) {
+			if (!StudioVoices.prepared(self._voices.get(i).view(), bank, self._rate)) { throw "Unprepared studio batch bank"; }
+		}
+	}
+
+	/// Only stationary gain can run independently on every sample. Return
+	/// null while any track still needs its one-pole trajectory.
+	public Array<float>? settledGains(SignalSpec spec, int bank) {
+		if (self._scales.length == 0) { return null; }
+		self.requireBank(spec, bank);
+		for (int track = 0; track < self._tracks; track++) {
+			for (int v = 0; v < self._perTrack; v++) {
+				struct RealtimeGainPanParams p = {};
+				if (!StudioVoices.settledGain(self._voices.get(track * self._perTrack + v).view(), bank, &p)) { return null; }
+				int base = track * self._channels;
+				if (v == 0 && self._channels > 1) {
+					self._scales[base] = p.left;
+					self._scales[base + 1] = p.right;
+				} else { self._scales[base + (v == 0 ? 0 : v + 1)] = p.mono; }
+			}
+		}
+		return self._scales;
+	}
+
+	/// The sidechain is either one mono or stereo track broadcast to the
+	/// whole batch, or a separate detector track per processed track.
+	/// A short key ends in silence, preserving the detector's filter memory.
+	public void renderHost(SignalBuffer input, SignalBuffer output, SignalBuffer? sidechain, int bank, int first, int frames, int workerThreads) {
+		var spec = input.spec;
+		if (!spec.equals(output.spec) || input.data.length != spec.totalSamples() || output.data.length != spec.totalSamples()) { throw "Invalid studio batch signals"; }
+		if (first < 0 || first > spec.frames || frames < -1 || frames > spec.frames - first) { throw "Invalid studio batch range"; }
+		if (frames == -1) { frames = spec.frames - first; }
+		if (sidechain != null) {
+			var detector = sidechain.spec;
+			if (!self._keyed || detector.sampleRate != spec.sampleRate ||
+				(detector.channels != 1 && detector.channels != 2) || (detector.tracks != 1 && detector.tracks != self._tracks) ||
+				sidechain.data.length != detector.totalSamples()) { throw "Invalid studio batch sidechain"; }
+		}
+		self.requireBank(spec, bank);
+		if (frames == 0) { return; }
+		input.ensureCpuResident();
+		if (sidechain != null) { sidechain.ensureCpuResident(); }
+		if (frames != spec.frames) { output.ensureCpuResident(); }
+		self._input = input;
+		self._output = output;
+		self._key = sidechain;
+		self._first = first;
+		self._count = frames;
+		self._bank = bank;
+		try {
+			DspCpuPool.run(self._tracks, workerThreads, self._tracks * self._channels * frames, self);
+			output.markCpuModified();
+		} finally {
+			self._input = null;
+			self._output = null;
+			self._key = null;
+		}
+	}
+
+	private class void gather(Array<float> source, int offset, int stride, int width, int frames, Span<float> tile) {
+		for (int i = 0; i < frames; i++) {
+			tile.trySet((size_t)(i * width), source[offset + i]);
+			if (width == 2) { tile.trySet((size_t)(i * width + 1), source[offset + stride + i]); }
+		}
+	}
+
+	/// Worker entry. Read the detector before writing any channel of the
+	/// track, including when input, output and detector are the same signal.
+	public void run(int track) {
+		var input = self._input;
+		var output = self._output;
+		var key = self._key;
+		if (input == null || output == null || track < 0 || track >= self._tracks) { throw "Inactive studio batch worker"; }
+		int stride = input.spec.frames;
+		int keyChannels = 0;
+		int keyStart = 0;
+		int keyStride = 0;
+		if (key != null) {
+			keyChannels = key.spec.channels;
+			keyStride = key.spec.frames;
+			if (key.spec.tracks > 1) { keyStart = track * keyChannels * keyStride; }
+		} else if (self._linkFirstPair) {
+			// A wide de-esser links its whole track to the first detector
+			// pair, including during in-place planar processing.
+			key = input;
+			keyChannels = 2;
+			keyStride = stride;
+			keyStart = track * self._channels * stride;
+		}
+		float peak = 0.0f;
+		float peakInput = -96.0f;
+		float samples[STUDIO_TILE_FRAMES * 2];
+		float detector[STUDIO_TILE_FRAMES * 2];
+		int cursor = self._first;
+		int end = cursor + self._count;
+		while (cursor < end) {
+			int n = end - cursor;
+			if (n > STUDIO_TILE_FRAMES) { n = STUDIO_TILE_FRAMES; }
+			int keyFrames = 0;
+			if (key != null && cursor < keyStride) {
+				keyFrames = keyStride - cursor;
+				if (keyFrames > n) { keyFrames = n; }
+				StudioBatch.gather(key.data, keyStart + cursor, keyStride, keyChannels, keyFrames, Span(detector));
+			}
+			for (int v = 0; v < self._perTrack; v++) {
+				int width = v == 0 && self._channels > 1 ? 2 : 1;
+				int channel = v == 0 ? 0 : v + 1;
+				int pos = (track * self._channels + channel) * stride + cursor;
+				StudioBatch.gather(input.data, pos, stride, width, n, Span(samples));
+				var voice = self._voices.get(track * self._perTrack + v).view();
+				bool ok = false;
+				if (keyChannels == 0) { ok = StudioVoices.processBlock(voice, self._bank, false, false, Span(samples), width, n); }
+				else { ok = StudioVoices.processKeyedBlock(voice, self._bank, false, false, Span(samples), Span(detector, (size_t)(keyFrames * keyChannels)), width, n, keyChannels); }
+				if (!ok) { throw "Studio batch processing failed"; }
+				float reduction = StudioVoices.reductionDb(voice);
+				if (reduction > peak) { peak = reduction; }
+				float level = StudioVoices.compressorInputDb(voice);
+				if (level > peakInput) { peakInput = level; }
+				for (int i = 0; i < n; i++) {
+					output.data[pos + i] = samples[i * width];
+					if (width == 2) { output.data[pos + stride + i] = samples[i * width + 1]; }
+				}
+			}
+			cursor += n;
+		}
+		self._reduction[track] = peak;
+		self._peakInput[track] = peakInput;
+	}
+}
+
+/// Scratch for a worker that finishes interleaved pages in arbitrary order.
+/// Only stationary, independent stages may run here. A failed dispatch leaves
+/// the original samples intact so the worker can replay the page on the CPU.
+class StudioStereoPage {
+	private SignalBuffer _a;
+	private SignalBuffer _b;
+
+	public StudioStereoPage(int frames, int sampleRate) {
+		var spec = SignalSpec(1, 2, frames, sampleRate);
+		self._a = SignalBuffer(spec);
+		self._b = SignalBuffer(spec);
+	}
+
+	public StudioBatch stationaryGain(Span<float> controls) {
+		var spec = self._a.spec;
+		var stage = StudioBatch(EffectModels.studioGainPan(), spec);
+		stage.prepare(0, controls);
+		if (stage.settledGains(spec, 0) == null) { throw "Page gain must be stationary"; }
+		return stage;
+	}
+
+	/// Upload once and read once, preserving each insert's clipping boundary.
+	@blocking(gpuWait, compute)
+	public void process(IDSP dsp, Span<float> pcm, Vector<StudioBatch> chain) {
+		var source = self._a;
+		var target = self._b;
+		int frames = source.spec.frames;
+		if (!pcm.isValid() || pcm.length != (size_t)frames * (size_t)2) { throw "Incomplete stereo page"; }
+		if (chain.isEmpty()) { return; }
+		for stage in chain {
+			if (stage.settledGains(source.spec, 0) == null) { throw "A stateful effect cannot render out of order"; }
+		}
+		var input = source.data;
+		for (int f = 0; f < frames; f++) {
+			input[f] = pcm[(size_t)(f * 2)];
+			input[f + frames] = pcm[(size_t)(f * 2 + 1)];
+		}
+		source.markCpuModified();
+		dsp.beginBatch();
+		try {
+			for stage in chain {
+				dsp.processStudioBatch(source, target, stage);
+				var previous = source;
+				source = target;
+				target = previous;
+			}
+		} finally { dsp.endBatch(); }
+		source.ensureCpuResident();
+		var output = source.data;
+		for (int f = 0; f < frames; f++) {
+			pcm.trySet((size_t)(f * 2), output[f]);
+			pcm.trySet((size_t)(f * 2 + 1), output[f + frames]);
+		}
+	}
+
+	public void close() {
+		self._a.close();
+		self._b.close();
+	}
+}

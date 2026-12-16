@@ -1,0 +1,322 @@
+//! Named audio exchange for an isolated worker. The control owner creates
+//! the mapping and passes the external name to the worker. There is one
+//! synchronous block producer. Persistent edits have an independent,
+//! bounded multi-producer queue. Realtime rendering uses AudioPipeline.
+
+import Library.Core.Time.Timer;
+import Library.Media.Realtime.AudioPipeline;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.System.IPC.SharedRegion;
+
+/// Owns the shared name until close. Stop all local producers before
+/// closing. A worker with its own mapping can still observe shutdown.
+class AudioExchange {
+	private string _name;
+	private SharedRegion? _region = null;
+	private struct AudioPipelineMapping* _mapping = null;
+	private struct AudioPipelineRate* _rate = null;
+	private uint _sequence = 0u;
+	private bool _inFlight = false;
+	private string _closeError = "";
+	private long long _submittedAt = 0LL;
+	private int _lastProcUs = 0;
+
+	private AudioExchange(string name) {
+		self._name = name;
+		var region = SharedRegion.create(name, AudioPipeline.exchangeSize());
+		self._region = region;
+		try {
+			var mapping = AudioPipeline.layout(region.borrow(), region.size());
+			// The new region is exclusive. Touch every page before either
+			// audio thread can use it. A free control cell starts at its index.
+			memset(mapping, 0, sizeof(struct AudioPipelineMapping));
+			var rate = (struct AudioPipelineRate*)((unsigned char*)region.borrow() + AudioPipeline.byteSize());
+			memset(rate, 0, sizeof(struct AudioPipelineRate));
+			rate->tag = AUDIO_RATE_TAG;
+			mapping->version = AUDIO_PIPELINE_VERSION;
+			mapping->tempoBpm = 120.0;
+			mapping->timeSigNum = 4u;
+			mapping->timeSigDen = 4u;
+			for (uint i = 0u; i < AUDIO_PIPELINE_CONTROL_SLOTS; i++) {
+				Atomic<uint>* turn = (Atomic<uint>*)&mapping->control[i].sequence;
+				turn[0].init(i);
+			}
+			AudioPipelines.publish(&mapping->status, AUDIO_PIPELINE_OK);
+			mapping->magic = AUDIO_PIPELINE_MAGIC;
+			self._mapping = mapping;
+			self._rate = rate;
+		} catch (string reason) {
+			self.close();
+			throw reason;
+		}
+	}
+
+	/// Use a logical SharedRegion name, without a platform prefix.
+	class AudioExchange create(string name) { return AudioExchange(name); }
+
+	public string name() { return self._mapping == null ? "" : self._name; }
+
+	/// Supervisor recovery uses the most recently adopted device rate.
+	/// Zero means no negotiation has taken place on this mapping.
+	public int activeRate() {
+		var rate = self._rate;
+		if (rate == null) { return 0; }
+		if (AudioPipelines.acquire(&rate->phase) == AUDIO_RATE_COMMIT) { return (int)AudioPipelines.acquire(&rate->requested); }
+		return (int)AudioPipelines.acquire(&rate->previous);
+	}
+
+	/// The name to send to a peer opening the object with its own OS API.
+	public string externalName() {
+		return self._mapping == null ? "" : SharedRegion.externalName(self._name);
+	}
+
+	/// Release local access once. The supervisor can report an unlink
+	/// failure without keeping a dead worker or retrying a recycled name.
+	public bool close() {
+		var region = self._region;
+		if (region == null) { return self._closeError.isEmpty(); }
+		var mapping = self._mapping;
+		if (mapping != null) {
+			AudioPipelines.publish(&mapping->status, AUDIO_PIPELINE_SHUTDOWN);
+			self._mapping = null;
+			self._rate = null;
+		}
+		self._inFlight = false;
+		region.close();
+		self._region = null;
+		try { SharedRegion.remove(self._name); }
+		catch (string reason) {
+			self._closeError = reason;
+			return false;
+		}
+		return true;
+	}
+
+	/// Empty unless removing the platform name failed during close.
+	public string closeError() { return self._closeError; }
+
+	public void __del__() { self.close(); }
+
+	private bool healthy() {
+		var mapping = self._mapping;
+		return mapping != null && AudioPipelines.acquire(&mapping->status) < AUDIO_PIPELINE_ERROR;
+	}
+
+	public bool live() {
+		var mapping = self._mapping;
+		return mapping != null && AudioPipelines.acquire(&mapping->liveMode) != 0u && self.healthy();
+	}
+
+	/// A timeout never releases the worker's samples or events. Only the
+	/// matching response returns the block to the producer.
+	public bool pending() {
+		if (!self._inFlight) { return false; }
+		var mapping = self._mapping;
+		if (mapping == null) { return false; }
+		if (AudioPipelines.acquire(&mapping->respSeq) != self._sequence) { return true; }
+		self._inFlight = false;
+		long long elapsed = MonotonicClock.nanoseconds() - self._submittedAt;
+		// The peer's lastProcUs also changes on independent pipelined
+		// requests. Measure only this producer's own turnaround instead.
+		self._lastProcUs = elapsed > 2147483647000LL ? 2147483647 : elapsed > 0LL ? (int)(elapsed / 1000LL) : 0;
+		return false;
+	}
+
+	public int lastProcUs() { return self._lastProcUs; }
+
+	/// The next request starts at this musical position.
+	public void setTransport(double tempoBpm, double beat, double seconds, bool playing, bool recording, bool cycleOn,
+		int numerator, int denominator) {
+		var mapping = self._mapping;
+		if (mapping == null || self.pending()) { return; }
+		mapping->tempoBpm = tempoBpm > 1.0 && isfinite(tempoBpm) ? tempoBpm : 120.0;
+		mapping->songPosBeats = beat >= 0.0 && isfinite(beat) ? beat : 0.0;
+		mapping->songPosSeconds = seconds >= 0.0 && isfinite(seconds) ? seconds : 0.0;
+		mapping->transportFlags = (playing ? AUDIO_PIPELINE_PLAYING : 0u) |
+			(recording ? AUDIO_PIPELINE_RECORDING : 0u) | (cycleOn ? AUDIO_PIPELINE_CYCLE : 0u);
+		mapping->timeSigNum = numerator > 0 ? (uint)numerator : 4u;
+		mapping->timeSigDen = denominator > 0 ? (uint)denominator : 4u;
+	}
+
+	public void writeSample(int frame, float left, float right) {
+		var mapping = self._mapping;
+		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || self.pending()) { return; }
+		mapping->inL[frame] = left;
+		mapping->inR[frame] = right;
+	}
+
+	public float readL(int frame) {
+		var mapping = self._mapping;
+		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || (uint)frame >= mapping->frameCount || self.pending()) { return 0.0f; }
+		return mapping->outL[frame];
+	}
+
+	public float readR(int frame) {
+		var mapping = self._mapping;
+		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || (uint)frame >= mapping->frameCount || self.pending()) { return 0.0f; }
+		return mapping->outR[frame];
+	}
+
+	public void clearEvents() {
+		var mapping = self._mapping;
+		if (mapping == null || self.pending()) { return; }
+		mapping->eventCount = 0u;
+		mapping->pointCount = 0u;
+	}
+
+	/// Attach an override by exposed index without changing the saved
+	/// native control. Each group is a full snapshot at an ordered offset.
+	/// A block carrying MIDI must be split by the caller at changes since
+	/// the peer submits its MIDI events once per synchronous call.
+	public bool scheduleParameter(int index, float value, int sampleOffset = 0) {
+		var mapping = self._mapping;
+		if (mapping == null || self.pending() || !isfinite(value) || index < 0 || index >= AUDIO_PIPELINE_MAX_PARAMS ||
+			sampleOffset < 0 || sampleOffset >= AUDIO_PIPELINE_MAX_FRAMES) { return false; }
+		uint count = mapping->pointCount;
+		if (count >= (uint)AUDIO_PIPELINE_MAX_PARAMS || (sampleOffset != 0 && mapping->eventCount != 0u) ||
+			(count > 0u && sampleOffset < (int)mapping->points[count - 1u].offset)) { return false; }
+		mapping->points[count].index = (uint16_t)index;
+		mapping->points[count].offset = (uint16_t)sampleOffset;
+		mapping->points[count].value = value;
+		mapping->pointCount = count + 1u;
+		return true;
+	}
+
+	/// Kinds 0, 1 and 2 are note on, note off and control change. Kind 3
+	/// addresses a persistent native parameter. Kind 4 is a block override.
+	public bool pushEvent(int sampleOffset, int kind, int channel, int d1, int d2, int paramId, double value) {
+		if (kind == 4) { return sampleOffset == 0 && self.scheduleParameter(paramId, (float)value); }
+		var mapping = self._mapping;
+		if (mapping == null || self.pending() || sampleOffset >= AUDIO_PIPELINE_MAX_FRAMES ||
+			kind < 0 || kind > 3 || (kind == 3 && (paramId < 0 || !isfinite(value)))) { return false; }
+		uint count = mapping->eventCount;
+		uint points = mapping->pointCount;
+		if (count >= (uint)AUDIO_PIPELINE_MAX_EVENTS || points > (uint)AUDIO_PIPELINE_MAX_PARAMS ||
+			(points != 0u && mapping->points[points - 1u].offset != 0)) { return false; }
+		uint offset = sampleOffset > 0 ? (uint)sampleOffset : 0u;
+		// Keep equal-time events in authored order.
+		uint at = count;
+		while (at > 0u && mapping->events[at - 1u].sampleOffset > offset) {
+			mapping->events[at] = mapping->events[at - 1u];
+			at--;
+		}
+		var event = &mapping->events[at];
+		event->sampleOffset = offset;
+		event->kind = (uint8_t)kind;
+		event->chOrFlags = (uint8_t)channel;
+		event->data1 = (uint8_t)d1;
+		event->data2 = (uint8_t)d2;
+		event->paramId = (uint)paramId;
+		event->paramValue = value;
+		mapping->eventCount = count + 1u;
+		return true;
+	}
+
+	/// Publish without waiting. Refuse invalid offsets before releasing
+	/// the samples, so a caller can clear or correct a rejected packet.
+	public bool submit(int frames, int sampleRate) {
+		var mapping = self._mapping;
+		if (mapping == null || frames <= 0 || frames > AUDIO_PIPELINE_MAX_FRAMES || !self.live() || self.pending()) { return false; }
+		uint events = mapping->eventCount;
+		uint points = mapping->pointCount;
+		if (events > (uint)AUDIO_PIPELINE_MAX_EVENTS || points > (uint)AUDIO_PIPELINE_MAX_PARAMS ||
+			(events != 0u && mapping->events[events - 1u].sampleOffset >= (uint)frames) ||
+			(points != 0u && (int)mapping->points[points - 1u].offset >= frames)) { return false; }
+		long long now = MonotonicClock.nanoseconds();
+		if (now < 0LL) { return false; }
+		mapping->sampleRate = sampleRate > 0 ? (uint)sampleRate : 48000u;
+		mapping->frameCount = (uint)frames;
+		mapping->inChannels = 2u;
+		mapping->outChannels = 2u;
+		self._submittedAt = now;
+		self._sequence++;
+		self._inFlight = true;
+		AudioPipelines.publish(&mapping->reqSeq, self._sequence);
+		return true;
+	}
+
+	/// Offline workers only. For live rendering use AudioPipelines.process.
+	/// A failed or timed-out worker leaves its request intact for recovery.
+	@blocking(threadWait)
+	public bool waitLiveBlock(int frames, int sampleRate, int timeoutUs) {
+		if (!self.submit(frames, sampleRate)) { return false; }
+		long long limit = (timeoutUs > 0 ? (long long)timeoutUs : 50000LL) * 1000LL;
+		while (self.pending()) {
+			long long now = MonotonicClock.nanoseconds();
+			if (!self.live() || now < 0LL || now - self._submittedAt >= limit) { return false; }
+			long long remaining = limit - (now - self._submittedAt);
+			Timer.sleep((double)(remaining < 50000LL ? remaining : 50000LL) * 0.000000001);
+		}
+		var mapping = self._mapping;
+		return mapping != null && AudioPipelines.acquire(&mapping->status) == AUDIO_PIPELINE_OK;
+	}
+
+	// A v5 ring cell holds its own turn number. Bound contention by one
+	// ring revolution. Reset commands must never overwrite another reset.
+	private class bool enqueue(struct AudioPipelineMapping* mapping, uint kind, uint id, double value) {
+		Atomic<uint>* head = (Atomic<uint>*)&mapping->controlEnqueue;
+		for (uint attempt = 0u; attempt < AUDIO_PIPELINE_CONTROL_SLOTS; attempt++) {
+			uint position = head[0].load(MemoryOrder.RELAXED);
+			var cell = &mapping->control[position & (AUDIO_PIPELINE_CONTROL_SLOTS - 1u)];
+			int distance = (int)(AudioPipelines.acquire(&cell->sequence) - position);
+			if (distance < 0) { return false; }
+			if (distance > 0) { continue; }
+			uint expected = position;
+			if (!head[0].compareExchangeStrong(&expected, position + 1u, MemoryOrder.RELAXED, MemoryOrder.RELAXED)) { continue; }
+			cell->kind = kind;
+			cell->paramId = id;
+			cell->value = value;
+			AudioPipelines.publish(&cell->sequence, position + 1u);
+			return true;
+		}
+		return false;
+	}
+
+	private class struct AudioPipelineLatest* latest(struct AudioPipelineMapping* mapping, uint id, bool claim) {
+		uint key = id + 1u;
+		for (uint probe = 0u; probe < AUDIO_PIPELINE_LATEST_SLOTS; probe++) {
+			var cell = &mapping->latest[(id + probe) & (AUDIO_PIPELINE_LATEST_SLOTS - 1u)];
+			uint existing = AudioPipelines.acquire(&cell->key);
+			if (existing == key) { return cell; }
+			if (existing != 0u) { continue; }
+			if (!claim) { return null; }
+			Atomic<uint>* owner = (Atomic<uint>*)&cell->key;
+			if (owner[0].compareExchangeStrong(&existing, key, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE) || existing == key) {
+				return cell;
+			}
+		}
+		return null;
+	}
+
+	/// Publish by native ID. While a parameter has a value waiting in
+	/// overflow, later edits replace that value even if ring space opens.
+	public bool pushParam(int paramId, double value) {
+		return paramId >= 0 && self.pushControl((uint)paramId, value);
+	}
+
+	/// Native parameters use unsigned identifiers. The all-ones ID is
+	/// reserved because zero marks an empty overflow cell after adding one.
+	public bool pushControl(uint id, double value) {
+		var mapping = self._mapping;
+		if (mapping == null || !self.healthy() || id == 4294967295u || !isfinite(value)) { return false; }
+		var cell = AudioExchange.latest(mapping, id, false);
+		if (cell == null || AudioPipelines.acquire(&cell->dirty) == 0u) {
+			if (AudioExchange.enqueue(mapping, AUDIO_PIPELINE_CONTROL_PARAM, id, value)) { return true; }
+			if (cell == null) { cell = AudioExchange.latest(mapping, id, true); }
+			if (cell == null) { return false; }
+		}
+		long long bits = 0LL;
+		memcpy(&bits, &value, sizeof(double));
+		Atomic<long long>* target = (Atomic<long long>*)&cell->valueBits;
+		target[0].store(bits, MemoryOrder.RELAXED);
+		AudioPipelines.publish(&cell->dirty, 1u);
+		AudioPipelines.publish(&mapping->latestDirty, 1u);
+		return true;
+	}
+
+	/// False leaves the reset with the control owner for a later retry.
+	public bool pushReset() {
+		var mapping = self._mapping;
+		return mapping != null && self.healthy() && AudioExchange.enqueue(mapping, AUDIO_PIPELINE_CONTROL_RESET, 0u, 0.0);
+	}
+}

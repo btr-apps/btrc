@@ -242,6 +242,64 @@ def _transpile(tmp_path: Path, btrcc: Path, name: str, no_dce: bool) -> tuple[st
     return reference_c.read_text(), selfhost.stdout
 
 
+def test_parallel_layout_discovery_preserves_specializations_and_span_order(
+    immutable_btrcc: Path, tmp_path: Path
+) -> None:
+    program = tmp_path / "Main.btrc"
+    program.write_text(
+        """
+class Box<T> {
+    public int read(T item) {
+        (T, short) pair = (item, (short)7);
+        return (int)pair._1;
+    }
+}
+int scalar(int value) { return value; }
+class Maker {
+    public int width<U>(U item) {
+        (U, (short, char)) nested = (item, ((short)2, 'q'));
+        return (int)nested._1._0;
+    }
+}
+int main() {
+    int values[2] = {3, 5};
+    Span<int> view = Span(values);
+    Box<int> numbers = new Box<int>();
+    Box<char> letters = new Box<char>();
+    Maker maker = new Maker();
+    var inferred = (scalar(numbers.read(3)), letters.read('c'));
+    return inferred._0 + inferred._1 + maker.width(3) - (int)view.length() - 14;
+}
+"""
+    )
+    output = tmp_path / "program.c"
+    expected = None
+    for command in ([sys.executable, "-m", "src.compiler.python.main"], [str(immutable_btrcc)]):
+        for jobs in (1, 2):
+            result = subprocess.run(
+                [*command, "--no-cache", "--no-stdlib", "--jobs", str(jobs), str(program), "-o", str(output)],
+                cwd=REPO,
+                env={**os.environ, "BTRC_TIMING": "1", "BTRC_CACHE_DIR": str(tmp_path / "cache")},
+                capture_output=True,
+                text=True,
+                timeout=TRANSPILE_TIMEOUT,
+            )
+            assert result.returncode == 0, result.stderr
+            if jobs == 1:
+                assert "lower-layout-workers=" not in result.stderr
+            elif hasattr(os, "fork"):
+                assert "lower-layout-workers=2" in result.stderr
+            text = output.read_bytes()
+            if expected is None:
+                expected = text
+                assert b"struct btrc_Span_" in text
+                assert b"struct btrc_Tuple_int_short {" in text
+                assert b"struct btrc_Tuple_char_short {" in text
+                assert b"struct btrc_Tuple_short_char {" in text
+                assert b"btrc_Tuple_T_" not in text and b"btrc_Tuple_U_" not in text
+            assert text == expected
+
+
 @pytest.mark.skipif(not HOST_C_COMPILERS, reason="no host C compiler")
 @pytest.mark.parametrize("no_dce", [False, True], ids=["dce", "no-dce"])
 @pytest.mark.parametrize("name", sorted(PROGRAMS))

@@ -1,0 +1,490 @@
+//! String operations borrow their inputs. The selected storage provider
+//! returns an owned result with a trailing NUL, including for empty input.
+//! A null input has length zero. No operation inspects allocation headers.
+
+@noThrow
+size_t strlen(const char* text);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t count);
+@noThrow
+void* safe_realloc(void* address, size_t bytes);
+@noThrow
+int string_length(const char* text);
+@noThrow
+char* string_alloc(int length);
+@noThrow
+void* safe_calloc(size_t count, size_t width);
+@noThrow
+void runtime_fatal(const char* message);
+@noThrow
+char ascii_upper(char value);
+@noThrow
+char ascii_lower(char value);
+@noThrow
+bool ascii_space(char value);
+@noThrow
+int utf8_charlen(const char* text, int length);
+@noThrow
+int btrcDigits(char* reversed, unsigned long long value, unsigned int base, bool upper);
+
+// Source and destination must be disjoint. The copied length fits int.
+@noThrow
+void string_copy(char* dest, const char* source, int count) {
+	if (count > 0) { memcpy(dest, source, (size_t)count); }
+}
+
+// Callers already have a checked byte range. Preserve bytes after embedded NULs.
+@noThrow
+char* string_slice(const char* text, int first, int end) {
+	int length = end - first;
+	char* result = string_alloc(length);
+	if (length > 0) { string_copy(result, text + first, length); }
+	return result;
+}
+
+@noThrow
+char* substring(const char* text, int start, int count) {
+	int length = string_length(text);
+	if (start < 0) { start = 0; }
+	if (start > length) { start = length; }
+	if (count < 0) { count = 0; }
+	if (count > length - start) { count = length - start; }
+	return string_slice(text, start, start + count);
+}
+
+@noThrow
+char* string_strip(const char* text, bool left, bool right) {
+	int first = 0;
+	int end = string_length(text);
+	if (left) {
+		while (first < end && ascii_space(text[first])) { first++; }
+	}
+	if (right) {
+		while (first < end && ascii_space(text[end - 1])) { end--; }
+	}
+	return string_slice(text, first, end);
+}
+
+@noThrow
+char* trim(const char* text) { return string_strip(text, true, true); }
+
+@noThrow
+char* toUpper(const char* text) {
+	int length = string_length(text);
+	char* result = string_alloc(length);
+	for (int i = 0; i < length; i++) { result[i] = ascii_upper(text[i]); }
+	return result;
+}
+
+@noThrow
+char* toLower(const char* text) {
+	int length = string_length(text);
+	char* result = string_alloc(length);
+	for (int i = 0; i < length; i++) { result[i] = ascii_lower(text[i]); }
+	return result;
+}
+
+@noThrow
+char* reverse(const char* text) {
+	int length = string_length(text);
+	char* result = string_alloc(length);
+	for (int i = 0; i < length; i++) { result[i] = text[length - 1 - i]; }
+	return result;
+}
+
+// Compute the suffix offset only after proving the affix fits.
+@noThrow
+bool string_matches(const char* text, int length, const char* part, int count, bool suffix) {
+	if (part == null || text == null || count > length) { return false; }
+	int start = suffix ? length - count : 0;
+	for (int i = 0; i < count; i++) {
+		if (text[start + i] != part[i]) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+char* removePrefix(const char* text, const char* prefix) {
+	int length = string_length(text);
+	int count = string_length(prefix);
+	int first = string_matches(text, length, prefix, count, false) ? count : 0;
+	return string_slice(text, first, length);
+}
+
+@noThrow
+char* removeSuffix(const char* text, const char* suffix) {
+	int length = string_length(text);
+	int count = string_length(suffix);
+	int end = string_matches(text, length, suffix, count, true) ? length - count : length;
+	return string_slice(text, 0, end);
+}
+
+@noThrow
+char* capitalize(const char* text) {
+	char* result = toLower(text);
+	if (result[0] != 0) { result[0] = ascii_upper(result[0]); }
+	return result;
+}
+
+@noThrow
+char* title(const char* text) {
+	int length = string_length(text);
+	char* result = string_alloc(length);
+	bool first = true;
+	for (int i = 0; i < length; i++) {
+		char value = text[i];
+		result[i] = first ? ascii_upper(value) : ascii_lower(value);
+		first = ascii_space(value);
+	}
+	return result;
+}
+
+@noThrow
+char* swapCase(const char* text) {
+	int length = string_length(text);
+	char* result = string_alloc(length);
+	for (int i = 0; i < length; i++) {
+		char value = text[i];
+		result[i] = value >= 'A' && value <= 'Z' ? ascii_lower(value) : ascii_upper(value);
+	}
+	return result;
+}
+
+// A negative alignment keeps text on the left. Zero centers it, assigning
+// any odd byte of padding to the right.
+@noThrow
+char* string_pad(const char* text, int width, char fill, int alignment, bool keepSign) {
+	if (text == null) { return string_alloc(0); }
+	int length = string_length(text);
+	if (width <= length) { return string_slice(text, 0, length); }
+	int spare = width - length;
+	int left = alignment < 0 ? 0 : (alignment > 0 ? spare : spare / 2);
+	int sign = keepSign && length > 0 && (text[0] == '+' || text[0] == '-') ? 1 : 0;
+	char* result = string_alloc(width);
+	if (sign != 0) { result[0] = text[0]; }
+	for (int i = sign; i < sign + left; i++) { result[i] = fill; }
+	for (int i = sign; i < length; i++) { result[left + i] = text[i]; }
+	for (int i = left + length; i < width; i++) { result[i] = fill; }
+	return result;
+}
+
+@noThrow
+char* padLeft(const char* text, int width, char fill) { return string_pad(text, width, fill, 1, false); }
+
+@noThrow
+char* padRight(const char* text, int width, char fill) { return string_pad(text, width, fill, -1, false); }
+
+@noThrow
+char* center(const char* text, int width, char fill) { return string_pad(text, width, fill, 0, false); }
+
+@noThrow
+char* lstrip(const char* text) { return string_strip(text, true, false); }
+
+@noThrow
+char* rstrip(const char* text) { return string_strip(text, false, true); }
+
+@noThrow
+char* zfill(const char* text, int width) { return string_pad(text, width, '0', 1, true); }
+
+// One half of the two-way string search prepass. Compare suffixes in
+// each alphabet order. The later split gives the critical factorization.
+@noThrow
+int string_factor(const char* part, int size, bool reverseOrder, int* period) {
+	int split = 0;
+	int candidate = 1;
+	int matched = 0;
+	int stride = 1;
+	while (matched < size - candidate) {
+		char a = part[split + matched];
+		char b = part[candidate + matched];
+		if (a == b) {
+			matched++;
+			if (matched == stride) { candidate += stride; matched = 0; }
+		} else if ((a > b) != reverseOrder) {
+			candidate += matched + 1;
+			matched = 0;
+			stride = candidate - split;
+		} else {
+			split = candidate;
+			candidate++;
+			matched = 0;
+			stride = 1;
+		}
+	}
+	*period = stride;
+	return split;
+}
+
+// All positions are byte offsets. Search in linear time and constant
+// space, even for long strings made up of the same repeated prefix.
+// Last match includes overlaps. Count consumes each complete match.
+@noThrow
+int string_scan(const char* text, int length, const char* part, int size, int start, bool last, bool counting) {
+	int result = counting ? 0 : -1;
+	if (text == null || part == null) { return result; }
+	if (start < 0) { start = 0; }
+	if (start > length - size) { return result; }
+	if (size == 0) { return counting ? 0 : (last ? length : start); }
+	if (size == 1) {
+		for (int i = start; i < length; i++) {
+			if (text[i] != part[0]) { continue; }
+			if (counting) { result++; }
+			else if (last) { result = i; }
+			else { return i; }
+		}
+		return result;
+	}
+
+	int period = 0;
+	int otherPeriod = 0;
+	int split = string_factor(part, size, false, &period);
+	int other = string_factor(part, size, true, &otherPeriod);
+	if (other > split) { split = other; period = otherPeriod; }
+	int overlap = 0;
+	if (period <= size - split && string_matches(part + period, size - period, part, split, false)) {
+		overlap = size - period;
+	} else {
+		period = split > size - split ? split : size - split + 1;
+	}
+
+	int known = 0;
+	while (start <= length - size) {
+		int right = split > known ? split : known;
+		while (right < size && text[start + right] == part[right]) { right++; }
+		if (right < size) {
+			start += right - split + 1;
+			known = 0;
+			continue;
+		}
+		int left = split;
+		while (left > known && text[start + left - 1] == part[left - 1]) { left--; }
+		if (left <= known) {
+			if (counting) {
+				result++;
+				start += size;
+				known = 0;
+				continue;
+			}
+			if (!last) { return start; }
+			result = start;
+		}
+		// A suffix of the previous right half is already known to match.
+		start += period;
+		known = overlap;
+	}
+	return result;
+}
+
+// The raw split ABI ends in a null sentinel. Measure before allocation
+// so even single-byte fields never grow or move the pointer table.
+@noThrow
+char** split(const char* text, const char* delimiter) {
+	if (text == null || delimiter == null) {
+		return (char**)safe_calloc((size_t)1, sizeof(char*));
+	}
+	int length = string_length(text);
+	int size = string_length(delimiter);
+	if (size == 0) { runtime_fatal("Empty delimiter in split()"); return null; }
+	int matches = string_scan(text, length, delimiter, size, 0, false, true);
+	// Leave room for both the trailing field and the sentinel. The
+	// storage provider checks the byte product for the target size_t.
+	if (matches > 2147483645) { runtime_fatal("btrc: split result overflow"); return null; }
+	char** fields = (char**)safe_calloc((size_t)(matches + 2), sizeof(char*));
+	int start = 0;
+	for (int i = 0; i < matches; i++) {
+		int end = string_scan(text, length, delimiter, size, start, false, false);
+		fields[i] = string_slice(text, start, end);
+		start = end + size;
+	}
+	fields[matches] = string_slice(text, start, length);
+	return fields;
+}
+
+@noThrow
+int string_search(const char* text, const char* part, int start, bool last, bool counting) {
+	return string_scan(text, string_length(text), part, string_length(part), start, last, counting);
+}
+
+// Compute each length once. Suffixes are borrowed byte ranges, not
+// registered strings. Looking up their lengths again can be quadratic.
+@noThrow
+char* replace(const char* text, const char* part, const char* replacement) {
+	int length = string_length(text);
+	int size = string_length(part);
+	if (size == 0 || size > length) { return string_slice(text, 0, length); }
+	int matches = string_scan(text, length, part, size, 0, false, true);
+	if (matches == 0) { return string_slice(text, 0, length); }
+	int width = string_length(replacement);
+	long long total = (long long)length + (long long)matches * (long long)(width - size);
+	if (total > 2147483647LL) { runtime_fatal("btrc: string replace overflow"); return null; }
+	char* result = string_alloc((int)total);
+	int start = 0;
+	int used = 0;
+	for (int i = 0; i < matches; i++) {
+		int at = string_scan(text, length, part, size, start, false, false);
+		int prefix = at - start;
+		if (prefix > 0) { string_copy(result + used, text + start, prefix); }
+		used += prefix;
+		if (width > 0) { string_copy(result + used, replacement, width); }
+		used += width;
+		start = at + size;
+	}
+	if (start < length) { string_copy(result + used, text + start, (length - start)); }
+	return result;
+}
+
+@noThrow
+char* repeat(const char* text, int copies) {
+	if (copies <= 0) { return string_alloc(0); }
+	int length = string_length(text);
+	if (length == 0) { return string_alloc(0); }
+	long long requested = (long long)length * (long long)copies;
+	if (requested > 2147483647LL) { runtime_fatal("btrc: string repeat overflow"); return null; }
+	int total = (int)requested;
+	char* result = string_alloc(total);
+	string_copy(result, text, length);
+	// Double the completed prefix. The last copy can be shorter.
+	int used = length;
+	while (used < total) {
+		int chunk = total - used < used ? total - used : used;
+		string_copy(result + used, result, chunk);
+		used += chunk;
+	}
+	return result;
+}
+
+@noThrow
+char* strcat(const char* left, const char* right) {
+	int first = string_length(left);
+	int second = string_length(right);
+	if (second > 2147483647 - first) { runtime_fatal("btrc: string concatenation overflow"); return null; }
+	char* result = string_alloc(first + second);
+	if (first > 0) { string_copy(result, left, first); }
+	if (second > 0) { string_copy(result + first, right, second); }
+	return result;
+}
+
+@noThrow
+int indexOf(const char* text, const char* part) { return string_search(text, part, 0, false, false); }
+
+@noThrow
+int lastIndexOf(const char* text, const char* part) { return string_search(text, part, 0, true, false); }
+
+@noThrow
+bool startsWith(const char* text, const char* prefix) {
+	return string_matches(text, string_length(text), prefix, string_length(prefix), false);
+}
+
+@noThrow
+bool endsWith(const char* text, const char* suffix) {
+	return string_matches(text, string_length(text), suffix, string_length(suffix), true);
+}
+
+@noThrow
+bool strContains(const char* text, const char* part) { return indexOf(text, part) >= 0; }
+
+@noThrow
+int count(const char* text, const char* part) { return string_search(text, part, 0, false, true); }
+
+@noThrow
+int find(const char* text, const char* part, int start) { return string_search(text, part, start, false, false); }
+
+@noThrow
+int charLen(const char* text) { return utf8_charlen(text, string_length(text)); }
+
+// Store digits in reverse in a caller-owned scratch buffer. All uint64
+// values and all signed magnitudes with their sign fit in 20 bytes.
+// Unsigned subtraction also covers the smallest signed value.
+@noThrow
+int decimal_digits(char* reversed, unsigned long long bits, bool negative) {
+	unsigned long long magnitude = negative ? 0ULL - bits : bits;
+	int count = btrcDigits(reversed, magnitude, 10u, false);
+	if (negative) { reversed[count] = '-'; count++; }
+	return count;
+}
+
+@noThrow
+void decimal_write(char* dest, const char* reversed, int count) {
+	for (int i = 0; i < count; i++) { dest[i] = reversed[count - 1 - i]; }
+}
+
+@noThrow
+char* integer_text(unsigned long long bits, bool negative) {
+	char reversed[20];
+	int count = decimal_digits(reversed, bits, negative);
+	char* result = string_alloc(count);
+	decimal_write(result, reversed, count);
+	return result;
+}
+
+@noThrow
+int string_copy_literal(char* dest, const char* text) {
+	int count = string_length(text);
+	string_copy(dest, text, count);
+	return count;
+}
+
+// Keep the bounds diagnostic allocation-free. Its two signed int
+// arguments need at most 11 bytes each including the sign.
+@noThrow
+void string_index_error(int index, int length) {
+	char message[64];
+	char reversed[20];
+	int used = string_copy_literal(message, "String index out of bounds: ");
+	int count = decimal_digits(reversed, (unsigned long long)index, index < 0);
+	decimal_write(message + used, reversed, count);
+	used += count;
+	used += string_copy_literal(message + used, " (length ");
+	count = decimal_digits(reversed, (unsigned long long)length, false);
+	decimal_write(message + used, reversed, count);
+	used += count;
+	message[used] = ')';
+	message[used + 1] = 0;
+	runtime_fatal(message);
+}
+
+@noThrow
+char charAt(const char* text, int index) {
+	if (text == null) { runtime_fatal("String index on NULL"); return (char)0; }
+	int length = string_length(text);
+	if (index < 0 || index >= length) { string_index_error(index, length); return (char)0; }
+	return text[index];
+}
+
+@noThrow
+char* intToString(int n) { return integer_text((unsigned long long)n, n < 0); }
+
+@noThrow
+char* longToString(long n) { return integer_text((unsigned long long)n, n < 0L); }
+
+@noThrow
+char* longLongToString(long long n) { return integer_text((unsigned long long)n, n < 0LL); }
+
+@noThrow
+char* uintToString(unsigned int n) { return integer_text((unsigned long long)n, false); }
+
+@noThrow
+char* ulongToString(unsigned long n) { return integer_text((unsigned long long)n, false); }
+
+@noThrow
+char* ulongLongToString(unsigned long long n) { return integer_text(n, false); }
+
+@noThrow
+char* charToString(char value) {
+	char* result = string_alloc(1);
+	result[0] = value;
+	return result;
+}
+
+// Foreign callers own the bytes directly. Adopting a duplicate into the
+// managed registry is a separate operation at the call site.
+@noThrow
+char* strdup(const char* text) {
+	if (text == (const char*)0) { return (char*)0; }
+	size_t count = strlen(text);
+	if (count == ~(size_t)0) { runtime_fatal("btrc: strdup size overflow"); return (char*)0; }
+	count++;
+	char* result = (char*)safe_realloc((void*)0, count);
+	memcpy(result, text, count);
+	return result;
+}

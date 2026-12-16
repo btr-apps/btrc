@@ -260,6 +260,19 @@ class CBinaryLayoutGroup {
 	}
 }
 
+/// Non-debug C definitions can be sized before their output file is known.
+class CFunctionBatch {
+	public Vector<int> sizes = [];
+	public Vector<string> definitions = [];
+
+	public CFunctionBatch() {}
+}
+
+/// The pipeline owns scheduling. A null result requests ordinary serial emission.
+interface ICFunctionRenderer {
+	@blocking(io, spawn) CFunctionBatch? render(IRModule module, bool sharedLinkage, Map<string, bool> exported);
+}
+
 class CEmitter {
 	private Vector<string> lines;
 	private int indent;
@@ -299,10 +312,9 @@ class CEmitter {
 	private string dbgPresumed = "";
 	private Map<string, string> lineFilenames;
 	private Map<string, bool> registerBindings;
-	private bool sawJump = false;
-	/* Error-return lowering: the unit's mode, and whether the body being
-	 * emitted holds a call paired with a guard. */
-	private bool sawUnwind = false;
+	/* Ordinary bodies need no second walk to resolve control-flow names. */
+	private bool hasControlNames = false;
+	private bool avx2Body = false;
 	/* The layout checks of each record, written after its definition, by
 	 * struct tag in first-check order. */
 	private Map<string, Vector<IRStaticAssert>> staticAsserts = {};
@@ -310,6 +322,7 @@ class CEmitter {
 	/* --gpu-metallib: compiles MSL payloads; only a host that can run
 	 * Xcode's tools composes one. */
 	private GpuMetallibCompiler? metallibCompiler = null;
+	private ICFunctionRenderer? functionRenderer = null;
 	/* Fragment emission mode: emits #line reset placeholders resolved during shard assembly. */
 	private bool fragmentMode = false;
 	/* Modular header mode: wrap forwards and structural types in idempotent include guards. */
@@ -325,6 +338,8 @@ class CEmitter {
 	}
 
 	public void useMetallibCompiler(GpuMetallibCompiler? compiler) { self.metallibCompiler = compiler; }
+
+	public void useFunctionRenderer(ICFunctionRenderer renderer) { self.functionRenderer = renderer; }
 
 	private string qualifyVolatileObjectType(string ctype, bool isVolatile) {
 		if (!isVolatile) { return ctype; }
@@ -399,16 +414,7 @@ class CEmitter {
 		self.line("#define " + guardName);
 		self.line("");
 		for text in self.buildPreprocessorLines(m) { self.line(text); }
-		if (hasExports) {
-			self.line("#ifndef __BTRC_EXPORT");
-			self.line("#if defined(_WIN32)");
-			self.line("#define __BTRC_EXPORT __declspec(dllexport)");
-			self.line("#else");
-			self.line("#define __BTRC_EXPORT __attribute__((visibility(\"default\")))");
-			self.line("#endif");
-			self.line("#endif");
-			self.line("");
-		}
+		if (hasExports) { CEmitter.appendExportMacro(self.lines, true); }
 		for helper in m.helpers {
 			self.raw(RuntimeUnitState.runtimeLinkage(helper, false));
 			self.line("");
@@ -437,16 +443,7 @@ class CEmitter {
 		self.line("#define " + guardName);
 		self.line("");
 		for text in self.buildPreprocessorLines(m) { self.line(text); }
-		if (self.exported.length > 0) {
-			self.line("#ifndef __BTRC_EXPORT");
-			self.line("#if defined(_WIN32)");
-			self.line("#define __BTRC_EXPORT __declspec(dllexport)");
-			self.line("#else");
-			self.line("#define __BTRC_EXPORT __attribute__((visibility(\"default\")))");
-			self.line("#endif");
-			self.line("#endif");
-			self.line("");
-		}
+		if (self.exported.length > 0) { CEmitter.appendExportMacro(self.lines, true); }
 		for forward in m.structForwards { self.emitStructForward(forward); }
 		if (m.structForwards.length > 0) { self.line(""); }
 		self.indexStaticAsserts(m);
@@ -496,6 +493,12 @@ class CEmitter {
 		return self.joinLines();
 	}
 
+	private void collectExports(IRModule m) {
+		self.exported = {};
+		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
+		for global in m.globalDecls { if (global.cExport) { self.exported.put(global.name, true); } }
+	}
+
 	/* Emit one template fragment (base, class instance, or method instance)
 	 * into a FragmentPayload for the Instance Store. Mirrors Python's
 	 * CEmitter.emit_fragment byte-for-byte. */
@@ -509,8 +512,7 @@ class CEmitter {
 		self.headerGuards = headerGuards;
 		self.moduleUnitState = 0;
 		self.unitIndex = -1;
-		self.exported = {};
-		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
+		self.collectExports(m);
 		self.debug = m.debug;
 		self.debugCfile = FragmentPayload.cfilePlaceholder();
 		self.dbgEnabled = false;
@@ -743,6 +745,23 @@ class CEmitter {
 		return text;
 	}
 
+	/// Emit a contiguous range of independent definitions in module order.
+	class CFunctionBatch renderFunctions(IRModule module, bool sharedLinkage, Map<string, bool> exported, int first, int end) {
+		var batch = CFunctionBatch();
+		var emitter = CEmitter();
+		emitter.language = module.language;
+		emitter.sharedLinkage = sharedLinkage;
+		emitter.exported = exported;
+		for (int index = first; index < end; index++) {
+			emitter.resetLines();
+			emitter.emitFunction(module.functions.get(index));
+			batch.sizes.push(emitter.lines.length);
+			/* The surrounding unit's line join supplies the last newline. */
+			batch.definitions.push(Strings.join(emitter.lines, "\n"));
+		}
+		return batch;
+	}
+
 	/* The module as one primary unit followed by secondaries of about
 	 * `targetLines` lines of function definitions each. Every unit carries the
 	 * prologue, helpers, types and prototypes; the primary defines the globals
@@ -759,13 +778,24 @@ class CEmitter {
 		self.sharedLinkage = true;
 		self.debug = m.debug;
 		self.debugCfile = m.debugCfile;
-		for fn in m.functions {
-			self.resetLines();
-			self.indent = 0;
-			self.emitFunction(fn);
-			sizes.push(self.lines.length);
-			total = total + self.lines.length;
+		self.collectExports(m);
+		CFunctionBatch? prepared = null;
+		if (m.debug) {
+			/* The line map depends on the final secondary filename and offset. */
+			for fn in m.functions {
+				self.resetLines();
+				self.indent = 0;
+				self.emitFunction(fn);
+				sizes.push(self.lines.length);
+			}
+		} else {
+			var renderer = self.functionRenderer;
+			if (renderer != null && m.functions.length > 1) { prepared = renderer.render(m, true, self.exported); }
+			CFunctionBatch batch = prepared != null ? prepared : CEmitter.renderFunctions(m, true, self.exported, 0, m.functions.length);
+			prepared = batch;
+			sizes = batch.sizes;
 		}
+		for size in sizes { total = total + size; }
 		Vector<int> starts = self.unitStarts(m, sizes, total, targetLines);
 		/* Every unit declares the same types, so the module is planned once. */
 		Vector<IRTypeDeclarationRef> plan = IRTypeDeclarationPlanner.plan(m);
@@ -773,7 +803,7 @@ class CEmitter {
 		while (unit < starts.length) {
 			int first = starts.get(unit);
 			int end = unit + 1 < starts.length ? starts.get(unit + 1) : sizes.length;
-			units.push(self.emitUnit(m, plan, unit, first, end, unitsPrefix));
+			units.push(self.emitUnit(m, plan, unit, first, end, unitsPrefix, null, null, false, false, prepared));
 			unit = unit + 1;
 		}
 		return units;
@@ -813,7 +843,7 @@ class CEmitter {
 	/* unitIndex -1 is the whole program as one unit; 0 the primary of a split
 	 * program; higher indices are secondaries. [first, end) selects functions.
 	 * `plan` is the module's IRTypeDeclarationPlanner order. */
-	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "", Map<string, bool>? extraExported = null, Vector<Map<string, bool>>? headerProvided = null, bool omitHelpers = false, bool headerGuards = false) {
+	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "", Map<string, bool>? extraExported = null, Vector<Map<string, bool>>? headerProvided = null, bool omitHelpers = false, bool headerGuards = false, CFunctionBatch? prepared = null) {
 		if (m.language != "c" && m.language != "objective-c" && m.language != "c++") { throw "unsupported IR translation-unit language"; }
 		self.language = m.language;
 		self.resetLines();
@@ -822,8 +852,7 @@ class CEmitter {
 		self.declarationsOnly = unitIndex > 0;
 		self.includeOnce = self.moduleUnitState >= 0;
 		self.headerGuards = headerGuards;
-		self.exported = {};
-		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
+		self.collectExports(m);
 		if (extraExported != null) { for name in extraExported.keys() { self.exported.put(name, true); } }
 		self.unitIndex = unitIndex;
 		self.debug = m.debug;
@@ -955,32 +984,43 @@ class CEmitter {
 		for declaration in m.objectiveCClasses { self.emitObjectiveCImplementation(declaration); }
 
 		/* Function definitions. */
+		var renderer = self.functionRenderer;
+		if (renderer != null && unitIndex < 0 && self.moduleUnitState < 0 && !m.debug && m.language == "c" && m.objectiveCClasses.length == 0 && m.functions.length > 1) {
+			prepared = renderer.render(m, false, self.exported);
+		}
 		i = first;
 		while (i < end) {
-			self.emitFunction(m.functions.get(i));
+			if (prepared != null) {
+				/* Release each run as soon as its unit takes ownership. */
+				self.lines.push(prepared.definitions.get(i));
+				prepared.definitions.set(i, "");
+			} else { self.emitFunction(m.functions.get(i)); }
 			i = i + 1;
 		}
 
 		/* Build and splice in the ordered structured preprocessor prologue. */
 		Vector<string> preprocessorLines = self.buildPreprocessorLines(m);
 		if (self.exported.length > 0) {
-			/* What marks an @export function visible outside a shared library:
-			 * the build hides every other symbol, and Windows exports only the
-			 * functions marked dllexport. Mirrors c_emitter.py EXPORT_MACRO. */
-			if (headerGuards) { preprocessorLines.push("#ifndef __BTRC_EXPORT"); }
-			preprocessorLines.push("#if defined(_WIN32)");
-			preprocessorLines.push("#define __BTRC_EXPORT __declspec(dllexport)");
-			preprocessorLines.push("#else");
-			preprocessorLines.push("#define __BTRC_EXPORT __attribute__((visibility(\"default\")))");
-			preprocessorLines.push("#endif");
-			if (headerGuards) { preprocessorLines.push("#endif"); }
-			preprocessorLines.push("");
+			CEmitter.appendExportMacro(preprocessorLines, headerGuards);
 		}
 		self.spliceLines(preprocessorSlot, preprocessorLines);
 		if (self.debug) { self.fixGeneratedLineResets(preprocessorLines.length); }
 		self.headerGuards = false;
 
 		return self.joinLines();
+	}
+
+	/* Only the public definitions get default visibility or dllexport.
+	 * Mirrors c_emitter.py EXPORT_MACRO. */
+	private class void appendExportMacro(Vector<string> lines, bool guarded) {
+		if (guarded) { lines.push("#ifndef __BTRC_EXPORT"); }
+		lines.push("#if defined(_WIN32)");
+		lines.push("#define __BTRC_EXPORT __declspec(dllexport)");
+		lines.push("#else");
+		lines.push("#define __BTRC_EXPORT __attribute__((visibility(\"default\")))");
+		lines.push("#endif");
+		if (guarded) { lines.push("#endif"); }
+		lines.push("");
 	}
 
 	/* Start one archive file: a C module emitted with the whole-program
@@ -1054,6 +1094,8 @@ class CEmitter {
 		self.beginArchive(m, "implementation");
 		self.line("#include \"" + headerInclude + "\"");
 		self.line("");
+		self.collectExports(m);
+		if (self.exported.length > 0) { CEmitter.appendExportMacro(self.lines, false); }
 		bool privateDeclarations = false;
 		for declaration in m.functionDecls {
 			if (!declaration.isStatic) { continue; }
@@ -1139,11 +1181,11 @@ class CEmitter {
 	private void emitObjectiveCImplementation(IRObjectiveCClass declaration) {
 		self.line("@implementation " + declaration.name);
 		for method in declaration.methods {
-			self.sawJump = false;
+			self.hasControlNames = false;
 			self.line(self.objectiveCMethodSignature(method) + " {");
 			self.indent++;
 			self.emitBlockContents(method.body);
-			if (self.sawJump) { IRJumpVerifier().validate(method.body); }
+			if (self.hasControlNames) { IRJumpVerifier.validateEmitted(method.body); }
 			self.indent--;
 			self.line("}");
 		}
@@ -1797,6 +1839,7 @@ class CEmitter {
 	private void emitGlobal(IRGlobalDecl d) {
 		string storage = "";
 		if (self.declarationsOnly || d.isExtern) { storage = "extern "; }
+		else if (d.cExport) { storage = "__BTRC_EXPORT "; }
 		else if (d.isStatic && !self.sharedLinkage) { storage = "static "; }
 		string ctype = self.qualifyVolatileObjectType(d.cType, d.isVolatile);
 		string suffix = "";
@@ -1809,11 +1852,43 @@ class CEmitter {
 
 	/* --- function emission --- */
 
+	/* Static locals need a single identity. A volatile parameter cannot
+	 * safely be read again to forward it into a specialized function. */
+	private bool wideKernel(IRFunction fn) {
+		if (!fn.isRealtime || fn.body == null || fn.cLinkage || fn.role != "") { return false; }
+		for parameter in fn.params {
+			if (parameter.name == "" || parameter.isVolatile || parameter.cType == "...") { return false; }
+		}
+		bool usesWide = false;
+		Vector<IRNode> pending = [fn.body];
+		while (pending.length > 0) {
+			IRNode node = pending.pop();
+			if (node.kind == IRK_VAR_DECL && ((IRDeclarationPayload)node.payload).isStatic) { return false; }
+			if (node.kind == IRK_VAR && node.name == "__func__") { return false; }
+			if (node.kind == IRK_CALL && ((IRCallPayload)node.payload).callee.startsWith("__btrc_simd8_")) { usesWide = true; }
+			node.pushChildrenInReverse(pending);
+		}
+		return usesWide;
+	}
+
 	private void emitFunction(IRFunction fn) {
-		self.sawJump = false;
-		self.sawUnwind = false;
+		self.hasControlNames = false;
 		Map<string, bool> enclosingRegisters = self.registerBindings;
 		for parameter in fn.params { if (parameter.isRegister) { self.recordRegisterBinding(parameter.name, true); } }
+		bool wide = self.wideKernel(fn);
+		string fast = "";
+		if (wide) {
+			fast = "__btrc_avx2_kernel_" + fn.name;
+			self.line("#ifdef __BTRC_TARGET_AVX2");
+			self.line("static __BTRC_TARGET_AVX2 " + fn.returnType + " " + fast + "(" + self.paramList(fn.params) + ") {");
+			self.avx2Body = true;
+			self.indent++;
+			self.emitBlockContents(fn.body);
+			self.indent--;
+			self.avx2Body = false;
+			self.line("}");
+			self.line("#endif");
+		}
 		string prefix = "";
 		if (fn.isStatic && !self.sharedLinkage) { prefix = "static "; }
 		if (fn.cLinkage) { self.requireCpp(); if (fn.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } prefix = "extern \"C\" "; }
@@ -1828,6 +1903,15 @@ class CEmitter {
 		self.dbgLocation = null;
 		if (fn.body != null) {
 			self.indent = self.indent + 1;
+			if (wide) {
+				Vector<string> names = [];
+				for parameter in fn.params { names.push(parameter.name); }
+				string call = fast + "(" + Strings.join(names, ", ") + ")";
+				string action = fn.returnType == "void" ? call + "; return;" : "return " + call + ";";
+				self.line("#ifdef __BTRC_TARGET_AVX2");
+				self.line("if (__btrc_avx2_ready) { " + action + " }");
+				self.line("#endif");
+			}
 			self.emitBlockContents(fn.body);
 			self.indent = self.indent - 1;
 		}
@@ -1835,8 +1919,8 @@ class CEmitter {
 		self.dbgEnabled = false;
 		self.line("");
 		self.registerBindings = enclosingRegisters;
-		if (self.sawJump) { IRJumpVerifier().validate(fn.body); }
-		IRErrorReturnVerifier().validate(fn, self.sawUnwind);
+		if (!IRFunction.roleIsKnown(fn.role)) { throw "IRFunction.role is not an error-protocol role: '" + fn.role + "'"; }
+		if (self.hasControlNames || !fn.errorExit.isEmpty() || !fn.errorState.isEmpty()) { IRJumpVerifier.validateEmitted(fn.body, fn); }
 	}
 
 	/* One C string-literal payload for a #line directive. */
@@ -2066,7 +2150,7 @@ class CEmitter {
 			return;
 		}
 		if (s.kind == IRK_GOTO || s.kind == IRK_LABEL) {
-			self.sawJump = true;
+			self.hasControlNames = true;
 			self.validateSelectorIdentifier(s.name);
 			if (s.kind == IRK_GOTO) { self.line("goto " + s.name + ";"); }
 			else {
@@ -2309,6 +2393,7 @@ class CEmitter {
 			return self.compound("(", values, e.op + ")", "", "\n");
 		}
 		if (e.kind == IRK_CALL) {
+			if (!((IRCallPayload)e.payload).unwind.isEmpty()) { self.hasControlNames = true; }
 			Vector<string> args = [];
 			int i = 0;
 			while (i < e.args().length) {
@@ -2316,6 +2401,9 @@ class CEmitter {
 				i = i + 1;
 			}
 			string callee = ((IRCallPayload)e.payload).callee;
+			if (self.avx2Body && callee.startsWith("__btrc_simd8_")) {
+				callee = callee.replace("__btrc_simd8_", "__btrc_avx2_");
+			}
 			/* A call through a struct member is parenthesized: a function-like macro of
 			 * the same name (the Windows POSIX layer defines open(...)) would otherwise
 			 * capture `obj->open(` while leaving the member declaration alone. */
@@ -2377,7 +2465,7 @@ class CEmitter {
 			body.registerBindings = self.registerBindings;
 			for parameter in ((IRNativePayload)e.payload).params { body.recordRegisterBinding(parameter.name, parameter.isRegister); }
 			body.emitBlockContents(((IRNativePayload)e.payload).body);
-			if (body.sawJump) { IRJumpVerifier().validate(((IRNativePayload)e.payload).body); }
+			if (body.hasControlNames) { IRJumpVerifier.validateEmitted(((IRNativePayload)e.payload).body); }
 			return "^" + ((IRNativePayload)e.payload).targetType + "(" + self.paramList(((IRNativePayload)e.payload).params) + ") {\n" + Strings.join(body.lines, "\n") + "\n}";
 		}
 		if (e.kind == IRK_FIELD_ACCESS) {
@@ -2473,6 +2561,7 @@ class CEmitter {
 			int i = 0;
 			while (i < e.stmts().length) {
 				IRNode declaration = e.stmts().get(i);
+				if (declaration.kind == IRK_GOTO || declaration.kind == IRK_LABEL) { throw "IR goto and label cannot appear in a statement expression"; }
 				bool safeInitializer = true;
 				if (declaration.kind == IRK_VAR_DECL) {
 					safeInitializer = ((IRDeclarationPayload)declaration.payload).init == null;
@@ -2577,115 +2666,92 @@ class CEmitter {
 	private bool whitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 }
 
-/* A jump's lexical list ancestry and innermost protected region. */
+/* Snapshot lexical ancestry only at a goto or label. */
 class IRJumpSite {
-	public IRNode node;
-	public Vector<IRNode> path;
-	public IRNode? region;
-	public bool inExpression;
+	public string name;
+	public Vector<IRNode> path = [];
+	public IRNode? region = null;
+	public bool targeted = false;
 
-	public IRJumpSite(IRNode node, Vector<IRNode> path, IRNode? region, bool inExpression = false) {
-		self.inExpression = inExpression;
-		self.node = node;
-		self.path = path;
-		self.region = region;
+	public IRJumpSite(string name, Vector<IRNode> scopes) {
+		self.name = name;
+		for (int i = 0; i < scopes.length; i++) {
+			IRNode scope = scopes.get(i);
+			if (scope.kind == IRK_STMT_EXPR) { throw "IR goto and label cannot appear in a statement expression"; }
+			if (scope.kind == IRK_BLOCK || scope.kind == IRK_CASE) { self.path.push(scope); }
+			/* Every protected arm has its own block immediately inside the boundary. */
+			else { self.region = scopes.get(i + 1); }
+		}
+		if (self.path.length == 0) { throw "IR goto and label cannot appear in a statement expression"; }
 	}
 }
 
-/* The error-return control fields name what the function defines: a call's
- * unwind and the function's error exit are labels of that function, and its
- * error state is one of its locals. A module lowered without error returns
- * carries none of them (docs/design/error-return-exceptions.md, section 2.3).
- * The body is walked only when it holds one of those fields. */
-class IRErrorReturnVerifier {
-	private Map<string, bool> labels = {};
-	private Map<string, bool> locals = {};
-	private Vector<string> unwinds = [];
-
-	public void validate(IRFunction fn, bool sawUnwind) {
-		if (!IRFunction.roleIsKnown(fn.role)) { throw "IRFunction.role is not an error-protocol role: '" + fn.role + "'"; }
-		if (!sawUnwind && fn.errorExit.isEmpty() && fn.errorState.isEmpty()) { return; }
-		self.labels = {};
-		self.locals = {};
-		self.unwinds = [];
-		self.collect(fn.body);
-		for name in self.unwinds {
-			if (!self.labels.has(name)) { throw "IR call unwind '" + name + "' has no label in function '" + fn.name + "'"; }
-		}
-		if (!fn.errorExit.isEmpty() && !self.labels.has(fn.errorExit)) { throw "IR error exit '" + fn.errorExit + "' has no label in function '" + fn.name + "'"; }
-		if (!fn.errorState.isEmpty() && !self.locals.has(fn.errorState)) { throw "IR error state '" + fn.errorState + "' is not a local of function '" + fn.name + "'"; }
-	}
-
-	private void collect(IRNode? root) {
-		if (root == null) { return; }
-		Vector<IRNode> pending = [root];
-		while (pending.length > 0) {
-			IRNode node = IRNode.nextInPreorder(pending);
-			if (node.kind == IRK_LABEL) { self.labels.put(node.name, true); }
-			else if (node.kind == IRK_VAR_DECL) { self.locals.put(node.name, true); }
-			else if (node.kind == IRK_CALL && !((IRCallPayload)node.payload).unwind.isEmpty()) { self.unwinds.push(((IRCallPayload)node.payload).unwind); }
-		}
-	}
-}
-
-/* Emission invokes this only for bodies containing a jump or label. */
+/* One preorder walk resolves both lexical jumps and error-return names.
+ * An Objective-C block literal has its own emitter and label namespace. */
 class IRJumpVerifier {
-	private Map<string, IRJumpSite> labels = {};
-	private Vector<IRJumpSite> jumps = [];
-
-	public void validate(IRNode? body) {
-		self.labels = {};
-		self.jumps = [];
-		self.collect(body);
-		Map<string, bool> targeted = {};
-		for jump in self.jumps {
-			if (!self.labels.has(jump.node.name)) { throw "IR goto '" + jump.node.name + "' has no label in this function"; }
-			IRJumpSite label = self.labels.get(jump.node.name);
-			if (label.path.length > jump.path.length) { throw "IR goto enters a nested statement list"; }
-			for (int index = 0; index < label.path.length; index++) {
-				if (label.path.get(index) != jump.path.get(index)) { throw "IR goto enters a nested statement list"; }
-			}
-			if (label.region != jump.region) { throw "IR goto crosses an exception or autorelease boundary"; }
-			targeted.put(jump.node.name, true);
-		}
-		for name in self.labels.keys() {
-			if (!targeted.has(name)) { throw "IR label '" + name + "' has no goto in this function"; }
-		}
-	}
-
-	private void collect(IRNode? root) {
-		if (root == null) { return; }
-		Vector<IRNode> path = [];
-		Vector<IRJumpSite> pending = [IRJumpSite(root, path, null)];
+	class void validateEmitted(IRNode? body, IRFunction? fn = null) {
+		Map<string, IRJumpSite> labels = {};
+		Vector<IRJumpSite> labelOrder = [];
+		Vector<IRJumpSite> jumps = [];
+		Vector<string> unwinds = [];
+		bool stateFound = false;
+		Vector<IRNode> pending = [];
+		Vector<IRNode> scopes = [];
+		Vector<int> ends = [];
+		if (body != null) { pending.push(body); }
 		while (pending.length > 0) {
-			IRJumpSite site = pending.pop();
-			IRNode node = site.node;
-			if (node.kind == IRK_OBJECTIVE_C_BLOCK) { IRJumpVerifier().validate(((IRNativePayload)node.payload).body); continue; }
-			Vector<IRNode> nested = site.path;
-			if (node.kind == IRK_BLOCK || node.kind == IRK_CASE) {
-				nested = [];
-				for parent in site.path { nested.push(parent); }
-				nested.push(node);
+			/* A scope ends when only its older siblings remain on the stack. */
+			while (ends.length > 0 && ends.get(ends.length - 1) == pending.length) {
+				ends.pop();
+				scopes.pop();
 			}
-			bool expression = site.inExpression || node.kind == IRK_STMT_EXPR;
+			IRNode node = pending.pop();
+			if (node.kind == IRK_OBJECTIVE_C_BLOCK) { continue; }
 			if (node.kind == IRK_GOTO || node.kind == IRK_LABEL) {
-				if (expression || nested.length == 0) { throw "IR goto and label cannot appear in a statement expression"; }
-				IRJumpSite target = IRJumpSite(node, nested, site.region);
-				if (node.kind == IRK_GOTO) { self.jumps.push(target); }
+				IRJumpSite site = IRJumpSite(node.name, scopes);
+				if (node.kind == IRK_GOTO) { jumps.push(site); }
 				else {
-					if (self.labels.has(node.name)) { throw "Duplicate IR label '" + node.name + "' in this function"; }
-					self.labels.put(node.name, target);
+					if (labels.has(node.name)) { throw "Duplicate IR label '" + node.name + "' in this function"; }
+					labels.put(node.name, site);
+					labelOrder.push(site);
 				}
 				continue;
 			}
-			bool nativeBoundary = node.kind == IRK_OBJECTIVE_C_AUTORELEASE_POOL || node.kind == IRK_OBJECTIVE_C_EXCEPTION_BOUNDARY || node.kind == IRK_CXX_EXCEPTION_BOUNDARY;
-			Vector<IRNode> children = node.children();
-			for (int index = children.length - 1; index >= 0; index--) {
-				IRNode child = children.get(index);
-				IRNode? childRegion = site.region;
-				if (nativeBoundary && (child == ((IRNativePayload)node.payload).body || child == ((IRNativePayload)node.payload).thenBlock || child == ((IRNativePayload)node.payload).elseBlock)) { childRegion = child; }
-				pending.push(IRJumpSite(child, nested, childRegion, expression));
+			if (node.kind == IRK_VAR_DECL && fn != null && node.name == fn.errorState) { stateFound = true; }
+			if (node.kind == IRK_CALL && !((IRCallPayload)node.payload).unwind.isEmpty()) { unwinds.push(((IRCallPayload)node.payload).unwind); }
+			bool boundary = node.kind == IRK_OBJECTIVE_C_AUTORELEASE_POOL || node.kind == IRK_OBJECTIVE_C_EXCEPTION_BOUNDARY || node.kind == IRK_CXX_EXCEPTION_BOUNDARY;
+			if (boundary || node.kind == IRK_BLOCK || node.kind == IRK_CASE || node.kind == IRK_STMT_EXPR) {
+				scopes.push(node);
+				ends.push(pending.length);
+			}
+			if (boundary) {
+				/* Visit body, failure, allocation failure in reference IR field order. */
+				var nat = (IRNativePayload)node.payload;
+				if (nat.thenBlock != null) { pending.push(nat.thenBlock); }
+				if (nat.elseBlock != null) { pending.push(nat.elseBlock); }
+				if (nat.body != null) { pending.push(nat.body); }
+			} else { node.pushChildrenInReverse(pending); }
+		}
+		for jump in jumps {
+			if (!labels.has(jump.name)) { throw "IR goto '" + jump.name + "' has no label in this function"; }
+			IRJumpSite label = labels.get(jump.name);
+			for (int index = 0; index < label.path.length; index++) {
+				if (index >= jump.path.length || label.path.get(index) != jump.path.get(index)) { throw "IR goto '" + jump.name + "' enters a nested statement list"; }
+			}
+			if (label.region != jump.region) { throw "IR goto '" + jump.name + "' crosses an exception or autorelease boundary"; }
+			label.targeted = true;
+		}
+		for label in labelOrder {
+			if (!label.targeted) { throw "IR label '" + label.name + "' has no goto in this function"; }
+		}
+		for name in unwinds {
+			if (!labels.has(name)) {
+				if (fn == null) { throw "IR call unwind '" + name + "' has no label in this function"; }
+				throw "IR call unwind '" + name + "' has no label in function '" + fn.name + "'";
 			}
 		}
+		if (fn == null) { return; }
+		if (!fn.errorExit.isEmpty() && !labels.has(fn.errorExit)) { throw "IR error exit '" + fn.errorExit + "' has no label in function '" + fn.name + "'"; }
+		if (!fn.errorState.isEmpty() && !stateFound) { throw "IR error state '" + fn.errorState + "' is not a local of function '" + fn.name + "'"; }
 	}
 }

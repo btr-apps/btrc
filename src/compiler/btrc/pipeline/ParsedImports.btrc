@@ -50,7 +50,7 @@ class ParsedImports {
 			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(line.lineNumber));
 			ModuleUnitCompiler.appendKeyField(digest, line.text);
 		}
-		self.key = ModuleUnitInterfaces.cacheKey(ParsedImports.inputKind(), resolved.rootSourcePath, BtrccFastDigest.digest(digest.toString()));
+		self.key = ModuleUnitInterfaces.cacheKey(f"{ParsedImports.inputKind()};ast={InterfaceFile.version()}", resolved.rootSourcePath, BtrccFastDigest.digest(digest.toString()));
 		return index;
 	}
 
@@ -68,7 +68,7 @@ class ParsedImports {
 		string digest = ModuleUnitInterfaces.cachedInput(store, self.key, ParsedImports.inputKind());
 		if (digest.isEmpty()) { return null; }
 		Bytes data = ModuleUnitInterfaces.loadBinary(store, ParsedImports.fileKind(), self.key, digest, ParsedImports.maxFile());
-		var sections = InterfaceFile.sections(data, "BTRP", 1, 4);
+		var sections = InterfaceFile.sections(data, "BTRP", InterfaceFile.version(), 4);
 		if (sections.get(0) != Bytes.fromString(self.key)) { return null; }
 		Bytes table = sections.get(1);
 		Bytes nodes = sections.get(2);
@@ -109,7 +109,7 @@ class ParsedImports {
 					AstBinaryWriter writer = AstBinaryWriter();
 					AstBinaryCodec.encode(writer, prefix);
 					Vector<Bytes> sections = [Bytes.fromString(self.key), writer.stringTable(), writer.nodes, writer.positions];
-					Bytes data = InterfaceFile.container("BTRP", 1, sections);
+					Bytes data = InterfaceFile.container("BTRP", InterfaceFile.version(), sections);
 					if (data.length <= ParsedImports.maxFile()) { self.pending = data; }
 				} catch (string error) { self.pending = null; }
 			}

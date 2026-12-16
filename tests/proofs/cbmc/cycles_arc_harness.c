@@ -102,7 +102,11 @@ int main(void) {
     init_leaf(&stack_obj, 99, 0);
     assert(__btrc_arc_release_stack(&stack_obj, &g_leaf_type) == 0);
     assert(g_stack_destroyed == 1);
-    assert(__btrc_tls.arc_deferred_head == NULL);
-    assert(__btrc_tls.arc_deferred_tail == NULL);
+    assert(__btrc_tls.arc_deferred.head == NULL);
+    assert(__btrc_tls.arc_deferred.tail == NULL);
+    assert(__btrc_tls.arc_deferred.count == 0);
+    assert(__btrc_tls.arc_retired.head == NULL);
+    assert(__btrc_tls.arc_retired.tail == NULL);
+    assert(__btrc_tls.arc_retired.count == 0);
     return 0;
 }

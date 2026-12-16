@@ -280,7 +280,22 @@ void layoutPieces() {
 	print("PASS: an accessibility description takes frames from the layout and announces live changes");
 }
 
+void displayFrameTiming() {
+	var frame = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
+	frame.reusePaced(100ULL, 16666767ULL, 120000, 2.0, 1ULL);
+	Expect.isTrue(frame.refreshRateMillihertz == 60000, "the current frame interval takes precedence over the maximum");
+	frame.reusePaced(100ULL, 1851952ULL, 0, 1.5, 2ULL);
+	Expect.isTrue(frame.refreshRateMillihertz == 540000 && frame.displayScale == 1.5 && frame.sequence == 2ULL);
+	frame.reusePaced(100ULL, 99ULL, 100000, 1.0, 3ULL);
+	Expect.isTrue(frame.targetTimestampNs == 10000100ULL && frame.refreshRateMillihertz == 100000);
+	frame.reusePaced(100ULL, 0ULL, 0, 1.0, 4ULL);
+	Expect.isTrue(frame.targetTimestampNs == 100ULL && frame.refreshRateMillihertz == 0, "unknown timing does not invent a refresh rate");
+	frame.reusePaced(18446744073709551614ULL, 0ULL, 60000, 1.0, 5ULL);
+	Expect.isTrue(frame.targetTimestampNs == frame.timestampNs, "a missing target cannot wrap the clock");
+}
+
 int main() {
+	displayFrameTiming();
 	springs();
 	motion();
 	focus();

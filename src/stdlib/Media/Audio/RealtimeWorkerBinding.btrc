@@ -1,0 +1,308 @@
+//! Swap render workers at a callback boundary. The control owner publishes
+//! a prepared pool and retires the previous one through its scheduler.
+//! A late run keeps its original pool pinned even after another publication.
+
+import Library.Interop.Callback;
+import Library.Media.Realtime.BankSwitch;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+import Library.Media.Realtime.RealtimeWorkerPool;
+import Library.System.Concurrency.TaskScheduler;
+
+// One callback borrow, one published pool and one replacement.
+const int REALTIME_WORKER_BINDING_BANKS = 3;
+
+struct RealtimeWorkerBindingState {
+	struct BankSwitchStorage* banks;
+	struct RealtimeWorkerPoolView pools[REALTIME_WORKER_BINDING_BANKS];
+	unsigned long long generations[REALTIME_WORKER_BINDING_BANKS];
+	// Zero when free, bank + 1 while a late task can still touch the
+	// callback's graph, and -1 during a collector's idle check.
+	Atomic<int>* late;
+};
+
+/// Keep the owner alive until its callback source and all workers drain.
+struct RealtimeWorkerBindingView {
+	struct RealtimeWorkerBindingState* _state;
+};
+
+/// Pair each acquire with either leave or finishLate. A zeroed lease
+/// runs the same task graph inline and needs no pool.
+struct RealtimeWorkerLease {
+	struct RealtimeWorkerPoolView pool;
+	struct RealtimeWorkerBindingState* _state;
+	int _bank;
+};
+
+/// One serial callback submits runs. Do not start a new run against the
+/// same graph or scratch until collection of a late one has succeeded.
+class RealtimeWorkerBindings {
+	@realtime
+	class struct RealtimeWorkerLease acquire(struct RealtimeWorkerBindingView view) {
+		struct RealtimeWorkerLease lease = {};
+		var state = view._state;
+		if (state == null || state->late->load(MemoryOrder.ACQUIRE) != 0) { return lease; }
+		int bank = BankSwitches.enter(state->banks);
+		if (bank < 0) { return lease; }
+		lease.pool = state->pools[bank];
+		if (lease.pool.storage == null) {
+			BankSwitches.leave(state->banks, bank);
+			return lease;
+		}
+		lease._state = state;
+		lease._bank = bank;
+		return lease;
+	}
+
+	/// End a callback whose runs have completed.
+	@realtime
+	class void leave(struct RealtimeWorkerLease lease) {
+		if (lease._state != null) { BankSwitches.leave(lease._state->banks, lease._bank); }
+	}
+
+	/// Consume the lease after an incomplete run. True transfers its pin
+	/// to the collector. The caller must then retain the graph, context
+	/// and scratch, publishing that obligation after this call returns.
+	@realtime
+	class bool finishLate(struct RealtimeWorkerLease lease) {
+		if (lease._state == null) { return false; }
+		if (RealtimeWorkers.isIdle(lease.pool)) {
+			RealtimeWorkerBindings.leave(lease);
+			return false;
+		}
+		lease._state->late->store(lease._bank + 1, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	/// Inspect without claiming a deferred pin.
+	@realtime
+	class bool hasLate(struct RealtimeWorkerBindingView view) {
+		return view._state != null && view._state->late->load(MemoryOrder.ACQUIRE) != 0;
+	}
+
+	/// After claiming the deferred graph, check its original workers once.
+	/// Only a true result permits releasing the graph and callback storage.
+	@realtime
+	class bool collectLate(struct RealtimeWorkerBindingView view) {
+		var state = view._state;
+		if (state == null) { return true; }
+		int held = state->late->load(MemoryOrder.ACQUIRE);
+		if (held <= 0) { return held == 0; }
+		if (!state->late->compareExchangeStrong(&held, -1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return false; }
+		int bank = held - 1;
+		bool idle = RealtimeWorkers.isIdle(state->pools[bank]);
+		if (idle) { BankSwitches.leave(state->banks, bank); }
+		state->late->store(idle ? 0 : held, MemoryOrder.RELEASE);
+		return idle;
+	}
+}
+
+/// Engine-owned pool publication. The control thread may configure and
+/// inspect the current pool, but transfers exclusive close responsibility
+/// to this binding. Keep using the same control owner through retirement.
+class RealtimeWorkerBinding {
+	private BankSwitch _banks = BankSwitch(REALTIME_WORKER_BINDING_BANKS);
+	private RealtimeVoice<struct RealtimeWorkerBindingState> _state;
+	private AtomicBuffer<int> _late;
+	private RealtimeWorkerPool? _active = null;
+	private int _bank = -1;
+	private bool _staging = false;
+	private int _nextBank = -1;
+	private RealtimeWorkerPool? _next = null;
+	private TaskRetirement? _retirement = null;
+	private TaskScheduler? _scheduler;
+	private CallbackScope? _scope = null;
+	private bool _closing = false;
+
+	public RealtimeWorkerBinding(TaskScheduler? scheduler = null) {
+		self._scheduler = scheduler;
+		self._state = new RealtimeVoice<struct RealtimeWorkerBindingState>(1);
+		self._late = new AtomicBuffer<int>((size_t)1);
+		if (!self._late.opened()) { throw "Cannot allocate render worker binding"; }
+		self._late.borrow()->init(0);
+		var state = self._state.state();
+		state->late = self._late.borrow();
+		state->banks = self._banks.storage();
+	}
+
+	public struct RealtimeWorkerBindingView view() {
+		struct RealtimeWorkerBindingView result = {self._state.state()};
+		return result;
+	}
+
+	private void publish(int bank, RealtimeWorkerPool? next, struct RealtimeWorkerPoolView prepared) {
+		var state = self._state.state();
+		state->pools[bank] = prepared;
+		state->generations[bank] += 1ULL;
+		self._active = next;
+		self._bank = bank;
+		self._banks.publish(bank);
+	}
+
+	private CallbackScope retirementScope() {
+		var scope = self._scope;
+		if (scope != null) { return scope; }
+		var created = CallbackScope();
+		self._scope = created;
+		return created;
+	}
+
+	private TaskScheduler scheduler() {
+		var scheduler = self._scheduler;
+		if (scheduler != null) { return scheduler; }
+		var shared = TaskScheduler.shared();
+		self._scheduler = shared;
+		return shared;
+	}
+
+	/// Reserve a bank and retirement ticket before publishing a related
+	/// graph or device. The caller retains the candidate and must keep it
+	/// open until commit or cancel. False leaves both owners unchanged.
+	/// Preparing inline rendering while already inline needs no free bank.
+	public bool prepareReplacement(RealtimeWorkerPool? next) {
+		if (self._closing) { throw "Render worker binding is closing"; }
+		if (self._staging) { return false; }
+		var prior = self._active;
+		if (next == null && prior == null) {
+			self._staging = true;
+			return true;
+		}
+		if (next != null) {
+			if (next.view().storage == null || next == prior) { throw "Expected a new open render pool"; }
+		}
+		self.collect();
+		int bank = self._banks.tryStage();
+		if (bank < 0) { return false; }
+		if (prior != null) {
+			var work = BtrcRetiredRenderPool(prior, self._banks, self._state, self._bank);
+			self._retirement = TaskRetirement(self.retirementScope(), self.scheduler(), work);
+		}
+		self._next = next;
+		self._nextBank = bank;
+		self._staging = true;
+		return true;
+	}
+
+	private void clearPreparation() {
+		self._next = null;
+		self._retirement = null;
+		self._nextBank = -1;
+		self._staging = false;
+	}
+
+	/// Transfer ownership on the same serialized control thread. The old
+	/// bank is still published while arming retirement, so the scheduler
+	/// cannot take that pool until a later owner sweep. No new admission
+	/// or allocation is needed after preparing the graph.
+	public void commitReplacement() {
+		if (!self._staging) { throw "No render worker replacement prepared"; }
+		if (self._nextBank >= 0) {
+			var next = self._next;
+			struct RealtimeWorkerPoolView prepared = {};
+			if (next != null) { prepared = next.view(); }
+			var ticket = self._retirement;
+			if (ticket != null) { ticket.cancel(); }
+			self.publish(self._nextBank, next, prepared);
+		}
+		self.clearPreparation();
+	}
+
+	/// No reader has seen the candidate. Its original owner may close it
+	/// or try again, and the current pool keeps accepting callback pins.
+	public void cancelReplacement() {
+		if (!self._staging) { return; }
+		var ticket = self._retirement;
+		if (ticket != null && !ticket.withdraw()) { throw "Render worker retirement already started"; }
+		self.clearPreparation();
+	}
+
+	/// Transfer a new open pool, or null to switch to inline rendering.
+	/// Never resubmit a previously transferred pool.
+	public void replace(RealtimeWorkerPool? next) {
+		if (!self.prepareReplacement(next)) { throw "No free render worker bank"; }
+		self.commitReplacement();
+	}
+
+	/// Advance pending retirements on the control owner, without waiting.
+	/// During playback the caller owns the deferred graph and is the only
+	/// party allowed to collect its pool pin. At shutdown all callbacks
+	/// have left and the binding can collect that final pin itself.
+	public bool collect() {
+		if (self._closing && !RealtimeWorkerBindings.collectLate(self.view())) { return false; }
+		var scope = self._scope;
+		if (scope == null || scope.pendingCount() == 0) { return true; }
+		if (self._closing) { scope.cancel(); }
+		else { scope.pollCompletion(); }
+		return scope.pendingCount() == 0;
+	}
+
+	/// After the provider drains, stop publication and initiate final
+	/// retirement. Keep the graph and task context until collect succeeds.
+	public bool requestClose() {
+		if (!self._closing) {
+			self.cancelReplacement();
+			self.replace(null);
+			self._closing = true;
+		}
+		return self.collect();
+	}
+
+	/// Final barrier for an offline owner without an event loop. Never
+	/// call from a callback or UI. A scheduler job with its own idle pool
+	/// can join it directly without dispatching back onto the same lane.
+	@blocking(threadWait)
+	public void close() {
+		self.cancelReplacement();
+		var active = self._active;
+		if (!self._closing && active != null && self.collect() && RealtimeWorkerBindings.collectLate(self.view()) && active.isIdle()) {
+			int bank = self._banks.tryStage();
+			if (bank < 0) { throw "Drain the render callbacks before closing"; }
+			int previous = self._bank;
+			struct RealtimeWorkerPoolView empty = {};
+			self.publish(bank, null, empty);
+			if (!self._banks.isIdle(previous)) {
+				self._active = active;
+				self._bank = previous;
+				self._banks.publish(previous);
+				throw "Drain the render callbacks before closing";
+			}
+			self._closing = true;
+			active.close();
+			return;
+		}
+		if (self.requestClose()) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler == null) { throw "Render worker retirement has no scheduler"; }
+		while (!self.collect()) { scheduler.waitForCompletion(2); }
+	}
+}
+
+/// A reused bank has necessarily lost every pin from the older generation.
+/// Never consult a newer pool to decide whether the retired one is idle.
+class BtrcRetiredRenderPool implements ITaskRetirementWork {
+	private RealtimeWorkerPool _pool;
+	private BankSwitch _banks;
+	private RealtimeVoice<struct RealtimeWorkerBindingState> _state;
+	private int _bank;
+	private unsigned long long _generation;
+
+	public BtrcRetiredRenderPool(RealtimeWorkerPool pool, BankSwitch banks, RealtimeVoice<struct RealtimeWorkerBindingState> state, int bank) {
+		self._pool = pool;
+		self._banks = banks;
+		self._state = state;
+		self._bank = bank;
+		self._generation = state.state()->generations[bank];
+	}
+
+	public bool readyToRetire() {
+		if (self._state.state()->generations[self._bank] == self._generation && !self._banks.isIdle(self._bank)) { return false; }
+		if (!self._pool.isIdle()) { return false; }
+		// On Apple the thread that joined a work interval must leave it.
+		// The scheduler worker may then join and destroy the pool.
+		if (self._pool.workgroup() != REALTIME_WORKGROUP_NONE) { self._pool.leaveWorkgroup(); }
+		return true;
+	}
+
+	@blocking(io, threadWait)
+	public void retireOnWorker() { self._pool.close(); }
+}

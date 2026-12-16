@@ -44,7 +44,14 @@ class RequireGPUViewOpen {
  * is configured the Metal driver owns the layer's color space and extended
  * range, and setExtendedDynamicRange only records its preference. */
 @RequireGPUViewOpen(self._work, self._closing, self._closed)
-class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay {
+class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay, IGPUViewHost {
+	private weak IGPUViewContent? _content;
+
+	public void setSurfaceContent(IGPUViewContent content) {
+		if (self._content != null) { throw "GPU view already has content"; }
+		self._content = content;
+	}
+
 	private MacOSGPUSurface _target = MacOSGPUSurface();
 	private MacOSView _view;
 	private GPUDevice? _device;
@@ -99,6 +106,8 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay {
 	public void arrange(double x, double y, double width, double height) {
 		self._view.arrange(x, y, width, height);
 		self._target.refreshBackingSize();
+		var content = self._content;
+		if (content != null) { content.surfaceArranged(width, height); }
 	}
 
 	public bool isVisible() { return self._view.isVisible(); }
@@ -274,6 +283,10 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay {
 			self._view.requireDetached();
 			self._closing = true;
 			/* Every step runs even when one before it fails; the first error is kept. */
+			var content = self._content;
+			self._content = null;
+			try { if (content != null) { content.surfaceClosing(); } }
+			catch (string error) { self.closeFailed(error); }
 			try { self._view.cancelInput(); }
 			catch (string error) { self.closeFailed(error); }
 			if (self._renderer != null) {

@@ -1,0 +1,371 @@
+//! ARC scratch storage and scheduling policy. The caller owns the
+//! snapshot gate, reference counts and clock.
+
+struct BtrcCycleIndex {
+	uintptr_t* keys;
+	int* values;
+	unsigned int* marks;
+	int capacity;
+	int count;
+	unsigned int epoch;
+};
+
+struct BtrcCycleBatch {
+	void** roots;
+	int count;
+	int capacity;
+	struct BtrcCycleIndex members;
+};
+
+// The owning thread has a synchronous queue and a suspended retirement
+// queue. Both reuse the zero-reference objects' intrinsic next links.
+struct BtrcCycleQueue {
+	void* head;
+	void* tail;
+	unsigned long long count;
+};
+
+struct BtrcCyclePath {
+	void** queue;
+	int* parent;
+	int capacity;
+};
+
+@noThrow
+void* safe_realloc(void* address, size_t bytes);
+@noThrow
+void* safe_calloc(size_t count, size_t width);
+@noThrow
+bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result);
+@noThrow
+void runtime_fatal(const char* message);
+
+// The caller owns the header layout. It links the returned tail to object.
+@noThrow
+void* cycle_enqueue(struct BtrcCycleQueue* queue, void* object) {
+	void* previous = queue->tail;
+	if (previous == (void*)0) { queue->head = object; }
+	queue->tail = object;
+	queue->count++;
+	return previous;
+}
+
+@noThrow
+void cycle_dequeue(struct BtrcCycleQueue* queue, void* next) {
+	queue->head = next;
+	if (next == (void*)0) { queue->tail = (void*)0; }
+	queue->count--;
+}
+
+// Called only at a queue boundary. No link is followed while parking or
+// resuming a cascade, so the cost is independent of the remaining work.
+@noThrow
+void cycle_transfer(struct BtrcCycleQueue* source, struct BtrcCycleQueue* destination) {
+	destination->head = source->head;
+	destination->tail = source->tail;
+	destination->count = source->count;
+	source->head = (void*)0;
+	source->tail = (void*)0;
+	source->count = 0ULL;
+}
+
+@noThrow
+int cycle_pending(struct BtrcCycleQueue* retirement, int suspects) {
+	int maximum = (int)((~0U) >> 1);
+	if (retirement->count > (unsigned long long)(maximum - suspects)) { return maximum; }
+	return suspects + (int)retirement->count;
+}
+
+// One destructor is indivisible. Check after every user hook, otherwise
+// sample at the same interval as graph discovery. Even an unavailable
+// clock must permit forward progress on the next slice.
+@noThrow
+int cycle_retirement_sample(int* completed, int ranHook) {
+	*completed = *completed + 1;
+	if (ranHook == 0 && *completed < 32) { return 0; }
+	*completed = 0;
+	return 1;
+}
+
+@noThrow
+size_t ptr_hash(const void* address) {
+	uintptr_t value = (uintptr_t)address;
+	value = value ^ (value >> 17);
+	return (size_t)(value ^ (value >> 9));
+}
+
+// Only power-of-two hash tables and vectors use this growth policy.
+@noThrow
+int cycle_next_capacity(int capacity, const char* message) {
+	int halfMax = (int)((~0U) >> 2);
+	if (capacity < 0 || capacity > halfMax) { runtime_fatal(message); return 0; }
+	return capacity == 0 ? 256 : capacity * 2;
+}
+
+@noThrow
+int cycle_reserve_capacity(int capacity, int needed, const char* message) {
+	if (capacity < 0 || needed < 0) { runtime_fatal(message); return 0; }
+	while (capacity < needed) { capacity = cycle_next_capacity(capacity, message); }
+	return capacity;
+}
+
+@noThrow
+size_t cycle_capacity_bytes(int capacity, size_t width, const char* message) {
+	size_t bytes = (size_t)0;
+	if (capacity < 0 || !btrcBoundedSize((size_t)capacity, width, ~(size_t)0, &bytes)) {
+		runtime_fatal(message);
+		return (size_t)0;
+	}
+	return bytes;
+}
+
+// Zero denotes an empty bucket. Clear marks only on unsigned rollover.
+@noThrow
+void cycle_next_epoch(unsigned int* epoch, unsigned int* marks, int count) {
+	unsigned int next = *epoch + 1U;
+	if (next == 0U) {
+		if (marks != (unsigned int*)0) {
+			cycle_capacity_bytes(count, sizeof(unsigned int), "btrc: cycle epoch size overflow");
+			for (int i = 0; i < count; i++) { marks[i] = 0U; }
+		}
+		next = 1U;
+	}
+	*epoch = next;
+}
+
+@noThrow
+int cycle_due(int count, unsigned long long added, unsigned long long previous) {
+	if (count <= 0) { return 0; }
+	return count >= 256 || (added >= previous && added - previous >= 128ULL) ? 1 : 0;
+}
+
+@noThrow
+int cycle_seed_limit(int count) {
+	return count < 32 ? count : 32;
+}
+
+// A missing or regressing clock ends a budgeted pass. Forced drains
+// have no deadline and never need a clock read.
+@noThrow
+int cycle_budget_expired(long long start, long long now, long long budget) {
+	if (budget == 0LL) { return 0; }
+	return start <= 0LL || now < start || now - start >= budget ? 1 : 0;
+}
+
+// A current mark means the address belongs to this snapshot. Rehashing
+// reads only those buckets, including when a suspended visitor has since
+// discarded every address in the previous slot map.
+@noThrow
+void cycle_reset_index(struct BtrcCycleIndex* table) {
+	cycle_next_epoch(&table->epoch, table->marks, table->capacity);
+	table->count = 0;
+}
+
+@noThrow
+void cycle_release_index(struct BtrcCycleIndex* table) {
+	safe_realloc(table->keys, (size_t)0);
+	safe_realloc(table->values, (size_t)0);
+	safe_realloc(table->marks, (size_t)0);
+	table->keys = (uintptr_t*)0;
+	table->values = (int*)0;
+	table->marks = (unsigned int*)0;
+	table->capacity = 0;
+	table->epoch = 0U;
+	table->count = 0;
+}
+
+@noThrow
+size_t cycle_probe(struct BtrcCycleIndex* table, const void* address) {
+	size_t mask = (size_t)table->capacity - (size_t)1;
+	size_t slot = ptr_hash(address) & mask;
+	while (table->marks[slot] == table->epoch && table->keys[slot] != (uintptr_t)address) {
+		slot = (slot + (size_t)1) & mask;
+	}
+	return slot;
+}
+
+@noThrow
+int cycle_lookup(struct BtrcCycleIndex* table, const void* address) {
+	if (table->capacity == 0) { return -1; }
+	size_t slot = cycle_probe(table, address);
+	if (table->marks[slot] != table->epoch) { return -1; }
+	return table->values == (int*)0 ? 0 : table->values[slot];
+}
+
+// The reverse search needs a set. The object and slot maps additionally
+// store the index of the first visit. A table keeps its mode until release.
+@noThrow
+void cycle_grow_index(struct BtrcCycleIndex* table, bool indexed) {
+	int previous = table->capacity;
+	int capacity = cycle_next_capacity(previous, "btrc: cycle index overflow");
+	size_t keyBytes = cycle_capacity_bytes(capacity, sizeof(uintptr_t), "btrc: cycle keys overflow");
+	size_t markBytes = cycle_capacity_bytes(capacity, sizeof(unsigned int), "btrc: cycle marks overflow");
+	uintptr_t* keys = table->keys;
+	int* values = table->values;
+	unsigned int* marks = table->marks;
+	table->keys = (uintptr_t*)safe_realloc((void*)0, keyBytes);
+	table->marks = (unsigned int*)safe_calloc((size_t)1, markBytes);
+	if (indexed) {
+		size_t bytes = cycle_capacity_bytes(capacity, sizeof(int), "btrc: cycle values overflow");
+		table->values = (int*)safe_realloc((void*)0, bytes);
+	}
+	table->capacity = capacity;
+	if (table->epoch == 0U) { table->epoch = 1U; }
+	for (int i = 0; i < previous; i++) {
+		if (marks[i] != table->epoch) { continue; }
+		size_t slot = cycle_probe(table, (const void*)keys[i]);
+		table->keys[slot] = keys[i];
+		if (indexed) { table->values[slot] = values[i]; }
+		table->marks[slot] = table->epoch;
+	}
+	safe_realloc(keys, (size_t)0);
+	safe_realloc(values, (size_t)0);
+	safe_realloc(marks, (size_t)0);
+}
+
+// Return the original index on a repeated visit, or -1 for a new address.
+// A negative input value selects membership only. Repeated visits at the
+// growth threshold never trigger an allocation.
+@noThrow
+int cycle_insert(struct BtrcCycleIndex* table, const void* address, int value) {
+	bool indexed = value >= 0;
+	size_t slot = (size_t)0;
+	if (table->capacity != 0) {
+		if (indexed != (table->values != (int*)0)) { runtime_fatal("btrc: changed cycle index mode"); return 0; }
+		slot = cycle_probe(table, address);
+		if (table->marks[slot] == table->epoch) {
+			return indexed ? table->values[slot] : 0;
+		}
+	}
+	if (table->count >= (table->capacity >> 1)) {
+		cycle_grow_index(table, indexed);
+		slot = cycle_probe(table, address);
+	}
+	table->keys[slot] = (uintptr_t)address;
+	if (indexed) { table->values[slot] = value; }
+	table->marks[slot] = table->epoch;
+	table->count++;
+	return -1;
+}
+
+// Short failure chains already fit in the initial vector. Promote to a
+// membership set once, before scanning any longer prefix. Keep insertion
+// order separately because a batch can contain multiple roots of one graph.
+// Return diagnostics to the host so it can leave the mutation stripe and
+// report the pending constructor exception before terminating.
+@noThrow
+const char* cycle_defer_root(struct BtrcCycleBatch* batch, void* object) {
+	int used = batch->count;
+	int limit = batch->capacity;
+	struct BtrcCycleIndex* seen = &batch->members;
+	if (used < 0 || limit < used || (limit == 0) != (batch->roots == (void**)0)
+			|| (seen->capacity != 0 && seen->count != used)
+			|| (used > 16 && seen->capacity == 0)) {
+		return "invalid construction abandon capacity";
+	}
+	if (used < 16) {
+		for (int i = 0; i < used; i++) {
+			if (batch->roots[i] == object) { return "duplicate deferred construction abandon"; }
+		}
+	} else {
+		if (seen->capacity == 0) {
+			for (int i = 0; i < used; i++) { cycle_insert(seen, batch->roots[i], -1); }
+		}
+		if (cycle_insert(seen, object, -1) >= 0) { return "duplicate deferred construction abandon"; }
+	}
+	if (used == limit) {
+		if (limit > (int)((~0U) >> 2)) { return "construction abandon capacity overflow"; }
+		int next = limit == 0 ? 16 : limit * 2;
+		size_t bytes = (size_t)0;
+		if (!btrcBoundedSize((size_t)next, sizeof(void*), ~(size_t)0, &bytes)) {
+			return "construction abandon size overflow";
+		}
+		batch->roots = (void**)safe_realloc(batch->roots, bytes);
+		batch->capacity = next;
+	}
+	batch->roots[used] = object;
+	batch->count = used + 1;
+	return (const char*)0;
+}
+
+// A destructor can immediately enqueue a new batch. Transfer ownership of
+// the vector and discard its address set before running any callbacks.
+@noThrow
+void** cycle_take_roots(struct BtrcCycleBatch* batch) {
+	void** roots = batch->roots;
+	batch->roots = (void**)0;
+	batch->count = 0;
+	batch->capacity = 0;
+	if (batch->members.capacity != 0) { cycle_release_index(&batch->members); }
+	return roots;
+}
+
+// Remove one address from a dense owner list. Move an entry into the
+// hole only if its probe path crosses the hole, including wraparound.
+// Repair the last owner's index after the cluster has settled. The host
+// moves any ABI callbacks from the old tail into the returned row.
+@noThrow
+int cycle_forget(struct BtrcCycleIndex* table, void** objects, void* object) {
+	if (object == (void*)0 || table->count == 0) { return -1; }
+	size_t hole = cycle_probe(table, object);
+	if (table->marks[hole] != table->epoch) { return -1; }
+	int index = table->values[hole];
+	if (index < 0 || index >= table->count || objects[index] != object) {
+		runtime_fatal("btrc: cycle suspect buffer out of sync");
+		return -1;
+	}
+	size_t mask = (size_t)table->capacity - (size_t)1;
+	size_t scan = (hole + (size_t)1) & mask;
+	while (table->marks[scan] == table->epoch) {
+		size_t home = ptr_hash((const void*)table->keys[scan]) & mask;
+		if (((hole - home) & mask) < ((scan - home) & mask)) {
+			table->keys[hole] = table->keys[scan];
+			table->values[hole] = table->values[scan];
+			hole = scan;
+		}
+		scan = (scan + (size_t)1) & mask;
+	}
+	table->marks[hole] = 0U;
+	table->count--;
+	int last = table->count;
+	if (index != last) {
+		void* moved = objects[last];
+		size_t slot = cycle_probe(table, moved);
+		if (table->marks[slot] != table->epoch || table->values[slot] != last) {
+			runtime_fatal("btrc: cycle suspect hash lost a suspect");
+			return -1;
+		}
+		objects[index] = moved;
+		table->values[slot] = index;
+	}
+	objects[last] = (void*)0;
+	return index;
+}
+
+// Remember the edge leading back to the original object. Only the caller
+// samples reference counts or publishes new witnesses.
+@noThrow
+int cycle_reverse_add(struct BtrcCyclePath* path, struct BtrcCycleIndex* visited, void* object, int from) {
+	if (object == (void*)0 || cycle_insert(visited, object, -1) >= 0) { return 0; }
+	int count = visited->count;
+	if (count > path->capacity) {
+		int cap = cycle_reserve_capacity(path->capacity, count, "btrc: reverse ARC queue overflow");
+		size_t queueBytes = cycle_capacity_bytes(cap, sizeof(void*), "btrc: reverse ARC queue size overflow");
+		size_t linkBytes = cycle_capacity_bytes(cap, sizeof(int), "btrc: reverse ARC link size overflow");
+		path->queue = (void**)safe_realloc(path->queue, queueBytes);
+		path->parent = (int*)safe_realloc(path->parent, linkBytes);
+		path->capacity = cap;
+	}
+	path->queue[count - 1] = object;
+	path->parent[count - 1] = from;
+	return 1;
+}
+
+@noThrow
+void cycle_release_path(struct BtrcCyclePath* path) {
+	safe_realloc(path->queue, (size_t)0);
+	safe_realloc(path->parent, (size_t)0);
+	path->queue = (void**)0;
+	path->parent = (int*)0;
+	path->capacity = 0;
+}

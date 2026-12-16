@@ -2,9 +2,10 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_realtime"
-exports = ["AudioBlockPool", "AudioRing", "AudioTap", "BankSwitch", "MPSC", "OwnedBuffer", "SPSC", "RealtimeClock", "RealtimeWorkerPool"]
+exports = ["AudioBlockPool", "AudioExchange", "AudioPipeline", "AudioPipelineProtocol", "AudioPositions", "AudioRing", "AudioTap", "BankSwitch", "MPSC", "OwnedBuffer", "PcmPageCache", "RealtimeVoice", "SPSC", "RealtimeClock", "RealtimeWorkerPool"]
 
 [dependencies]
+system_ipc = { path = "../../System/IPC" }
 core = { path = "../../Core" }
 
 # The worker pool is the package's one native part. Native/WorkerPool.c is the
@@ -30,6 +31,7 @@ symbols = [
 	"btrcRealtimePoolIsIdle", "btrcRealtimePoolWaitIdle", "btrcRealtimePoolJoinDeviceWorkgroup", "btrcRealtimePoolJoinNewWorkInterval",
 	"btrcRealtimePoolLeaveWorkgroup", "btrcRealtimePoolWorkgroup", "btrcRealtimePoolClose",
 	"btrcRealtimePoolRun", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds",
+	"btrcRealtimeMonotonicNanoseconds", "btrcRealtimeCpuNanoseconds", "btrcRealtimeDemoteCurrentThread",
 	"btrcRealtimePromoteCurrentThread", "btrcRealtimePerformanceCores"
 ]
 read-only-borrows = ["btrcRealtimePoolJoinDeviceWorkgroup.deviceId"]
@@ -37,7 +39,7 @@ read-only-borrows = ["btrcRealtimePoolJoinDeviceWorkgroup.deviceId"]
 # (or os_sync, Mach semaphore, WaitOnAddress) wake, os_workgroup interval
 # start and finish, and the tasks, which are RealtimeFunctions. No lock,
 # allocation or call that can block.
-realtime-safe = ["btrcRealtimePoolIsIdle", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds"]
+realtime-safe = ["btrcRealtimePoolIsIdle", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds", "btrcRealtimeMonotonicNanoseconds", "btrcRealtimeCpuNanoseconds"]
 
 [[native.sources]]
 path = "Native/WorkerPool.c"

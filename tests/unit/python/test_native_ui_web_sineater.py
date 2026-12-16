@@ -661,9 +661,9 @@ int main(void) {
 
     /* 3. Text rasterizer: non-empty white straight-alpha glyph coverage, bold >= regular, spaces transparent. */
     int w1 = 0, h1 = 0, w2 = 0, h2 = 0, ws = 0, hs = 0;
-    unsigned char* pShort = btrcWebDomRasterizeText("Hi", 16.0, 400, 22, &w1, &h1);
-    unsigned char* pLong = btrcWebDomRasterizeText("Hello World", 16.0, 700, 22, &w2, &h2);
-    unsigned char* pSpaces = btrcWebDomRasterizeText("   ", 16.0, 400, 22, &ws, &hs);
+    unsigned char* pShort = btrcWebDomRasterizeText("Hi", "", 16.0, 400, 22, &w1, &h1, NULL);
+    unsigned char* pLong = btrcWebDomRasterizeText("Hello World", "", 16.0, 700, 22, &w2, &h2, NULL);
+    unsigned char* pSpaces = btrcWebDomRasterizeText("   ", "", 16.0, 400, 22, &ws, &hs, NULL);
     assert(pShort != NULL && pLong != NULL && pSpaces != NULL);
     assert(w1 > 0 && h1 >= 22 && w2 > w1 && h2 >= 22 && ws > 0 && hs >= 22);
     int litShort = 0;
@@ -1051,6 +1051,7 @@ int main() {
 	if (!WebFilePicker.flushDownload("/tmp/btrc-downloads/1/export.bin")) { return 15; }
 
 	// Rasterize text via GUI facade (empty + non-empty white straight-alpha with glyph coverage).
+	if (GUI.workerTextRasterizer() != (TextRunRasterizer)null) { return 14; }
 	var emptyReq = TextRasterization(TextRun("", 16, 20, 400));
 	GUI.rasterizeText(emptyReq);
 	if (!emptyReq.image().isEmpty()) { return 16; }

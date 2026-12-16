@@ -81,7 +81,7 @@ class MacOSImageView implements IImageView, IMacOSView {
 		var view = self._imageView;
 		if (view == null) { throw "Native image view is closed"; }
 		if (pixels == null) { view.setImage(null); return; }
-		if (maximumPixels <= 0 || maximumPixels > 16777216 || pixels.isEmpty() || (long long)pixels.width * (long long)pixels.height > (long long)maximumPixels) { throw "Native artwork exceeds image limits"; }
+		ImagePublication.requireSize(pixels.width, pixels.height, maximumPixels);
 		view.setImage(MacOSImageHandle.nativeImageOf(pixels));
 	}
 

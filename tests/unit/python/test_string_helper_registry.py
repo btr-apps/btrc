@@ -34,12 +34,17 @@ def test_operation_helpers_keep_their_public_names_and_order() -> None:
     assert tuple(names[start : start + len(EXPECTED_OPERATION_HELPERS)]) == EXPECTED_OPERATION_HELPERS
 
 
-def test_substring_clamps_without_adding_signed_integers() -> None:
+def test_substring_clamps_before_adding_signed_integers() -> None:
     rows = {row.name: row for row in RUNTIME_HELPER_ROWS}
     source = rows["__btrc_substring"].c_source
 
-    assert "if (len > slen - start) len = slen - start;" in source
-    assert "start + len" not in source
+    # The provider passes the checked end to string_slice. The addition
+    # is safe only after clamping count to the remaining input.
+    guard = source.index("count > (length - start)")
+    clamp = source.index("count = (length - start)")
+    end = source.index("start + count")
+    assert guard < clamp < end
+    assert "count + start" not in source
 
 
 def test_string_helpers_only_use_checked_allocation_and_known_dependencies() -> None:

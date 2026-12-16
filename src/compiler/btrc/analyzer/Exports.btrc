@@ -1,4 +1,4 @@
-/* `@export("symbol")`: the fixed C name a top-level function is exported
+/* `@export("symbol")`: the fixed C name a top-level declaration is exported
  * under from a shared library. ExportValidator (validation/Exports.btrc)
  * checks the decorator; mirrors exports.py's ExportAnalyzer.symbol. */
 
@@ -8,10 +8,11 @@ import ../generated/ast/Node.btrc;
 
 /// Reads the C symbol an `@export` decorator names.
 class ExportSymbols {
-	/// Returns the symbol a checked `@export` function is exported under, or "".
+	/// Returns the symbol of a checked export, or "".
 	/// The check refused an NK_STRING_CONCAT symbol, so only a literal is read here.
 	class string symbol(Node decl) {
-		for decorator in decl.decorators() {
+		if (decl.decoratorsStorage == null) { return ""; }
+		for decorator in decl.decoratorsStorage {
 			if (decorator.name != "export") { continue; }
 			Node? literal = null;
 			if (decorator.args().length == 1 && decorator.argNames().get(0).isEmpty()) {
@@ -29,13 +30,15 @@ class ExportSymbols {
 		return "";
 	}
 
-	/// Returns the sorted symbols a checked program's functions export.
-	class Vector<string> programSymbols(Map<string, Node> functions) {
-		Vector<string> symbols = [];
-		for name in functions.keys() {
-			string symbol = ExportSymbols.symbol(functions.get(name));
-			if (!symbol.isEmpty() && !symbols.contains(symbol)) { symbols.push(symbol); }
+	/// Returns the sorted symbols a checked program exposes to the linker.
+	class Vector<string> programSymbols(Vector<Node> declarations) {
+		Map<string, bool> exported = {};
+		for decl in declarations {
+			if (decl.kind != NK_FUNCTION_DECL && decl.kind != NK_VAR_DECL_STMT) { continue; }
+			string symbol = ExportSymbols.symbol(decl);
+			if (!symbol.isEmpty()) { exported.put(symbol, true); }
 		}
+		Vector<string> symbols = exported.keys();
 		symbols.sortBy((string left, string right) => Strings.lessThan(left, right));
 		return symbols;
 	}

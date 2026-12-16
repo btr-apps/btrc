@@ -91,6 +91,7 @@ static int conformanceTests;
 
 SYMBOLS = (
     '"+[NativeShape live]", "+[NativeShape kindTests]", "+[NativeShape conformanceTests]", '
+    '"+[NativeShape roundOfKind:]", '
     '"+[NativeShape shapeOfKind:]", "+[NativeShape objectOfKind:]", "-[NativeShape sides]", "-[NativeSquare area]", '
     '"-[NativeCircle radius]", "+[NativeOther make]", "-[NativeRound roundness]", "-[NativeAngular corners]", '
     '"+[NSLock new]", "-[NSLock tryLock]", "-[NSLock unlock]", "-[NSLocking lock]", "-[NSLocking unlock]"'
@@ -164,6 +165,10 @@ PROTOCOL_PROGRAM = """import ./Foundation.btrc;
 // A protocol cast's result is a new claim too: it outlives the borrowed parameter.
 NativeRound? roundOf(NativeShape shape) { return (NativeRound?)shape; }
 int main() {
+	NativeRound? direct = NativeShape.roundOfKind(2);
+	assert(direct != null && direct.roundness() == 7 && NativeShape.live() == 1);
+	direct = null;
+	assert(NativeShape.live() == 0 && NativeShape.conformanceTests() == 0);
 	NativeShape? none = NativeShape.shapeOfKind(0);
 	NativeRound? fromNull = (NativeRound?)none;
 	assert(fromNull == null && NativeShape.conformanceTests() == 0);
@@ -312,8 +317,6 @@ def test_objective_c_downcast_rejects_unchecked_forms(downcast_project, native_c
             "Objective-C protocol handles take instance methods outside the init family: "
             "-[NativeRound initWithRoundness:]",
         ),
-        # Protocol-qualified id parameters and results stay deferred.
-        ("+[NativeShape roundOfKind:]", "Objective-C protocol/generic/dynamic objects require managed native lowering"),
     ],
 )
 def test_objective_c_protocol_handle_rejects_unchecked_methods(downcast_project, native_compile, symbol, message):

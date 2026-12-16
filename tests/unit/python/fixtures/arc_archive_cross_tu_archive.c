@@ -77,18 +77,22 @@ void* archive_make_cross_owner(void) {
 
 void* archive_arc_tls_address(int index) {
     switch (index) {
-        case 0: return (void*)&__btrc_tls.arc_deferred_head;
-        case 1: return (void*)&__btrc_tls.arc_deferred_tail;
+        case 0: return (void*)&__btrc_tls.arc_deferred.head;
+        case 1: return (void*)&__btrc_tls.arc_deferred.tail;
         case 2: return (void*)&__btrc_tls.arc_draining;
         case 3: return (void*)&__btrc_tls.arc_topology_depth;
         case 4: return (void*)&__btrc_tls.error_pending;
         case 5: return (void*)&__btrc_tls.foreign_wait;
         case 6: return (void*)&__btrc_tls.native_entry_depth;
         case 7: return (void*)&__btrc_tls.error_msg;
-        case 8: return (void*)&__btrc_tls.abandon_queue;
-        case 9: return (void*)&__btrc_tls.abandon_count;
-        case 10: return (void*)&__btrc_tls.abandon_cap;
+        case 8: return (void*)&__btrc_tls.abandon.roots;
+        case 9: return (void*)&__btrc_tls.abandon.count;
+        case 10: return (void*)&__btrc_tls.abandon.capacity;
         case 11: return (void*)&__btrc_tls.abandon_drain_callback;
+        case 12: return (void*)&__btrc_tls.arc_retired.head;
+        case 13: return (void*)&__btrc_tls.arc_retired.tail;
+        case 14: return (void*)&__btrc_tls.arc_deferred.count;
+        case 15: return (void*)&__btrc_tls.arc_retired.count;
         default: return NULL;
     }
 }
@@ -107,13 +111,16 @@ void* archive_arc_process_address(int index) {
 }
 
 int archive_arc_tls_is_idle(void) {
-    return __btrc_tls.arc_deferred_head == NULL
-        && __btrc_tls.arc_deferred_tail == NULL
+    return __btrc_tls.arc_deferred.head == NULL
+        && __btrc_tls.arc_deferred.tail == NULL
+        && __btrc_tls.arc_deferred.count == 0
+        && __btrc_tls.arc_retired.count == 0
+        && __btrc_tls.arc_retire_cleanup == NULL
         && __btrc_tls.arc_draining == 0
         && __btrc_tls.arc_topology_depth == 0
-        && __btrc_tls.abandon_queue == NULL
-        && __btrc_tls.abandon_count == 0
-        && __btrc_tls.abandon_cap == 0
+        && __btrc_tls.abandon.roots == NULL
+        && __btrc_tls.abandon.count == 0
+        && __btrc_tls.abandon.capacity == 0
         && __btrc_tls.abandon_drain_callback == NULL
         && atomic_load_explicit(
             &__btrc_arc_snapshot_pending, memory_order_acquire) == 0;
@@ -122,9 +129,9 @@ int archive_arc_tls_is_idle(void) {
 int archive_arc_new_state_matches(
         void** queue, int count, int cap, int has_callback,
         int snapshot_pending) {
-    return __btrc_tls.abandon_queue == queue
-        && __btrc_tls.abandon_count == count
-        && __btrc_tls.abandon_cap == cap
+    return __btrc_tls.abandon.roots == queue
+        && __btrc_tls.abandon.count == count
+        && __btrc_tls.abandon.capacity == cap
         && (__btrc_tls.abandon_drain_callback != NULL) == has_callback
         && atomic_load_explicit(
             &__btrc_arc_snapshot_pending,
@@ -132,9 +139,9 @@ int archive_arc_new_state_matches(
 }
 
 void archive_arc_clear_new_state(void) {
-    __btrc_tls.abandon_queue = NULL;
-    __btrc_tls.abandon_count = 0;
-    __btrc_tls.abandon_cap = 0;
+    __btrc_tls.abandon.roots = NULL;
+    __btrc_tls.abandon.count = 0;
+    __btrc_tls.abandon.capacity = 0;
     __btrc_tls.abandon_drain_callback = NULL;
     atomic_store_explicit(
         &__btrc_arc_snapshot_pending, 0, memory_order_release);

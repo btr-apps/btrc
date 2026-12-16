@@ -24,7 +24,7 @@ import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
 import Library.Media.Image;
 import Library.UI.Layout.BoundingBox;
-import Library.UI.Native.GPUFrameStream;
+import Library.GPU.GPUFrameStream;
 import Library.UI.Native.IGPUView;
 import Library.UI.Render.UIFontSet;
 import Library.UI.Render.UIGlyphAtlas;

@@ -35,6 +35,8 @@
 //!     }
 //!     if (producer.join() != 0 || total != 500500) { return 1; }
 
+import Library.Media.Realtime.OwnedBuffer;
+
 /// The outcome of opening a queue.
 ///
 /// @see SPSCQueues.tryOpen
@@ -361,6 +363,14 @@ class SPSCQueue<T> {
 	public uint capacity() {
 		if (self.queue == null || self.queue->slotCount <= 1u) { return 0u; }
 		return self.queue->slotCount - 1u;
+	}
+
+	/// Touch the ring's backing pages before sharing it with a realtime
+	/// thread. Requires exclusive access and preserves queued values.
+	public void prefault() {
+		if (self.queue == null) { return; }
+		struct OwnedBufferStorage slots = {self.queue->values, (size_t)self.queue->slotCount, self.queue->valueSize};
+		OwnedBuffers.prefault(&slots, sizeof(T));
 	}
 
 	/// Copies a value into the queue, from the producer thread.

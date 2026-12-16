@@ -2,6 +2,8 @@ import Library.Testing.Expect;
 import Library.Media.Image;
 import Library.UI.Fonts.TextRun;
 import Library.UI.Native.MacOS.MacOSSystemText;
+import Library.UI.Native;
+import Library.System.Concurrency.TaskScheduler;
 
 long long coverage(Image image) {
 	long long alpha = 0LL;
@@ -23,7 +25,52 @@ Image render(TextRun run) {
 	return request.image();
 }
 
+// Each task owns one request. Read the image only after its completion.
+class WorkerText implements ITaskHandler {
+	private TextRunRasterizer _provider;
+	private TextRasterization _request;
+
+	public WorkerText(TextRunRasterizer provider, TextRun run) {
+		self._provider = provider;
+		self._request = TextRasterization(run);
+	}
+
+	public int runTask(long long subject, int argument, int worker) {
+		self._provider(self._request);
+		return worker;
+	}
+
+	public void check(TaskScheduler scheduler, int client) {
+		while (true) {
+			scheduler.pump();
+			var finished = scheduler.poll(client);
+			if (finished.task < 0) { scheduler.waitForCompletion(5); continue; }
+			Expect.isTrue(finished.ran && finished.result >= 0);
+			Expect.isTrue(self._request.image().diff(render(self._request.run())).exact());
+			return;
+		}
+	}
+}
+
+void checkWorkerText() {
+	// Neither handing out the callback nor invoking it needs an NSApplication.
+	TextRunRasterizer provider = GUI.workerTextRasterizer();
+	Expect.isTrue(provider != (TextRunRasterizer)null);
+	var first = WorkerText(provider, TextRun("Égjpq 5 7 ♯", 24, 40));
+	var second = WorkerText(provider, TextRun("♭ 12", 48, 80, 700));
+	var scheduler = TaskScheduler(2, 0, 8, 1, true);
+	try {
+		int a = scheduler.addClient(first);
+		int b = scheduler.addClient(second);
+		Expect.isTrue(scheduler.submit(a, TASK_VISIBLE, 0.0, 0LL, 0) >= 0);
+		Expect.isTrue(scheduler.submit(b, TASK_VISIBLE, 0.0, 0LL, 0) >= 0);
+		first.check(scheduler, a);
+		second.check(scheduler, b);
+	} finally { scheduler.close(); }
+}
+
 int main() {
+	checkWorkerText();
 	Expect.isTrue(render(TextRun("", 24, 40)).isEmpty());
 	for weight in [400, 500, 600, 700] {
 		var run = TextRun("Égjpq 5 7 ♯", 24, 40, weight);

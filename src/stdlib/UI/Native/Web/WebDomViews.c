@@ -435,9 +435,11 @@ EM_JS(void, btrcJsToolbarSet, (int toolbar, int item, int what, int flag, const 
 	else if (what === 3) {
 		var query = w.views.text(label);
 		if (node.value !== query) node.value = query;
-	}
-	else {
+	} else if (what === 4) {
+		if (!node.disabled) node.focus();
+	} else {
 		var text = w.views.text(label);
+		if (node.type === "search") node.placeholder = text;
 		var span = node.querySelector(".btrc-label");
 		if (span && span.textContent !== text) span.textContent = text;
 		if (node.hasAttribute("aria-label")) node.setAttribute("aria-label", text);
@@ -1387,6 +1389,11 @@ void btrcWebDomToolbarSetItemChecked(int toolbar, int item, bool checked) {
 	if (found == NULL || found->checked == checked) { return; }
 	found->checked = checked;
 	btrcJsToolbarSet(toolbar, item, 1, checked, NULL);
+}
+
+void btrcWebDomToolbarFocusSearch(int toolbar, int item) {
+	Item* found = itemOf(viewOf(toolbar, KIND_TOOLBAR), item);
+	if (found != NULL && found->kind == ITEM_SEARCH) { btrcJsToolbarSet(toolbar, item, 4, false, NULL); }
 }
 
 void btrcWebDomToolbarSetSearchText(int toolbar, int item, const char* text) {

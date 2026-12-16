@@ -84,33 +84,6 @@ class SearchFieldLifecycle implements ICallbackRegistration {
 	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
 }
 
-/// Routes native `ITextField` draft changes to `SearchField`.
-class SearchFieldDraftAdapter implements ITextControlEventHandler {
-	private SearchField _owner;
-
-	/// Wraps `owner` to receive draft change events.
-	public SearchFieldDraftAdapter(SearchField owner) { self._owner = owner; }
-
-	/// Forwards a live text draft snapshot into `SearchField`.
-	@ui
-	public void textEvent(TextControlEvent event) {
-		if (!event.composing && event.text.isEmpty()) { self._owner.handleClear(); }
-		else { self._owner.handleDraft(event.text); }
-	}
-}
-
-/// Routes native `ITextField` commit events to `SearchField`.
-class SearchFieldCommitAdapter implements ITextControlEventHandler {
-	private SearchField _owner;
-
-	/// Wraps `owner` to receive commit events.
-	public SearchFieldCommitAdapter(SearchField owner) { self._owner = owner; }
-
-	/// Forwards a committed text snapshot into `SearchField`.
-	@ui
-	public void textEvent(TextControlEvent event) { self._owner.handleCommit(event.text); }
-}
-
 /// Routes clear-button activations to `SearchField.clear`.
 class SearchFieldClearAdapter implements IButtonAction {
 	private SearchField _owner;
@@ -158,7 +131,7 @@ class SearchFieldDebounceWork implements IApplicationWork {
 /// scope.cancel();
 /// GUI.close();
 /// ```
-class SearchField {
+class SearchField implements ITextControlEventHandler {
 	private CallbackScope _owner;
 	private IPanel _root;
 	private ITextField _field;
@@ -170,8 +143,10 @@ class SearchField {
 	private double _height = 0.0;
 	private double _debounceSeconds = 0.0;
 	private long long _debounceToken = 0LL;
+	private long long _retiredThrough = -1LL;
 	private ICallbackRegistration? _pendingDebounce = null;
 	private string _query = "";
+	private string _placeholder;
 	private RGBA? _iconColor = null;
 	private int _iconRevision = 0;
 	private Vector<SearchFieldRegistration> _handlers = [];
@@ -199,11 +174,13 @@ class SearchField {
 		} else {
 			self._field = GUI.createTextField("", placeholder);
 		}
+		self._placeholder = placeholder;
+		self._field.setAccessibilityLabel(placeholder);
 		self._root.attach(self._field);
 		if (provider == null) { self.installClearButton(); }
 		owner.track(SearchFieldLifecycle(self));
-		self._field.onDraftChanged(SearchFieldDraftAdapter(self), owner);
-		self._field.onCommit(SearchFieldCommitAdapter(self), owner);
+		self._field.onDraftChanged(self, owner);
+		self._field.onCommit(self, owner);
 	}
 
 	private IButton installClearButton() {
@@ -211,6 +188,7 @@ class SearchField {
 		if (installed != null) { return installed; }
 		var button = GUI.createButton("");
 		button.setBordered(false);
+		button.setEnabled(self._field.isEnabled());
 		string label = "Clear search";
 		if (self._clearIcon == null) {
 			ButtonPresentation.apply(button, label, "xmark.circle.fill", label, fallbackTitle="×");
@@ -236,9 +214,22 @@ class SearchField {
 	}
 
 	private void replaceQuery(string text) {
-		var editor = self._native;
-		if (editor != null) { editor.replaceQuery(text); }
+		var editor = (IQueryEditor?)self._field;
+		if (editor != null) { self._retiredThrough = editor.replaceQuery(text); }
 		else { self._field.setText(text); }
+		var clear = self._clearButton;
+		if (clear != null) { clear.cancelPendingActions(); }
+	}
+
+	/// An input already captured before a restore or mode switch cannot
+	/// overwrite the replacement, even after the same editor regains focus.
+	@ui
+	public void textEvent(TextControlEvent event) {
+		if (event.context.sequence <= self._retiredThrough || !self._field.isEnabled() || !self._root.isVisible()) { return; }
+		if (event.composing) { self.cancelPendingDebounce(); return; }
+		if (event.phase == CONTROL_PHASE_COMMIT) { self.handleCommit(event.text); }
+		else if (event.text.isEmpty()) { self.handleClear(); }
+		else { self.handleDraft(event.text); }
 	}
 
 	/// Cancels any scheduled debounce callback that has not fired yet.
@@ -317,10 +308,7 @@ class SearchField {
 
 	/// Reserves one target each for the search and clear affordances, plus
 	/// three targets of editable text. Safe to use before GUI initialization.
-	class double minimumWidth(double height) {
-		if (!Math.isFinite(height) || height < 0.0) { throw "SearchField height must be finite and non-negative"; }
-		return 5.0 * Math.maxDouble(ControlMetrics.minimumHitTarget(), height);
-	}
+	class double minimumWidth(double height) { return ControlMetrics.searchWidth(height); }
 
 	/// Returns the height required by the platform editor and its hit target.
 	public double fittingHeight() { return ControlMetrics.fit(ControlMetrics.minimumHitTarget(), self._field.fittingHeight()); }
@@ -337,6 +325,25 @@ class SearchField {
 	///
 	/// @returns the embedded text field
 	public ITextField textField() { return self._field; }
+
+	/// Updates the hint and its default accessible name, preserving an explicit name.
+	public void setPlaceholder(string placeholder) {
+		if (placeholder == null) { throw "SearchField placeholder is missing"; }
+		if (placeholder == self._placeholder) { return; }
+		bool automatic = self._field.accessibilityLabel() == self._placeholder;
+		self._field.setPlaceholder(placeholder);
+		if (automatic) { self._field.setAccessibilityLabel(placeholder); }
+		self._placeholder = placeholder;
+	}
+
+	/// Disabling retains the most recent draft delivered to this field and
+	/// retires queued input and debounce callbacks before a later re-enable.
+	public void setEnabled(bool enabled) {
+		self._field.setEnabled(enabled);
+		if (!enabled) { self.retireDraft(); }
+		var button = self._clearButton;
+		if (button != null) { button.setEnabled(enabled); }
+	}
 
 	/// Requests a separately configurable clear button in place of any
 	/// built-in cancel affordance. Use clear() to clear without restyling.
@@ -374,7 +381,15 @@ class SearchField {
 	/// scope.cancel();
 	/// GUI.close();
 	/// ```
-	public void setVisible(bool visible) { self._root.setVisible(visible); }
+	public void setVisible(bool visible) {
+		self._root.setVisible(visible);
+		if (!visible) { self.retireDraft(); }
+	}
+
+	private void retireDraft() {
+		self.cancelPendingDebounce();
+		self.replaceQuery(self._query);
+	}
 
 	/// Returns how many times the search and clear vector icons have been rasterized.
 	///
@@ -416,33 +431,24 @@ class SearchField {
 			self._field.arrange(0.0, 0.0, width, height);
 			return;
 		}
+		// Keep an editor between the two targets even during a transient
+		// collapse. Scale the glyphs inside their slots as the row shrinks.
+		double edge = Math.minDouble(width / 3.0, Math.maxDouble(height, ControlMetrics.minimumHitTarget()));
+		double right = width - edge;
+		button.arrange(right, 0.0, edge, height);
 		var searchIcon = self._searchIcon;
 		var clearIcon = self._clearIcon;
 		if (searchIcon == null || clearIcon == null) {
-			double edge = Math.minDouble(width, Math.maxDouble(height, ControlMetrics.minimumHitTarget()));
-			self._field.arrange(0.0, 0.0, width - edge, height);
-			button.arrange(width - edge, 0.0, edge, height);
+			self._field.arrange(0.0, 0.0, right, height);
 			return;
 		}
-		double padX = Math.minDouble(8.0, width * 0.1);
-		double gap = Math.minDouble(6.0, width * 0.08);
-		double iconSize = Math.clampDouble(height * 0.52, 12.0, 18.0);
-		if (iconSize > height) { iconSize = height; }
-		double clearSize = Math.clampDouble(height * 0.56, 14.0, 20.0);
-		if (clearSize > height) { clearSize = height; }
-		double iconY = Math.maxDouble(0.0, (height - iconSize) * 0.5);
-		double clearY = Math.maxDouble(0.0, (height - clearSize) * 0.5);
-		double clearX = Math.maxDouble(padX + iconSize + gap, width - padX - clearSize);
-		if (clearX + clearSize > width) { clearX = Math.maxDouble(0.0, width - clearSize); }
-		double fieldX = padX + iconSize + gap;
-		double fieldW = Math.maxDouble(0.0, clearX - gap - fieldX);
-		double fieldH = Math.clampDouble(height - 6.0, 16.0, 24.0);
-		if (fieldH > height) { fieldH = height; }
-		double fieldY = Math.maxDouble(0.0, (height - fieldH) * 0.5);
-		searchIcon.arrange(padX, iconY, iconSize, iconSize);
-		self._field.arrange(fieldX, fieldY, fieldW, fieldH);
-		clearIcon.arrange(clearX, clearY, clearSize, clearSize);
-		button.arrange(clearX, clearY, clearSize, clearSize);
+		double size = Math.minDouble(Math.minDouble(height, edge), Math.clampDouble(height * 0.52, 12.0, 18.0));
+		double inset = (edge - size) * 0.5;
+		double y = (height - size) * 0.5;
+		searchIcon.arrange(inset, y, size, size);
+		clearIcon.arrange(right + inset, y, size, size);
+		double fieldH = Math.minDouble(height, Math.clampDouble(height - 6.0, 16.0, 24.0));
+		self._field.arrange(edge, (height - fieldH) * 0.5, right - edge, fieldH);
 	}
 
 	/// Positions the root panel at `(x, y, width, height)` in its parent and lays out all inner controls.
@@ -549,7 +555,7 @@ class SearchField {
 	}
 
 	/// Requests keyboard focus for the embedded text field.
-	public void focus() { self._field.focus(); }
+	public void focus() { if (self._root.isOpen() && self._root.isVisible() && self._field.isEnabled()) { self._field.focus(); } }
 
 	/// Immediately submits the current query, cancelling any pending debounce timer.
 	public void submit() { self.handleCommit(self._query); }

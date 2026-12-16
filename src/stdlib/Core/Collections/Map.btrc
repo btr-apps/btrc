@@ -47,11 +47,11 @@ class Map<K, V> implements Iterable {
 	private int len;
 	private int cap;
 
-	private int nextCapacity() {
-		if (self.cap <= 0 || self.cap > 1073741823) {
+	private int nextCapacity(int capacity) {
+		if (capacity <= 0 || capacity > 1073741823) {
 			throw "Map capacity overflow";
 		}
-		int nextCap = self.cap * 2;
+		int nextCap = capacity * 2;
 		if ((size_t)nextCap > (size_t)(-1) / sizeof(K) || (size_t)nextCap > (size_t)(-1) / sizeof(V) || (size_t)nextCap > (size_t)(-1) / sizeof(bool)) {
 			throw "Map allocation size overflow";
 		}
@@ -84,12 +84,26 @@ class Map<K, V> implements Iterable {
 	/// @throws "Map capacity overflow" when the table already has more than
 	/// 1073741823 slots, or "Map allocation size overflow" when the doubled
 	/// table does not fit in the address space
-	public void resize() {
+	public void resize() { self.rehash(self.nextCapacity(self.cap)); }
+
+	/// Grow once to hold at least `entries` distinct keys. Keeps all entries.
+	/// Clearing preserves the reservation. Freeing or adopting another map's
+	/// slots in an empty merge can release it.
+	public void reserve(int entries) {
+		if (entries < 0) { throw "Map reservation must be non-negative"; }
+		int capacity = self.cap;
+		while (capacity - capacity / 4 < entries) {
+			capacity = self.nextCapacity(capacity);
+		}
+		if (capacity != self.cap) { self.rehash(capacity); }
+	}
+
+	private void rehash(int capacity) {
 		int oldCap = self.cap;
 		K* oldKeys = self.keys;
 		V* oldValues = self.values;
 		bool* oldOccupied = self.occupied;
-		self.cap = self.nextCapacity();
+		self.cap = capacity;
 		self.len = 0;
 		self.keys = (K*)__btrc_safe_calloc(self.cap, sizeof(K));
 		self.values = (V*)__btrc_safe_calloc(self.cap, sizeof(V));

@@ -116,11 +116,11 @@ class Journey implements IApplicationWork {
 			print("PASS: activating the native toggle runs the command and the themed toggle shows it checked");
 			self.next();
 			self.click(self.toggle, UIIds.of("Toggle"));
-		} else if (self._step == 2 && self.loop.count == 2 && self.native.title() == "Loop: Off" && self.checkedShown()) {
+		} else if (self._step == 2 && self.loop.count == 2 && self.native.title() == "Loop" && !self.native.isSelected() && self.checkedShown()) {
 			print("PASS: pressing the themed toggle runs the same command and the native toggle shows it");
 			self.next();
 			self.toggle.accessibleAction(AccessibleElements.keyOf(UIIds.of("Toggle")), ACCESSIBLE_ACTION_PRESS);
-		} else if (self._step == 3 && self.loop.count == 3 && self.native.title() == "Loop: On") {
+		} else if (self._step == 3 && self.loop.count == 3 && self.native.title() == "Loop" && self.native.isSelected()) {
 			print("PASS: an assistive press on the themed toggle runs the command too");
 			self.next();
 			self.click(self.bar, UIIds.child(UIIds.child(UIIds.of("Toolbar"), "content"), "item", 0));
@@ -159,7 +159,7 @@ int main(Vector<string> args) {
 	var mounted = UI.mount(doc.buildWindowSpec(), true);
 	IButton? native = null;
 	for button in mounted.buttons() {
-		if (button.title() == "Loop: Off") { native = button; }
+		if (button.title() == "Loop" && !button.isSelected()) { native = button; }
 	}
 	ThemedPrefabHost? toggle = null;
 	ThemedPrefabHost? bar = null;

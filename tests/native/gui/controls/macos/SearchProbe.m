@@ -9,14 +9,11 @@ static NSRange selection;
 	NSSearchField *field = (NSSearchField *)view;
 	NSSearchFieldCell *cell = field.cell;
 	NSSearchField *reference = [[NSSearchField alloc] initWithFrame:field.frame];
+	reference.controlSize = field.controlSize;
 	BOOL matches = [cell isKindOfClass:NSSearchFieldCell.class] && cell.searchButtonCell && cell.cancelButtonCell
 		&& field.isBezeled && NSHeight(field.frame) == field.fittingSize.height
 		&& [field.font isEqual:reference.font] && [field.accessibilityLabel isEqualToString:@"Library search"];
 	[reference release];
-	for (NSAppearanceName appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
-		field.window.appearance = [NSAppearance appearanceNamed:appearance];
-		if (![field.effectiveAppearance.name isEqualToString:appearance]) return NO;
-	}
 	return matches;
 }
 
@@ -30,7 +27,17 @@ static NSRange selection;
 }
 
 + (BOOL)sameEditor:(NSView *)view {
-	return [(NSSearchField *)view currentEditor] == editor && NSEqualRanges(editor.selectedRange, selection)
+	NSSearchField *field = (NSSearchField *)view;
+	NSSearchFieldCell *cell = field.cell;
+	NSAppearanceName appearance = [field.window.appearance.name isEqualToString:NSAppearanceNameDarkAqua]
+		? NSAppearanceNameAqua : NSAppearanceNameDarkAqua;
+	field.window.appearance = [NSAppearance appearanceNamed:appearance];
+	if (![field.effectiveAppearance.name isEqualToString:appearance]) return NO;
+	NSRect text = [cell searchTextRectForBounds:field.bounds];
+	NSRect cancel = [cell cancelButtonRectForBounds:field.bounds];
+	return field.currentEditor == editor && NSEqualRanges(editor.selectedRange, selection)
+		&& [editor.string isEqualToString:@"ocean"] && [field.accessibilityLabel isEqualToString:@"Library search"]
+		&& NSWidth(text) >= 3 * NSHeight(field.frame) && NSContainsRect(field.bounds, cancel)
 		&& NSHeight(view.frame) == view.fittingSize.height && NSMidY(view.frame) == NSMidY(view.superview.bounds);
 }
 
@@ -51,6 +58,9 @@ static NSRange selection;
 + (BOOL)customStyle:(NSView *)view {
 	NSSearchField *field = (NSSearchField *)view;
 	NSSearchFieldCell *cell = field.cell;
-	return !field.isBezeled && !cell.searchButtonCell && !cell.cancelButtonCell;
+	for (NSView *child in field.superview.subviews) {
+		if (!NSContainsRect(field.superview.bounds, child.frame)) return NO;
+	}
+	return NSWidth(field.frame) > 0 && !field.isBezeled && !cell.searchButtonCell && !cell.cancelButtonCell;
 }
 @end

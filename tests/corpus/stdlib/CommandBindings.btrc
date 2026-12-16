@@ -14,6 +14,7 @@ import Library.UI.Interaction.CommandBindings;
 import Library.UI.Interaction.CommandDriver;
 import Library.UI.Native.App;
 import Library.UI.Native.ControlEvents;
+import Library.UI.Native.KeyChords;
 import Library.UI.Native.Menu;
 import Library.UI.Native.UIAppDriver;
 
@@ -85,7 +86,27 @@ class OpacitySource implements ISnapshotSource {
 	public ISnapshot capture() { return OpacitySnapshot(self._canvas); }
 }
 
-class SetOpacity implements IPreviewCommand {
+class SliderMirror implements IDoubleHandler {
+	public double value = 1.0;
+	public int updates = 0;
+	public void accept(double value) { self.value = value; self.updates++; }
+}
+
+class SetOpacity implements INumberPreviewCommand {
+	public int preparations = 0;
+	public int updates = 0;
+
+	public bool prepareNumber(CommandArguments seed, string field, CommandContext context) {
+		self.preparations++;
+		return field == "opacity" && context.source == COMMAND_SOURCE_INSPECTOR;
+	}
+
+	public bool previewNumber(double value) {
+		self.updates++;
+		self._canvas.previewed = value;
+		return true;
+	}
+
 	private Canvas _canvas;
 	public SetOpacity(Canvas canvas) { self._canvas = canvas; }
 
@@ -134,8 +155,15 @@ AppKeyboardEvent primaryKey(AppKeyCode key, bool shift = false) {
 	return AppKeyboardEvent(APP_KEY_PRESSED, key, AppKeyModifiers(shift, !command, false, command));
 }
 
-SliderControlEvent slide(ControlPhase phase, double value) {
+SliderControlEvent slide(ControlPhase phase, double value, long long interaction = 0LL, long long sequence = 1LL) {
 	var event = SliderControlEvent();
+	if (interaction > 0LL) {
+		var context = ControlEventContext();
+		context.generation = 1LL;
+		context.interaction = interaction;
+		context.sequence = sequence;
+		event.context = context;
+	}
 	event.phase = phase;
 	event.value = value;
 	return event;
@@ -152,6 +180,13 @@ void menus() {
 	Expect.isTrue(menu.items.get(0).title == "Add Shape" && menu.items.get(0).enabled, "an item per command");
 	Expect.isTrue(!menu.items.get(1).enabled, "disabled while unavailable");
 	Expect.isTrue(!menu.items.get(2).enabled, "disabled when its arguments do not validate");
+	var chord = KeyChord.parse("Primary+N");
+	var alternate = menus.itemWithChord(Menu(), "shape.add", chord, "Square", square);
+	menus.itemWithChord(alternate, "view.grid", null);
+	var action = alternate.items.get(0);
+	Expect.isTrue(action.title == "Square" && action.enabled && action.id == menu.items.get(0).id);
+	Expect.isTrue(action.keyEquivalent == chord, "the command and menu use the same binding");
+	Expect.isTrue(!alternate.items.get(1).enabled && alternate.items.get(1).title == "Show Grid");
 	var chosen = menus.choose(menus.id("shape.add", square));
 	Expect.isTrue(chosen != null && canvas.shapes.length == 1 && canvas.shapes.get(0) == "square", "choosing invokes it");
 	Expect.isTrue(menus.choose(5) == null, "other ids are not commands");
@@ -247,6 +282,8 @@ void templates() {
 	Expect.isTrue(canvas.grid && checked != null && checked.peek(), "a template action invokes its command");
 	Expect.isTrue(source.action("shape.rotate") == null && source.unresolved().length == 1 && source.unresolved().get(0) == "shape.rotate", "unknown actions are listed for audit");
 	Expect.isTrue(source.boolCell("enabled:nope") == null, "unknown commands have no flags");
+	source.dispose();
+	Expect.isTrue(commands.observerCount == 0, "unmounting removes the template observer");
 	print("PASS: templates name commands as actions and read their enabled and checked state");
 }
 
@@ -267,6 +304,55 @@ void sliders() {
 	commands.undo();
 	commands.undo();
 	Expect.isTrue(canvas.opacity == 1.0, "each undoes exactly");
+
+	var handler = SetOpacity(canvas);
+	commands.registry.addNumberPreview(CommandSpec.edit("canvas.fade", "Fade").argument(ArgumentSpec.number("opacity").atLeast(0.0).atMost(1.0)).snapshots(OpacitySource(canvas)), handler);
+	var fade = CommandSlider(commands, "canvas.fade", "opacity");
+	var mirror = SliderMirror();
+	fade.observer = mirror;
+	var first = slide(CONTROL_PHASE_PREVIEW, 0.7, 1LL);
+	first.initialValue = 1.0;
+	fade.sliderEvent(first);
+	var second = slide(CONTROL_PHASE_PREVIEW, 0.6, 1LL, 2LL);
+	second.initialValue = 1.0;
+	fade.sliderEvent(second);
+	Expect.isTrue(mirror.value == 0.6 && mirror.updates == 2, "the prefab follows only accepted proposals");
+	Expect.isTrue(handler.preparations == 1 && handler.updates == 2 && canvas.previewed == 0.6, "resolve the numeric target once per drag");
+	var competing = commands.begin("canvas.opacity");
+	Expect.isTrue(mirror.value == 1.0 && mirror.updates == 3, "the next command restores the value once");
+	fade.sliderEvent(slide(CONTROL_PHASE_PREVIEW, 0.4, 1LL, 3LL));
+	fade.sliderEvent(slide(CONTROL_PHASE_COMMIT, 0.3, 1LL, 4LL));
+	Expect.isTrue(competing != null && competing.open && canvas.opacity == 1.0 && canvas.previewed == -1.0 && commands.history.undoCount == 0, "late events leave the next edit alone");
+	if (competing != null) { competing.cancel(); }
+	var draft = slide(CONTROL_PHASE_PREVIEW, 0.4, 2LL);
+	draft.initialValue = 1.0;
+	fade.sliderEvent(draft);
+	var refused = slide(CONTROL_PHASE_PREVIEW, 1.4, 2LL, 2LL);
+	refused.initialValue = 1.0;
+	fade.sliderEvent(refused);
+	Expect.isTrue(mirror.value == 1.0 && mirror.updates == 5, "a rejected preview rolls back the cell once");
+	fade.sliderEvent(slide(CONTROL_PHASE_COMMIT, 0.3, 2LL, 3LL));
+	Expect.isTrue(canvas.opacity == 1.0 && canvas.previewed == -1.0 && commands.history.undoCount == 0, "a rejected preview cannot become a fresh edit");
+	var keyboard = slide(CONTROL_PHASE_COMMIT, 0.4, 3LL);
+	keyboard.input = SLIDER_INPUT_RELATIVE_ADJUSTMENT;
+	fade.sliderEvent(keyboard);
+	fade.sliderEvent(slide(CONTROL_PHASE_COMMIT, 0.2, 3LL, 2LL));
+	Expect.isTrue(canvas.opacity == 0.4 && commands.history.undoCount == 1, "a fresh keyboard edit commits exactly once");
+	Expect.isTrue(mirror.value == 0.4 && mirror.updates == 6, "the keyboard step reaches the prefab once");
+	var assistive = slide(CONTROL_PHASE_COMMIT, 0.75, 4LL);
+	assistive.input = SLIDER_INPUT_ABSOLUTE_ASSISTIVE;
+	fade.sliderEvent(assistive);
+	Expect.isTrue(mirror.value == 0.75 && canvas.opacity == 0.75 && commands.history.undoCount == 2, "accessibility commits without a pointer preview");
+	var rejectedStep = slide(CONTROL_PHASE_COMMIT, 1.25, 5LL);
+	rejectedStep.input = SLIDER_INPUT_ABSOLUTE_ASSISTIVE;
+	fade.sliderEvent(rejectedStep);
+	Expect.isTrue(mirror.value == 0.75 && mirror.updates == 7 && commands.history.undoCount == 2, "refused direct input never reaches the cell");
+	var pending = slide(CONTROL_PHASE_PREVIEW, 0.8, 6LL);
+	pending.initialValue = 0.75;
+	fade.sliderEvent(pending);
+	fade.cancel();
+	fade.sliderEvent(slide(CONTROL_PHASE_COMMIT, 0.8, 6LL, 2LL));
+	Expect.isTrue(!fade.isOpen() && mirror.value == 0.75 && canvas.opacity == 0.75 && canvas.previewed == -1.0 && commands.history.undoCount == 2, "removing a slider rolls back a drag without waiting for release");
 	print("PASS: a slider drag is one command session and one undo step");
 }
 

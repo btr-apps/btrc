@@ -4,7 +4,6 @@ import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
-import Library.UI.Native.IButton;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
@@ -82,9 +81,6 @@ class MaterialViewProvider {
 
 	/// Returns null so the shared toolbar lays out the row with a standard stack.
 	class IStack? toolbarRow(double spacing) { return null; }
-
-	/// Leaves the button’s appearance to the browser and the toolbar stylesheet.
-	class void toolbarAction(IButton button) {}
 
 	/// A material `<div>` for the active GUI application, or null when the
 	/// browser has no `backdrop-filter`.

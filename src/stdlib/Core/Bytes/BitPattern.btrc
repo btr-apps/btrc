@@ -26,9 +26,12 @@ class BitPattern32 {
 	///
 	/// @param bits the 32-bit pattern
 	/// @returns the signed value; 0xFFFFFFFF gives -1
+	@realtime
 	class int signedInteger(uint bits) {
 		int value = 0;
-		memcpy(&value, &bits, sizeof(value));
+		Span<int> output = Span(&value, (size_t)1);
+		Span<const uint> input = Span((const uint*)&bits, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return value;
 	}
 
@@ -36,9 +39,12 @@ class BitPattern32 {
 	///
 	/// @param bits the 32-bit pattern
 	/// @returns the float; 0x3F800000 gives 1.0
+	@realtime
 	class float floatingPoint(uint bits) {
 		float value = 0.0f;
-		memcpy(&value, &bits, sizeof(value));
+		Span<float> output = Span(&value, (size_t)1);
+		Span<const uint> input = Span((const uint*)&bits, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return value;
 	}
 
@@ -46,9 +52,12 @@ class BitPattern32 {
 	///
 	/// @param value the integer
 	/// @returns its 32-bit pattern; -1 gives 0xFFFFFFFF
+	@realtime
 	class uint fromSignedInteger(int value) {
 		uint bits = 0u;
-		memcpy(&bits, &value, sizeof(bits));
+		Span<uint> output = Span(&bits, (size_t)1);
+		Span<const int> input = Span((const int*)&value, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return bits;
 	}
 
@@ -56,9 +65,12 @@ class BitPattern32 {
 	///
 	/// @param value the float
 	/// @returns its 32-bit pattern; 1.0 gives 0x3F800000
+	@realtime
 	class uint fromFloatingPoint(float value) {
 		uint bits = 0u;
-		memcpy(&bits, &value, sizeof(bits));
+		Span<uint> output = Span(&bits, (size_t)1);
+		Span<const float> input = Span((const float*)&value, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return bits;
 	}
 }
@@ -71,9 +83,12 @@ class BitPattern64 {
 	///
 	/// @param bits the 64-bit pattern
 	/// @returns the signed value; 0xFFFFFFFFFFFFFFFF gives -1
+	@realtime
 	class long long signedInteger(unsigned long long bits) {
 		long long value = 0LL;
-		memcpy(&value, &bits, sizeof(value));
+		Span<long long> output = Span(&value, (size_t)1);
+		Span<const unsigned long long> input = Span((const unsigned long long*)&bits, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return value;
 	}
 
@@ -81,9 +96,12 @@ class BitPattern64 {
 	///
 	/// @param bits the 64-bit pattern
 	/// @returns the double; 0x3FF0000000000000 gives 1.0
+	@realtime
 	class double floatingPoint(unsigned long long bits) {
 		double value = 0.0;
-		memcpy(&value, &bits, sizeof(value));
+		Span<double> output = Span(&value, (size_t)1);
+		Span<const unsigned long long> input = Span((const unsigned long long*)&bits, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return value;
 	}
 
@@ -91,9 +109,12 @@ class BitPattern64 {
 	///
 	/// @param value the integer
 	/// @returns its 64-bit pattern; -1 gives 0xFFFFFFFFFFFFFFFF
+	@realtime
 	class unsigned long long fromSignedInteger(long long value) {
 		unsigned long long bits = 0ULL;
-		memcpy(&bits, &value, sizeof(bits));
+		Span<unsigned long long> output = Span(&bits, (size_t)1);
+		Span<const long long> input = Span((const long long*)&value, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return bits;
 	}
 
@@ -101,9 +122,12 @@ class BitPattern64 {
 	///
 	/// @param value the double
 	/// @returns its 64-bit pattern; 1.0 gives 0x3FF0000000000000
+	@realtime
 	class unsigned long long fromFloatingPoint(double value) {
 		unsigned long long bits = 0ULL;
-		memcpy(&bits, &value, sizeof(bits));
+		Span<unsigned long long> output = Span(&bits, (size_t)1);
+		Span<const double> input = Span((const double*)&value, (size_t)1);
+		output.asBytes().copyFrom(input.asBytes());
 		return bits;
 	}
 }

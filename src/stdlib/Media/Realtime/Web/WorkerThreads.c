@@ -23,6 +23,10 @@ long long btrcRealtimePlatformNow(void) {
     return (long long)now.tv_sec * 1000000000LL + (long long)now.tv_nsec;
 }
 
+long long btrcRealtimeMonotonicNanoseconds(void) { return btrcRealtimePlatformNow(); }
+long long btrcRealtimeCpuNanoseconds(int process) { (void)process; return 0; }
+int btrcRealtimeDemoteCurrentThread(void) { return 0; }
+
 void btrcRealtimePlatformSleep(long long nanoseconds) { (void)nanoseconds; }
 
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {

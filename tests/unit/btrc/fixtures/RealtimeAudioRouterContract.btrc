@@ -1,7 +1,8 @@
+import Library.Core.Memory.RuntimeCounters;
+import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudioRouter;
 import Library.Media.Audio.RealtimeAudio;
-
-#include <assert.h>
+import Library.Testing.Expect;
 
 struct ConstantRouteContext {
 	float value;
@@ -21,8 +22,124 @@ struct ConstantRouteContext {
 }
 
 void assertSamples(float* output, float first, float second) {
-	assert(output[0] == first);
-	assert(output[1] == second);
+	Expect.isTrue(output[0] == first);
+	Expect.isTrue(output[1] == second);
+}
+
+class RouteOwner implements IRealtimeAudioRouteOwner {
+	public RealtimeAudioRouteAttachment? last = null;
+	public int calls = 0;
+	public bool fail = false;
+
+	public void routeRetired(RealtimeAudioRouteAttachment attachment) {
+		self.last = attachment;
+		self.calls++;
+		if (self.fail) { throw "Owner cleanup failed"; }
+	}
+}
+
+void scopedRetirement(RealtimeAudioProgram first, RealtimeAudioProgram second) {
+	var router = RealtimeAudioRouter(2, 4);
+	var provider = router.providerProgram();
+	var process = provider.invokePointer();
+	var scope = CallbackScope();
+	var owner = RouteOwner();
+	var a = router.attach(first).attachment();
+	var b = router.attach(second).attachment();
+	var closed = CallbackScope();
+	closed.cancel();
+	bool rejected = false;
+	try { router.retireAsync(a, closed, owner); } catch (string reason) { rejected = true; }
+	Expect.isTrue(rejected && closed.pendingCount() == 0);
+	Expect.isTrue(router.retireAsync(null, scope, owner) == REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT);
+	var forged = RealtimeAudioRouteAttachment(a.slot(), a.generation());
+	Expect.isTrue(router.retireAsync(forged, scope, owner) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	Expect.isTrue(scope.pendingCount() == 0 && router.activate(a).succeeded());
+	struct AudioBlockView block = {0, 1, 2, 0ULL, 20ULL, 7ULL, 1000ULL, 0u};
+	float output[2] = {};
+	Span<const float> inputs = Span((const float*)null, (size_t)0);
+	Span<float> outputs = Span(output);
+	for (int i = 0; i < 2; i++) { process(provider.context(), block, inputs, outputs); }
+	Expect.isTrue(router.activate(b).succeeded());
+	Expect.isTrue(router.retireAsync(a, scope, owner) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.retireAsync(a, scope, owner) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	Expect.isTrue(router.activate(a).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 0.75f);
+	scope.pollCompletion();
+	Expect.isTrue(scope.pendingCount() == 1 && owner.calls == 0);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.5f, 0.25f);
+	Expect.isTrue(owner.calls == 0);
+	scope.pollCompletion();
+	Expect.isTrue(scope.pendingCount() == 0 && owner.calls == 1 && owner.last == a);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.0f, 0.5f);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 1.5f);
+
+	// A full queue of repeat activations cannot keep a retiring program
+	// alive. No separate deactivate command is needed to reach silence.
+	for (int i = 0; i < 64; i++) { Expect.isTrue(router.activate(b).succeeded()); }
+	Expect.isTrue(router.activate(b).status() == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(router.retireAsync(b, scope, owner) == REALTIME_AUDIO_ROUTE_OK);
+	unsigned long long before = RuntimeCounters.allocations();
+	process(provider.context(), block, inputs, outputs);
+	Expect.isTrue(RuntimeCounters.allocationsSince(before) == 0ULL);
+	assertSamples(output, 2.0f, 1.5f);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 0.5f);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.0f, 0.0f);
+	scope.pollCompletion();
+	Expect.isTrue(owner.calls == 2 && owner.last == b);
+
+	// When the replacement disappears partway through the old route's
+	// fade, finish that fade at the same rate instead of resurrecting it.
+	var outgoing = router.attach(first).attachment();
+	var incoming = router.attach(second).attachment();
+	Expect.isTrue(router.activate(outgoing).succeeded());
+	for (int i = 0; i < 2; i++) { process(provider.context(), block, inputs, outputs); }
+	Expect.isTrue(router.activate(incoming).succeeded());
+	var fading = CallbackScope();
+	var handoff = RouteOwner();
+	Expect.isTrue(router.retireAsync(outgoing, fading, handoff) == REALTIME_AUDIO_ROUTE_OK);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 0.75f);
+	Expect.isTrue(router.retireAsync(incoming, fading, handoff, false) == REALTIME_AUDIO_ROUTE_OK);
+	fading.pollCompletion();
+	Expect.isTrue(handoff.calls == 1 && handoff.last == incoming && fading.pendingCount() == 1);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.5f, 0.25f);
+	fading.pollCompletion();
+	Expect.isTrue(handoff.calls == 2 && handoff.last == outgoing && fading.pendingCount() == 0);
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.0f, 0.0f);
+
+	// No provider ticks. Cancel one route and shut down the remaining
+	// fade. Late queued commands cannot touch the reused slot.
+	var old = router.attach(first).attachment();
+	var stopped = router.attach(second).attachment();
+	Expect.isTrue(router.activate(old).succeeded() && router.activate(stopped).succeeded());
+	Expect.isTrue(router.retireAsync(old, scope, owner, false) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.retireAsync(stopped, scope, owner) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(owner.calls == 2 && scope.pendingCount() == 2);
+	scope.pollCompletion();
+	Expect.isTrue(owner.calls == 3 && owner.last == old && scope.pendingCount() == 1);
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(owner.calls == 4 && owner.last == stopped);
+	var next = router.attach(second).attachment();
+	Expect.isTrue(next.slot() == old.slot() && router.activate(next).succeeded());
+	process(provider.context(), block, inputs, outputs);
+	assertSamples(output, 0.0f, 0.5f);
+	var shutdown = CallbackScope();
+	Expect.isTrue(router.retireAsync(next, shutdown, owner) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	owner.fail = true;
+	bool raised = false;
+	try { shutdown.pollCompletion(); } catch (string reason) { raised = reason == "Owner cleanup failed"; }
+	Expect.isTrue(raised && shutdown.pendingCount() == 0 && owner.calls == 5 && owner.last == next);
+	Expect.isTrue(shutdown.cancel() == CALLBACK_CANCELLATION_COMPLETE && owner.calls == 5);
 }
 
 int main() {
@@ -34,7 +151,7 @@ int main() {
 	RealtimeAudioProgram thirdProgram = RealtimeAudioProgram(renderConstantRoute, &thirdContext);
 	RealtimeAudioRouter router = new RealtimeAudioRouter(2, 2);
 	RealtimeAudioProgram providerProgram = router.providerProgram();
-	assert(providerProgram == router.providerProgram());
+	Expect.isTrue(providerProgram == router.providerProgram());
 	RealtimeAudioProcess process = providerProgram.invokePointer();
 	struct AudioBlockView block = {0, 1, 2, 0ULL, 20ULL, 7ULL, 1000ULL, 0u};
 	float output[2] = {-9.0f, -9.0f};
@@ -47,63 +164,129 @@ int main() {
 
 	RealtimeAudioRouteAttachResult firstAttached = router.attach(firstProgram);
 	RealtimeAudioRouteAttachResult secondAttached = router.attach(secondProgram);
-	assert(firstAttached.succeeded() && secondAttached.succeeded());
-	assert(router.attach(thirdProgram).status() == REALTIME_AUDIO_ROUTE_CAPACITY_EXHAUSTED);
+	Expect.isTrue(firstAttached.succeeded() && secondAttached.succeeded());
+	Expect.isTrue(router.attach(thirdProgram).status() == REALTIME_AUDIO_ROUTE_CAPACITY_EXHAUSTED);
 	RealtimeAudioRouteAttachment first = firstAttached.attachment();
 	RealtimeAudioRouteAttachment second = secondAttached.attachment();
+	// A second router can issue the very same slot and generation.
+	var foreign = RealtimeAudioRouter(1, 0);
+	var other = foreign.attach(firstProgram).attachment();
+	Expect.isTrue(other.slot() == first.slot() && other.generation() == first.generation());
+	Expect.isTrue(router.tryDetach(other) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	Expect.isTrue(router.tryRetire(null) == REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT);
+	Expect.isTrue(router.activate(other).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
 	RealtimeAudioRouteActivateResult firstActivated = router.activate(first);
-	assert(firstActivated.succeeded());
+	Expect.isTrue(firstActivated.succeeded());
+	var otherActivation = foreign.activate(other).activation();
+	Expect.isTrue(router.deactivate(otherActivation) == REALTIME_AUDIO_ROUTE_STALE_ACTIVATION);
+	Expect.isTrue(foreign.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.tryRetire(first) == REALTIME_AUDIO_ROUTE_BUSY);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 0.0f, 0.5f);
-	assert((firstContext.lastFlags & (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY) != 0u);
-	assert((firstContext.lastFlags & (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY) != 0u);
+	Expect.isTrue((firstContext.lastFlags & (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY) != 0u);
+	Expect.isTrue((firstContext.lastFlags & (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY) != 0u);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 1.0f, 1.0f);
 
 	RealtimeAudioRouteActivateResult secondActivated = router.activate(second);
-	assert(secondActivated.succeeded());
-	assert(router.deactivate(firstActivated.activation()) == REALTIME_AUDIO_ROUTE_STALE_ACTIVATION);
+	Expect.isTrue(secondActivated.succeeded());
+	Expect.isTrue(router.tryRetire(first) == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(router.tryRetire(second) == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(router.deactivate(firstActivated.activation()) == REALTIME_AUDIO_ROUTE_STALE_ACTIVATION);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 1.0f, 0.5f);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 0.0f, 1.0f);
-	assert((secondContext.lastFlags & (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY) != 0u);
-	assert(secondContext.lastEpoch == 7ULL);
+	Expect.isTrue((secondContext.lastFlags & (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY) != 0u);
+	Expect.isTrue(secondContext.lastEpoch == 7ULL);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 2.0f, 2.0f);
 
-	assert(router.detach(second) == REALTIME_AUDIO_ROUTE_OK);
-	assert(router.activate(second).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	Expect.isTrue(router.detach(second) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.activate(second).status() == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
 	int secondCallsAfterDetach = secondContext.calls;
 	RealtimeAudioRouteAttachResult thirdAttached = router.attach(thirdProgram);
-	assert(thirdAttached.succeeded());
+	Expect.isTrue(thirdAttached.succeeded());
 	RealtimeAudioRouteAttachment third = thirdAttached.attachment();
-	assert(third.generation() != second.generation());
+	Expect.isTrue(third.generation() != second.generation());
 	RealtimeAudioRouteActivateResult thirdActivated = router.activate(third);
-	assert(thirdActivated.succeeded());
+	Expect.isTrue(thirdActivated.succeeded());
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 0.0f, 0.0f);
-	assert(secondContext.calls == secondCallsAfterDetach);
+	Expect.isTrue(secondContext.calls == secondCallsAfterDetach);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 0.0f, 1.5f);
-	assert(router.deactivate(thirdActivated.activation()) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.deactivate(thirdActivated.activation()) == REALTIME_AUDIO_ROUTE_OK);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 3.0f, 1.5f);
 	process(providerProgram.context(), block, inputs, outputs);
 	assertSamples(output, 0.0f, 0.0f);
 
-	assert(router.detach(first) == REALTIME_AUDIO_ROUTE_OK);
-	assert(router.detach(first) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
-	assert(router.detach(third) == REALTIME_AUDIO_ROUTE_OK);
-	assert(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
-	assert(router.isClosed());
+	Expect.isTrue(router.tryRetire(first) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.detach(first) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	Expect.isTrue(router.detach(third) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(router.isClosed());
+	Expect.isTrue(router.tryDetach(first) == REALTIME_AUDIO_ROUTE_CLOSED);
+	Expect.isTrue(router.tryRetire(second) == REALTIME_AUDIO_ROUTE_CLOSED);
 
-	RealtimeAudioRouter boundedRouter = new RealtimeAudioRouter(1, 0);
+	// Six fade frames span three two-frame callbacks. The queued target
+	// can be cancelled before the first callback or halfway through a fade.
+	var fading = RealtimeAudioRouter(2, 6);
+	var device = fading.providerProgram();
+	var render = device.invokePointer();
+	var active = fading.attach(firstProgram).attachment();
+	var cancelled = fading.attach(secondProgram).attachment();
+	Expect.isTrue(fading.activate(active).succeeded());
+	for (int i = 0; i < 3; i++) { render(device.context(), block, inputs, outputs); }
+	Expect.isTrue(fading.activate(cancelled).succeeded());
+	Expect.isTrue(fading.tryDetach(cancelled) == REALTIME_AUDIO_ROUTE_OK);
+	var pending = fading.attach(thirdProgram).attachment();
+	Expect.isTrue(pending.slot() == cancelled.slot());
+	render(device.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 1.0f);
+	Expect.isTrue(fading.activate(pending).succeeded());
+	render(device.context(), block, inputs, outputs);
+	Expect.isTrue(output[0] == 1.0f && output[1] < 1.0f);
+	Expect.isTrue(fading.tryRetire(pending) == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(fading.tryDetach(pending) == REALTIME_AUDIO_ROUTE_OK);
+	render(device.context(), block, inputs, outputs);
+	Expect.isTrue(output[0] > 0.0f && output[0] < output[1]);
+	render(device.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 1.0f);
+
+	var target = fading.attach(secondProgram).attachment();
+	Expect.isTrue(fading.activate(target).succeeded());
+	for (int i = 0; i < 3; i++) {
+		Expect.isTrue(fading.tryRetire(active) == REALTIME_AUDIO_ROUTE_BUSY);
+		render(device.context(), block, inputs, outputs);
+		Expect.isTrue(output[0] > output[1]);
+	}
+	Expect.isTrue(fading.tryRetire(active) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(fading.tryRetire(active) == REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
+	render(device.context(), block, inputs, outputs);
+	Expect.isTrue(output[0] == 0.0f && output[1] > 0.0f);
+	Expect.isTrue(fading.tryRetire(target) == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(fading.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+
+	RealtimeAudioRouter boundedRouter = new RealtimeAudioRouter(2, 0);
 	RealtimeAudioRouteAttachment boundedAttachment = boundedRouter.attach(firstProgram).attachment();
-	for (int activation = 0; activation < 64; activation++) { assert(boundedRouter.activate(boundedAttachment).succeeded()); }
-	assert(boundedRouter.activate(boundedAttachment).status() == REALTIME_AUDIO_ROUTE_BUSY);
-	assert(boundedRouter.detach(boundedAttachment) == REALTIME_AUDIO_ROUTE_OK);
-	assert(boundedRouter.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	for (int activation = 0; activation < 64; activation++) { Expect.isTrue(boundedRouter.activate(boundedAttachment).succeeded()); }
+	Expect.isTrue(boundedRouter.activate(boundedAttachment).status() == REALTIME_AUDIO_ROUTE_BUSY);
+	var refused = boundedRouter.attach(secondProgram).attachment();
+	Expect.isTrue(boundedRouter.activate(refused).status() == REALTIME_AUDIO_ROUTE_BUSY);
+	Expect.isTrue(boundedRouter.tryDetach(refused) == REALTIME_AUDIO_ROUTE_OK);
+	var boundedDevice = boundedRouter.providerProgram();
+	var drainQueue = boundedDevice.invokePointer();
+	drainQueue(boundedDevice.context(), block, inputs, outputs);
+	assertSamples(output, 1.0f, 1.0f);
+	var last = boundedRouter.activate(boundedAttachment).activation();
+	Expect.isTrue(boundedRouter.deactivate(last) == REALTIME_AUDIO_ROUTE_OK);
+	drainQueue(boundedDevice.context(), block, inputs, outputs);
+	assertSamples(output, 0.0f, 0.0f);
+	Expect.isTrue(boundedRouter.tryRetire(boundedAttachment) == REALTIME_AUDIO_ROUTE_OK);
+	Expect.isTrue(boundedRouter.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+	scopedRetirement(firstProgram, secondProgram);
 	print("PASS RealtimeAudioRouterContract");
 	return 0;
 }

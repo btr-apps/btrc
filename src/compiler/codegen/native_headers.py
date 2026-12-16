@@ -113,7 +113,9 @@ def _subject_reads(repository: str, subject: str, label: str, reader: str, sysro
                 target=row.triple,
                 header=NativeHeaderDescriptions.header_digest(binding.header),
                 command=tuple(command),
-                arguments=tuple(NativeHeaderDescriptions.arguments(command[1:], root, "" if marked else sysroot)),
+                arguments=tuple(
+                    NativeHeaderDescriptions.arguments(command[1:], root, "" if marked else sysroot, binding)
+                ),
                 sysroot="" if marked else sysroot,
             )
         )

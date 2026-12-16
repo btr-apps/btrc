@@ -1,11 +1,8 @@
 import Library.UI.Native.IApplication;
 
-/* Package-private hook invoked on the UI thread immediately before an active
- * application begins closing, so lazily created UI background worker pools
- * drain and join while the application and UI destructor dispatcher are still
- * alive without pulling concurrency modules into minimal targets. */
+/* Retire UI-owned callbacks before the provider begins to close. */
 interface IGUIBeforeCloseHook {
-	@blocking(threadWait) void beforeClose();
+	void beforeClose();
 }
 
 /* Package-private: the facade's single application owner. Providers create
@@ -23,7 +20,6 @@ class GUIApplicationSlot {
 		return application;
 	}
 
-	@blocking(threadWait)
 	class void runBeforeClose() {
 		var hook = GUIApplicationSlot.beforeClose;
 		GUIApplicationSlot.beforeClose = null;

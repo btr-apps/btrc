@@ -1407,9 +1407,14 @@ EM_JS(void, btrcJsInstallElementBindings, (void), {
 			});
 			el.addEventListener("blur", function() { if (!el.dataset.btrcSearch) w.pushEvent(14, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 		} else if (kind === 10) {
+			// An interrupted pointer drag may never emit change. Mark the
+			// first input of a new gesture so it survives a previous rollback.
+			var sliderStart = true;
+			el.addEventListener("keydown", function() { sliderStart = true; });
 			el.addEventListener("input", function() {
 				w.updateSliderTrack(el);
-				w.pushEvent(16, id, 0, 0, 0, 0, 0, 0, w.modifiers, parseFloat(el.value || "0"), 0, "");
+				w.pushEvent(16, id, 0, 0, 0, 0, 0, 0, w.modifiers, parseFloat(el.value || "0"), sliderStart ? 1 : 0, "");
+				sliderStart = false;
 			});
 			el.addEventListener("change", function() {
 				w.updateSliderTrack(el);
@@ -1421,6 +1426,7 @@ EM_JS(void, btrcJsInstallElementBindings, (void), {
 				}
 			});
 			el.addEventListener("pointerdown", function(ev) {
+				sliderStart = true;
 				if (ev.altKey && el.dataset.btrcHasDefault === "1") {
 					ev.preventDefault();
 					w.pushEvent(32, id, 0, 0, 0, 0, 0, 0, w.modifiers, parseFloat(el.dataset.btrcDefaultValue || "0"), 0, "");
@@ -3227,13 +3233,26 @@ EM_JS(int, btrcJsDownloadFile, (const char* pathPtr), {
 	return window.__btrcWebDom.flushDownload(UTF8ToString(pathPtr)) ? 1 : 0;
 });
 
-EM_JS(int, btrcJsMeasureText, (const char* textPtr, double pixelSize, int weight, int lineHeight, int* outW, int* outH), {
+EM_JS(int, btrcJsMeasureText, (const char* textPtr, const char* familyPtr, double pixelSize, int weight, int lineHeight, int* bounds, double* widths), {
 	if (typeof document === "undefined" && typeof OffscreenCanvas === "undefined") return 0;
 	var canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
 	var ctx = canvas.getContext("2d");
 	if (!ctx) return 0;
 	var text = UTF8ToString(textPtr);
-	ctx.font = weight + " " + pixelSize + "px system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif";
+	var family = UTF8ToString(familyPtr);
+	var prefix = weight + " " + pixelSize + "px ";
+	if (widths) {
+		var fonts = typeof document !== "undefined" ? document.fonts : globalThis.fonts;
+		if (fonts && fonts.check && !fonts.check(prefix + family, text)) return 0;
+		var slot = widths >> 3;
+		for (var fallback of ["monospace", "serif"]) {
+			ctx.font = prefix + fallback;
+			HEAPF64[slot++] = ctx.measureText(text).width;
+			ctx.font = prefix + family + ", " + fallback;
+			HEAPF64[slot++] = ctx.measureText(text).width;
+		}
+	}
+	ctx.font = prefix + family;
 	var m = ctx.measureText(text);
 	var left = Math.max(0, m.actualBoundingBoxLeft || 0);
 	var right = Math.max(m.width || 0, m.actualBoundingBoxRight || 0);
@@ -3241,29 +3260,28 @@ EM_JS(int, btrcJsMeasureText, (const char* textPtr, double pixelSize, int weight
 	var descent = m.actualBoundingBoxDescent || pixelSize * 0.2;
 	var w = Math.max(1, Math.min(4096, Math.ceil(left + right)));
 	var h = Math.max(lineHeight > 0 ? lineHeight : 1, Math.min(4096, Math.ceil(ascent + descent)));
-	HEAP32[outW >> 2] = w;
-	HEAP32[outH >> 2] = h;
+	var offset = bounds >> 2;
+	HEAP32[offset] = w;
+	HEAP32[offset + 1] = h;
+	HEAP32[offset + 2] = Math.ceil(left);
+	HEAP32[offset + 3] = Math.round((h - (ascent + descent)) * 0.5 + ascent);
 	return 1;
 });
 
-EM_JS(int, btrcJsRasterizeTextInto, (const char* textPtr, double pixelSize, int weight, int width, int height, unsigned char* dstPtr), {
+EM_JS(int, btrcJsRasterizeTextInto, (const char* textPtr, const char* familyPtr, double pixelSize, int weight, const int* bounds, unsigned char* dstPtr), {
 	if (typeof document === "undefined" && typeof OffscreenCanvas === "undefined") return 0;
+	var offset = bounds >> 2;
+	var width = HEAP32[offset], height = HEAP32[offset + 1];
 	var canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(width, height) : document.createElement("canvas");
 	canvas.width = width;
 	canvas.height = height;
 	var ctx = canvas.getContext("2d", { willReadFrequently: true });
 	if (!ctx) return 0;
 	var text = UTF8ToString(textPtr);
-	ctx.clearRect(0, 0, width, height);
-	ctx.font = weight + " " + pixelSize + "px system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif";
-	var m = ctx.measureText(text);
-	var left = Math.max(0, m.actualBoundingBoxLeft || 0);
-	var ascent = m.actualBoundingBoxAscent || pixelSize * 0.8;
-	var descent = m.actualBoundingBoxDescent || pixelSize * 0.2;
-	var baselineY = Math.round((height - (ascent + descent)) * 0.5 + ascent);
+	ctx.font = weight + " " + pixelSize + "px " + UTF8ToString(familyPtr);
 	ctx.fillStyle = "#ffffff";
 	ctx.textBaseline = "alphabetic";
-	ctx.fillText(text, Math.ceil(left), baselineY);
+	ctx.fillText(text, HEAP32[offset + 2], HEAP32[offset + 3]);
 	var src = ctx.getImageData(0, 0, width, height).data;
 	var pixels = width * height;
 	for (var i = 0; i < pixels; i++) {
@@ -6524,52 +6542,39 @@ bool btrcWebDomDownloadFile(const char* path) {
 /* Offscreen 2D <canvas> text rasterization and DOM + <canvas> composed capture. */
 
 unsigned char* btrcWebDomRasterizeText(
-	const char* text,
-	double pixelSize,
-	int weight,
-	int lineHeight,
-	int* outWidth,
-	int* outHeight
+	const char* text, const char* family, double pixelSize, int weight,
+	int lineHeight, int* outWidth, int* outHeight, double* widths
 ) {
 	if (outWidth != NULL) *outWidth = 0;
 	if (outHeight != NULL) *outHeight = 0;
 	if (text == NULL || text[0] == '\0' || pixelSize <= 0.0 || outWidth == NULL || outHeight == NULL) {
 		return NULL;
 	}
-	int w = 0;
-	int h = 0;
 #ifdef __EMSCRIPTEN__
-	if (btrcJsMeasureText(text, pixelSize, weight, lineHeight, &w, &h) == 0) {
-		return NULL;
-	}
-	if (w <= 0 || h <= 0 || w > BTRC_WEB_DOM_MAX_RASTER_DIM || h > BTRC_WEB_DOM_MAX_RASTER_DIM) {
-		return NULL;
-	}
+	if (!family || !*family) family = "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif";
+	int bounds[4];
+	if (!btrcJsMeasureText(text, family, pixelSize, weight, lineHeight, bounds, widths)) return NULL;
+	int w = bounds[0], h = bounds[1];
+	if (w <= 0 || h <= 0 || w > BTRC_WEB_DOM_MAX_RASTER_DIM || h > BTRC_WEB_DOM_MAX_RASTER_DIM) return NULL;
 	unsigned char* pixels = (unsigned char*)calloc((size_t)w * (size_t)h, 4U);
-	if (pixels == NULL) {
-		return NULL;
-	}
-	if (btrcJsRasterizeTextInto(text, pixelSize, weight, w, h, pixels) == 0) {
+	if (!pixels) return NULL;
+	if (!btrcJsRasterizeTextInto(text, family, pixelSize, weight, bounds, pixels)) {
 		free(pixels);
 		return NULL;
 	}
-	*outWidth = w;
-	*outHeight = h;
-	return pixels;
 #else
+	if ((family && *family) || widths) return NULL;
 	int codepoints = btrcHostCountUtf8Codepoints(text);
-	if (codepoints <= 0) {
-		return NULL;
-	}
+	if (codepoints <= 0) return NULL;
 	int glyphH = btrcWebDomCeilPositive(pixelSize > 7.0 ? pixelSize * 0.72 : 7.0);
 	if (glyphH < 7) glyphH = 7;
 	int glyphW = btrcWebDomCeilPositive((double)glyphH * 5.0 / 7.0);
 	if (glyphW < 5) glyphW = 5;
 	int gap = glyphW / 4 > 0 ? glyphW / 4 : 1;
-	w = codepoints * (glyphW + gap) - gap + 2;
+	int w = codepoints * (glyphW + gap) - gap + 2;
 	if (w < 1) w = 1;
 	if (w > BTRC_WEB_DOM_MAX_RASTER_DIM) w = BTRC_WEB_DOM_MAX_RASTER_DIM;
-	h = lineHeight > glyphH ? lineHeight : glyphH;
+	int h = lineHeight > glyphH ? lineHeight : glyphH;
 	if (h < 1) h = 1;
 	if (h > BTRC_WEB_DOM_MAX_RASTER_DIM) h = BTRC_WEB_DOM_MAX_RASTER_DIM;
 	size_t count = (size_t)w * (size_t)h;
@@ -6584,10 +6589,10 @@ unsigned char* btrcWebDomRasterizeText(
 		pixels[i * 4U + 3U] = 0U;
 	}
 	btrcHostDrawText(pixels, w, h, text, 1, 0, w - 2, h, pixelSize, weight >= 600, 0, 255, 255, 255, 255);
+#endif
 	*outWidth = w;
 	*outHeight = h;
 	return pixels;
-#endif
 }
 
 bool btrcWebDomCaptureSetLayerRGBA(int elementId, int width, int height, const unsigned char* pixels) {

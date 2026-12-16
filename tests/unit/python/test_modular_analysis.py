@@ -14,18 +14,31 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from src.compiler.python.application.compiler import Compiler
-from src.compiler.python.application.modular import ModularGenerationRecord
+from src.compiler.python.application.modular import (
+    ModularAnalysisInputs,
+    ModularCompiler,
+    ModularGenerationRecord,
+    ModularGenGroupRow,
+    ModularGroupRecord,
+    ModularGroupScan,
+    ModularVisibilityIndex,
+    PrebuiltStdlib,
+)
+from src.compiler.python.application.modules import ModuleGroupClosures
 from src.compiler.python.application.results import CompilerOptions
 from tests.harness.module_records import RecordingCache
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
 )
+from tests.unit.python.test_package_ownership import _export_project
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULAR_RE = re.compile(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)")
@@ -113,6 +126,54 @@ def _write_dag(src_dir: Path) -> None:
     )
 
 
+def test_projected_owners_follow_cached_and_fresh_records_without_losing_other_groups() -> None:
+    def record(owner, symbol, tag):
+        return SimpleNamespace(symbol_names=[symbol], symbol_files=[owner], type_names=[tag], type_files=[owner])
+
+    left = record("Left", "shared", "Record")
+    right = record("Right", "shared", "Record")
+    old = record("Old", "removed", "OldRecord")
+    index = ModularVisibilityIndex({"A": old, "B": right}, {"A": left})
+    assert not tuple(index.symbols.outside("removed", set()))
+    assert not tuple(index.types.outside("OldRecord", set()))
+    assert tuple(index.symbols.outside("shared", {"A"})) == ("Right",)
+    assert tuple(index.types.outside("Record", {"B"})) == ("Left",)
+    assert not tuple(index.types.outside("Record", {"A", "B"}))
+
+    fresh = record("Changed", "replacement", "NewRecord")
+    index.retire("A", left, fresh)
+    assert tuple(index.symbols.outside("shared", set())) == ("Right",)
+    assert tuple(index.types.outside("Record", set())) == ("Right",)
+    assert tuple(index.symbols.outside("replacement", {"B"})) == ("Changed",)
+    assert tuple(index.types.outside("NewRecord", {"B"})) == ("Changed",)
+    index.retire("A", fresh, left)
+    assert tuple(index.symbols.outside("shared", {"B"})) == ("Left",)
+    assert not tuple(index.types.outside("NewRecord", set()))
+
+
+def test_scoped_header_imports_do_not_materialize_unrelated_closures() -> None:
+    graph = ModuleGroupClosures(
+        {
+            "Leaf": set(),
+            "Cycle": {"Cycle", "Leaf"},
+            "Peer": {"Leaf"},
+            "Main": {"Peer", "Cycle"},
+            "Other": set(),
+        }
+    )
+    ranks = {name: i for i, name in enumerate(graph)}
+    imports = graph.header_imports(ranks)
+    assert graph.header_imports(ranks) is imports
+    assert imports["Cycle"] == ("Leaf",)
+    assert imports["Main"] == ("Cycle", "Peer")
+    assert "Other" in graph and graph.resolved_count == 0
+    assert graph["Cycle"] == {"Cycle", "Leaf"}
+    assert graph.get("Cycle") is graph["Cycle"]
+    assert graph.resolved_count == 1
+    assert graph["Main"] == {"Main", "Cycle", "Peer", "Leaf"}
+    assert graph.resolved_count == 2
+
+
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_shared_leaf_reuse_across_an_import_cycle(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
@@ -144,6 +205,7 @@ def test_shared_leaf_reuse_across_an_import_cycle(
     assert counts is not None, stderr
     analyzed, reused, cutoff = counts
     assert analyzed > 0 and reused == cutoff > 0, stderr
+    assert "m2-closures=1" in stderr
     assert warm != before
     assert warm == clean
 
@@ -167,6 +229,8 @@ def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     )
     assert zero.returncode == 0, zero.stderr
     assert _parse_modular(zero.stderr) == (0, 4, 0), zero.stderr
+    assert "m2-retained-keys=4" in zero.stderr
+    assert "m2-closures=0" in zero.stderr
     assert zero_units == cold_units and zero_primary == cold_primary
 
     # Leaf body edit: analyzes only Leaf, cuts off both Mid and Main, reuses Peer.
@@ -176,6 +240,8 @@ def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     )
     assert leaf.returncode == 0, leaf.stderr
     assert _parse_modular(leaf.stderr) == (1, 3, 2), leaf.stderr
+    assert "m2-retained-keys=3" in leaf.stderr
+    assert "m2-closures=1" in leaf.stderr
     if frontend == "btrcc":
         assert _parse_units(leaf.stderr) == (1, 3), leaf.stderr
 
@@ -202,6 +268,8 @@ def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     )
     assert mid.returncode == 0, mid.stderr
     assert _parse_modular(mid.stderr) == (1, 3, 1), mid.stderr
+    assert "m2-retained-keys=3" in mid.stderr
+    assert "m2-closures=1" in mid.stderr
 
     clean_mid, clean_mid_units, clean_mid_primary = _run_compile(
         frontend,
@@ -223,6 +291,8 @@ def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     )
     assert rev.returncode == 0, rev.stderr
     assert _parse_modular(rev.stderr) == (0, 4, 2), rev.stderr
+    assert "m2-retained-keys=3" in rev.stderr
+    assert "m2-closures=1" in rev.stderr
     if frontend == "btrcc":
         assert _parse_units(rev.stderr) == (0, 4), rev.stderr
     clean_rev, clean_rev_units, clean_rev_primary = _run_compile(
@@ -231,6 +301,157 @@ def test_leaf_and_nonleaf_body_edits_cut_off_and_match_clean(
     assert clean_rev.returncode == 0, clean_rev.stderr
     assert rev_units == clean_rev_units
     assert rev_primary == clean_rev_primary
+
+
+def test_private_edit_hashes_only_the_changed_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path.resolve() / "src"
+    _write_dag(src)
+    main = src / "Main.btrc"
+    cache = RecordingCache()
+
+    def build(label: str, store: RecordingCache):
+        opts = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(tmp_path / label / "program"))
+        result = Compiler(cache=store).compile(main.read_text(), str(main), opts)
+        assert result.successful, (result.failure, result.diagnostics)
+        return result.c_source, result.c_units, result.c_header_names, result.c_headers
+
+    before = build("cold", cache)
+    key = ModularCompiler.group_analysis_key
+    hashed = []
+
+    def count(context, group, *args, **kwargs):
+        hashed.append(Path(group).name)
+        return key(context, group, *args, **kwargs)
+
+    with monkeypatch.context() as checks:
+        checks.setattr(ModularCompiler, "group_analysis_key", staticmethod(count))
+        assert build("unchanged", cache) == before
+        assert hashed == []
+        (src / "Leaf.btrc").write_text("int leafValue() { return 12; }\n")
+        edited = build("edit", cache)
+        assert hashed == ["Leaf.btrc"]
+    assert edited != before and edited == build("clean", RecordingCache())
+
+
+class _InputGraph(SimpleNamespace):
+    include_importers = ModularGroupScan.include_importers
+
+
+def test_key_reuse_checks_transitive_inputs_and_foreign_body_reads() -> None:
+    # Mid's public interface stays fixed. A reader above it still observes
+    # a change to Leaf's summary, entry index, exposed reads or native input.
+    order = ["Leaf", "Mid", "Reader"]
+    scan = _InputGraph(
+        topo_order=order,
+        outgoing={"Leaf": set(), "Mid": {"Leaf"}, "Reader": {"Mid"}},
+        source_digests={"Leaf": "edited", "Mid": "same", "Reader": "same"},
+        native_digests={},
+        stdlib_source_digest="",
+        file_order_digest="edges",
+    )
+    prior = ModularGenerationRecord(
+        group_order=order,
+        file_order_digest="edges",
+        group_records=[ModularGroupRecord(group=name, source_digest="same") for name in order],
+        group_rows=[ModularGenGroupRow(name, "same", "", "a" * 64, "", "", "", "", 1) for name in order],
+    )
+    leaf, mid, reader = prior.group_records
+    leaf.entry_shape = "1" * 64
+    leaf.symbol_names = ["Policy"]
+    leaf.symbol_files = ["Leaf"]
+    leaf.entry_hashes = ["2" * 64]
+    leaf.method_names = ["Policy.read"]
+    leaf.method_hashes = ["3" * 64]
+
+    def retained(projected=None, **facts):
+        inputs = ModularAnalysisInputs(scan, prior)
+        inputs.retire("Leaf", replace(leaf, source_digest="edited", **facts), projected)
+        inputs.retire("Mid", mid)
+        return inputs.previous_key("Reader", reader)
+
+    assert retained() == "a" * 64
+    reader.needs_foreign_bodies = True
+    assert not retained()
+    reader.needs_foreign_bodies = False
+    assert not retained(btrs_digest="new effects")
+    assert not retained(native_digest="new provider")
+    assert not retained(entry_hashes=["b" * 64])
+    assert not retained(method_hashes=["c" * 64])
+    assert not retained(exposed_entries=["other"])
+    assert not ModularAnalysisInputs.same_reads(reader, replace(reader, used_entries=["other"]))
+    # A changed method may be ignored only when neither the caller nor any
+    # exposed declaration reads it. Foreign-body readers still need source.
+    projection = {"projected": {"Policy.read"}, "method_hashes": ["c" * 64]}
+    assert retained(**projection) == "a" * 64
+    reader.used_entries = ["Policy.read"]
+    assert not retained(**projection)
+    reader.used_entries = []
+    mid.exposed_entries = ["Policy.read"]
+    assert not retained(**projection)
+    mid.exposed_entries = []
+    reader.needs_foreign_bodies = True
+    assert not retained(**projection)
+    reader.needs_foreign_bodies = False
+    assert not retained(**projection, native_digest="new provider")
+    assert not retained(**projection, entry_shape="different inventory")
+    scan.file_order_digest = "new edges"
+    assert not retained()
+    scan.file_order_digest = "edges"
+    prior.group_rows[0].analysis_key = "invalid"
+    assert not retained()
+
+
+def test_projected_keys_match_full_hashes_across_disjoint_and_joined_imports() -> None:
+    edges = {
+        "Provider": set(),
+        "Caller": {"Provider"},
+        "Exposer": {"Provider"},
+        "Sibling": {"Exposer"},
+        "Unrelated": set(),
+        "Peer": {"Caller"},
+        "Joined": {"Caller", "Sibling"},
+    }
+    scan = _InputGraph(
+        topo_order=list(edges),
+        outgoing=edges,
+        reached=ModuleGroupClosures(edges),
+        source_digests=dict.fromkeys(edges, "same"),
+        native_digests={},
+        import_edge_digests={},
+        stdlib_source_digest="",
+        file_order_digest="edges",
+    )
+    old = {name: ModularGroupRecord(group=name, source_digest="same") for name in edges}
+    old["Provider"].entry_shape = "b" * 64
+    old["Provider"].symbol_names = ["Layout"]
+    old["Provider"].entry_hashes = ["c" * 64]
+    old["Exposer"].exposed_entries = ["Layout"]
+    old["Unrelated"].used_entries = ["Layout"]
+    old["Unrelated"].needs_foreign_bodies = True
+
+    def key(name, records):
+        return ModularCompiler.group_analysis_key("ctx", name, scan, records, records[name].needs_foreign_bodies, "")
+
+    prior = ModularGenerationRecord(
+        group_order=list(edges),
+        file_order_digest="edges",
+        group_records=list(old.values()),
+        group_rows=[ModularGenGroupRow(name, "same", "", key(name, old), "", "", "", "", 1) for name in edges],
+    )
+    scan.source_digests["Provider"] = "edit"
+    current = dict(old, Provider=replace(old["Provider"], source_digest="edit", entry_hashes=["d" * 64]))
+    inputs = ModularAnalysisInputs(scan, prior)
+    retained = set()
+    for name, record in current.items():
+        previous = inputs.previous_key(name, record)
+        if previous:
+            retained.add(name)
+            assert previous == key(name, current)
+        else:
+            assert inputs.rows[name].analysis_key != key(name, current)
+        inputs.retire(name, record, {"Layout"} if name == "Provider" else None)
+    # Only consumers above the exposure read the changed entry in their key.
+    assert retained == {"Caller", "Exposer", "Unrelated", "Peer"}
 
 
 def test_cross_compiler_modular_cache_interchange(
@@ -268,10 +489,10 @@ def test_cross_compiler_modular_cache_interchange(
 
     m2_kinds = {
         "group-analysis-v3",
-        "group-interface-v2",
+        "group-interface-v3",
         "group-summary-v2",
         "modular-generation-v2",
-        "modular-latest-v2",
+        ModularGenerationRecord.LATEST_KIND,
     }
     py_m2 = {k: v[:2] for k, v in py_store.records.items() if v[0] in m2_kinds}
     cc_m2 = {k: v[:2] for k, v in cc_records.items() if v[0] in m2_kinds}
@@ -324,16 +545,149 @@ def test_cross_compiler_modular_cache_interchange(
     assert py_inc.c_units == py_clean.c_units
 
 
-def test_entry_hashes_transfer_across_compilers(tmp_path: Path, module_record_driver: Path) -> None:  # noqa: F811
+def test_checked_package_records_transfer_across_entry_points(
+    tmp_path: Path,
+    module_record_driver: Path,  # noqa: F811
+) -> None:
+    root = tmp_path.resolve()
+    entry, package = _export_project(root)
+    (package / "src/Internal.btrc").write_text("int hiddenValue(int count = 42) { return count; }\n")
+    entry.write_text("import widgets.GUI;\nint main() { return publicValue(); }\n")
+    second = entry.with_name("Second.btrc")
+    second.write_text("import widgets.GUI;\nint main() { return publicValue() - 42; }\n")
+    options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(root / "out"), profile=True)
+
+    def reference(path, cache):
+        result = Compiler(cache=cache).compile(path.read_text(), str(path), options)
+        assert result.successful, result.failure
+        return result
+
+    def selfhost(path, records):
+        probe = root / "package.json"
+        probe.write_text(json.dumps({"prefix": str(root / "out"), "use_cache": True, "records": records}))
+        proc = _driver(module_record_driver, "pipeline", probe, str(path))
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    def owners(records):
+        return {key: row for key, row in records.items() if row[0] == PrebuiltStdlib.PACKAGE_OWNER_KIND}
+
+    shared = RecordingCache()
+    reference(entry, shared)
+    native = selfhost(entry, {})["records"]
+    assert len(owners(native)) == 2 and owners(native) == owners(shared.records)
+    clean = reference(second, RecordingCache())
+    from_native = reference(second, RecordingCache(native))
+    assert "prebuilt-package=2" in from_native.profile
+    assert from_native.c_source == clean.c_source and from_native.c_units == clean.c_units
+    assert from_native.c_header_names == clean.c_header_names and from_native.c_headers == clean.c_headers
+    from_reference = selfhost(second, shared.records)
+    assert (from_reference["lowered"], from_reference["reused"]) == (1, 2)
+    assert from_reference["output"] == clean.c_source and tuple(from_reference["units"]) == clean.c_units
+    assert from_reference["headers"] == dict(zip(clean.c_header_names, clean.c_headers, strict=True))
+
+    # Both compilers can refresh the records starting from the other's generation.
+    (package / "src/Internal.btrc").write_text("int hiddenValue(int count = 43) { return count; }\n")
+    updated = RecordingCache(native)
+    edited = reference(entry, updated)
+    assert "m2-package-interfaces=1" in edited.profile
+    rebuilt = selfhost(entry, shared.records)
+    assert owners(rebuilt["records"]) == owners(updated.records)
+    assert len(owners(updated.records).keys() - owners(native).keys()) == 2
+    other = reference(second, RecordingCache(rebuilt["records"]))
+    assert "prebuilt-package=2" in other.profile
+    fresh = reference(second, RecordingCache())
+    assert other.c_source == fresh.c_source and other.c_units == fresh.c_units
+    assert other.c_header_names == fresh.c_header_names and other.c_headers == fresh.c_headers
+
+
+def test_package_sibling_unit_rebinding_verifies_original_bundle(
+    tmp_path: Path,
+    module_record_driver: Path,  # noqa: F811
+) -> None:
+    """A changed default shifts the full unit key only. Reuse requires a complete old bundle."""
+    root = tmp_path.resolve()
+    entry, package = _export_project(root, '["GUI", "Peer"]')
+    private = package / "src/Internal.btrc"
+    peer = package / "src/Peer.btrc"
+    first = "int hiddenValue(int count = 42) { return count; }\nint stableValue() { return 1; }\n"
+    private.write_text(first)
+    peer.write_text("import ./Internal.btrc;\nint peerValue() { return stableValue(); }\n")
+    entry.write_text("import widgets.GUI;\nimport widgets.Peer;\nint main() { return publicValue() + peerValue(); }\n")
+    prefix = str(root / "out")
+    options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=prefix, profile=True)
+
+    def reference(path, cache):
+        result = Compiler(cache=cache).compile(path.read_text(), str(path), options)
+        assert result.successful, result.failure
+        return result
+
+    def selfhost(records):
+        probe = root / "rebind.json"
+        probe.write_text(json.dumps({"prefix": prefix, "use_cache": True, "records": records}))
+        proc = _driver(module_record_driver, "pipeline", probe, str(entry))
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    def peers(records):
+        return {key: row for key, row in records.items() if len(row) == 4 and f"group\t{peer}\n" in row[0]}
+
+    seed = RecordingCache()
+    reference(entry, seed)
+    [(old_key, bundle)] = peers(seed.records).items()
+    private.write_text(first.replace("42", "43"))
+    current = RecordingCache(seed.records)
+    edited = reference(entry, current)
+    assert "m2-package-units=1" in edited.profile
+    [(new_key, copied)] = [(key, row) for key, row in peers(current.records).items() if key != old_key]
+    assert copied == bundle
+    native = selfhost(seed.records)
+    assert peers(native["records"]) == peers(current.records)
+    other = entry.with_name("Other.btrc")
+    other.write_text(entry.read_text())
+    restored = reference(other, RecordingCache(native["records"]))
+    assert "prebuilt-package=3" in restored.profile
+    clean = reference(other, RecordingCache())
+    assert restored.c_source == clean.c_source and restored.c_units == clean.c_units
+    assert restored.c_header_names == clean.c_header_names and restored.c_headers == clean.c_headers
+
+    # A text-only replay may finish the current entry. Neither frontend may
+    # promote a damaged interface or link fragment into the new unit slot.
+    for part in (2, 3):
+        damaged = dict(seed.records)
+        damaged[old_key] = list(bundle)
+        damaged[old_key][part] = "damaged"
+        rejected = RecordingCache(damaged)
+        result = reference(entry, rejected)
+        assert result.c_units == edited.c_units and new_key not in rejected.records
+        replay = selfhost(damaged)
+        assert tuple(replay["units"]) == edited.c_units and new_key not in replay["records"]
+
+
+@pytest.mark.parametrize("methods", [False, True])
+def test_entry_hashes_transfer_across_compilers(
+    tmp_path: Path,
+    module_record_driver: Path,  # noqa: F811
+    methods: bool,
+) -> None:
     """Both directions reuse a transitive importer after a real caller changes."""
     root = tmp_path.resolve()
     src = root / "src"
     _write_dag(src)
     main = src / "Main.btrc"
     leaf = src / "Leaf.btrc"
+    if methods:
+        (src / "Mid.btrc").write_text('import "./Leaf.btrc";\nint midValue() { return Pitch.selected() + 5; }\n')
+        (src / "Peer.btrc").write_text('import "./Leaf.btrc";\nint peerValue() { return Pitch.neutral(); }\n')
 
     def write(value: int) -> None:
-        leaf.write_text(f"int leafValue(int n = {value}) {{ return n; }}\n")
+        if methods:
+            leaf.write_text(
+                f"class Pitch {{ class int selected(int n = {value}) {{ return n; }} "
+                "class int neutral() { return 20; } }\n"
+            )
+        else:
+            leaf.write_text(f"int leafValue(int n = {value}) {{ return n; }}\n")
 
     def build(cache: RecordingCache, label: str):
         options = CompilerOptions(
@@ -359,7 +713,8 @@ def test_entry_hashes_transfer_across_compilers(tmp_path: Path, module_record_dr
 
     write(30)
     again = build(RecordingCache(edited["records"]), "again")
-    assert again.profile["m2-analyze(modular-analysis=analyzed:2,reused:2,early-cutoff:1)"] > 0
+    cutoffs = 2 if methods else 1
+    assert again.profile[f"m2-analyze(modular-analysis=analyzed:2,reused:2,early-cutoff:{cutoffs})"] > 0
     assert (len(again.module_units_lowered), len(again.module_units_reused)) == (2, 2)
     final = build(RecordingCache(), "final")
     assert again.c_source == final.c_source and again.c_units == final.c_units
@@ -665,6 +1020,7 @@ def test_modular_warnings_visibility_generics_and_corrupt_cache_recovery(
         encoding="utf-8",
     )
     (src / "Peer.btrc").write_text(
+        "struct PeerLayout { int width; };\n"
         "class Item { public int v = 1; }\n"
         "int peerWarn(Item? it) {\n\tif (it != null) { return it.v; }\n\treturn 0;\n}\n"
         "int peerSecret() { return 7; }\n",
@@ -705,6 +1061,22 @@ def test_modular_warnings_visibility_generics_and_corrupt_cache_recovery(
         ["--no-stdlib", "--warn-nullable"],
     )
     assert vis.returncode != 0 and "Peer.btrc" in vis.stderr and "does not import" in vis.stderr, vis.stderr
+
+    # The tag namespace must also consult owners outside the current batch.
+    (src / "Leaf.btrc").write_text(
+        'import "./Box.btrc";\nint useBox() { struct PeerLayout item; return 3; }\n', encoding="utf-8"
+    )
+    hidden, _, _ = _run_compile(
+        frontend,
+        request,
+        src,
+        "Main.btrc",
+        tmp_path / "tag",
+        cache,
+        ["--no-stdlib", "--warn-nullable"],
+    )
+    assert hidden.returncode != 0
+    assert "'PeerLayout' is defined in Peer.btrc" in hidden.stderr and "does not import" in hidden.stderr, hidden.stderr
 
     # 2. New generic instance demanded by Leaf.btrc falls back cleanly and matches fresh build.
     (src / "Leaf.btrc").write_text(

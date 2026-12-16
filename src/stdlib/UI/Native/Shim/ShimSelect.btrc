@@ -266,6 +266,14 @@ class ShimSelect extends ShimNodeView implements ISelect {
 		self.setSelectedKey(self.keyAt(index));
 	}
 
+	public void bindSelectedIndex(int index) {
+		self.setSelectedIndex(index);
+		if (self._open) { self.finishMenu(); }
+		var changed = self._changed; if (changed != null) { changed.discardPending(); }
+		var commit = self._commit; if (commit != null) { commit.discardPending(); }
+		var cancel = self._cancel; if (cancel != null) { cancel.discardPending(); }
+	}
+
 	public string selectedTitle() { self.node().requireOpen(); return self._selected >= 0 && self._selected < self._titles.length ? self._titles.get(self._selected) : ""; }
 
 	public void setEnabled(bool enabled) { self.node().requireOpen(); if (enabled != self._enabled) { self._enabled = enabled; self.node().localEligibilityChanged(); self.show(); } }

@@ -19,6 +19,126 @@ GOLDEN = ROOT / "tests/corpus/collections/expected/ForinInterfaceListLiteral.std
 TOOLCHAIN = default_toolchain()
 
 
+def test_split_definitions_are_rendered_once_with_their_final_linkage(monkeypatch):
+    from src.compiler.python.backend.c_emitter import CEmitter
+    from src.compiler.python.ir.nodes import CType, IRBlock, IRFunctionDef, IRLiteral, IRModule, IRReturn
+
+    module = IRModule()
+    module.function_defs = [
+        IRFunctionDef(
+            name=name,
+            return_type=CType("int"),
+            source_file=source,
+            is_static=name != "published",
+            c_export=name == "published",
+            body=IRBlock([IRReturn(IRLiteral(text="7"))]),
+        )
+        for name, source in [("local", "First.btrc"), ("generated", ""), ("published", "Last.btrc")]
+    ]
+    emit = CEmitter._emit_function
+    calls = []
+
+    def observe(self, function):
+        calls.append(function.name)
+        emit(self, function)
+
+    monkeypatch.setattr(CEmitter, "_emit_function", observe)
+    first, last = CEmitter().emit_units(module, 1)
+    assert calls == ["local", "generated", "published"]
+    assert "\nint local(void) {" in first and "\nint generated(void) {" in first
+    assert "__BTRC_EXPORT int published(void);" in first
+    assert "__BTRC_EXPORT int published(void) {" in last
+    assert first.endswith("}\n\n") and last.endswith("}\n\n")
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_parallel_c_ranges_preserve_program_order_and_digests(tmp_path, request, split):
+    source = tmp_path / "Main.btrc"
+    (tmp_path / "Values.btrc").write_text('@noThrow @export("double_input") int twice(int x) { return x + x; }\n')
+    source.write_text(
+        "import ./Values.btrc;\n"
+        "struct Version { int number; };\n"
+        '@export("C", name = "api_version") const struct Version api_version = {1};\n'
+        '@noThrow @export("published") int result(int x) { return twice(x); }\n'
+        "int main() { return result(3) - 6; }\n"
+    )
+    output = tmp_path / "result.c"
+    plan = tmp_path / "plan.json"
+    commands = [
+        [sys.executable, "-m", "src.compiler.python.main"],
+        [str(request.getfixturevalue("immutable_btrcc"))],
+    ]
+    expected = None
+    for command in commands:
+        for jobs in (1, 2):
+            run = subprocess.run(
+                [
+                    *command,
+                    "--no-cache",
+                    "--no-stdlib",
+                    "--strict-imports",
+                    "--target",
+                    "linux-x86_64",
+                    "--jobs",
+                    str(jobs),
+                    "--emit-link-plan",
+                    str(plan),
+                    *(["--emit-units", str(output)] if split else []),
+                    str(source),
+                    "-o",
+                    str(output),
+                ],
+                cwd=ROOT,
+                env={**os.environ, "BTRC_HOME": str(ROOT / "src"), "BTRC_UNIT_LINES": "1", "BTRC_TIMING": "1"},
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            assert run.returncode == 0, run.stderr
+            if jobs == 1:
+                assert "emit-function-workers=" not in run.stderr
+            elif hasattr(os, "fork"):
+                assert "emit-function-workers=2" in run.stderr
+            payload = json.loads(plan.read_text())
+            assert payload["exports"] == ["api_version", "double_input", "published"]
+            units = [Path(path).read_bytes() for path in payload.get("emitted-units", [])]
+            assert bool(units) == split
+            assert payload.get("emitted-unit-digests", []) == [hashlib.sha256(unit).hexdigest() for unit in units]
+            actual = [output.read_bytes(), *units]
+            assert b"__BTRC_EXPORT const struct Version api_version = " in actual[0]
+            for unit in units:
+                assert b"extern const struct Version api_version;" in unit
+                assert b"api_version = " not in unit
+            if expected is None:
+                expected = actual
+            assert actual == expected
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_parallel_emission_reports_the_first_invalid_definition(monkeypatch, split):
+    from src.compiler.python.application.pipeline import CompilationPipeline
+    from src.compiler.python.backend.c_emitter import CEmitter
+    from src.compiler.python.ir.lowering.types import CodegenError
+    from src.compiler.python.ir.nodes import CType, IRBlock, IRFunctionDef, IRModule
+
+    module = IRModule()
+    module.function_defs = [
+        IRFunctionDef(name=name, return_type=CType("void"), body=IRBlock([])) for name in ("first", "later")
+    ]
+
+    def fail(self, function):
+        raise CodegenError(f"invalid {function.name}")
+
+    monkeypatch.setattr(CEmitter, "_emit_function", fail)
+    for jobs in (1, 2):
+        emitter = CompilationPipeline._program_emitter(jobs, None)
+        with pytest.raises(CodegenError, match="invalid first"):
+            if split:
+                emitter.emit_units(module, 1)
+            else:
+                emitter.emit(module)
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_debug_filename_encoding_is_shared_within_one_emission(monkeypatch, split):
     from collections import Counter

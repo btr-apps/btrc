@@ -344,8 +344,7 @@ class ManagedTypeLowerer {
 		Node bodyType = self.bodyStorageType(typeExpr);
 		Node? canonical = SemanticTypeSystem.resolveOuterTypedefType(bodyType, self.analyzed.typedefTable);
 		if (canonical == null) {
-			print("internal compiler error: managed storage has no canonical semantic type");
-			exit(1);
+			throw "internal compiler error: managed storage has no canonical semantic type";
 		}
 		Node concrete = canonical;
 		return concrete;
@@ -425,13 +424,11 @@ class ManagedTypeLowerer {
 		if (registeredType != null) {
 			Node concreteRegistered = self.canonicalStorageType(registeredType);
 			if (!self.managedValues.isManaged(concreteRegistered)) {
-				print("internal compiler error: registered managed slot has an unmanaged semantic type");
-				exit(1);
+				throw "internal compiler error: registered managed slot has an unmanaged semantic type";
 			}
 			string storageCType = self.lifetime.managedLocalStorageCType(storageName);
 			if (storageCType == "") {
-				print("internal compiler error: registered managed slot has no physical C type");
-				exit(1);
+				throw "internal compiler error: registered managed slot has no physical C type";
 			}
 			return ManagedIdentifierStorePlan(concreteRegistered, storageCType, storageName);
 		}
@@ -739,8 +736,7 @@ class ManagedTypeLowerer {
 
 		if (plan.kind == MANAGED_COMPOUND_INSTANCE_FIELD) {
 			if (plan.receiverType == null || loweredReceiver == null) {
-				print("internal compiler error: managed instance update has no receiver");
-				exit(1);
+				throw "internal compiler error: managed instance update has no receiver";
 			}
 			Node concreteReceiverType = plan.receiverType;
 			IRNode concreteReceiver = loweredReceiver;
@@ -800,8 +796,7 @@ class ManagedTypeLowerer {
      * returns, so a pre-commit throw still has exactly one cleanup path. */
 	public IRNode materializeCompoundStore(ManagedCompoundStore update, IRNode computed, bool computedOwned) {
 		if (update.replacementDeclaration == null) {
-			print("internal compiler error: incomplete managed update transaction");
-			exit(1);
+			throw "internal compiler error: incomplete managed update transaction";
 		}
 		IRNode concreteReplacementDeclaration = update.replacementDeclaration;
 		Node valueType = update.plan.valueType;
@@ -1143,7 +1138,7 @@ class ManagedTypeLowerer {
 
 	public IRNode releaseField(string field, Node typeExpr) { return self.releaseSlot(IRNode.fieldAccess(IRNode.variable("self"), field, true), typeExpr); }
 
-	public string descriptorSymbol(string emittedName) { return "__btrc_" + emittedName + "_arc_type"; }
+	public string descriptorSymbol(string emittedName) { return TypeIdentity.arcDescriptorSymbol(emittedName); }
 
 	public IRNode headerMember(IRNode value, string member) { return IRNode.fieldAccess(IRNode.fieldAccess(value, "__arc", true), member, false); }
 

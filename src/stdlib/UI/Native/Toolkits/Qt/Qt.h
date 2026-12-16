@@ -250,6 +250,7 @@ extern const BtrcShimPortalFamily btrcQtPortalFamily;
 extern const BtrcShimHostFamily btrcQtHostFamily;
 extern const BtrcShimToolbarFamily btrcQtToolbarFamily;
 extern const BtrcShimToolbarSearchFamily btrcQtToolbarSearchFamily;
+extern const BtrcShimToolbarFocusFamily btrcQtToolbarFocusFamily;
 extern const BtrcShimSplitFamily btrcQtSplitFamily;
 extern const BtrcShimTableFamily btrcQtTableFamily;
 extern const BtrcShimPopoverFamily btrcQtPopoverFamily;

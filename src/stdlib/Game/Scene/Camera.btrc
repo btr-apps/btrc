@@ -1,0 +1,47 @@
+//! A pinhole camera and the projection shared by CPU layout and GPU shaders.
+
+import Library.Game.Scene.Transform;
+
+/// Perspective scale at a distance beyond the reference plane.
+float sceneScale(Float3 lens, float depth) {
+	return 1.0f / (1.0f + lens.z * depth);
+}
+
+/// Projects onto the reference plane. The optical center stays fixed at any depth.
+Float2 sceneProject(Float3 lens, Float2 point, float depth) {
+	float scale = sceneScale(lens, depth);
+	return Float2(lens.x + (point.x - lens.x) * scale, lens.y + (point.y - lens.y) * scale);
+}
+
+/// Looks along local +Z. The image plane is one focal length from the eye.
+class Camera {
+	private Transform _transform;
+	private float _focalLength;
+
+	/// Uses the owning object's transform, including its parent chain.
+	public Camera(Transform transform, float focalLength = 1.0f) {
+		if (!(focalLength > 0.0f) || !isfinite(focalLength)) { throw "Expected a positive finite focal length"; }
+		self._transform = transform;
+		self._focalLength = focalLength;
+	}
+
+	/// Pose of the eye in the scene.
+	public Transform transform { get { return self._transform; } }
+
+	/// Projects a world point in front of the eye into local image coordinates.
+	public Float2 project(Float3 world) {
+		Float3 point = self._transform.inverseTransformPoint(world);
+		if (!(point.z > 0.0f)) { throw "Point is behind the camera or on its focal origin"; }
+		float scale = self._focalLength / point.z;
+		return Float2(point.x * scale, point.y * scale);
+	}
+
+	/// Packs an off-axis projection onto a fixed world XY plane for a shader.
+	/// The eye must lie behind the plane. The plane fixes the view orientation.
+	public Float3 lens(float planeZ = 0.0f) {
+		Float3 eye = self._transform.worldPosition();
+		float distance = planeZ - eye.z;
+		if (!(distance > 0.0f) || !isfinite(distance)) { throw "Camera must be behind the projection plane"; }
+		return Float3(eye.x, eye.y, 1.0f / distance);
+	}
+}

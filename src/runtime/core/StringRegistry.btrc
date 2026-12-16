@@ -1,0 +1,469 @@
+//! String ownership tables. The target owns the shared roots, locks and
+//! address publication. The provider owns entries and table growth.
+
+@noThrow
+void* storage_slab(size_t bytes);
+@noThrow
+size_t strlen(const char* text);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t count);
+@noThrow
+void* safe_calloc(size_t count, size_t width);
+@noThrow
+void* safe_realloc(void* address, size_t bytes);
+@noThrow
+void storage_free(void* address);
+@noThrow
+void runtime_fatal(const char* message);
+
+struct BtrcStringEntry {
+	char* value;
+	size_t references;
+	size_t length;
+	struct BtrcStringEntry* next;
+};
+
+struct BtrcStringSlabs {
+	uintptr_t* bases;
+	size_t capacity;
+	size_t count;
+	uintptr_t minimum;
+	uintptr_t maximum;
+};
+
+struct BtrcStringSlot {
+	char* value;
+	unsigned int rc;
+	unsigned int length;
+};
+
+struct BtrcStringTable {
+	struct BtrcStringSlot* slots;
+	size_t capacity;
+	size_t count;
+	uintptr_t minimum;
+	uintptr_t maximum;
+};
+
+// A live header stores its size class in link. After the last release
+// the same word links the block into that class's free list.
+struct BtrcStringHeader {
+	unsigned int rc;
+	unsigned int length;
+	uintptr_t link;
+};
+
+struct BtrcStringPool {
+	struct BtrcStringHeader* available;
+	char* cursor;
+	size_t remaining;
+};
+
+struct BtrcStringBatch {
+	struct BtrcStringSlabs slabs;
+	struct BtrcStringTable large;
+	struct BtrcStringPool pools[8];
+	uintptr_t local[2048];
+};
+
+// Aligned pointers have few useful low bits. Shards take bits 6..13,
+// leaving the upper bits for independent bucket selection within a shard.
+@noThrow
+size_t string_address_hash(const void* value) {
+	uintptr_t bits = (uintptr_t)value;
+	bits = bits ^ (bits >> 17);
+	bits = bits * (uintptr_t)0xed5ad4bbU;
+	return (size_t)(bits ^ (bits >> 11));
+}
+
+@noThrow
+size_t string_registry_hash(const char* value, size_t capacity) {
+	return (string_address_hash(value) >> 14) & (capacity - (size_t)1);
+}
+
+// A null value means that the bytes follow the entry in the same allocation.
+@noThrow
+char* string_entry_data(struct BtrcStringEntry* entry) {
+	if (entry->value != (char*)0) { return entry->value; }
+	return (char*)(entry + 1);
+}
+
+@noThrow
+struct BtrcStringEntry** string_chain_slot(struct BtrcStringEntry** slot, const char* value) {
+	while (*slot != (struct BtrcStringEntry*)0) {
+		struct BtrcStringEntry* entry = *slot;
+		if (string_entry_data(entry) == value) { break; }
+		slot = &entry->next;
+	}
+	return slot;
+}
+
+@noThrow
+void string_chain_rehash(struct BtrcStringEntry** old, size_t count, struct BtrcStringEntry** buckets, size_t capacity) {
+	for (size_t i = (size_t)0; i < count; i++) {
+		struct BtrcStringEntry* entry = old[i];
+		old[i] = (struct BtrcStringEntry*)0;
+		while (entry != (struct BtrcStringEntry*)0) {
+			struct BtrcStringEntry* next = entry->next;
+			size_t slot = string_registry_hash(string_entry_data(entry), capacity);
+			entry->next = buckets[slot];
+			buckets[slot] = entry;
+			entry = next;
+		}
+	}
+}
+
+// Return the detached entry so that the caller can reclaim its backing
+// allocation after releasing the shard lock.
+@noThrow
+struct BtrcStringEntry* string_chain_release(struct BtrcStringEntry** slot) {
+	struct BtrcStringEntry* entry = *slot;
+	if (entry == (struct BtrcStringEntry*)0) { return entry; }
+	if (entry->references > (size_t)1) {
+		entry->references--;
+		return (struct BtrcStringEntry*)0;
+	}
+	*slot = entry->next;
+	return entry;
+}
+
+@noThrow
+size_t string_slab_slot(const uintptr_t* table, size_t capacity, uintptr_t base, unsigned int shift) {
+	size_t mask = capacity - (size_t)1;
+	size_t slot = (size_t)((base >> shift) * (uintptr_t)2654435761U) & mask;
+	while (table[slot] != (uintptr_t)0 && table[slot] != base) {
+		slot = (slot + (size_t)1) & mask;
+	}
+	return slot;
+}
+
+@noThrow
+int string_slab_contains(const struct BtrcStringSlabs* slabs, const void* value, unsigned int shift, size_t header) {
+	if (slabs->count == (size_t)0) { return 0; }
+	uintptr_t address = (uintptr_t)value;
+	uintptr_t base = (address >> shift) << shift;
+	if (base < slabs->minimum || base > slabs->maximum || address - base < (uintptr_t)header) { return 0; }
+	size_t slot = string_slab_slot(slabs->bases, slabs->capacity, base, shift);
+	return slabs->bases[slot] == base ? 1 : 0;
+}
+
+@noThrow
+void string_slab_rehash(struct BtrcStringSlabs* slabs, uintptr_t* table, size_t capacity, unsigned int shift) {
+	for (size_t i = (size_t)0; i < slabs->capacity; i++) {
+		uintptr_t base = slabs->bases[i];
+		if (base != (uintptr_t)0) { table[string_slab_slot(table, capacity, base, shift)] = base; }
+	}
+	slabs->bases = table;
+	slabs->capacity = capacity;
+}
+
+@noThrow
+void string_slab_insert(struct BtrcStringSlabs* slabs, uintptr_t base, unsigned int shift) {
+	size_t index = string_slab_slot(slabs->bases, slabs->capacity, base, shift);
+	if (slabs->bases[index] != (uintptr_t)0) { return; }
+	slabs->bases[index] = base;
+	if (slabs->count == (size_t)0 || base < slabs->minimum) { slabs->minimum = base; }
+	if (slabs->count == (size_t)0 || base > slabs->maximum) { slabs->maximum = base; }
+	slabs->count++;
+}
+
+// Reserve a byte for the terminator after the target-sized header.
+@noThrow
+unsigned int string_slab_class(size_t length, size_t header, unsigned int classes) {
+	size_t block = (size_t)32;
+	for (unsigned int index = 0U; index < classes; index++) {
+		if (header < block && length < block - header) { return index; }
+		block = block << 1;
+	}
+	return classes;
+}
+
+// Compare addresses as integers so an inlined release of a literal never
+// transfers the literal's provenance to a stored allocation.
+@noThrow
+size_t string_large_slot(const struct BtrcStringSlot* slots, size_t capacity, const char* value) {
+	size_t mask = capacity - (size_t)1;
+	size_t index = string_address_hash(value) & mask;
+	while (slots[index].value != (char*)0 && (uintptr_t)slots[index].value != (uintptr_t)value) {
+		index = (index + (size_t)1) & mask;
+	}
+	return index;
+}
+
+@noThrow
+struct BtrcStringSlot* string_large_find(struct BtrcStringTable* table, const char* value) {
+	uintptr_t address = (uintptr_t)value;
+	if (table->count == (size_t)0 || address < table->minimum || address > table->maximum) {
+		return (struct BtrcStringSlot*)0;
+	}
+	size_t index = string_large_slot(table->slots, table->capacity, value);
+	if (table->slots[index].value == (char*)0) { return (struct BtrcStringSlot*)0; }
+	return &table->slots[index];
+}
+
+@noThrow
+void string_large_rehash(struct BtrcStringTable* table, struct BtrcStringSlot* grown, size_t capacity) {
+	for (size_t i = (size_t)0; i < table->capacity; i++) {
+		char* value = table->slots[i].value;
+		if (value != (char*)0) {
+			size_t index = string_large_slot(grown, capacity, value);
+			grown[index] = table->slots[i];
+		}
+	}
+	table->slots = grown;
+	table->capacity = capacity;
+}
+
+@noThrow
+void string_large_insert(struct BtrcStringTable* table, char* value, unsigned int length) {
+	size_t index = string_large_slot(table->slots, table->capacity, value);
+	if (table->slots[index].value != (char*)0) { return; }
+	table->slots[index].value = value;
+	table->slots[index].rc = 1U;
+	table->slots[index].length = length;
+	uintptr_t address = (uintptr_t)value;
+	if (table->count == (size_t)0 || address < table->minimum) { table->minimum = address; }
+	if (table->count == (size_t)0 || address > table->maximum) { table->maximum = address; }
+	table->count++;
+}
+
+// Close a probe chain in place. Move a slot only if its search would
+// cross the hole. Modular distances also handle clusters crossing zero.
+@noThrow
+char* string_large_release(struct BtrcStringTable* table, const char* value) {
+	struct BtrcStringSlot* entry = string_large_find(table, value);
+	if (entry == (struct BtrcStringSlot*)0) { return (char*)0; }
+	if (entry->rc > 1U) {
+		entry->rc--;
+		return (char*)0;
+	}
+	char* retired = entry->value;
+	entry->value = (char*)0;
+	table->count--;
+	size_t hole = (size_t)(entry - table->slots);
+	size_t mask = table->capacity - (size_t)1;
+	size_t scan = (hole + (size_t)1) & mask;
+	while (table->slots[scan].value != (char*)0) {
+		size_t ideal = string_address_hash(table->slots[scan].value) & mask;
+		if (((scan - ideal) & mask) >= ((scan - hole) & mask)) {
+			table->slots[hole] = table->slots[scan];
+			table->slots[scan].value = (char*)0;
+			hole = scan;
+		}
+		scan = (scan + (size_t)1) & mask;
+	}
+	return retired;
+}
+
+// Tables always grow by powers of two. Catch a wrapped capacity before
+// passing it to calloc, which accepts an empty allocation.
+@noThrow
+size_t string_table_double(size_t capacity) {
+	if (capacity > (~(size_t)0 >> 1)) {
+		runtime_fatal("btrc: string registry overflow");
+		return (size_t)0;
+	}
+	return capacity << 1;
+}
+
+// The caller supplies a non-null external string or reserves trailing
+// storage including the terminator. Allocation precedes the shard lock.
+@noThrow
+struct BtrcStringEntry* string_chain_prepare(char* external, size_t storage) {
+	size_t header = sizeof(struct BtrcStringEntry);
+	if (storage > ~(size_t)0 - header) {
+		runtime_fatal("btrc: string allocation overflow");
+		return (struct BtrcStringEntry*)0;
+	}
+	struct BtrcStringEntry* entry = (struct BtrcStringEntry*)safe_realloc((void*)0, header + storage);
+	entry->value = external;
+	entry->references = (size_t)1;
+	entry->length = (size_t)0;
+	if (storage != (size_t)0) {
+		char* bytes = string_entry_data(entry);
+		bytes[storage - (size_t)1] = 0;
+	}
+	return entry;
+}
+
+@noThrow
+struct BtrcStringEntry** string_chain_resize(struct BtrcStringEntry** current, size_t count, struct BtrcStringEntry** local, size_t* target) {
+	size_t capacity = count;
+	while (capacity < *target) { capacity = string_table_double(capacity); }
+	// A null root selects the shard's built-in slots. Never publish the
+	// borrowed array as heap storage, even for a redundant reservation.
+	if (capacity == count && current == local) {
+		*target = (size_t)0;
+		return (struct BtrcStringEntry**)0;
+	}
+	*target = capacity;
+	if (capacity == count) { return current; }
+	struct BtrcStringEntry** buckets = (struct BtrcStringEntry**)safe_calloc(capacity, sizeof(void*));
+	string_chain_rehash(current, count, buckets, capacity);
+	if (current != local) { storage_free(current); }
+	return buckets;
+}
+
+@noThrow
+void string_chain_dispose(struct BtrcStringEntry* removed) {
+	if (removed == (struct BtrcStringEntry*)0) { return; }
+	if (removed->value != (char*)0) { storage_free(removed->value); }
+	storage_free(removed);
+}
+
+// An open-addressed slab index first borrows the caller's inline space.
+// Rehash before it is half full to bound probes on the small-string path.
+@noThrow
+void string_slab_register(struct BtrcStringSlabs* slabs, uintptr_t* local, size_t initial, uintptr_t base, unsigned int shift) {
+	if (slabs->bases == (uintptr_t*)0) {
+		slabs->bases = local;
+		slabs->capacity = initial;
+	} else if (slabs->count >= (slabs->capacity >> 1)) {
+		size_t capacity = string_table_double(slabs->capacity);
+		uintptr_t* old = slabs->bases;
+		uintptr_t* grown = (uintptr_t*)safe_calloc(capacity, sizeof(uintptr_t));
+		string_slab_rehash(slabs, grown, capacity, shift);
+		if (old != local) { storage_free(old); }
+	}
+	string_slab_insert(slabs, base, shift);
+}
+
+@noThrow
+char* string_large_adopt(struct BtrcStringTable* table, char* value, unsigned int length) {
+	size_t capacity = table->capacity;
+	if (table->count >= capacity - (capacity >> 2)) {
+		size_t next = capacity == (size_t)0 ? (size_t)1024 : string_table_double(capacity);
+		struct BtrcStringSlot* old = table->slots;
+		struct BtrcStringSlot* grown = (struct BtrcStringSlot*)safe_calloc(next, sizeof(struct BtrcStringSlot));
+		string_large_rehash(table, grown, next);
+		storage_free(old);
+	}
+	string_large_insert(table, value, length);
+	return value;
+}
+
+// Convert through the integer address only after checking membership.
+// An inlined caller can pass a literal with no storage before its bytes.
+@noThrow
+struct BtrcStringHeader* string_batch_header(struct BtrcStringBatch* batch, const char* value) {
+	size_t header = sizeof(struct BtrcStringHeader);
+	if (string_slab_contains(&batch->slabs, value, 18U, header) == 0) { return (struct BtrcStringHeader*)0; }
+	return (struct BtrcStringHeader*)((uintptr_t)value - (uintptr_t)header);
+}
+
+// Each size class owns its cursor. Recycled blocks precede new storage.
+// The target may supply already aligned storage or one extra slab of slack.
+@noThrow
+char* string_slab_allocate(struct BtrcStringBatch* batch, size_t length) {
+	unsigned int classes = (unsigned int)(sizeof(batch->pools) / sizeof(struct BtrcStringPool));
+	unsigned int index = string_slab_class(length, sizeof(struct BtrcStringHeader), classes);
+	if (index == classes) { return (char*)0; }
+	struct BtrcStringPool* pools = batch->pools;
+	struct BtrcStringPool* pool = &pools[index];
+	struct BtrcStringHeader* header = pool->available;
+	if (header != (struct BtrcStringHeader*)0) {
+		pool->available = (struct BtrcStringHeader*)header->link;
+	} else {
+		size_t block = (size_t)32 << index;
+		if (pool->remaining < block) {
+			size_t bytes = (size_t)1 << 18;
+			void* raw = storage_slab(bytes);
+			if (raw == (void*)0) {
+				runtime_fatal("btrc: out of memory (string slab)");
+				return (char*)0;
+			}
+			uintptr_t mask = (uintptr_t)bytes - (uintptr_t)1;
+			uintptr_t base = ((uintptr_t)raw + mask) & ~mask;
+			string_slab_register(&batch->slabs, batch->local, sizeof(batch->local) / sizeof(uintptr_t), base, 18U);
+			pool->cursor = (char*)base;
+			pool->remaining = bytes;
+		}
+		header = (struct BtrcStringHeader*)pool->cursor;
+		pool->cursor = pool->cursor + block;
+		pool->remaining -= block;
+	}
+	header->rc = 1U;
+	header->length = length >= (size_t)64 ? (unsigned int)length : 0xFFFFFFFFU;
+	header->link = (uintptr_t)index;
+	char* value = (char*)(header + 1);
+	value[length] = 0;
+	return value;
+}
+
+@noThrow
+int string_checked_length(size_t length) {
+	if (length > (size_t)2147483647) {
+		runtime_fatal("btrc: string length overflow");
+		return 0;
+	}
+	return (int)length;
+}
+
+@noThrow
+char* string_batch_allocate(struct BtrcStringBatch* batch, size_t length) {
+	char* value = string_slab_allocate(batch, length);
+	if (value != (char*)0) { return value; }
+	value = (char*)safe_realloc((void*)0, length + (size_t)1);
+	value[length] = 0;
+	return string_large_adopt(&batch->large, value, (unsigned int)length);
+}
+
+@noThrow
+char* string_batch_adopt(struct BtrcStringBatch* batch, char* value) {
+	if (value == (char*)0 || string_batch_header(batch, value) != (struct BtrcStringHeader*)0) { return value; }
+	size_t length = (size_t)string_checked_length(strlen(value));
+	char* slab = string_slab_allocate(batch, length);
+	if (slab == (char*)0) { return string_large_adopt(&batch->large, value, (unsigned int)length); }
+	if (length > (size_t)0) { memcpy(slab, value, length); }
+	storage_free(value);
+	return slab;
+}
+
+@noThrow
+char* string_batch_retain(struct BtrcStringBatch* batch, const char* value) {
+	if (value == (const char*)0) { return (char*)0; }
+	struct BtrcStringHeader* header = string_batch_header(batch, value);
+	if (header != (struct BtrcStringHeader*)0) {
+		header->rc++;
+	} else {
+		struct BtrcStringSlot* entry = string_large_find(&batch->large, value);
+		if (entry != (struct BtrcStringSlot*)0) { entry->rc++; }
+	}
+	return (char*)value;
+}
+
+@noThrow
+void string_batch_release(struct BtrcStringBatch* batch, const char* value) {
+	if (value == (const char*)0) { return; }
+	struct BtrcStringHeader* header = string_batch_header(batch, value);
+	if (header == (struct BtrcStringHeader*)0) {
+		char* removed = string_large_release(&batch->large, value);
+		if (removed != (char*)0) { storage_free(removed); }
+		return;
+	}
+	header->rc--;
+	if (header->rc != 0U) { return; }
+	struct BtrcStringPool* pools = batch->pools;
+	struct BtrcStringPool* pool = &pools[header->link];
+	header->link = (uintptr_t)pool->available;
+	pool->available = header;
+}
+
+@noThrow
+int string_batch_length(struct BtrcStringBatch* batch, const char* value) {
+	if (value == (const char*)0) { return 0; }
+	struct BtrcStringHeader* header = string_batch_header(batch, value);
+	if (header != (struct BtrcStringHeader*)0) {
+		if (header->length != 0xFFFFFFFFU) { return (int)header->length; }
+		return (int)strlen(value);
+	}
+	size_t length = 0;
+	while (length < (size_t)64 && value[length] != 0) { length++; }
+	if (length < (size_t)64) { return (int)length; }
+	struct BtrcStringSlot* entry = string_large_find(&batch->large, value);
+	if (entry != (struct BtrcStringSlot*)0 && entry->length != 0xFFFFFFFFU) { return (int)entry->length; }
+	const char* tail = (const char*)((uintptr_t)value + (uintptr_t)64);
+	int full = string_checked_length((size_t)64 + strlen(tail));
+	if (entry != (struct BtrcStringSlot*)0) { entry->length = (unsigned int)full; }
+	return full;
+}

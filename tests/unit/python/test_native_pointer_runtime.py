@@ -27,6 +27,8 @@ def test_native_pointer_routing(native_project, native_compile, gui_provider_roo
         'symbols = ["+[NativePointerEvents view]", "+[NativePointerEvents forwarded]", '
         '"+[NativePointerEvents scroll:x:y:]", "+[NativePointerEvents loseFocus:]", '
         '"NSEventTypeLeftMouseDown", "NSEventTypeLeftMouseDragged", "NSEventTypeLeftMouseUp", "NSEventTypeMouseMoved", '
+        '"NSEventTypeRightMouseDown", '
+        '"+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]", '
         '"-[NSWindow windowNumber]", "-[NSApplication sendEvent:]", '
         '"+[NSEvent mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:]"]\n'
         '[[native.sources]]\npath = "NativePointerEvents.m"\nlanguage = "objective-c"\n'

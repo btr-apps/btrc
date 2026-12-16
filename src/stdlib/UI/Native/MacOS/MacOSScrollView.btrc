@@ -6,10 +6,12 @@ import Library.UI.Native.IContainer;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.ControlEventQueue;
 import Library.UI.Native.MacOS.MacOSRunLoop;
+import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSContainer;
 import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewInput;
 
 /* Native two-axis viewport. AppKit owns clipping, wheel/momentum handling and
  * overlay scrollers. Public offsets count logical points down from the top;
@@ -75,24 +77,32 @@ class MacOSScrollLayout implements IMacOSContainerLayout {
 	}
 
 	public ScrollOffset offset() {
-		var bounds = self.nativeControl().contentView().bounds(); var frame = self.documentView().frame();
-		double maximumX = Math.maxDouble(0.0, frame.size.width - bounds.size.width);
-		double maximumY = Math.maxDouble(0.0, frame.size.height - bounds.size.height);
 		var result = ScrollOffset();
-		result.x = Math.maxDouble(0.0, Math.minDouble(maximumX, bounds.origin.x - frame.origin.x));
-		result.y = Math.maxDouble(0.0, Math.minDouble(maximumY, frame.origin.y + maximumY - bounds.origin.y));
+		self.readOffset(result);
 		return result;
 	}
 
+	public void readOffset(ScrollOffset result) {
+		var bounds = self.nativeControl().contentView().bounds(); var frame = self.documentView().frame();
+		double maximumX = Math.maxDouble(0.0, frame.size.width - bounds.size.width);
+		double maximumY = Math.maxDouble(0.0, frame.size.height - bounds.size.height);
+		result.x = Math.maxDouble(0.0, Math.minDouble(maximumX, bounds.origin.x - frame.origin.x));
+		result.y = Math.maxDouble(0.0, Math.minDouble(maximumY, frame.origin.y + maximumY - bounds.origin.y));
+	}
+
 	public ScrollRect visibleRect() {
+		var result = ScrollRect();
+		self.readVisibleRect(result);
+		return result;
+	}
+
+	public void readVisibleRect(ScrollRect result) {
 		var bounds = self.nativeControl().contentView().bounds(); var frame = self.documentView().frame();
 		double x = bounds.origin.x - frame.origin.x;
 		double y = frame.size.height - (bounds.origin.y - frame.origin.y) - bounds.size.height;
-		var result = ScrollRect();
 		result.x = Math.maxDouble(0.0, Math.minDouble(frame.size.width, x)); result.y = Math.maxDouble(0.0, Math.minDouble(frame.size.height, y));
 		result.width = Math.maxDouble(0.0, Math.minDouble(frame.size.width, x + bounds.size.width) - result.x);
 		result.height = Math.maxDouble(0.0, Math.minDouble(frame.size.height, y + bounds.size.height) - result.y);
-		return result;
 	}
 
 	public void scrollToOffset(ScrollOffset offset) {
@@ -124,8 +134,10 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 	private CallbackScope _native = CallbackScope();
 	private MacOSNativeSettlementRegistration? _settlement;
 	private ControlEventChannel<IScrollControlEventHandler, ScrollControlEvent>? _changes;
+	private weak IScrollViewportLayout? _viewport;
 	private ScrollRect _last;
-	private ScrollOffset _lastOffset;
+	private ScrollOffset _lastOffset = ScrollOffset();
+	private bool _userOnly = false;
 	private double _viewportWidth;
 	private double _viewportHeight;
 	private ScrollControlEvent? _pending;
@@ -182,6 +194,8 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 		if (self._changes != null && self._changes.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing scroll observer first"; }
 		var channel = new ControlEventChannel<IScrollControlEventHandler, ScrollControlEvent>(self._state.events(), MacOSViewObservation(self._state), receiver, MacOSScrollObservation.deliver, owner, self._state.events().captureEnabled() ? CONTROL_CAPTURE_OBSERVER : CONTROL_CAPTURE_LEGACY);
 		self._state.ownChannel(channel); self._changes = channel;
+		self._viewport = (IScrollViewportLayout?)receiver;
+		self._userOnly = (IUserScrollHandler?)receiver != null;
 		self._mutations++;
 		try { self._layout.nativeControl().tile(); } finally { self._mutations--; }
 		self.readBaseline(); self._pending = null; self._deferred = false; return channel;
@@ -195,27 +209,56 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 	}
 
 	public void invoke(NSNotification notification) {
-		try { if (!self._closed && self._mutations == 0) { self.check(); self.changed(CONTROL_ORIGIN_USER); } }
+		try { if (!self._closed && self._mutations == 0) { self.check(); self.changed(CONTROL_ORIGIN_USER, true); } }
 		catch (string error) { self.recordFailure(error); }
 	}
 
 	private void readBaseline() {
-		self._last = self._layout.visibleRect(); self._lastOffset = self._layout.offset();
+		self._last = ScrollRect();
+		self._layout.readVisibleRect(self._last);
+		self._layout.readOffset(self._lastOffset);
 		var bounds = self._layout.nativeControl().contentView().bounds(); self._viewportWidth = bounds.size.width; self._viewportHeight = bounds.size.height;
 	}
 
-	private void changed(ControlOrigin origin) {
-		if (self._context != null && self._context.treeMutationActive()) { self._deferred = true; self._deferredOrigin = origin; self.requestSettlement(); return; }
+	private void deferChange(ControlOrigin origin) {
+		self._deferred = true;
+		self._deferredOrigin = origin;
+		self.requestSettlement();
+	}
+
+	private void changed(ControlOrigin origin, bool notifying = false) {
+		if (self._context != null && self._context.treeMutationActive()) { self.deferChange(origin); return; }
 		var bounds = self._layout.nativeControl().contentView().bounds();
-		if (origin == CONTROL_ORIGIN_USER && (bounds.size.width != self._viewportWidth || bounds.size.height != self._viewportHeight)) {
-			origin = CONTROL_ORIGIN_SYSTEM; self._mutations++;
-			try { self._layout.scrollToOffset(self._lastOffset); } finally { self._mutations--; }
+		if (bounds.size.width != self._viewportWidth || bounds.size.height != self._viewportHeight) {
+			// Never build or attach slots inside an AppKit frame notification.
+			if (notifying && self._viewport != null) { self.deferChange(origin); return; }
+			// A new, empty document has no visible rect yet. Let the owner
+			// size it first, after any native tree mutation has settled.
+			self._viewportWidth = bounds.size.width;
+			self._viewportHeight = bounds.size.height;
+			self._mutations++;
+			try {
+				if (origin == CONTROL_ORIGIN_USER) {
+					origin = CONTROL_ORIGIN_SYSTEM;
+					self._layout.scrollToOffset(self._lastOffset);
+				}
+				var viewport = self._viewport;
+				var changes = self._changes;
+				if (viewport != null && changes != null && changes.isOpen()) {
+					viewport.viewportResized(self._viewportWidth, self._viewportHeight);
+				}
+			} finally { self._mutations--; }
+			if (self._closed) { return; }
 		}
-		self._viewportWidth = bounds.size.width; self._viewportHeight = bounds.size.height;
-		var rect = self._layout.visibleRect(); var offset = self._layout.offset();
-		bool sameOffset = offset.x == self._lastOffset.x && offset.y == self._lastOffset.y; self._lastOffset = offset;
-		if (sameOffset && rect.x == self._last.x && rect.y == self._last.y && rect.width == self._last.width && rect.height == self._last.height) { return; }
-		self._last = rect;
+		// Reuse the observation baseline. Only a public snapshot needs its
+		// own offset and bounds, even while the canvas follows playback.
+		double lastX = self._lastOffset.x; double lastY = self._lastOffset.y;
+		double left = self._last.x; double top = self._last.y;
+		double width = self._last.width; double height = self._last.height;
+		var rect = self._last; var offset = self._lastOffset;
+		self._layout.readVisibleRect(rect); self._layout.readOffset(offset);
+		if (offset.x == lastX && offset.y == lastY && rect.x == left && rect.y == top && rect.width == width && rect.height == height) { return; }
+		if (self._userOnly && origin != CONTROL_ORIGIN_USER) { self._pending = null; return; }
 		if (self._sequence == 9223372036854775807LL) { throw "Scroll observation identities exhausted"; } self._sequence++;
 		var channel = self._changes; if (channel == null || !channel.isOpen()) { self._pending = null; return; }
 		var identity = ControlEventContext(); identity.generation = self._state.generation(); identity.interaction = 0LL;
@@ -259,7 +302,7 @@ class MacOSScrollObservation implements IAppKitNotificationObserver, IMacOSNativ
 	}
 }
 
-class MacOSScrollView implements IScrollView, IMacOSView {
+class MacOSScrollView implements IScrollBarMetrics, IMacOSView, IRecycledSlotFocus {
 	private MacOSContainer _container;
 	private MacOSScrollLayout _layout;
 	private MacOSScrollObservation? _observation;
@@ -268,6 +311,13 @@ class MacOSScrollView implements IScrollView, IMacOSView {
 	public MacOSScrollView() { self._layout = MacOSScrollLayout(); self._container = MacOSContainer(self._layout); self._observation = MacOSScrollObservation(self._layout, self._container.stateNode()); }
 
 	public MacOSViewState stateNode() { return self._container.stateNode(); }
+
+	public bool hasSlotFocus(IView slot) { return MacOSView.hasFocus(slot); }
+
+	public bool resignSlotFocus(IView slot) {
+		var child = (IMacOSView?)slot;
+		return child == null || !child.isOpen() || MacOSViewInput.resignFirstResponder(child.nativeView());
+	}
 
 	public ViewInteractionState interactionState() { return self._container.interactionState(); }
 
@@ -304,6 +354,10 @@ class MacOSScrollView implements IScrollView, IMacOSView {
 	public double fittingWidth() { return self._container.fittingWidth(); }
 
 	public double fittingHeight() { return self._container.fittingHeight(); }
+
+	public double scrollBarThickness() {
+		return NSScroller.scrollerWidthForControlSize(NSControlSizeRegular, NSScrollerStyleLegacy);
+	}
 
 	public void arrange(double x, double y, double width, double height) {
 		var offset = self.offset(); var observation = self._observation; if (observation != null) { observation.beginMutation(); }

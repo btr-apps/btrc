@@ -2,18 +2,21 @@
 //! callback, and the threads that feed it.
 //!
 //! `OwnedBuffer` holds fixed-size buffers whose storage never moves, so a
-//! realtime thread can keep a borrowed pointer. `SPSC` is a bounded queue
+//! realtime thread can keep a borrowed pointer. `RealtimeVoice` prepares
+//! typed processor state and optional planar sample memory together, touching
+//! their backing pages before publication. `SPSC` is a bounded queue
 //! between one producer and one consumer that never locks or allocates after
 //! it is opened, and `MPSC` the same for several producers. `RealtimeClock`
-//! maps a device's frame count to a transport position.
+//! maps a device's frame count to a transport position. `AudioPositions`
+//! shares signed 64-bit positions between callback and control threads.
 //!
-//! Four modules carry multi-channel audio between a callback and the threads
-//! around it. `AudioRing` streams interleaved frames from one writer to one
+//! `PcmPageCache` streams keyed stereo pages into bounded lane rings.
+//! `AudioRing` streams interleaved frames from one writer to one
 //! reader. `AudioTap` lets any thread copy the newest frames a callback
 //! wrote, for meters and scopes, without the callback waiting. `AudioBlockPool`
 //! lends fixed-size blocks of channel buffers that one thread fills and
-//! another returns. `BankSwitch` publishes one of two banks of state to
-//! realtime readers so a control thread can rebuild the other.
+//! another returns. `BankSwitch` publishes one bank of state to realtime
+//! readers while the writer prepares another.
 //!
 //! `RealtimeWorkerPool` runs the tasks of a dependency graph on a fixed set
 //! of realtime worker threads alongside a callback, without allocating,

@@ -1,0 +1,26 @@
+// One Adler-32 state per RFC 1950 stream, independent of chunk boundaries.
+class Adler32 {
+	private unsigned int low = 1u;
+	private unsigned int high = 0u;
+
+	public void reset() {
+		self.low = 1u;
+		self.high = 0u;
+	}
+
+	public void append(Span<const unsigned char> bytes) {
+		size_t i = 0;
+		while (i < bytes.length) {
+			// At most 5552 additions fit before reducing both 32-bit sums.
+			var end = bytes.length - i > (size_t)5552 ? i + (size_t)5552 : bytes.length;
+			for (; i < end; i++) {
+				self.low += (unsigned int)bytes[i];
+				self.high += self.low;
+			}
+			self.low %= 65521u;
+			self.high %= 65521u;
+		}
+	}
+
+	public unsigned int value() { return (self.high << 16) | self.low; }
+}

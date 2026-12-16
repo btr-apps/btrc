@@ -1,0 +1,219 @@
+//! Emit a checked declaration module as a standalone C11 data ABI.
+//! Layout depends only on fixed scalar widths. Every consumer checks it
+//! against its own packing, alignment and atomic storage.
+
+import Library.Core.Text.Strings;
+import ../frontend/Timing.btrc;
+import ../generated/ast/Node.btrc;
+import ../syntax/Literals.btrc;
+
+class AbiLayout {
+	public string name;
+	public int size;
+	public int alignment;
+
+	public AbiLayout(string name, int size, int alignment) {
+		self.name = name;
+		self.size = size;
+		self.alignment = alignment;
+	}
+}
+
+/// Declaration order determines both the permitted references and the
+/// output order. A C rename never changes the type visible to btrc.
+class AbiHeader {
+	private Map<string, AbiLayout> types = {};
+	private Map<string, string> names = {};
+	private Map<string, bool> claimed = {};
+	private Map<string, long long> constants = {};
+	private StringBuilder rows = StringBuilder();
+	private string contract = "error: --emit-abi-header requires fixed-layout structs, scalar typedefs and literal int or uint constants";
+
+	private int width(string name) {
+		if (name == "char" || name == "int8_t" || name == "uint8_t") { return 1; }
+		if (name == "int16_t" || name == "uint16_t") { return 2; }
+		if (name == "int32_t" || name == "uint32_t" || name == "float") { return 4; }
+		if (name == "int64_t" || name == "uint64_t" || name == "double") { return 8; }
+		return 0;
+	}
+
+	private long long aligned(long long size, int alignment) {
+		return (size + alignment - 1) / alignment * alignment;
+	}
+
+	private bool plain(Node t, bool constant, bool field) {
+		return t.isConst == constant && (field || !t.isArray) && t.pointerDepth == 0 &&
+			t.arrayPointerDepth == 0 && !t.isNullable && !t.isVolatile && !t.isStatic &&
+			!t.isExtern && !t.isRegister && !t.isAuto && t.genericArgs().length == 0 &&
+			t.elements().length == 0 && t.genericValue == null;
+	}
+
+	private bool identifier(string name) {
+		if (name.isEmpty() || !Strings.isAlpha(name[0])) { return false; }
+		for (int i = 1; i < name.length; i++) {
+			if (!Strings.isAlnum(name[i]) && name[i] != '_') { return false; }
+		}
+		string reserved = " auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while size_t ptrdiff_t max_align_t wchar_t offsetof NULL ";
+		return !reserved.contains(" " + name + " ");
+	}
+
+	private void projections(Vector<string> keys, Vector<string> aliases) {
+		Map<string, bool> mapped = {};
+		for rule in aliases {
+			int split = rule.indexOf("=");
+			if (split < 0) { throw f"error: invalid --abi-alias '{rule}'"; }
+			string source = rule.substring(0, split);
+			string target = rule.substring(split + 1, rule.length - split - 1);
+			bool prefix = source.endsWith("*") && target.endsWith("*");
+			if (prefix) {
+				source = source.substring(0, source.length - 1);
+				target = target.substring(0, target.length - 1);
+			}
+			if (!self.identifier(source) || !self.identifier(target)) { throw f"error: invalid --abi-alias '{rule}'"; }
+			bool found = false;
+			for key in keys {
+				if (prefix ? !key.startsWith(source) : key != source) { continue; }
+				if (mapped.has(key)) { throw f"error: unmatched or overlapping --abi-alias '{rule}'"; }
+				self.names.put(key, target + key.substring(source.length, key.length - source.length));
+				mapped.put(key, true);
+				found = true;
+			}
+			if (!found) { throw f"error: unmatched or overlapping --abi-alias '{rule}'"; }
+		}
+		for key in keys {
+			string name = self.names.get(key);
+			if (!self.identifier(name) || self.width(name) > 0 || self.claimed.has(name)) {
+				throw f"error: invalid or duplicate ABI name '{name}'";
+			}
+			self.claimed.put(name, true);
+		}
+	}
+
+	private void constant(Node decl) {
+		if (decl.type == null || !self.plain(decl.type, true, false) || decl.isState || decl.isWeak) { throw self.contract; }
+		string base = decl.type.base;
+		bool isUnsigned = base == "unsigned" || base == "unsigned int" || base == "uint";
+		if ((!isUnsigned && base != "int") || decl.initializer == null || decl.initializer.kind != NK_INT_LITERAL) {
+			throw self.contract;
+		}
+		var literal = IntegerLiteral(decl.initializer.raw).details();
+		if (!literal.valid || literal.magnitude > (isUnsigned ? 4294967295ULL : 2147483647ULL)) {
+			throw f"error: ABI constant '{decl.name}' is out of range";
+		}
+		self.constants.put(decl.name, (long long)literal.magnitude);
+		string suffix = isUnsigned ? "u" : "";
+		string name = self.names.get(decl.name);
+		self.rows.append(f"#define {name} {literal.magnitude}{suffix}\n");
+	}
+
+	private void emitTypedef(Node decl, bool atomic) {
+		string base = decl.original.base;
+		int size = self.width(base);
+		if (!self.plain(decl.original, false, false) || size == 0) { throw self.contract; }
+		string name = self.names.get(decl.alias);
+		if (atomic) {
+			if (base != "uint32_t" && base != "uint64_t") {
+				throw f"error: --abi-atomic requires a uint32_t or uint64_t typedef, got '{decl.alias}'";
+			}
+			self.rows.append(f"typedef _Atomic({base}) {name};\n");
+			self.rows.append(f"_Static_assert(_Generic(({base})0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2, \"{name} must be lock-free\");\n");
+		} else {
+			self.rows.append(f"typedef {base} {name};\n");
+		}
+		var layout = AbiLayout(name, size, size);
+		self.types.put(decl.alias, layout);
+		self.assertLayout(layout);
+	}
+
+	private void assertLayout(AbiLayout layout) {
+		self.rows.append(f"_Static_assert(sizeof({layout.name}) == {layout.size} && _Alignof({layout.name}) == {layout.alignment}, \"{layout.name} layout\");\n");
+	}
+
+	private int extent(Node typ, string field) {
+		if (!typ.isArray) { return 1; }
+		Node bound = typ.arraySize;
+		if (bound != null && bound.kind == NK_INT_LITERAL && bound.valueInt > 0) {
+			self.rows.append(f"[{bound.valueInt}]");
+			return bound.valueInt;
+		}
+		if (bound != null && bound.kind == NK_IDENTIFIER && self.constants.has(bound.name)) {
+			long long count = self.constants.get(bound.name);
+			if (count > 0 && count <= 2147483647LL) {
+				self.rows.append("[" + self.names.get(bound.name) + "]");
+				return (int)count;
+			}
+		}
+		throw f"error: ABI field '{field}' needs a positive literal or earlier constant array bound";
+	}
+
+	private void record(Node decl) {
+		if (decl.isForward || decl.isUnion || decl.decorators().length > 0 || decl.fields().length == 0) { throw self.contract; }
+		string name = self.names.get(decl.name);
+		self.rows.append("\ntypedef struct " + name + " {\n");
+		var assertions = StringBuilder();
+		long long size = 0;
+		int alignment = 1;
+		for field in decl.fields() {
+			if (field.kind != NK_FIELD_DEF || field.isFlat || field.isPosition || field.valueNode != null) { throw self.contract; }
+			string key = decl.name + "." + field.name;
+			Node typ = field.type;
+			int width = self.width(typ.base);
+			if ((width == 0 && !self.types.has(typ.base)) || !self.plain(typ, false, true)) {
+				throw f"error: ABI field '{key}' needs a fixed-width scalar or earlier record";
+			}
+			if (!self.identifier(field.name) || self.claimed.has(field.name)) {
+				throw f"error: invalid or conflicting ABI field '{key}'";
+			}
+			AbiLayout layout = width > 0 ? AbiLayout(typ.base, width, width) : self.types.get(typ.base);
+			self.rows.append(f"\t{layout.name} {field.name}");
+			int count = self.extent(typ, key);
+			self.rows.append(";\n");
+			if (layout.alignment > alignment) { alignment = layout.alignment; }
+			long long offset = self.aligned(size, layout.alignment);
+			size = offset + (long long)layout.size * count;
+			if (self.aligned(size, alignment) > 2147483647LL) {
+				throw f"error: ABI record '{decl.name}' exceeds the portable layout limit";
+			}
+			assertions.append(f"_Static_assert(offsetof({name}, {field.name}) == {offset}, \"{name}.{field.name} offset\");\n");
+		}
+		self.rows.append("} " + name + ";\n");
+		var result = AbiLayout(name, (int)self.aligned(size, alignment), alignment);
+		self.types.put("struct " + decl.name, result);
+		self.assertLayout(result);
+		self.rows.append(assertions.toString());
+	}
+
+	public string emit(Vector<Node> declarations, Vector<string> atomics, Vector<string> aliases) {
+		if (declarations.length == 0) { throw self.contract; }
+		Map<string, bool> typedefs = {};
+		Vector<string> keys = [];
+		for decl in declarations {
+			string key;
+			if (decl.kind == NK_TYPEDEF_DECL) {
+				key = decl.alias;
+				typedefs.put(key, true);
+			} else if (decl.kind == NK_VAR_DECL_STMT || decl.kind == NK_STRUCT_DECL) {
+				key = decl.name;
+			} else { throw self.contract; }
+			if (self.names.has(key)) { throw f"error: invalid or duplicate ABI name '{key}'"; }
+			self.names.put(key, key);
+			keys.push(key);
+		}
+		self.projections(keys, aliases);
+		for key in atomics {
+			if (!typedefs.has(key)) { throw f"error: unknown or duplicate --abi-atomic typedef '{key}'"; }
+			typedefs.remove(key);
+		}
+		self.rows.append("#include <limits.h>\n#include <stddef.h>\n#include <stdint.h>\n");
+		if (atomics.length > 0) { self.rows.append("#include <stdatomic.h>\n"); }
+		self.rows.append("\n_Static_assert(CHAR_BIT == 8 && sizeof(int) == 4 && sizeof(float) == 4 && sizeof(double) == 8, \"ABI scalar widths\");\n");
+		for decl in declarations {
+			if (decl.kind == NK_TYPEDEF_DECL) { self.emitTypedef(decl, atomics.contains(decl.alias)); }
+			else if (decl.kind == NK_VAR_DECL_STMT) { self.constant(decl); }
+			else { self.record(decl); }
+		}
+		string body = self.rows.toString();
+		string guard = "BTRC_ABI_" + BtrccFastDigest.digest(body);
+		return f"#ifndef {guard}\n#define {guard}\n\n{body}\n#endif\n";
+	}
+}

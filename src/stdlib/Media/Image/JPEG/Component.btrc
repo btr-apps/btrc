@@ -2,6 +2,8 @@ import Library.Core.Memory.Arena;
 import Library.System.Concurrency.Parallel;
 import Library.System.Concurrency.ParallelWork;
 
+import ../DecodeWindow.btrc;
+import Library.System.Concurrency.Cancellation;
 import ./Huffman.btrc;
 import ./Transform.btrc;
 
@@ -71,6 +73,15 @@ class JPEGComponent {
 	public int visibleWidth;
 	public int visibleHeight;
 	private int sampleBlockEdge = 8;
+	// The entropy scan still traverses the original grid. Reconstruction
+	// only sees blocks needed by the viewport and chroma interpolation.
+	private int _left = 0;
+	private int _top = 0;
+	private int _across;
+	private int _down;
+	private bool _compact = false;
+	private bool _dcOnly = false;
+	private JPEGPlane<unsigned long long>? _nonzero = null;
 	private int maxH;
 	private int maxV;
 
@@ -104,17 +115,79 @@ class JPEGComponent {
 		return (3 * column + adjacent + 8 - (x & 1)) >> 4;
 	}
 
-	public JPEGComponent(int id, int h, int v, int table, int columns, int rows, bool lossless = false, bool wideLossless = false, Arena? scratch = null) {
+	public JPEGComponent(int id, int h, int v, int table, int columns, int rows, bool lossless = false, bool wideLossless = false, Arena? scratch = null,
+			DecodeWindow? window = null, int maxH = 1, int maxV = 1, bool progressive = false, bool dcOnly = false) {
 		self.id = id; self.h = h; self.v = v; self.table = table;
 		self.columns = columns; self.rows = rows;
+		self._across = columns;
+		self._down = rows;
+		if (window != null && !lossless) {
+			// Keep one adjacent chroma sample at each interpolated edge.
+			int padX = h * 2 == maxH ? 1 : 0;
+			int padY = v * 2 == maxV ? 1 : 0;
+			int left = window.x * h / maxH - padX;
+			int top = window.y * v / maxV - padY;
+			int right = ((window.x + window.width - 1) * h / maxH + padX) / 8 + 1;
+			int bottom = ((window.y + window.height - 1) * v / maxV + padY) / 8 + 1;
+			self._left = left > 0 ? left / 8 : 0;
+			self._top = top > 0 ? top / 8 : 0;
+			self._across = (right < columns ? right : columns) - self._left;
+			self._down = (bottom < rows ? bottom : rows) - self._top;
+			self._compact = self._across != columns || self._down != rows;
+		}
+		self._dcOnly = dcOnly;
+		// Only DC contributes to the eighth-size output. For discarded
+		// AC terms, refinement needs to know which positions are nonzero.
+		if ((self._compact || dcOnly) && progressive) {
+			JPEGPlane<unsigned long long> flags = JPEGPlane(columns * rows, "JPEG refinement masks");
+			self._nonzero = flags;
+		}
 		self.lossless = lossless;
 		self.wideLossless = lossless && wideLossless;
 		if (self.wideLossless) { self.samples16 = JPEGComponent.sampleStore16(columns * rows); }
 		else if (lossless) { self.samples = JPEGComponent.sampleStore(columns * rows, scratch); }
-		else { self.coefficients = JPEGComponent.coefficientStore(columns * rows * 64, scratch); }
+		else {
+			int stored = self._across * self._down;
+			self.coefficients = JPEGComponent.coefficientStore(dcOnly ? stored : stored * 64, scratch);
+		}
 		Array<int> precision = Array(64);
 		precision.fill(-1);
 		self.precision = precision;
+	}
+
+	/// Nonnegative offsets address reconstructed blocks. A skipped block
+	/// uses a negative multiple of 64 so adding its zigzag offset keeps
+	/// both its source block number and its position within that block.
+	public int coefficientBase(int x, int y) {
+		if (!self._compact) { return (y * self.columns + x) * 64; }
+		int dx = x - self._left;
+		int dy = y - self._top;
+		if (dx < 0 || dy < 0 || dx >= self._across || dy >= self._down) { return -(y * self.columns + x + 1) * 64; }
+		return (dy * self._across + dx) * 64;
+	}
+
+	/// The entropy reader only tests discarded coefficients for zero.
+	public int scanValue(int offset) {
+		if (offset >= 0) {
+			if (!self._dcOnly) { return self.coefficients.get(offset); }
+			if ((offset & 63) == 0) { return self.coefficients.get(offset >> 6); }
+		}
+		var flags = self._nonzero;
+		if (flags == null) { return 0; }
+		int block = (offset >= 0 ? offset : -offset - 1) >> 6;
+		return (int)((flags.get(block) >> (offset & 63)) & 1ULL);
+	}
+
+	/// Progressive scans add nonzero coefficients but never erase them.
+	public void scanWrite(int offset, int value) {
+		if (offset >= 0) {
+			if (!self._dcOnly) { self.coefficients.set(offset, value); return; }
+			if ((offset & 63) == 0) { self.coefficients.set(offset >> 6, value); return; }
+		}
+		var flags = self._nonzero;
+		if (flags == null || value == 0) { return; }
+		int block = (offset >= 0 ? offset : -offset - 1) >> 6;
+		flags.set(block, flags.get(block) | (1ULL << (offset & 63)));
 	}
 
 	class JPEGPlane<unsigned short> sampleStore16(int count) {
@@ -162,13 +235,20 @@ class JPEGComponent {
 		return packed;
 	}
 
-	public void reconstruct(JPEGTransform transform, int scaleDiv = 1, Arena? scratch = null, bool threaded = false) {
+	public void reconstruct(JPEGTransform transform, int scaleDiv = 1, Arena? scratch = null, bool threaded = false, ICancellationToken? cancel = null) {
+		self._nonzero = null;
 		self.sampleBlockEdge = 8 / scaleDiv;
 		int samplesPerBlock = self.sampleBlockEdge * self.sampleBlockEdge;
-		int blocks = self.columns * self.rows;
+		int blocks = self._across * self._down;
 		self.samples = JPEGComponent.sampleStore(blocks * samplesPerBlock, scratch);
 		int chunks = (blocks + JPEG_RECONSTRUCT_CHUNK - 1) / JPEG_RECONSTRUCT_CHUNK;
-		if (threaded && chunks > 1) {
+		if (cancel != null) {
+			for (int first = 0; first < blocks; first += JPEG_RECONSTRUCT_CHUNK) {
+				if (cancel.requested()) { throw "JPEG decode cancelled"; }
+				int end = first + JPEG_RECONSTRUCT_CHUNK;
+				self.reconstructBlocks(transform, scaleDiv, first, end < blocks ? end : blocks);
+			}
+		} else if (threaded && chunks > 1) {
 			Parallel.forRange(chunks, ParallelBudget.all(), JPEGReconstructWork(self, transform, scaleDiv));
 		} else {
 			self.reconstructBlocks(transform, scaleDiv, 0, blocks);
@@ -184,7 +264,7 @@ class JPEGComponent {
 		int blockCoef[64];
 		unsigned char blockOut[64];
 		for (int block = first; block < end; block++) {
-			var base = block * 64;
+			var base = self._dcOnly ? block : block * 64;
 			int last = scaleDiv == 8 ? 0 : 63;
 			while (last > 0 && self.coefficients.get(base + last) == 0) { last--; }
 			if (last == 0) {
@@ -221,7 +301,7 @@ class JPEGComponent {
 		}
 		if (self.lossless) { return (int)self.samples.get(y * self.columns + x); }
 		int side = self.sampleBlockEdge;
-		var base = ((y / side) * self.columns + x / side) * side * side;
+		var base = ((y / side - self._top) * self._across + x / side - self._left) * side * side;
 		return (int)self.samples.get(base + (y % side) * side + x % side);
 	}
 }

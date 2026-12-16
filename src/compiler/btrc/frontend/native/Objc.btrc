@@ -15,11 +15,69 @@ class ObjcNativeImporter {
 	private NativeBindingState state;
 	private NativeTypeImporter types;
 	private NativeCallbackImporter callbackImporter;
+	private Map<string, NativeNode> resources = {};
+	private Map<string, bool> coreFoundation = {};
+	private Map<string, NativeNode> requiredResources = {};
 
 	public ObjcNativeImporter(NativeBindingState state, NativeTypeImporter types, NativeCallbackImporter callbackImporter) {
 		self.state = state;
 		self.types = types;
 		self.callbackImporter = callbackImporter;
+	}
+
+	/* Keep the checked C typedef independently of the binding order. */
+	public void registerResource(FeNativeResourceBinding resource, NativeNode pointer) {
+		if (self.state.language != "c" || resource.ownership != "reference-counted") { return; }
+		self.resources.put(resource.name, pointer);
+		if (resource.retainFunction == "CFRetain" && resource.releaseFunction == "CFRelease") {
+			self.coreFoundation.put(resource.name, true);
+		}
+	}
+
+	public void validateResources() {
+		for name in self.requiredResources {
+			if (!self.resources.has(name)) { self.state.fail(f"Objective-C bridge requires a selected reference-counted C resource: {name}"); }
+			var pointer = self.resources.get(name);
+			var direct = self.requiredResources.get(name);
+			if (direct.kind == NNK_NATIVE_POINTER) {
+				if (!self.types.resourcePointerAccepts(direct, pointer) || !self.types.resourcePointerAccepts(pointer, direct)) {
+					self.state.fail(f"Objective-C resource pointer does not match its C typedef: {name}");
+				}
+				continue;
+			}
+			var record = self.types.unqualifiedNative(pointer.pointee);
+			if (!self.coreFoundation.has(name) || record.kind != NNK_NATIVE_RECORD_TYPE ||
+				record.tagName != "__" + name.substring(0, name.length - 3) || !self.types.nativeIsConst(pointer.pointee)) {
+				self.state.fail(f"Objective-C bridge requires a compatible Core Foundation resource: {name}");
+			}
+		}
+	}
+
+	/* Object bridges require an exact toll-free pair. A C argument needs
+	 * both the named SDK typedef and a matching pointee. */
+	public Node resourceType(NativeNode native, string name, bool globalValue = false) {
+		var original = self.types.unqualifiedNative(native);
+		string target = FeNativeCallContract.tollFreeClass(name);
+		if (!target.isEmpty()) {
+			if (original.kind != NNK_NATIVE_OBJECTIVE_C_OBJECT || original.name != target || original.protocols.length > 0 || original.classObject) {
+				self.state.fail(f"Objective-C bridge does not match the selected resource: {name}");
+			}
+			for value in original.typeArguments {
+				if (self.types.unqualifiedNative(value).kind != NNK_NATIVE_OBJECTIVE_C_OBJECT) { self.state.fail(f"Objective-C bridge does not match the selected resource: {name}"); }
+			}
+		} else {
+			NativeNode alias = native;
+			while (alias.kind == NNK_NATIVE_QUALIFIED_TYPE) { alias = alias.underlying; }
+			if (globalValue || alias.kind != NNK_NATIVE_ALIAS || alias.name != name || original.kind != NNK_NATIVE_POINTER ||
+				self.types.unqualifiedNative(original.pointee).kind != NNK_NATIVE_RECORD_TYPE) {
+				self.state.fail(f"Objective-C bridge does not match the selected resource: {name}");
+			}
+			if (self.requiredResources.has(name) && self.types.typeIdentity(self.requiredResources.get(name).pointee) != self.types.typeIdentity(original.pointee)) {
+				self.state.fail(f"Objective-C resource pointer does not match its C typedef: {name}");
+			}
+		}
+		self.requiredResources.put(name, original);
+		return self.types.resourceCallType(native, name);
 	}
 
 	/* A C entry naming an SDK-instantiated adapter class, such as
@@ -62,28 +120,21 @@ class ObjcNativeImporter {
 		self.types.add(declaration.name, imported, self.types.declarationIdentity(declaration), "", false, contract, null, false);
 	}
 
-	/* The handle of an Objective-C protocol P: a managed object that conforms
-	 * to P. Its methods are the protocol's selected instance requirements. It
-	 * converts to id unchecked, and `(P?)value` asks conformsToProtocol: (M3,
-	 * native-interop-ownership.md section 2.2). The generated unit spells it
-	 * id<P>. */
-	private FeNativeImportedDeclaration objectiveCProtocol(string name) {
-		string key = self.state.module + "\x1f" + name;
-		bool created = !self.state.typeIdentities.has(key);
-		if (created) {
-			var owner = self.types.node(NK_CLASS_DECL);
-			owner.name = name;
-			owner.isAbstract = true;
-			self.types.add(name, owner, "objective-c-protocol:" + name);
+	/* A parameterless factory returns one ARC-managed object through the Objective-C unit. */
+	public void importFactory(NativeNode declaration) {
+		NativeNode signature = declaration.signature;
+		self.types.requireQualifiedConvention(signature);
+		if (signature.parameters.length > 0 || signature.variadic || self.types.unqualifiedNative(signature.returnType).kind != NNK_NATIVE_OBJECTIVE_C_OBJECT ||
+			!["unspecified", "ns_retained", "ns_not_retained", "ns_autoreleased"].contains(declaration.returnedOwnership)) {
+			self.state.fail("Objective-C header declarations require adapter lowering");
 		}
-		for imported in self.state.declarations {
-			if (imported.module != self.state.module || imported.declaration.name != name) { continue; }
-			if (created) { imported.objectiveCProtocol = true; }
-			if (imported.declaration.kind != NK_CLASS_DECL || imported.language != "objective-c" || !imported.objectiveCProtocol) { self.state.fail(f"conflicting native declaration '{name}'"); }
-			return imported;
-		}
-		self.state.fail(f"missing native protocol '{name}'");
-		return (FeNativeImportedDeclaration)null;
+		Node imported = self.types.node(NK_FUNCTION_DECL);
+		imported.name = declaration.name;
+		imported.returnType = self.types.objectiveCType(signature.returnType, false, "", false, false, true);
+		var contract = FeNativeCallContract();
+		contract.nonnullReturn = !imported.returnType.isNullable;
+		contract.resourceResult = imported.returnType.base;
+		self.types.add(declaration.name, imported, self.types.declarationIdentity(declaration), "", false, contract);
 	}
 
 	public void importObjectiveCMethod(NativeNode declaration) {
@@ -130,16 +181,27 @@ class ObjcNativeImporter {
 		method.access = declaration.classMethod || initializer ? "class" : "public";
 		method.name = Strings.split(declaration.selector, ":").get(0);
 		/* A protocol's instancetype is any conforming class: its result stays id. */
-		method.returnType = self.types.objectiveCType(declaration.signature.returnType, false, declaration.relatedResult && !protocolHandle ? declaration.receiver : "", false, opaqueToken);
+		method.returnType = self.types.objectiveCType(declaration.signature.returnType, false, declaration.relatedResult && !protocolHandle ? declaration.receiver : "", false, opaqueToken, callbacks.length == 0);
+		Map<int, string> resources = {};
+		for index in range(declaration.parameterSemantics.length) {
+			string key = declaration.name + "." + declaration.parameterSemantics.get(index).name;
+			if (!self.state.resourceParameters.has(key)) { continue; }
+			if (callbacks.length > 0 || hidden.has(index)) { self.state.fail("Objective-C resource parameters require a direct method argument"); }
+			resources.put(index, self.state.resourceParameters.get(key));
+			self.state.resourceParameters.remove(key);
+		}
 		for index in range(declaration.signature.parameters.length) {
 			if (hidden.has(index)) { continue; }
+			if (resources.length > 0) { contract.resourceParameters.push(resources.has(index) ? resources.get(index) : ""); }
 			var parameter = self.types.node(NK_PARAM);
 			parameter.name = f"argument{index}";
 			if (callbacks.has(index)) {
 				parameter.type = self.types.node(NK_TYPE_EXPR);
 				/* An instance-scoped instantiated adapter takes its factory. */
 				parameter.type.base = callbacks.get(index).factoryInterface.isEmpty() ? callbacks.get(index).interfaceName : callbacks.get(index).factoryInterface;
-			} else { parameter.type = self.types.objectiveCType(declaration.signature.parameters.get(index), true); }
+			} else if (resources.has(index)) {
+				parameter.type = self.resourceType(declaration.signature.parameters.get(index), resources.get(index));
+			} else { parameter.type = self.types.objectiveCType(declaration.signature.parameters.get(index), true, "", false, false, callbacks.length == 0); }
 			method.paramsMut().push(parameter);
 		}
 		for callback in contract.callbacks {
@@ -184,7 +246,7 @@ class ObjcNativeImporter {
 			scope.type.base = "CallbackScope";
 			method.paramsMut().push(scope);
 		}
-		FeNativeImportedDeclaration imported = protocolHandle ? self.objectiveCProtocol(declaration.receiver) : self.types.objectiveCClass(declaration.receiver);
+		FeNativeImportedDeclaration imported = self.types.objectiveCClass(declaration.receiver, protocolHandle);
 		if (imported.methods.has(method.name)) {
 			if (!self.types.sameCallContract(imported.methods.get(method.name), contract)) { self.state.fail(f"ambiguous Objective-C method projection {declaration.receiver}.{method.name}"); }
 			return;

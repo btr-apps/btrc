@@ -5,6 +5,7 @@
 //! `[native]` sections with full backward compatibility.
 
 import Library.Core.Data.TOML;
+import Library.Core.Text.Glob;
 import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 
@@ -88,12 +89,17 @@ class BinTarget {
 }
 
 /// `[lib.<name>]` library target: a shared library (`.so`, `.dylib` or
-/// `.dll`) that exports the entry's `@export` functions, or a static archive.
+/// `.dll`) that exports the entry's `@export` symbols, or a static archive.
 class LibTarget {
 	public string name;
 	public string entry;
 	/// Whether the library is shared (`kind = "shared"`, the default) or a static archive (`kind = "static"`).
 	public bool shared;
+	/// Test libraries live under build/fixtures and require an explicit target
+	/// or a suite dependency. They never ship in a default application build.
+	public bool fixture = false;
+	/// A host-specific extension such as clap, without the platform lib prefix.
+	public string extension = "";
 	/// `-1` inherit from `[defaults].module_units`, `0` false, `1` true.
 	public int moduleUnitsOverride;
 
@@ -115,6 +121,7 @@ class LibTarget {
 	/// The library's file name on `target`: `lib<name>.so`, `lib<name>.dylib`,
 	/// `<name>.dll` or `lib<name>.a`.
 	public string fileName(string target) {
+		if (!self.extension.isEmpty()) { return f"{self.name}.{self.extension}"; }
 		if (!self.shared) { return f"lib{self.name}.a"; }
 		if (target.startsWith("windows")) { return f"{self.name}.dll"; }
 		if (target.startsWith("macos") || target.startsWith("ios")) { return f"lib{self.name}.dylib"; }
@@ -170,6 +177,9 @@ class ChecksConfig {
 	public bool present;
 	public bool format;
 	public bool pureBtrc;
+	public bool btrcOnly = false;
+	public Vector<KeyValueEntry> legacySources = [];
+	public string nativeSourceHash = "";
 	public Vector<string> pureRoots;
 	public Vector<string> pureAllowPaths;
 	public Vector<string> forbidTokens;
@@ -232,12 +242,141 @@ class DependencyPathEntry {
 	}
 }
 
+/// A workspace-relative package and the names visible to build tools.
+class WorkspaceMember {
+	public string relDir;
+	public string name = "";
+	public bool owned = false;
+	public Vector<string> aliases = [];
+
+	public WorkspaceMember(string relDir) { self.relDir = relDir; }
+
+	public bool matches(string wanted) {
+		return wanted == self.relDir || wanted == self.name || wanted == PathTools.basenameFor(self.relDir, false) || self.aliases.contains(wanted);
+	}
+}
+
+/// Directory ownership for planning, layer checks and cache cleanup. Only the
+/// compiler resolves imports. Membership never adds a dependency edge.
+class WorkspacePackages {
+	public Vector<WorkspaceMember> entries = [];
+	private string rootDir;
+	private Map<string, WorkspaceMember> members = {};
+	private Map<string, string> owners = {};
+
+	public WorkspacePackages(string rootDir) { self.rootDir = rootDir; }
+
+	public void addPattern(string pattern) {
+		for relDir in WorkspacePackages.expandDirGlob(self.rootDir, pattern) { self.add(relDir); }
+	}
+
+	public void add(string path, string alias = "", bool owned = false) {
+		string relDir = WorkspacePackages.normalizeRelPath(path);
+		if (relDir.isEmpty() || relDir == "." || relDir.startsWith("/") || relDir.startsWith("..")) { return; }
+		if (!self.members.has(relDir)) {
+			WorkspaceMember added = WorkspaceMember(relDir);
+			self.members.put(relDir, added);
+			self.entries.push(added);
+		} else if (!owned) {
+			if (!alias.isEmpty()) { self.members.get(relDir).aliases.push(alias); }
+			return;
+		}
+		WorkspaceMember member = self.members.get(relDir);
+		if (!alias.isEmpty()) { member.aliases.push(alias); }
+
+		string dir = PathTools.join(self.rootDir, relDir);
+		string pathToManifest = PathTools.join(dir, "btrc.toml");
+		if (owned && (FileSystem.isSymlink(dir) || FileSystem.isSymlink(pathToManifest))) {
+			throw f"package child '{dir}' must be a direct, non-symlink package";
+		}
+		if (!FileSystem.isFile(pathToManifest)) {
+			if (owned) { throw f"package child '{dir}' is missing btrc.toml"; }
+			return;
+		}
+		if (owned && !member.name.isEmpty()) {
+			member.owned = true;
+			self.registerOwner(member.name, pathToManifest);
+			return;
+		}
+		member.owned = owned;
+		TOMLTable? section = null;
+		try {
+			section = ManifestToml.optionalTable(TOMLDocument.load(pathToManifest), "package");
+		} catch (string error) {
+			// A loose workspace glob can name a directory without a valid package.
+			if (owned) { throw error; }
+			return;
+		}
+		if (section == null) {
+			if (owned) { throw f"{pathToManifest}: missing [package]"; }
+			return;
+		}
+		member.name = ManifestToml.optionalString(section, "name", "").trim();
+		if (owned && member.name.isEmpty()) { throw f"{pathToManifest}: missing [package].name"; }
+		self.addChildren(relDir, member.name, section, owned);
+	}
+
+	private void registerOwner(string name, string path) {
+		if (self.owners.has(name) && self.owners.get(name) != path) {
+			throw f"duplicate package identity '{name}' in '{self.owners.get(name)}' and '{path}'";
+		}
+		self.owners.put(name, path);
+	}
+
+	public void addChildren(string parent, string name, TOMLTable section, bool owned = false) {
+		if (!owned && section.entry("children") == null) { return; }
+		self.registerOwner(name, section.source);
+		Map<string, bool> seen = {};
+		for child in ManifestToml.optionalStringArray(section, "children") {
+			bool valid = !child.isEmpty();
+			for (int i = 0; i < child.length; i++) {
+				char c = child[i];
+				if (c != '_' && !Strings.isAlpha(c) && (i == 0 || !Strings.isDigit(c))) { valid = false; }
+			}
+			if (!valid) { throw f"{section.source}: package.children must be an ASCII identifier, found '{child}'"; }
+			if (seen.has(child)) { throw f"{section.source}: package.children duplicates child '{child}'"; }
+			seen.put(child, true);
+			self.add(parent.isEmpty() ? child : f"{parent}/{child}", "", true);
+		}
+	}
+
+	class string normalizeRelPath(string path) {
+		string clean = path.trim().replace("\\", "/");
+		while (clean.startsWith("./")) { clean = clean.substring(2, clean.length - 2); }
+		while (clean.length > 1 && clean.endsWith("/")) { clean = clean.substring(0, clean.length - 1); }
+		return clean;
+	}
+
+	class Vector<string> expandDirGlob(string rootDir, string pattern) {
+		Vector<string> result = [];
+		string norm = WorkspacePackages.normalizeRelPath(pattern);
+		if (norm.isEmpty()) { return result; }
+		int slash = Strings.rfind(norm, "/");
+		string parentRel = slash >= 0 ? norm.substring(0, slash) : ".";
+		string leafPat = slash >= 0 ? norm.substring(slash + 1, norm.length - slash - 1) : norm;
+		string parentFull = parentRel == "." ? rootDir : PathTools.join(rootDir, parentRel);
+		if (!FileSystem.isDir(parentFull)) { return result; }
+		Vector<string> entries = FileSystem.listDir(parentFull);
+		entries.sort();
+		for name in entries {
+			if (name.startsWith(".")) { continue; }
+			if (!Glob.matches(leafPat, name)) { continue; }
+			string rel = parentRel == "." ? name : f"{parentRel}/{name}";
+			if (FileSystem.isDir(PathTools.join(rootDir, rel))) {
+				result.push(rel);
+			}
+		}
+		return result;
+	}
+}
+
 /// Parsed and validated declarative workspace manifest (`btrc.toml`).
 class WorkspaceManifest {
 	public string manifestPath;
 	public string rootDir;
 	public int manifestVersion;
 	public string packageName;
+	private TOMLTable? composition = null;
 	public WorkspaceConfig workspace;
 	public DefaultsConfig defaults;
 	/// The `[build]` table, or its defaults.
@@ -269,6 +408,19 @@ class WorkspaceManifest {
 		self.dependencyPaths = [];
 		self.bundle = null;
 		self.update = UpdateConfig();
+	}
+
+	/// Cache cleanup follows ownership only. Optimizations and layers may also
+	/// refer to local dependencies by their manifest aliases.
+	public WorkspacePackages packages(bool includeDependencies) {
+		WorkspacePackages result = WorkspacePackages(self.rootDir);
+		TOMLTable? section = self.composition;
+		if (section != null) { result.addChildren("", self.packageName, section); }
+		for pattern in self.workspace.members { result.addPattern(pattern); }
+		if (includeDependencies) {
+			for dep in self.dependencyPaths { result.add(dep.path, dep.alias); }
+		}
+		return result;
 	}
 
 	/// The bundle to package: `[bundle]`, else the one `[bin.*]` target with legacy
@@ -492,6 +644,7 @@ class WorkspaceManifest {
 		TOMLTable? pkgTable = ManifestToml.optionalTable(root, "package");
 		if (pkgTable != null) {
 			manifest.packageName = ManifestToml.optionalString(pkgTable, "name", "");
+			if (pkgTable.entry("children") != null) { manifest.composition = pkgTable; }
 		}
 
 		// Optional standard [dependencies] path entries (used to map package aliases to layers).
@@ -597,7 +750,7 @@ class WorkspaceManifest {
 		for named in libTables {
 			TOMLTable lt = named.table;
 			string sectionLabel = f"[lib.{named.name}]";
-			ManifestToml.rejectUnknownKeys(lt, ["entry", "kind", "module_units"], sectionLabel);
+			ManifestToml.rejectUnknownKeys(lt, ["entry", "kind", "module_units", "extension", "fixture"], sectionLabel);
 			string entry = ManifestToml.requireNonEmptyString(lt, "entry", sectionLabel);
 			WorkspaceManifest.validateSafeRelativePath(entry, f"{lt.source}:{lt.line}", f"{sectionLabel}.entry");
 			string kind = ManifestToml.optionalString(lt, "kind", "shared");
@@ -615,6 +768,22 @@ class WorkspaceManifest {
 				throw f"{lt.source}:{lt.line}: {sectionLabel} has the name of a [bin] target";
 			}
 			LibTarget target = LibTarget(named.name, entry, kind == "shared");
+			target.fixture = ManifestToml.optionalBool(lt, "fixture", false);
+			target.extension = ManifestToml.optionalString(lt, "extension", "");
+			if (!target.extension.isEmpty()) {
+				if (!target.shared) { throw f"{lt.source}:{lt.line}: {sectionLabel}.extension requires a shared library"; }
+				for ch in target.extension {
+					if (!Strings.isAlnum(ch)) { throw f"{lt.source}:{lt.line}: {sectionLabel}.extension must contain only letters or digits"; }
+				}
+			}
+			for other in manifest.libs {
+				if (other.fixture != target.fixture) { continue; }
+				for platform in ["macos", "linux", "windows"] {
+					if (other.fileName(platform).toLower() == target.fileName(platform).toLower()) {
+						throw f"{lt.source}:{lt.line}: {sectionLabel} and [lib.{other.name}] have the same output on {platform}";
+					}
+				}
+			}
 			target.moduleUnitsOverride = ManifestToml.optionalBoolTriState(lt, "module_units");
 			manifest.libs.push(target);
 		}
@@ -674,8 +843,8 @@ class WorkspaceManifest {
 			suite.unsetEnv = ManifestToml.optionalStringArray(tt, "unset_env");
 			suite.dependsOn = ManifestToml.optionalStringArray(tt, "depends_on");
 			for depBin in suite.dependsOn {
-				if (manifest.findBin(depBin) == null) {
-					throw f"{tt.source}:{tt.line}: {sectionLabel}.depends_on references unknown binary '{depBin}'";
+				if (manifest.findBin(depBin) == null && manifest.findLib(depBin) == null) {
+					throw f"{tt.source}:{tt.line}: {sectionLabel}.depends_on references unknown build target '{depBin}'";
 				}
 			}
 			suite.timeoutSeconds = ManifestToml.optionalPositiveInt(tt, "timeout_seconds", suite.timeoutSeconds);
@@ -688,6 +857,9 @@ class WorkspaceManifest {
 			ManifestToml.rejectUnknownKeys(checksTable, [
 				"format",
 				"pure_btrc",
+				"btrc_only",
+				"legacy_sources",
+				"native_source_hash",
 				"pure_roots",
 				"pure_allow_paths",
 				"forbid_tokens",
@@ -701,6 +873,11 @@ class WorkspaceManifest {
 			manifest.checks.present = true;
 			manifest.checks.format = ManifestToml.optionalBool(checksTable, "format", true);
 			manifest.checks.pureBtrc = ManifestToml.optionalBool(checksTable, "pure_btrc", true);
+			manifest.checks.btrcOnly = ManifestToml.optionalBool(checksTable, "btrc_only", false);
+			manifest.checks.legacySources = ManifestToml.optionalStringTable(checksTable, "legacy_sources");
+			manifest.checks.nativeSourceHash = ManifestToml.optionalString(checksTable, "native_source_hash");
+			if (!manifest.checks.btrcOnly && !manifest.checks.legacySources.isEmpty()) { throw "[checks.legacy_sources] requires btrc_only"; }
+			if ((manifest.checks.btrcOnly || !manifest.checks.nativeSourceHash.isEmpty()) && !manifest.checks.pureBtrc) { throw "Source restrictions require pure_btrc"; }
 			manifest.checks.pureRoots = ManifestToml.optionalStringArray(checksTable, "pure_roots");
 			manifest.checks.pureAllowPaths = ManifestToml.optionalStringArray(checksTable, "pure_allow_paths");
 			manifest.checks.forbidTokens = ManifestToml.optionalStringArray(checksTable, "forbid_tokens");

@@ -1,0 +1,667 @@
+import Library.Core.Collections.Map;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.Signal;
+import Library.Media.DSP.StudioAutomation;
+import Library.Media.DSP.EffectCatalog;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.EffectCurve;
+import Library.Media.DSP.EffectLanes;
+import Library.Media.DSP.StereoMixer;
+import Library.Media.DSP.PedalCabinet;
+import Library.Media.DSP.PedalChain;
+import Library.Media.DSP.PedalChainPreset;
+import Library.Media.DSP.PedalMotion;
+import Library.Media.DSP.PedalVoice;
+import Library.Media.DSP.RealtimeCompressor;
+import Library.Media.DSP.RealtimeDeEsser;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeNeuralAmp;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGate;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.MIDI.TempoMap;
+import Library.Media.Realtime.RealtimeClock;
+import Library.Media.Realtime.RealtimeVoice;
+
+// Use ordinary integer remainder on the control thread as an independent
+// reference for the callback clock, including long preroll.
+int boundaries() {
+	long long first = -9223372036854775807LL - 1LL;
+	long long positions[12] = {first, first + 1LL, -9007199254740993LL, -33LL, -1LL, 0LL, 1LL, 31LL, 32LL, 33LL, 9007199254740993LL, 9223372036854775807LL};
+	int sizes[6] = {1, 3, 32, 127, 4095, 2147483647};
+	if (EffectCurve.framesUntilBoundary(-9LL, 0) != 0 || EffectCurve.boundaryFrame(-9LL, -1) != -9LL) { return 32; }
+	for (int i = 0; i < 12; i++) {
+		long long frame = positions[i];
+		for (int j = 0; j < 6; j++) {
+			int quantum = sizes[j];
+			int offset = (int)(frame % (long long)quantum);
+			if (offset < 0) { offset += quantum; }
+			long long aligned = frame < first + (long long)offset ? first : frame - (long long)offset;
+			if (EffectCurve.framesUntilBoundary(frame, quantum) != quantum - offset) { return 33; }
+			if (EffectCurve.boundaryFrame(frame, quantum) != aligned) { return 34; }
+		}
+	}
+	return 0;
+}
+
+@realtime
+int blockClock(struct EffectCurveView view, long long base) {
+	struct EffectCurveCursor cursor = {};
+	int sizes[5] = {1, 17, 31, 127, 257};
+	for (int i = 0; i < 5; i++) {
+		// Start and wrap in the middle of different 32-frame intervals.
+		int position = 19;
+		for (int block = 0; block < 41; block++) {
+			int frames = sizes[i];
+			int remain = frames;
+			for (int run = 0; run < frames; run++) {
+				if (remain == 0) { break; }
+				long long frame = base + (long long)position;
+				int count = EffectCurve.framesUntilBoundary(frame, 32);
+				if (count > remain) { count = remain; }
+				if (count > 429 - position) { count = 429 - position; }
+				if (count <= 0) { return 35; }
+				long long aligned = EffectCurve.boundaryFrame(frame, 32);
+				float control = EffectCurve.value(view, base + ((aligned - base) >> 5), &cursor);
+				for (int j = 0; j < count; j++) {
+					long long tick = base + (long long)((position + j) >> 5);
+					if (control != EffectCurve.value(view, tick)) { return 36; }
+				}
+				position += count;
+				if (position == 429) { position = 19; }
+				remain -= count;
+			}
+			if (remain != 0) { return 37; }
+		}
+	}
+	return 0;
+}
+
+@realtime
+int scheduled(long long base) {
+	long long events[4] = {base + 5LL, base + 5LL, base + 13LL, base + 29LL};
+	Span<long long> starts = Span(events);
+	struct EffectRamp snapshots[4] = {};
+	EffectControls.setTarget(&snapshots[1], 1.0f, 17);
+	snapshots[2] = snapshots[1];
+	EffectControls.advance(&snapshots[2], 8LL);
+	EffectControls.setTarget(&snapshots[2], -1.0f, 11);
+	EffectControls.reset(&snapshots[3], -1.0f);
+	EffectControls.setTarget(&snapshots[3], 0.5f, 7);
+
+	// A contiguous bounce serves as the reference for narrow callbacks,
+	// interrupted ramps, duplicate events and later random-access starts.
+	float reference[48];
+	struct EffectRamp direct = {};
+	for (int i = 0; i < 48; i++) {
+		if (i == 5) { EffectControls.setTarget(&direct, 1.0f, 17); }
+		if (i == 13) { EffectControls.setTarget(&direct, -1.0f, 11); }
+		if (i == 29) { EffectControls.setTarget(&direct, 0.5f, 7); }
+		reference[i] = EffectControls.next(&direct);
+	}
+	struct EffectAutomationCursor cursor = {};
+	struct EffectRamp live = {};
+	int launch[8] = {0, 5, 6, 21, 35, 17, 1, 9};
+	int lengths[8] = {5, 1, 15, 14, 13, 7, 8, 27};
+	for (int i = 0; i < 8; i++) {
+		int position = launch[i];
+		int left = lengths[i];
+		for (int part = 0; part < 4; part++) {
+			if (left <= 0) { break; }
+			var run = EffectAutomation.follow(starts, &cursor, i < 7 ? 1 : 2, base + (long long)position, left);
+			if (run.frames <= 0 || run.frames > left || run.snapshot == 0) { return 38; }
+			if (cursor.discontinuity != (part == 0 && (i == 0 || i == 5 || i == 6))) { return 39; }
+			if (cursor.restoreInitial) { EffectControls.reset(&live, 0.0f); }
+			if (run.snapshot >= 0) {
+				live = snapshots[run.snapshot];
+				EffectControls.advance(&live, cursor.elapsed);
+			}
+			if (i == 7 && part == 0 && (run.snapshot != 1 || cursor.elapsed != 4LL)) { return 40; }
+			int frames = run.frames;
+			for (int j = 0; j < frames; j++) {
+				if (EffectControls.next(&live) != reference[position + j]) { return 41; }
+			}
+			position += frames;
+			left -= frames;
+		}
+		if (left != 0) { return 42; }
+	}
+	var empty = EffectAutomation.follow(starts, &cursor, 3, 0LL, 0);
+	if (empty.frames != 0 || cursor.generation != 2 || cursor.nextFrame != base + 36LL) { return 43; }
+	var preroll = EffectAutomation.follow(starts, &cursor, 3, -3LL, 8);
+	if (preroll.frames != 3 || !cursor.restoreInitial || !cursor.discontinuity || cursor.nextFrame != 0LL) { return 44; }
+	var end = EffectAutomation.follow(starts, &cursor, 3, 9223372036854775807LL, 8);
+	if (end.frames != 1 || end.snapshot != 3 || cursor.active) { return 45; }
+	EffectControls.reset(&direct, 0.0f);
+	EffectControls.setTarget(&direct, 1.0f, 1073741824);
+	if (EffectControls.advance(&direct, 536870912LL) != 0.5f) { return 46; }
+	if (EffectControls.advance(&direct, 9223372036854775807LL) != 1.0f || direct.remaining != 0) { return 47; }
+	float peak = uintBitsToFloat(0x7f7fffffu);
+	EffectControls.reset(&direct, -peak);
+	EffectControls.setTarget(&direct, peak, 2);
+	if (EffectControls.next(&direct) != 0.0f || EffectControls.next(&direct) != peak) { return 48; }
+	return 0;
+}
+
+@realtime
+int seek(struct EffectCurveView a, struct EffectCurveView b, long long start) {
+	struct EffectCurveCursor cursor = {};
+	if (EffectCurve.value(a, start - 1LL, &cursor) != 0.0f) { return 1; }
+	if (EffectCurve.value(a, start + 2LL, &cursor) != 0.5f || cursor.generation != a.generation) { return 2; }
+	// A hold stays on the old value through the interior right knot.
+	if (EffectCurve.value(a, start + 8LL, &cursor) != 1.0f) { return 3; }
+	if (EffectCurve.value(a, start + 9LL, &cursor) != -0.6875f) { return 4; }
+	if (EffectCurve.value(a, start + 12LL, &cursor) != 1.0f || EffectCurve.value(a, start + 15LL) != 1.0f) { return 5; }
+	if (EffectCurve.value(a, start + 1LL, &cursor) != 0.25f) { return 6; }
+	if (EffectCurve.value(b, 5LL, &cursor) != 1.0f || cursor.generation != b.generation) { return 7; }
+	if (EffectCurve.value(b, 6LL, &cursor) != 3.0f) { return 8; }
+	int offset = 0;
+	for (int i = 0; i < 97; i++) {
+		long long t = start + (long long)offset;
+		if (EffectCurve.value(a, t) != EffectCurve.value(a, t, &cursor)) { return 9; }
+		offset += 7;
+		if (offset >= 13) { offset -= 13; }
+	}
+	return 0;
+}
+
+int curves() {
+	long long start = 1099511627776LL;
+	var a = EffectCurve(4, 11);
+	try { a.view(); return 10; } catch (string reason) {}
+	try { a.setPoint(1, start, 0.0f, 0); return 11; } catch (string reason) {}
+	a.setPoint(0, start, 0.0f, 0);
+	try { a.setPoint(1, start - 1LL, 1.0f, 1); return 12; } catch (string reason) {}
+	try { a.setPoint(1, start, uintBitsToFloat(0x7f800000u), 0); return 13; } catch (string reason) {}
+	try { a.setPoint(1, start, 1.0f, 3); return 14; } catch (string reason) {}
+	a.setPoint(1, start + 4LL, 1.0f, 1);
+	a.setPoint(2, start + 8LL, -1.0f, 2);
+	a.setPoint(3, start + 12LL, 1.0f, 0);
+	var b = EffectCurve(4, 12);
+	b.setPoint(0, 0LL, 0.0f, 0);
+	b.setPoint(1, 5LL, 1.0f, 1);
+	b.setPoint(2, 5LL, 2.0f, 0);
+	b.setPoint(3, 10LL, 7.0f, 0);
+	// Subtracting the starting value loses the exact endpoint in float32.
+	var wide = EffectCurve(3);
+	wide.setPoint(0, 0LL, 1.0e20f, 2);
+	wide.setPoint(1, 2LL, 0.125f, 0);
+	wide.setPoint(2, 4LL, 1.0f, 0);
+	if (EffectCurve.value(wide.view(), 2LL) != 0.125f) { return 49; }
+	var left = a.view();
+	var right = b.view();
+	try { b.setPoint(0, 0LL, 0.0f, 0); return 15; } catch (string reason) {}
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = seek(left, right, start);
+	if (result == 0) { result = blockClock(left, start); }
+	if (result == 0) { result = scheduled(start); }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 16; }
+	return result;
+}
+
+// Ensure all numeric constructors are valid transitive callback calls.
+@realtime
+int studio(int rate) {
+	float amp[6] = {4.0f, 2.5f, 0.7f, 2.0f, 0.0f, 0.6f};
+	float levels[6] = {-30.0f, 6.0f, 0.5f, 2.0f, 80.0f, -55.0f};
+	float dynamics[9] = {-24.0f, 3.0f, 1.0f, 150.0f, 3.0f, 5.0f, 0.75f, 1.0f, 120.0f};
+	float limit[3] = {-1.0f, 25.0f, 2.0f};
+	float sweep[5] = {1.0f, 0.75f, 0.3f, 0.25f, 0.5f};
+	float echo[8] = {800.0f, 3.0f, 1.0f, 0.5f, 8500.0f, 80.0f, 0.25f, 0.3f};
+	float tank[6] = {3.0f, 0.8f, 15.0f, 0.5f, 0.4f, 2.0f};
+	var drive = StudioAutomation.drive(rate, &amp[0]);
+	var gate = StudioAutomation.gate(rate, &levels[0]);
+	var comp = StudioAutomation.compressor(rate, &dynamics[0]);
+	var limiter = StudioAutomation.limiter(rate, &limit[0]);
+	var mod = StudioAutomation.modulation(rate, &sweep[0], 0);
+	var delay = StudioAutomation.delay(rate, &echo[0], 500.0f, 2400);
+	var room = StudioAutomation.reverb(rate, &tank[0], 0, 0, 0);
+	if (drive.outputGain != 1.0f || gate.closeThreshold != -36.0f || !comp.highPass || comp.mix != 0.75f) { return 17; }
+	if (limiter.inputGain <= 1.0f || mod.mode != 1 || mod.mix != 0.5f || room.model != REVERB_IMPULSE) { return 18; }
+	if (!delay.pingPong || delay.frames != 2400.0f || room.mix != 0.4f || room.impulsePreset != 2 || StudioImpulse.frames(room.impulsePreset) != 256) { return 19; }
+	if (StudioDelay.resolvedTime(800.0f, 3, 500.0f, true) != 375.0f || StudioDelay.resolvedTime(800.0f, 1, 3000.0f, false) != 2400.0f) { return 27; }
+	// Ring taps and gate holds round up. The user transition rounds to nearest.
+	var tap = RealtimeDelay.pedalRealtime(44101, 1, 0, 0);
+	var pedalGate = RealtimeGate.pedalRealtime(44101, 30, 2, 80);
+	if (tap.frames != 45 || pedalGate.holdFrames != 2647 || PedalChain.rampFrames(44101) != 529) { return 50; }
+	return 0;
+}
+
+// The rack's numeric callback layout is independent of editor order.
+// Rebuild the same plan from the named preset to catch crossed lanes,
+// including parameters with identical units or identical defaults.
+bool studioPlanMatches(EffectPreset preset, float* v, int rate) {
+	string model = preset.model();
+	if (model == EffectModels.studioCompressor()) {
+		var p = RealtimeCompressor.fromPreset(rate, preset, true);
+		var a = StudioAutomation.compressor(rate, v);
+		return a.fast && a.thresholdDb == p.thresholdDb && a.ratio == p.ratio && a.attackPole == p.attackPole && a.releasePole == p.releasePole
+			&& a.kneeDb == p.kneeDb && a.makeupGain == p.makeupGain && a.mix == p.mix && a.mode == p.mode && a.highPass == p.highPass && a.filter.a1 == p.filter.a1;
+	}
+	if (model == EffectModels.studioGate()) {
+		var p = RealtimeGate.fromPreset(rate, preset, true);
+		var a = StudioAutomation.gate(rate, v);
+		return a.scale == p.scale && a.openThreshold == p.openThreshold && a.closeThreshold == p.closeThreshold && a.holdFrames == p.holdFrames
+			&& a.gainAttack == p.gainAttack && a.gainRelease == p.gainRelease && a.floorGain == p.floorGain;
+	}
+	if (model == EffectModels.studioDeEsser()) {
+		var p = RealtimeDeEsser.fromPreset(rate, preset);
+		var a = StudioAutomation.deEsser(rate, v);
+		return a.detector.g == p.detector.g && a.low.g == p.low.g && a.high.g == p.high.g && a.split == p.split
+			&& a.threshold == p.threshold && a.range == p.range && a.attack == p.attack && a.releasePole == p.releasePole;
+	}
+	if (model == EffectModels.studioLimiter()) {
+		var p = RealtimeLimiter.fromPreset(rate, preset, true);
+		var a = StudioAutomation.limiter(rate, v);
+		return a.fast && a.inputGain == p.inputGain && a.releasePole == p.releasePole && a.ceiling == p.ceiling;
+	}
+	if (model == EffectModels.studioGainPan()) {
+		var p = RealtimeGainPan.fromPreset(rate, preset);
+		var a = StudioAutomation.gainPan(rate, v);
+		return p.left == a.left && p.right == a.right && p.mono == a.mono && p.pole == a.pole;
+	}
+	if (model == EffectModels.studioNeuralAmp()) {
+		var p = RealtimeNeuralAmp.fromPreset(rate, preset);
+		var a = StudioAutomation.neuralAmp(rate, v);
+		return p.drive == a.drive && p.tone == a.tone && p.sag == a.sag && p.cabMix == a.cabMix && p.outputGain == a.outputGain
+			&& p.sagPole == a.sagPole && p.toneAlpha == a.toneAlpha && p.dcPole == a.dcPole && p.pole == a.pole;
+	}
+	if (model == EffectModels.studioTape()) {
+		var p = RealtimeTape.fromPreset(rate, preset);
+		var a = StudioAutomation.tape(rate, v);
+		return p.saturation == a.saturation && p.outputGain == a.outputGain && p.dcPole == a.dcPole && p.pole == a.pole;
+	}
+	if (model == EffectModels.studioDrive()) {
+		var p = RealtimeDrive.fromPreset(rate, preset, true);
+		var a = StudioAutomation.drive(rate, v);
+		return a.fast && a.model == p.model && a.cab == p.cab && a.drive == p.drive && a.toneG == p.toneG && a.outputGain == p.outputGain && a.mix == p.mix;
+	}
+	if (model == EffectModels.studioModulation()) {
+		var p = RealtimeModulation.fromPreset(rate, preset, true, 3800);
+		var a = StudioAutomation.modulation(rate, v, 3800);
+		return a.fast && a.mode == p.mode && a.depth == p.depth && a.phaseStep == p.phaseStep && a.feedback == p.feedback && a.mix == p.mix && a.maxDelayFrames == p.maxDelayFrames;
+	}
+	if (model == EffectModels.studioReverb()) {
+		var p = RealtimeReverb.fromPreset(rate, preset);
+		var a = StudioAutomation.reverb(rate, v, 0, 0, 0);
+		return a.model == p.model && a.preDelay == p.preDelay && a.mix == p.mix && a.damping == p.damping && a.gain[0] == p.gain[0];
+	}
+	if (model == EffectModels.studioDelay()) {
+		float ms = StudioDelay.resolvedTime(preset.getParameter("delay_ms"), preset.integer("sync_division"), 500.0f, true);
+		var p = StudioDelay.fromPreset(rate, preset, ms * 0.001f * (float)rate, true);
+		var a = StudioAutomation.delay(rate, v, 500.0f, rate * 2);
+		return a.frames == p.frames && a.pingPong == p.pingPong && a.feedback == p.feedback && a.mix == p.mix && a.ducking == p.ducking
+			&& a.lowPass == p.lowPass && a.highPass == p.highPass && a.glidePole == p.glidePole && a.gainPole == p.gainPole && !a.separateMix;
+	}
+	return false;
+}
+
+int studioFields() {
+	for model in EffectCatalog.models() {
+		if (!model.startsWith("studio.")) { continue; }
+		var preset = EffectCatalog.preset(model, true);
+		var keys = StudioAutomation.fields(model);
+		if (keys.length != preset.controlCount()) { return 28; }
+		Map<string, bool> seen = {};
+		for key in keys {
+			if (seen.has(key) || preset.indexOf(key) < 0) { return 29; }
+			seen.put(key, true);
+		}
+		var storage = new RealtimeVoice<float>(keys.length);
+		var values = storage.state();
+		for (int i = 0; i < keys.length; i++) {
+			string key = keys.get(i);
+			preset.setPosition(key, key.endsWith("_enabled") ? 1.0f : 0.2f + 0.01f * (float)i);
+			values[i] = preset.getParameter(key);
+		}
+		if (model != EffectModels.studioEq()) {
+			if (!studioPlanMatches(preset, values, 44100)) { return 51; }
+			// Exercise manual delay time as well as the synced tap. Use an
+			// exact half choice to cover saved fractional automation values.
+			if (model == EffectModels.studioDelay()) {
+				preset.setParameter("sync_division", 0.0f);
+				preset.setParameter("mode", 0.5f);
+				for (int i = 0; i < keys.length; i++) { values[i] = preset.getParameter(keys.get(i)); }
+			}
+			if (!studioPlanMatches(preset, values, 96000)) { return 52; }
+			continue;
+		}
+		struct RealtimeEqParams bands[STUDIO_EQ_BANDS] = {};
+		unsigned long long before = RuntimeCounters.allocations();
+		StudioAutomation.eq(48000, values, &bands[0]);
+		if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 30; }
+		for (int band = 0; band < STUDIO_EQ_BANDS; band++) {
+			var p = RealtimeEq.fromPreset(48000, preset, band, true);
+			if (p.g != bands[band].g || p.k != bands[band].k || p.m0 != bands[band].m0 || p.m1 != bands[band].m1 || p.m2 != bands[band].m2) { return 31; }
+		}
+	}
+	return 0;
+}
+
+// The keyed preset builders serve as independent checks of the numeric
+// control order. Each position uses a different part of its own range.
+bool keyed(EffectPreset preset, struct PedalEdit* e) {
+	int rate = e->sampleRate;
+	if (e->kind == PEDAL_STAGE_GATE) {
+		var p = RealtimeGate.fromPreset(rate, preset);
+		return p.openThreshold == e->pair.gate.openThreshold && p.detectorAttack == e->pair.gate.detectorAttack && p.detectorRelease == e->pair.gate.detectorRelease;
+	}
+	if (e->kind == PEDAL_STAGE_COMPRESSOR) {
+		var p = RealtimeCompressor.pedalFromPreset(rate, preset);
+		return p.threshold == e->pair.compressor.threshold && p.slope == e->pair.compressor.slope && p.makeup == e->pair.compressor.makeup && p.attackPole == e->pair.compressor.attackPole && p.releasePole == e->pair.compressor.releasePole;
+	}
+	if (e->kind == PEDAL_STAGE_DRIVE) {
+		var p = RealtimeDrive.fromPreset(rate, preset);
+		return p.model == e->pair.drive.model && p.drive == e->pair.drive.drive && p.outputGain == e->pair.drive.outputGain && p.toneG == e->pair.drive.toneG && p.mix == e->pair.drive.mix;
+	}
+	if (e->kind == PEDAL_STAGE_EQ) {
+		var p = RealtimeEq.fromPreset(rate, preset);
+		return p.m0 == e->pair.eq.m0 && p.m1 == e->pair.eq.m1 && p.m2 == e->pair.eq.m2;
+	}
+	if (e->kind == PEDAL_STAGE_LIMITER) {
+		var p = RealtimeLimiter.pedalFromPreset(rate, preset);
+		return p.ceiling == e->pair.limiter.ceiling && p.releaseStep == e->pair.limiter.releaseStep;
+	}
+	if (e->kind == PEDAL_STAGE_CABINET) {
+		var p = PedalCabinet.fromPreset(rate, preset);
+		return PedalCabinet.same(&p, &e->cabinet);
+	}
+	if (e->kind == PEDAL_STAGE_DELAY) {
+		var p = RealtimeDelay.fromPreset(rate, preset);
+		return p.frames == e->delay.frames && p.feedback == e->delay.feedback && p.mix == e->delay.mix;
+	}
+	if (e->kind == PEDAL_STAGE_REVERB) {
+		var p = RealtimeReverb.fromPreset(rate, preset);
+		return p.gain[0] == e->reverb.gain[0] && p.damping == e->reverb.damping && p.mix == e->reverb.mix;
+	}
+	if (e->kind == PEDAL_STAGE_SWEEP) {
+		var p = RealtimeModulation.fromPreset(rate, preset);
+		return p.mode == e->sweep.mode && p.phaseStep == e->sweep.phaseStep && p.rotationSine == e->sweep.rotationSine && p.depth == e->sweep.depth && p.feedback == e->sweep.feedback && p.mix == e->sweep.mix;
+	}
+	if (e->kind == PEDAL_STAGE_MOTION) {
+		var p = PedalMotion.fromPreset(rate, preset);
+		return p.kind == e->motion.kind && p.ds == e->motion.ds && p.mix == e->motion.mix && p.level == e->motion.level && p.amount == e->motion.amount && p.phaserMinimum == e->motion.phaserMinimum;
+	}
+	return false;
+}
+
+int pedals() {
+	for model in EffectCatalog.models() {
+		if (!model.startsWith("pedal.")) { continue; }
+		var editor = PedalChainPreset(PedalChain.toJson([EffectCatalog.preset(model)]));
+		var owner = editor.prepare(48000, 2147483647);
+		var chain = owner.view();
+		var bank = editor.prepareStage(48000, 0);
+		var edit = bank;
+		struct PedalChanges changes = {};
+		for (int i = 0; i < editor.controlCount(); i++) {
+			var control = editor.controlAt(i);
+			int local = editor.localIndex(i);
+			float value = control.minimum + (control.maximum - control.minimum) * (float)(i + 1) / 7.0f;
+			if (i == edit.controlCount) { value = 1.0f; }
+			if (model == "pedal.eq" && i == 0) { value = -10.5f; }
+			editor.setParameter(control.id, value);
+			changes.fields |= 1 << local;
+			changes.values[local] = value;
+			unsigned long long before = RuntimeCounters.allocations();
+			if (!PedalChain.automate(&edit, local, value) || RuntimeCounters.allocationsSince(before) != 0ULL) { return 20; }
+		}
+		if (!edit.bypassed || bank.bypassed || !keyed(editor.stageAt(0), &edit)) { return 21; }
+		// A bad final field cannot leave earlier knobs or coefficients changed.
+		var group = bank;
+		changes.values[group.controlCount] = uintBitsToFloat(0x7fc00000u);
+		if (PedalChain.automateStage(&group, changes) || group.bypassed) { return 80; }
+		for (int i = 0; i < group.controlCount; i++) {
+			if (group.values[i] != bank.values[i]) { return 81; }
+		}
+		changes.values[group.controlCount] = 0.5f;
+		unsigned long long start = RuntimeCounters.allocations();
+		if (!PedalChain.automateStage(&group, changes) || RuntimeCounters.allocationsSince(start) != 0ULL) { return 82; }
+		if (!group.bypassed || group.sampleFloats != edit.sampleFloats || !keyed(editor.stageAt(0), &group)) { return 83; }
+		changes.fields = 1 << (group.controlCount + 1);
+		if (PedalChain.automateStage(&group, changes)) { return 84; }
+		if (PedalChain.automate(&edit, -1, 0.0f) || PedalChain.automate(&edit, edit.controlCount + 1, 0.0f)) { return 22; }
+		if (PedalChain.automate(&edit, 0, uintBitsToFloat(0x7fc00000u))) { return 23; }
+		if (!PedalChain.automate(&edit, edit.controlCount, 0.0f) || !PedalChain.applySnapshot(chain, &edit, 1, 32)) { return 24; }
+		if (edit.sampleFloats != EffectCatalog.describe(editor.stageAt(0), 48000).sampleFloats) { return 25; }
+	}
+	return 0;
+}
+
+EffectCurve laneRange(float first, float last) {
+	var curve = EffectCurve(2);
+	curve.setPoint(0, 0LL, first, (int)EFFECT_CURVE_LINEAR);
+	curve.setPoint(1, 8LL, last, (int)EFFECT_CURVE_LINEAR);
+	return curve;
+}
+
+@realtime
+int readLanes(struct EffectLaneView live, struct EffectLaneView hosted) {
+	struct EffectLaneView empty = {};
+	if (EffectLanes.sample(empty, 0LL) || EffectLanes.packet(empty).count != 0) { return 53; }
+	if (live.sampleRate != 48000 || live.beatMs != 375.0f || live.count != 1 || EffectLanes.packet(live).count != 0) { return 54; }
+	// The first tick can be negative and already equal the saved value.
+	if (!EffectLanes.sample(live, -1LL) || EffectLanes.sample(live, -1LL) || EffectLanes.sample(live, 0LL)) { return 55; }
+	if (RealtimeSamples.atPlane(live.values, 0) != -1.0f || RealtimeSamples.atPlane(live.values, 1) != 0.0f || RealtimeSamples.atPlane(live.values, 2) != 0.75f) { return 56; }
+	if (!EffectLanes.sample(live, 8LL) || RealtimeSamples.atPlane(live.values, 0) != 1.0f) { return 57; }
+	if (!EffectLanes.sample(hosted, 4LL) || EffectLanes.sample(hosted, 4LL)) { return 58; }
+	var packet = EffectLanes.packet(hosted);
+	if (packet.signature != 789ULL || packet.count != 2 || packet.indices[0] != 1 || packet.indices[1] != 5) { return 59; }
+	if (packet.values[0] != 0.0f || packet.values[1] != 0.5f || RealtimeSamples.atPlane(live.values, 0) != 1.0f) { return 60; }
+	if (!EffectLanes.sample(live, 3LL) || RealtimeSamples.atPlane(live.values, 0) != -0.5f) { return 61; }
+	if (!EffectLanes.sample(hosted, 0LL) || packet.values[0] != -1.0f || packet.values[1] != 1.0f) { return 62; }
+	return 0;
+}
+
+int boundLanes() {
+	var source = laneRange(-2.0f, 2.0f);
+	var live = EffectLaneBank(4, 1, 48000, 375.0f);
+	live.bind(0, -1.0f, -1.0f, 1.0f, source);
+	try { live.bind(0, 0.0f, -1.0f, 1.0f); return 63; } catch (string reason) {}
+	try { live.bind(1, 0.0f, -1.0f, 1.0f, source); return 64; } catch (string reason) {}
+	live.bind(2, 0.75f, 0.0f, 1.0f);
+	var view = live.view();
+	try { live.bind(3, 0.0f, -1.0f, 1.0f); return 65; } catch (string reason) {}
+	var hosted = EffectLaneBank(6, 2, 48000, 375.0f, null, true, 789ULL);
+	hosted.bind(0, 0.25f, 0.0f, 1.0f);
+	hosted.bind(1, 0.0f, -1.0f, 1.0f, source);
+	hosted.bind(5, 0.25f, 0.0f, 1.0f, laneRange(1.0f, 0.0f));
+	var worker = hosted.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = readLanes(view, worker);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 66; }
+	return result;
+}
+
+int pedalLanes() {
+	var delay = EffectCatalog.preset("pedal.delay");
+	delay.setParameter("delay_ms", 0.0f);
+	delay.setParameter("feedback_permille", 0.0f);
+	delay.setParameter("mix_permille", 1000.0f);
+	var program = PedalChainPreset(PedalChain.toJson([delay, delay]));
+	var voice = PedalVoice(program, 8000);
+	Map<string, EffectCurve> curves = {};
+	string bypass = program.controlId(0, "bypassed");
+	string mix = program.controlId(1, "mix_permille");
+	curves.put(mix, laneRange(1000.0f, 0.0f));
+	curves.put(program.controlId(1, "feedback_permille"), laneRange(0.0f, 1000.0f));
+	curves.put(bypass, laneRange(0.0f, 1.0f));
+	var lanes = EffectLaneBank.forPedals(program, curves, 8000, 500.0f);
+	var moved = program.moveStage(1, 0);
+	voice.prepareBank(1, moved);
+	var rebuilt = EffectLaneBank.forPedals(moved, curves, 8000, 500.0f);
+	var next = rebuilt.view();
+	int mixIndex = moved.indexOf(mix);
+	int bypassIndex = moved.indexOf(bypass);
+	curves.put("stage.9.pedal.delay.bypassed", laneRange(1.0f, 0.0f));
+	try { EffectLaneBank.forPedals(moved, curves, 8000, 500.0f); return 73; } catch (string reason) {}
+	var controls = lanes.view();
+	var live = voice.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!EffectLanes.sample(controls, 8LL) || !PedalVoices.apply(live, controls.pedals, true)) { return 67; }
+	if (PedalVoices.processMono(live, 0.5f).left != 0.5f) { return 68; }
+	// Loop back to the two active, fully wet, one-frame delays.
+	if (!EffectLanes.sample(controls, 0LL) || !PedalVoices.apply(live, controls.pedals, true)) { return 69; }
+	if (PedalVoices.processMono(live, 0.5f).left != 0.0f || PedalVoices.processMono(live, 0.0f).left != 0.0f || PedalVoices.processMono(live, 0.0f).left != 0.5f) { return 70; }
+	if (!EffectLanes.sample(next, 4LL) || !PedalVoices.apply(live, next.pedals, true, bank=1)) { return 74; }
+	if (RealtimeSamples.atPlane(next.values, mixIndex) != 500.0f || RealtimeSamples.atPlane(next.values, bypassIndex) != 0.5f) { return 75; }
+	if (PedalVoices.processMono(live, 1.0f).left != 0.5f || PedalVoices.processMono(live, 0.0f).left != 0.5f) { return 76; }
+	// Half mix and half feedback changed together, with the other pedal
+	// bypassed. The one-frame tap must retain its unbound delay setting.
+	if (fabsf(PedalVoices.processMono(live, 0.0f).left - 0.2375f) > 0.000001f) { return 85; }
+	if (EffectLanes.sample(next, 4LL)) { return 86; }
+	if (PedalVoices.apply(live, controls.pedals, true, bank=1)) { return 77; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 71; }
+	if (program.stageAt(0).bypassed || program.getParameter("stage.1.pedal.delay.mix_permille") != 1000.0f) { return 72; }
+	return 0;
+}
+
+@realtime
+int mixerSlices(struct StereoMixView view, struct StereoAutomationView curves) {
+	if (StereoMixers.panLeft(0.0f) != 1.0f || StereoMixers.panRight(0.0f) != 1.0f) { return 121; }
+	if (StereoMixers.panLeft(2.0f) != StereoMixers.panRight(-1.0f) || StereoMixers.panRight(-1.0f) > 0.000001f) { return 122; }
+	for (int i = 0; i < 129; i++) {
+		float p = (float)i / 64.0f - 1.0f;
+		float l = StereoMixers.panLeft(p);
+		float r = StereoMixers.panRight(p);
+		float power = l * l + r * r;
+		if (r != StereoMixers.panLeft(-p) || l < 0.0f || r < 0.0f || power < 1.99999f || power > 2.00001f) { return 123; }
+	}
+	float pre[4] = {1.0f, -1.0f, 2.0f, -2.0f};
+	float post[4] = {2.0f, -2.0f, 4.0f, -4.0f};
+	float mix[4] = {};
+	long long sequence = 4294967295LL;
+	if (!StereoMixers.commit(view, 0, Span(pre), Span(post), sequence)) { return 101; }
+	if (StereoMixers.commit(view, 0, Span(pre), Span(post), sequence)) { return 102; }
+	if (!StereoMixers.pull(view, 1, Span(mix), sequence, 0.5, 0.5, curves)) { return 103; }
+	// The pre-fader send mutes exactly on tick one. The post-fader
+	// branch arrives a frame later with independent gain.
+	if (mix[0] < 0.99999f || mix[0] > 1.00001f || mix[1] != -mix[0] || mix[2] != 1.0f || mix[3] != -1.0f) { return 104; }
+	float shortMix[2] = {};
+	StereoMixers.resetSource(view, 1);
+	if (!StereoMixers.pull(view, 1, Span(shortMix), sequence + 1LL, 1.0, 0.5, curves)) { return 105; }
+	if (shortMix[0] != 2.0f || shortMix[1] != -2.0f) { return 106; }
+	StereoMixers.reset(view);
+	return 0;
+}
+
+// A four-frame cycle wraps during the delayed source, with a tempo
+// change in its middle. Run both the direct and the master reducer path.
+int mixerClock(int sends) {
+	var owner = StereoMixer(1, sends, 4);
+	owner.sourceDelay(1, 2);
+	owner.outputDelay(1, 3);
+	for (int i = 0; i < sends; i++) { owner.connect(0, 1, 0, 0.0f, false, 0); }
+	if (!owner.seal()) { return 124; }
+	var map = TempoMap(8, 8, 60.0, 1);
+	map.add(1.5, 30.0);
+	var clock = map.view();
+	struct RealtimeLoop loop = {};
+	loop = RealtimeLoops.wrap(RealtimeLoops.start(loop, 10LL, 14LL));
+	var view = StereoMixers.transport(owner.view(), clock, loop, 10LL, 1.0);
+	if (StereoMixers.inputLatency(view, 1) != 2 || StereoMixers.outputLatency(view, 1) != 3) { return 125; }
+	if (StereoMixers.outputTick(view, 0, 3, -1.0) != 12.5 || StereoMixers.outputTick(view, 1, 0, -1.0) != 11.0 ||
+		StereoMixers.outputTick(view, 1, 2, -1.0) != 12.5 || StereoMixers.outputTick(view, 1, 3, -1.0) != 10.0) { return 126; }
+	var stopped = StereoMixers.transport(view, clock, loop, 10LL, 0.0);
+	if (StereoMixers.outputTick(stopped, 1, 1, 7.25) != 7.25) { return 127; }
+	struct TempoMapView scalar = {};
+	var straight = StereoMixers.transport(view, scalar, loop, 10LL, 0.5);
+	if (StereoMixers.outputTick(straight, 1, 2, -1.0) != 6.5) { return 128; }
+	var curve = EffectCurve(3);
+	curve.setPoint(0, 0LL, 0.0f, 1);
+	curve.setPoint(1, 11LL, -60.0f, 1);
+	curve.setPoint(2, 12LL, 0.0f, 1);
+	var bank = StereoMixAutomation(1, 1);
+	bank.bind(0, 3, curve);
+	var curves = bank.view();
+	float source[8] = {1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f};
+	float mixed[8] = {};
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!StereoMixers.commit(view, 0, Span(source), Span(source), 1LL)) { return 129; }
+	if (!StereoMixers.pull(view, 1, Span(mixed), 1LL, 10.0, 1.0, curves)) { return 130; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 131; }
+	// Input ticks are 12, 12.5, 10 and 11. Only the last pair mutes.
+	for (int i = 0; i < 4; i++) {
+		float expected = i == 3 ? 0.0f : (float)sends;
+		if (mixed[2 * i] != expected || mixed[2 * i + 1] != -expected) { return 132; }
+	}
+	return 0;
+}
+
+int mixer() {
+	int timing = mixerClock(1);
+	if (timing == 0) { timing = mixerClock(33); }
+	if (timing != 0) { return timing; }
+	var cycle = StereoMixer(2, 2);
+	cycle.connect(0, 1, 0);
+	cycle.dependency(1, 0);
+	if (cycle.seal()) { return 107; }
+	var owner = StereoMixer(1, 2, 2);
+	owner.connect(0, 1, 1, 0.5f);
+	owner.connect(0, 1, 0, -60.0f, true, 0);
+	if (!owner.seal()) { return 108; }
+	var curve = EffectCurve(3);
+	curve.setPoint(0, 0LL, 0.0f, 1);
+	curve.setPoint(1, 1LL, -60.0f, 0);
+	curve.setPoint(2, 2LL, 0.0f, 0);
+	var bank = StereoMixAutomation(1, 1);
+	bank.bind(0, 3, curve);
+	var curves = bank.view();
+	if (StereoMixAutomation.value(curves, 0, 3, 1.25, 0.0f) != -45.0f) { return 109; }
+	if (EffectCurve.value(curve.view(), 1LL) != 0.0f) { return 110; }
+	var view = owner.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = mixerSlices(view, curves);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL || owner.lateNodeFades() != 1) { return 111; }
+	if (owner.setSend(0, 1, 0, false, 0.0f, true) || !owner.setSend(0, 1, 0, true, 0.0f, true)) { return 112; }
+	float input[2] = {1.0f, -1.0f};
+	float sample[2] = {};
+	if (!StereoMixers.commit(view, 0, Span(input), Span(input), 1LL)) { return 113; }
+	if (!StereoMixers.pull(view, 1, Span(sample), 1LL, 1.0, 0.0, curves) || sample[0] < 0.99999f) { return 114; }
+	owner.close();
+
+	// Compare a serial master with the same fan-in reduced out of order.
+	int branches = 67;
+	var fan = StereoMixer(2, branches + 1, 1);
+	fan.dependency(1, 0);
+	for (int i = 0; i < branches; i++) { fan.connect(0, 2, 0, 0.03f); }
+	if (!fan.seal()) { return 115; }
+	var route = fan.view();
+	if (StereoMixers.node(route, 0) != 1 || StereoMixers.node(route, 1) != 0) { return 116; }
+	float serial[2] = {};
+	float parallel[2] = {};
+	StereoMixers.commit(route, 0, Span(input), Span(input), 1LL);
+	if (!StereoMixers.pull(route, 2, Span(serial), 1LL, 0.0, 0.0, curves)) { return 117; }
+	StereoMixers.commit(route, 0, Span(input), Span(input), 2LL);
+	for (int c = route.reducers - 1; c >= 0; c--) {
+		if (!StereoMixers.reduce(route, c, 1, 2LL, 0.0, 0.0, curves)) { return 118; }
+	}
+	if (!StereoMixers.finish(route, Span(parallel), 2LL)) { return 119; }
+	if (serial[0] <= 0.0f || serial[0] != parallel[0] || serial[1] != parallel[1]) { return 120; }
+	return 0;
+}
+
+int main() {
+	int mixed = mixer();
+	if (mixed != 0) { return mixed; }
+	int result = boundaries();
+	if (result != 0) { return result; }
+	result = curves();
+	if (result != 0) { return result; }
+	result = boundLanes();
+	if (result != 0) { return result; }
+	result = pedalLanes();
+	if (result != 0) { return result; }
+	unsigned long long before = RuntimeCounters.allocations();
+	result = studio(48000);
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 26; }
+	if (result != 0) { return result; }
+	result = studioFields();
+	if (result != 0) { return result; }
+	return pedals();
+}

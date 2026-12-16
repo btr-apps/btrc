@@ -76,7 +76,9 @@ class SignalGPUBufferSlot implements ISignalGPUBuffer {
 	public void __del__() { self.close(); }
 }
 
-/// Portable `Library.GPU` compute backend implementing every `IDSP` operation in parallel on Metal, Vulkan, CUDA, or WebGPU.
+/// Portable `Library.GPU` compute backend for Metal, Vulkan, CUDA and WebGPU.
+/// Studio stages that depend on live filter history run on host workers and
+/// contribute to the CPU dispatch count.
 ///
 /// Reuses one persistent `GPUDevice`, pre-warmed compute pipelines, and pooled
 /// storage buffers across calls so chained DSP graphs stay GPU-resident with
@@ -129,7 +131,7 @@ class GPUDSP implements IDSP {
 	/// Reports whether a hardware GPU compute device can be opened on this host. Never throws.
 	class bool isAvailable() { return GPUDevice.isAvailable(); }
 
-	/// Opens a persistent `GPUDevice` and pre-warms all 44 DSP compute pipelines.
+	/// Opens a persistent `GPUDevice` and pre-warms the DSP compute pipelines.
 	public GPUDSP() {
 		if (!GPUDevice.isAvailable()) { throw "GPUDSP: no hardware GPU device is available"; }
 		GPUDevice device = GPUDevice.openForCompute();
@@ -154,7 +156,7 @@ class GPUDSP implements IDSP {
 		self.preparePipelines(device);
 	}
 
-	/// References every compute shader entry so ahead-of-time shader emitters retain all 57 DSP kernels.
+	/// References every compute shader entry so ahead-of-time shader emitters retain the entire catalog.
 	class int shaderCatalogCount() {
 		Vector<GPUComputeShader> shaders = [
 			dspAggregateInit,
@@ -164,6 +166,7 @@ class GPUDSP implements IDSP {
 			dspAggregateScale,
 			dspAggregateSoftClip,
 			dspAggregateMidSide,
+			dspStudioGain,
 			dspGainPanRamp,
 			dspDelayShift,
 			dspCrossfade,
@@ -226,6 +229,7 @@ class GPUDSP implements IDSP {
 		device.prepare(dspAggregateScale);
 		device.prepare(dspAggregateSoftClip);
 		device.prepare(dspAggregateMidSide);
+		device.prepare(dspStudioGain);
 		device.prepare(dspGainPanRamp);
 		device.prepare(dspDelayShift);
 		device.prepare(dspCrossfade);
@@ -595,7 +599,7 @@ class GPUDSP implements IDSP {
 	public bool isHardwareAccelerated() { return self._hardwareAccelerated; }
 
 	/// Returns cumulative GPU dispatch statistics.
-	public DspStats stats() { return DspStats(self._dispatches, self._gpuDispatches, 0L, self._backendName, self._hardwareAccelerated); }
+	public DspStats stats() { return DspStats(self._dispatches, self._gpuDispatches, self._dispatches - self._gpuDispatches, self._backendName, self._hardwareAccelerated); }
 
 	/// Releases all pooled GPU buffers and closes the persistent device. Idempotent.
 	public void close() {
@@ -719,6 +723,36 @@ class GPUDSP implements IDSP {
 		out.markGpuModified();
 		self.recordGpuDispatch();
 		return out;
+	}
+
+	/// Use a per-plane kernel only when the current bank has no pending
+	/// smoothing and the whole destination can be overwritten independently.
+	public void processStudioBatch(SignalBuffer input, SignalBuffer output, IStudioBatch voices, SignalBuffer? sidechain = null, int bank = 0, int first = 0, int frames = -1) {
+		var device = self.requireDevice();
+		var spec = input.spec;
+		self.requireSameSpec(spec, output.spec, "processStudioBatch");
+		int total = spec.totalSamples();
+		if (input != output && sidechain == null && first == 0 && (frames == -1 || frames == spec.frames) && input.data.length == total && output.data.length == total) {
+			var gains = voices.settledGains(spec, bank);
+			if (gains != null && gains.length == spec.tracks * spec.channels) {
+				var source = self.syncInputToGpu(device, input);
+				var destination = self.prepareOutputOnGpu(device, output);
+				var scales = self.acquireFloatStaging(device, gains.length);
+				scales.write(gains, 0, 0, gains.length);
+				DspShapeParams shape = {spec.tracks, spec.channels, spec.frames, spec.sampleRate};
+				var batch = self.acquireBatch(device);
+				batch.dispatch(dspStudioGain, total, shape, scales, source, destination);
+				self.commitBatch(batch);
+				output.markGpuModified();
+				self.recordGpuDispatch();
+				return;
+			}
+		}
+		// The source, detector or untouched destination range can depend on
+		// earlier commands. Keep the caller's nesting depth for the next GPU op.
+		self.flushActiveBatch();
+		voices.renderHost(input, output, sidechain, bank, first, frames, 0);
+		self._dispatches = self._dispatches + 1L;
 	}
 
 	/// Applies per-sample linearly smoothed stereo gain/pan ramps across all tracks in parallel on GPU.

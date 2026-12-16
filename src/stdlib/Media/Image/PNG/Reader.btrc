@@ -1,10 +1,13 @@
+import Library.Core.Bytes.CRC32;
 import Library.Core.Compression.ZlibReader;
 import Library.Core.Memory.Arena;
 import Library.Core.Memory.BufferPool;
-import Library.Crypto.Hash.CRC32;
 import Library.Media.Image.Pixels;
 
-
+import Library.System.Concurrency.Cancellation;
+import ../LinearResample.btrc;
+import ../DecodeWindow.btrc;
+import ./Filter.btrc;
 
 // Scanline storage whose allocation can fail without ending the process.
 class PNGRows {
@@ -22,6 +25,39 @@ class PNGRows {
 	public void __del__() {
 		free(self.data);
 		self.data = null;
+	}
+}
+
+// Preview color belongs to the decode request, never to the encoded file.
+class PNGPreview {
+	public int maxEdge;
+	public Array<float>? red;
+	public Array<float>? green;
+	public Array<float>? blue;
+	public Array<float>? matrix;
+	public ICancellationToken? cancel;
+	public ILinearRGBTransform? transform;
+
+	public PNGPreview(int edge, Array<float>? red, Array<float>? green, Array<float>? blue,
+			Array<float>? matrix, ICancellationToken? cancel, ILinearRGBTransform? transform) {
+		self.maxEdge = edge;
+		self.red = red;
+		self.green = green;
+		self.blue = blue;
+		self.matrix = matrix;
+		self.cancel = cancel;
+		self.transform = transform;
+	}
+
+	public void check() {
+		var cancel = self.cancel;
+		if (cancel != null && cancel.requested()) { throw "PNG preview cancelled"; }
+	}
+
+	public int fit(int size, int edge) {
+		if (self.maxEdge <= 0 || edge <= self.maxEdge) { return size; }
+		int scaled = (int)(((long long)size * self.maxEdge + edge / 2) / edge);
+		return scaled > 0 ? scaled : 1;
 	}
 }
 
@@ -229,11 +265,7 @@ class PNGReader {
 				}
 				var left = (int)row[i - unit];
 				var corner = (int)above[i - unit];
-				var estimate = left + up - corner;
-				var fromLeft = estimate > left ? estimate - left : left - estimate;
-				var fromUp = estimate > up ? estimate - up : up - estimate;
-				var fromCorner = estimate > corner ? estimate - corner : corner - estimate;
-				var nearest = fromLeft <= fromUp && fromLeft <= fromCorner ? left : fromUp <= fromCorner ? up : corner;
+				var nearest = PNGFilter.paeth(left, up, corner);
 				row[i] = (unsigned char)((int)row[i] + nearest);
 			}
 		} else { throw "Invalid PNG filter"; }
@@ -284,19 +316,30 @@ class PNGReader {
 
 	// Expands one unfiltered scanline of `columns` pixels to straight RGBA,
 	// writing every `step`-th pixel of image row `y` from column `left`.
-	private void store(Image image, unsigned char* row, int columns, int left, int step, int y) {
-		unsigned char* target = image.data + ((long long)y * self.width + left) * 4LL;
+	private void store(Image image, unsigned char* row, int columns, int left, int step, int y, int originX, int originY) {
+		int dy = y - originY;
+		if (dy < 0 || dy >= image.height) { return; }
+		// Adam7 passes have different origins and strides. Keep the original
+		// bit index for packed samples, including partial bytes at either edge.
+		int first = originX > left ? (originX - left + step - 1) / step : 0;
+		int right = originX + image.width;
+		if (right <= left) { return; }
+		int stop = (right - left + step - 1) / step;
+		if (stop > columns) { stop = columns; }
+		if (first >= stop) { return; }
+		int dx = left + first * step - originX;
+		unsigned char* target = image.data + ((long long)dy * image.width + dx) * 4LL;
 		var kind = self.colorType;
 		var depth = self.depth;
 		if (kind == 6 && depth == 8 && step == 1 && self.colorTable == null) {
-			memcpy(target, row, (size_t)(columns * 4));
+			memcpy(target, row + first * 4, (size_t)((stop - first) * 4));
 			return;
 		}
 		var stride = step * 4;
 		var mask = (1 << depth) - 1;
 		var scale = depth < 8 ? 255 / mask : 1;
 		var span = self.channels * (depth == 16 ? 2 : 1);
-		for (int i = 0; i < columns; i++) {
+		for (int i = first; i < stop; i++) {
 			int red = 0;
 			int green = 0;
 			int blue = 0;
@@ -350,13 +393,25 @@ class PNGReader {
 			target[1] = (unsigned char)green;
 			target[2] = (unsigned char)blue;
 			target[3] = (unsigned char)alpha;
-			target = target + stride;
+			if (i + 1 < stop) { target = target + stride; }
 		}
 	}
 
-	public Image decode(bool pixelsOnly = false) {
+	public Image decode(bool pixelsOnly = false, DecodeWindow? window = null, PNGPreview? preview = null) {
+		if (preview != null) { preview.check(); }
 		self.header();
 		if (!Image.validDimensions(self.width, self.height) || self.width > self.maxPixels / self.height) { throw "PNG exceeds pixel limit"; }
+		int originX = 0;
+		int originY = 0;
+		int w = self.width;
+		int h = self.height;
+		if (window != null) {
+			window.resolve(w, h);
+			originX = window.x;
+			originY = window.y;
+			w = window.width;
+			h = window.height;
+		}
 		var pixelBits = self.channels * self.depth;
 		long long rowBytes = ((long long)self.width * pixelBits + 7LL) / 8LL;
 		// A scanline may need no more memory than the largest raster does.
@@ -375,7 +430,24 @@ class PNGReader {
 		// DEFLATE expands at most 1032 times, so less input than this cannot
 		// fill the raster: refuse before allocating it.
 		if (expected > self.compressed * 1032LL) { throw "PNG image data is too short"; }
-		var image = Image.tryCreate(self.width, self.height);
+		LinearRowReducer? reducer = null;
+		Image? target = null;
+		if (preview != null) {
+			preview.check();
+			int edge = w > h ? w : h;
+			int dw = preview.fit(w, edge);
+			int dh = preview.fit(h, edge);
+			if (dw != w || dh != h) {
+				target = Image.tryCreate(dw, dh);
+				if (target == null) { throw "Could not allocate PNG preview"; }
+				// A near-native Adam7 accumulator can exceed the raster.
+				// In that case retain the smaller straight RGBA buffer.
+				if (!self.interlaced || (long long)dw * dh * (long long)sizeof(struct LinearCoverage) < (long long)w * h * 4LL) {
+					reducer = LinearRowReducer(w, h, dw, dh, self.interlaced, preview.red, preview.green, preview.blue, preview.matrix, preview.transform);
+				}
+			}
+		}
+		var image = Image.tryCreate(w, reducer != null ? 1 : h);
 		if (image == null) { throw "Could not allocate PNG raster"; }
 		long long scanlineBytes = (rowBytes + 1LL) * 2LL;
 		var scratch = self.scratch;
@@ -414,16 +486,32 @@ class PNGReader {
 				var size = (int)(((long long)columns * pixelBits + 7LL) / 8LL);
 				memset(previous, 0, (size_t)(size + 1));
 				for (int line = 0; line < lines; line++) {
+					if (window != null) { window.check(); }
+					if (preview != null) { preview.check(); }
 					inflate.read(current, size + 1);
 					self.unfilter((int)current[0], current + 1, previous + 1, size, unit);
-					self.store(image, current + 1, columns, left, passes.get(p + 2), top + line * passes.get(p + 3));
+					int y = top + line * passes.get(p + 3);
+					int step = passes.get(p + 2);
+					self.store(image, current + 1, columns, left, step, y, originX, reducer != null ? y : originY);
+					if (reducer != null && target != null) { reducer.add(image.data, y, left, step, target.data); }
 					unsigned char* swap = current;
 					current = previous;
 					previous = swap;
 				}
 			}
 			inflate.finish(false);
-			return image;
+			if (preview == null) { return image; }
+			preview.check();
+			if (target != null && reducer != null) {
+				reducer.finish(target.data);
+				target.markDirty(0, 0, target.width, target.height);
+				return target;
+			}
+			var display = target ?? image;
+			if (!image.resizeLinearInto(display, preview.red, preview.green, preview.blue, preview.matrix, preview.transform, preview.cancel)) {
+				throw "Could not convert PNG preview";
+			}
+			return display;
 		} finally {
 			inflate.releaseBuffers();
 			if (usingArena && scratch != null) { scratch.resetTo(arenaMark); }

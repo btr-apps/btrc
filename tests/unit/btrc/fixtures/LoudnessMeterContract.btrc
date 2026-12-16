@@ -1,0 +1,104 @@
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.LoudnessMeter;
+import Library.Media.DSP.Signal;
+
+@realtime
+int callbackPeaks(struct LoudnessWeighting weighting) {
+	struct LoudnessHistory history = {};
+	float peak = 0.0f;
+	for (int i = 0; i < 32; i++) {
+		float sample = i % 4 < 2 ? 1.0f : -1.0f;
+		var frame = LoudnessMeters.sample(weighting, &history, sample, 0.0f);
+		if (frame.truePeak < 1.0f || !(frame.energy > 0.0)) { return 1; }
+		if (frame.truePeak > peak) { peak = frame.truePeak; }
+	}
+	if (!(peak > 1.39f && peak < 1.6f)) { return 2; }
+	float a = LoudnessMeters.trailingPeak(&history);
+	float b = LoudnessMeters.trailingPeak(&history);
+	if (a != b || !(a >= 1.0f)) { return 3; }
+	return 0;
+}
+
+int compareBlocks(int rate) {
+	int hop = rate / 10;
+	int frames = hop * 5 + 7;
+	var signal = SignalBuffer(SignalSpec(2, 2, frames, rate));
+	Array<float> data = Array(frames * 2);
+	for (int i = 0; i < frames; i++) {
+		float l = 0.1f * Math.sin(Math.TAU() * 997.0f * (float)i / (float)rate);
+		float r = l;
+		// The short suffix affects true peak and RMS. It cannot contribute
+		// a complete loudness hop. Leave an intersample maximum at the end.
+		if (i >= frames - 6) { r = (frames - i) % 4 < 2 ? 1.0f : -1.0f; }
+		data[i * 2] = l;
+		data[i * 2 + 1] = r;
+		signal.set(1, 0, i, l);
+		signal.set(1, 1, i, r);
+	}
+	var planar = StreamingLoudnessMeter();
+	planar.processSignal(signal, 1);
+	var split = StreamingLoudnessMeter(rate);
+	Span<float> samples = Span(data);
+	int cursor = 0;
+	while (cursor < frames) {
+		int n = cursor % 37 + 1;
+		if (n > frames - cursor) { n = frames - cursor; }
+		bool ok = false;
+		var part = samples.trySlice((size_t)cursor * (size_t)2, (size_t)n * (size_t)2, &ok);
+		if (!ok) { return 4; }
+		split.processBlock(part, 2, n, rate);
+		split.truePeakDb();
+		cursor += n;
+	}
+	if (split.sampleRate() != rate || split.gatedHopCount() != 2LL) { return 5; }
+	if (split.momentaryLufs() != planar.momentaryLufs() || split.shortTermLufs() != planar.shortTermLufs()) { return 6; }
+	if (split.integratedLufs() != planar.integratedLufs() || split.truePeakLinear() != planar.truePeakLinear()) { return 7; }
+	var cpu = CPUDSP(1);
+	var inspection = StreamingLoudnessMeter();
+	var batch = inspection.measureSignalWithDsp(cpu, signal, 1);
+	if (Math.fabs(batch.integratedLufs - split.integratedLufs()) > 0.01f) { return 8; }
+	if (Math.fabs(batch.truePeakLinear - split.truePeakLinear()) > 0.00001f || split.truePeakDb() < 2.5f) { return 9; }
+	if (Math.fabs(split.integratedLufs() + 20.0f) > 0.15f || inspection.integratedLufs() != batch.integratedLufs) { return 10; }
+	split.configureSampleRate(rate);
+	if (split.gatedHopCount() != 2LL) { return 11; }
+	split.configureSampleRate(rate == 48000 ? 96000 : 48000);
+	if (split.gatedHopCount() != 0LL || split.integratedLufs() != -70.0f || split.truePeakDb() != -96.0f) { return 12; }
+	return 0;
+}
+
+int gateAndReset() {
+	var meter = StreamingLoudnessMeter();
+	for (int i = 0; i < 10; i++) { meter.commitHop(0.01); }
+	if (meter.gatedHopCount() != 7LL || Math.fabs(meter.integratedLufs() + 20.691f) > 0.001f) { return 13; }
+	for (int i = 0; i < 30; i++) { meter.commitHop(0.0); }
+	if (meter.gatedHopCount() != 10LL || meter.shortTermLufs() != -70.0f) { return 14; }
+	float gated = meter.integratedLufs();
+	for (int i = 0; i < 20; i++) { meter.commitHop(0.000001); }
+	if (meter.gatedHopCount() <= 10LL || meter.integratedLufs() != gated) { return 15; }
+	meter.reset();
+	float mono[1] = {0.75f};
+	meter.processBlock(Span(mono), 1, 1);
+	if (meter.gatedHopCount() != 0LL || meter.integratedLufs() <= -70.0f || meter.truePeakLinear() < 0.75f) { return 16; }
+	bool rejected = false;
+	try { meter.processBlock(Span(mono), 2, 1, 96000); } catch (string reason) { rejected = true; }
+	if (!rejected || meter.sampleRate() != 48000 || meter.truePeakLinear() < 0.75f) { return 17; }
+	return 0;
+}
+
+int main() {
+	var reference = LoudnessMeters.reference();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = callbackPeaks(reference);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 18; }
+	result = compareBlocks(44100);
+	if (result != 0) { return result; }
+	result = compareBlocks(48000);
+	if (result != 0) { return result; }
+	result = compareBlocks(96000);
+	if (result != 0) { return result; }
+	return gateAndReset();
+}

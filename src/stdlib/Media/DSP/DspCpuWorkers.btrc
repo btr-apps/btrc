@@ -4,6 +4,7 @@ import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.DspKernels;
+import Library.Media.DSP.MixWindow;
 import Library.Media.DSP.Signal;
 #if !defined(BTRC_PLATFORM_WEB)
 import Library.System.Concurrency.Parallel;
@@ -132,49 +133,22 @@ class CpuAggregateWork implements IParallelWork {
 		int count = inputs.length;
 		int channels = self._channels;
 		int frames = self._frames;
-		int stride = channels * frames;
 		DspAggregationMode mode = self._mode;
 		float ceiling = self._ceiling;
-		float invCount = 1.0f / (float)count;
-		Array<float> localOut = Array(stride);
-		Array<float> localIn = Array(stride);
+		var mix = MixWindow();
 		while (true) {
 			int tStart = cursor.claimStart();
 			if (tStart >= totalTracks) { break; }
 			int tEnd = tStart + chunk;
 			if (tEnd > totalTracks) { tEnd = totalTracks; }
 			for (int track = tStart; track < tEnd; track++) {
-				int start = track * stride;
-				if (mode == DSP_AGG_RING_MOD) {
-					localOut.copyFrom(0, inputs[0].data, start, stride);
-					for (int k = 1; k < count; k++) {
-						localIn.copyFrom(0, inputs[k].data, start, stride);
-						for (int i = 0; i < stride; i++) { localOut[i] = localOut[i] * localIn[i]; }
-					}
-				} else {
-					for (int k = 0; k < count; k++) {
-						float w = (mode == DSP_AGG_WEIGHTED_SUM && k < weights.length) ? weights[k] : 1.0f;
-						localIn.copyFrom(0, inputs[k].data, start, stride);
-						if (k == 0) {
-							for (int i = 0; i < stride; i++) { localOut[i] = localIn[i] * w; }
-						} else {
-							for (int i = 0; i < stride; i++) { localOut[i] = localOut[i] + localIn[i] * w; }
-						}
-					}
-					if (mode == DSP_AGG_AVERAGE) {
-						for (int i = 0; i < stride; i++) { localOut[i] = localOut[i] * invCount; }
-					} else if (mode == DSP_AGG_SUM_SOFT_CLIP) {
-						for (int i = 0; i < stride; i++) { localOut[i] = dspSoftClip(localOut[i], ceiling); }
-					} else if (mode == DSP_AGG_MID_SIDE && channels >= 2) {
-						for (int f = 0; f < frames; f++) {
-							float left = localOut[f];
-							float right = localOut[frames + f];
-							localOut[f] = DSP_SQRT_HALF * (left + right);
-							localOut[frames + f] = DSP_SQRT_HALF * (left - right);
-						}
-					}
+				// The claimed track belongs to this worker until completion.
+				mix.begin(out, channels, frames, mode, ceiling, track);
+				for (int k = 0; k < count; k++) {
+					float weight = (mode == DSP_AGG_WEIGHTED_SUM && k < weights.length) ? weights[k] : 1.0f;
+					mix.add(inputs[k].data, weight);
 				}
-				out.copyFrom(start, localOut, 0, stride);
+				mix.finish();
 			}
 		}
 	}
@@ -280,29 +254,7 @@ class CpuCrossfadeWork implements IParallelWork {
 	}
 
 	public void run(int plane) {
-		Array<float> srcA = self._srcA;
-		Array<float> srcB = self._srcB;
-		Array<float> dst = self._dst;
-		int frames = self._frames;
-		int startFrame = self._startFrame;
-		int fadeFrames = self._fadeFrames;
-		bool equalPower = self._equalPower;
-		int base = plane * frames;
-		for (int f = 0; f < frames; f++) {
-			int idx = base + f;
-			if (fadeFrames <= 0) {
-				dst[idx] = f < startFrame ? srcA[idx] : srcB[idx];
-			} else if (f < startFrame) {
-				dst[idx] = srcA[idx];
-			} else if (f >= startFrame + fadeFrames) {
-				dst[idx] = srcB[idx];
-			} else {
-				float t = fadeFrames > 1 ? (float)(f - startFrame) / (float)(fadeFrames - 1) : 0.5f;
-				float gainA = equalPower ? dspEqualPowerFadeA(t) : (1.0f - t);
-				float gainB = equalPower ? dspEqualPowerFadeB(t) : t;
-				dst[idx] = srcA[idx] * gainA + srcB[idx] * gainB;
-			}
-		}
+		MixWindow.crossfadeInto(self._srcA, self._srcB, self._dst, plane * self._frames, 1, self._frames, self._startFrame, self._fadeFrames, self._equalPower);
 	}
 }
 
@@ -840,10 +792,7 @@ class CpuDynamicsWork implements IParallelWork {
 		int chunk = cursor.chunk();
 		int trackStride = p.channels * p.frames;
 		float dryMix = 1.0f - p.mix;
-		float safeRatio = max(p.ratio, 1.0f);
-		float negInvSlope = -(1.0f - 1.0f / safeRatio);
-		float halfKnee = 0.5f * max(p.kneeDb, 0.0f);
-		float kneeQuadScale = halfKnee > 1.0e-4f ? (negInvSlope / (2.0f * max(p.kneeDb, 1.0e-4f))) : 0.0f;
+		DspCompressorCurve curve = dspPrepareCompressorCurve(p.ratio, p.kneeDb);
 		bool sameSc = input == sidechain;
 		Array<float> localIn = Array(trackStride);
 		Array<float> localSc = localIn;
@@ -865,8 +814,7 @@ class CpuDynamicsWork implements IParallelWork {
 					float scPrevX1 = 0.0f;
 					float scPrevY1 = 0.0f;
 					float envDb = p.isGate != 0 ? -80.0f : 0.0f;
-					int gateOpen = 0;
-					int holdRemaining = 0;
+					DspGateLatch gate = {0, 0};
 					float minGrDb = 0.0f;
 					for (int f = 0; f < p.frames; f++) {
 						float sc0 = localSc[f];
@@ -890,40 +838,12 @@ class CpuDynamicsWork implements IParallelWork {
 						float levelDb = dspLinearToDb(detectorPeak);
 						float targetGrDb = 0.0f;
 						if (p.isGate != 0) {
-							float closeThresh = p.thresholdDb - p.hysteresisDb;
-							if (gateOpen != 0) {
-								if (levelDb >= closeThresh) {
-									holdRemaining = p.holdSamples;
-								} else if (holdRemaining > 0) {
-									holdRemaining = holdRemaining - 1;
-								} else {
-									gateOpen = 0;
-								}
-							} else if (levelDb >= p.thresholdDb) {
-								gateOpen = 1;
-								holdRemaining = p.holdSamples;
-							}
-							targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.thresholdDb, p.ratio, p.kneeDb);
-							float coeff = targetGrDb > envDb ? p.attackCoeff : p.releaseCoeff;
-							envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+							gate = dspGateStep(gate, levelDb, p.thresholdDb, p.thresholdDb - p.hysteresisDb, p.holdSamples);
+							targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.thresholdDb, p.ratio, p.kneeDb);
 						} else {
-							float over = levelDb - p.thresholdDb;
-							if (halfKnee > 1.0e-4f) {
-								if (over <= -halfKnee) {
-									targetGrDb = 0.0f;
-								} else if (over < halfKnee) {
-									float kx = over + halfKnee;
-									targetGrDb = kneeQuadScale * (kx * kx);
-								} else {
-									targetGrDb = negInvSlope * over;
-								}
-							} else {
-								targetGrDb = over > 0.0f ? negInvSlope * over : 0.0f;
-							}
-							float coeff = targetGrDb < envDb ? p.attackCoeff : p.releaseCoeff;
-							envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+							targetGrDb = dspPreparedCompressorGainDb(curve, levelDb - p.thresholdDb);
 						}
-						envDb = dspSanitizeSample(envDb);
+						envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, p.isGate, p.attackCoeff, p.releaseCoeff);
 						if (envDb < minGrDb) { minGrDb = envDb; }
 						float gainLin = dspDbToLinear(envDb) * p.makeupLinear;
 						float totalGain = dryMix + gainLin * p.mix;
@@ -957,8 +877,7 @@ class CpuDynamicsWork implements IParallelWork {
 				localIn.copyFrom(0, input, trackBase, trackStride);
 				if (!sameSc) { localSc.copyFrom(0, sidechain, trackBase, trackStride); }
 				float envDb = p.isGate != 0 ? -80.0f : 0.0f;
-				int gateOpen = 0;
-				int holdRemaining = 0;
+				DspGateLatch gate = {0, 0};
 				float minGrDb = 0.0f;
 				for (int f = 0; f < p.frames; f++) {
 					float detectorPeak = 0.0f;
@@ -975,28 +894,12 @@ class CpuDynamicsWork implements IParallelWork {
 					float levelDb = dspLinearToDb(detectorPeak);
 					float targetGrDb = 0.0f;
 					if (p.isGate != 0) {
-						float closeThresh = p.thresholdDb - p.hysteresisDb;
-						if (gateOpen != 0) {
-							if (levelDb >= closeThresh) {
-								holdRemaining = p.holdSamples;
-							} else if (holdRemaining > 0) {
-								holdRemaining = holdRemaining - 1;
-							} else {
-								gateOpen = 0;
-							}
-						} else if (levelDb >= p.thresholdDb) {
-							gateOpen = 1;
-							holdRemaining = p.holdSamples;
-						}
-						targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.thresholdDb, p.ratio, p.kneeDb);
-						float coeff = targetGrDb > envDb ? p.attackCoeff : p.releaseCoeff;
-						envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+						gate = dspGateStep(gate, levelDb, p.thresholdDb, p.thresholdDb - p.hysteresisDb, p.holdSamples);
+						targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.thresholdDb, p.ratio, p.kneeDb);
 					} else {
 						targetGrDb = dspCompressorGainDb(levelDb, p.thresholdDb, p.ratio, p.kneeDb);
-						float coeff = targetGrDb < envDb ? p.attackCoeff : p.releaseCoeff;
-						envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
 					}
-					envDb = dspSanitizeSample(envDb);
+					envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, p.isGate, p.attackCoeff, p.releaseCoeff);
 					if (envDb < minGrDb) { minGrDb = envDb; }
 					float gainLin = dspDbToLinear(envDb) * p.makeupLinear;
 					float totalGain = dryMix + gainLin * p.mix;
@@ -1053,10 +956,7 @@ class CpuChannelStripWork implements IParallelWork {
 		DspSvfCoeffs c3 = p.band3;
 		float invDenom = frames > 1 ? 1.0f / (float)(frames - 1) : 0.0f;
 		float dynDryMix = 1.0f - p.dyn.mix;
-		float dynSafeRatio = max(p.dyn.ratio, 1.0f);
-		float dynNegInvSlope = -(1.0f - 1.0f / dynSafeRatio);
-		float dynHalfKnee = 0.5f * max(p.dyn.kneeDb, 0.0f);
-		float dynKneeQuadScale = dynHalfKnee > 1.0e-4f ? (dynNegInvSlope / (2.0f * max(p.dyn.kneeDb, 1.0e-4f))) : 0.0f;
+		DspCompressorCurve curve = dspPrepareCompressorCurve(p.dyn.ratio, p.dyn.kneeDb);
 		float drvDryMix = 1.0f - p.driveMix;
 		float drvWetScale = p.driveOutputGain * p.driveMix;
 		int use4x = (p.enableDrive != 0 && p.driveOversample4x != 0) ? 1 : 0;
@@ -1108,8 +1008,7 @@ class CpuChannelStripWork implements IParallelWork {
 				float hM1R = 0.0f;
 
 				float envDb = p.dyn.isGate != 0 ? -80.0f : 0.0f;
-				int gateOpen = 0;
-				int holdRemaining = 0;
+				DspGateLatch gate = {0, 0};
 
 				if (p.useState != 0) {
 					localPlane.copyFrom(0, planeState, p0Off, p.channels * 16);
@@ -1146,8 +1045,8 @@ class CpuChannelStripWork implements IParallelWork {
 					}
 					if (localTrack[3] > 0.5f) {
 						envDb = localTrack[0];
-						gateOpen = localTrack[1] > 0.5f ? 1 : 0;
-						holdRemaining = (int)localTrack[2];
+						gate.isOpen = localTrack[1] > 0.5f ? 1 : 0;
+						gate.remaining = (int)localTrack[2];
 					}
 				}
 
@@ -1258,40 +1157,12 @@ class CpuChannelStripWork implements IParallelWork {
 						float levelDb = dspLinearToDb(detectorPeak);
 						float targetGrDb = 0.0f;
 						if (p.dyn.isGate != 0) {
-							float closeThresh = p.dyn.thresholdDb - p.dyn.hysteresisDb;
-							if (gateOpen != 0) {
-								if (levelDb >= closeThresh) {
-									holdRemaining = p.dyn.holdSamples;
-								} else if (holdRemaining > 0) {
-									holdRemaining = holdRemaining - 1;
-								} else {
-									gateOpen = 0;
-								}
-							} else if (levelDb >= p.dyn.thresholdDb) {
-								gateOpen = 1;
-								holdRemaining = p.dyn.holdSamples;
-							}
-							targetGrDb = gateOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.dyn.thresholdDb, p.dyn.ratio, p.dyn.kneeDb);
-							float coeff = targetGrDb > envDb ? p.dyn.attackCoeff : p.dyn.releaseCoeff;
-							envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+							gate = dspGateStep(gate, levelDb, p.dyn.thresholdDb, p.dyn.thresholdDb - p.dyn.hysteresisDb, p.dyn.holdSamples);
+							targetGrDb = gate.isOpen != 0 ? 0.0f : dspGateGainDb(levelDb, p.dyn.thresholdDb, p.dyn.ratio, p.dyn.kneeDb);
 						} else {
-							float over = levelDb - p.dyn.thresholdDb;
-							if (dynHalfKnee > 1.0e-4f) {
-								if (over <= -dynHalfKnee) {
-									targetGrDb = 0.0f;
-								} else if (over < dynHalfKnee) {
-									float kx = over + dynHalfKnee;
-									targetGrDb = dynKneeQuadScale * (kx * kx);
-								} else {
-									targetGrDb = dynNegInvSlope * over;
-								}
-							} else {
-								targetGrDb = over > 0.0f ? dynNegInvSlope * over : 0.0f;
-							}
-							float coeff = targetGrDb < envDb ? p.dyn.attackCoeff : p.dyn.releaseCoeff;
-							envDb = coeff * envDb + (1.0f - coeff) * targetGrDb;
+							targetGrDb = dspPreparedCompressorGainDb(curve, levelDb - p.dyn.thresholdDb);
 						}
-						envDb = dspSanitizeSample(envDb);
+						envDb = dspDynamicsEnvelopeDb(envDb, targetGrDb, p.dyn.isGate, p.dyn.attackCoeff, p.dyn.releaseCoeff);
 						float gainLin = dspDbToLinear(envDb) * p.dyn.makeupLinear;
 						float totalGain = dynDryMix + gainLin * p.dyn.mix;
 						yL = yL * totalGain;
@@ -1445,8 +1316,8 @@ class CpuChannelStripWork implements IParallelWork {
 					}
 					planeState.copyFrom(p0Off, localPlane, 0, p.channels * 16);
 					localTrack[0] = envDb;
-					localTrack[1] = (float)gateOpen;
-					localTrack[2] = (float)holdRemaining;
+					localTrack[1] = (float)gate.isOpen;
+					localTrack[2] = (float)gate.remaining;
 					localTrack[3] = 1.0f;
 					trackState.copyFrom(tOff, localTrack, 0, 4);
 				}
@@ -2209,7 +2080,7 @@ class CpuPartConvWork implements IParallelWork {
 	}
 }
 
-/// Dynamic work-stealing zero-alloc track worker for BS.1770-4 K-weighted LUFS and 4x true-peak metering.
+/// Workers borrow the input planes and retain only one energy per hop.
 class CpuLufsWork implements IParallelWork {
 	private Array<float> _data;
 	private Array<float> _outMetrics;
@@ -2233,7 +2104,6 @@ class CpuLufsWork implements IParallelWork {
 		DspBiquadCoeffs s1 = p.stage1;
 		DspBiquadCoeffs s2 = p.stage2;
 		int trackStride = p.channels * p.frames;
-		Array<float> localIn = Array(trackStride);
 		Array<float> localOut = Array(6);
 		Array<float> sbEnergy = Array(p.numSubBlocks);
 
@@ -2244,35 +2114,24 @@ class CpuLufsWork implements IParallelWork {
 			if (tEnd > totalTracks) { tEnd = totalTracks; }
 			for (int track = tStart; track < tEnd; track++) {
 				int trackBase = track * trackStride;
-				localIn.copyFrom(0, data, trackBase, trackStride);
 				for (int sb = 0; sb < p.numSubBlocks; sb++) { sbEnergy[sb] = 0.0f; }
 
 				// Fused K-weighting + 100 ms sub-block mean-square accumulation (zero intermediate kWeighted buffer!)
 				for (int c = 0; c < p.channels; c++) {
 					float chWeight = (c == 3 || c == 4) ? 1.41f : 1.0f;
-					int inBase = c * p.frames;
-					float z1a = 0.0f;
-					float z2a = 0.0f;
-					float z1b = 0.0f;
-					float z2b = 0.0f;
+					int inBase = trackBase + c * p.frames;
+					DspKWeightState state = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 					for (int sb = 0; sb < p.numSubBlocks; sb++) {
 						int fStart = sb * p.subBlockFrames;
-						int fEnd = fStart + p.subBlockFrames;
-						if (fEnd > p.frames) { fEnd = p.frames; }
+						int fEnd = fStart > p.frames - p.subBlockFrames ? p.frames : fStart + p.subBlockFrames;
 						int count = fEnd - fStart;
 						if (count > 0) {
 							DspKahan sq = {0.0f, 0.0f};
 							for (int f = fStart; f < fEnd; f++) {
-								float x = localIn[inBase + f];
-								float y1 = s1.b0 * x + z1a;
-								z1a = dspSanitizeSample(s1.b1 * x - s1.a1 * y1 + z2a);
-								z2a = dspSanitizeSample(s1.b2 * x - s1.a2 * y1);
-								float y2 = s2.b0 * y1 + z1b;
-								z1b = dspSanitizeSample(s2.b1 * y1 - s2.a1 * y2 + z2b);
-								z2b = dspSanitizeSample(s2.b2 * y1 - s2.a2 * y2);
-								sq = dspKahanAdd(sq, y2 * y2);
+								state = dspKWeightStep(state, s1, s2, dspLoudnessSample(data[inBase + f]));
+								sq = dspKahanAdd(sq, state.filtered * state.filtered);
 							}
-							sbEnergy[sb] = sbEnergy[sb] + chWeight * (sq.total / (float)count);
+							sbEnergy[sb] = sbEnergy[sb] + chWeight * (sq.total * (1.0f / (float)count));
 						}
 					}
 				}
@@ -2282,27 +2141,27 @@ class CpuLufsWork implements IParallelWork {
 				float tp = 0.0f;
 				for (int ch = 0; ch < p.chunksPerTrack; ch++) {
 					int fStart = ch * p.chunkFrames;
-					int fEnd = fStart + p.chunkFrames;
-					if (fEnd > p.frames) { fEnd = p.frames; }
+					int fEnd = fStart > p.frames - p.chunkFrames ? p.frames : fStart + p.chunkFrames;
 					DspKahan chunkSq = {0.0f, 0.0f};
 					float chunkTp = 0.0f;
 					for (int c = 0; c < p.channels; c++) {
-						int planeBase = c * p.frames;
-						float s11 = (fStart - 5 >= 0 && fStart - 5 < p.frames) ? localIn[planeBase + fStart - 5] : 0.0f;
-						float s10 = (fStart - 4 >= 0 && fStart - 4 < p.frames) ? localIn[planeBase + fStart - 4] : 0.0f;
-						float s9 = (fStart - 3 >= 0 && fStart - 3 < p.frames) ? localIn[planeBase + fStart - 3] : 0.0f;
-						float s8 = (fStart - 2 >= 0 && fStart - 2 < p.frames) ? localIn[planeBase + fStart - 2] : 0.0f;
-						float s7 = (fStart - 1 >= 0 && fStart - 1 < p.frames) ? localIn[planeBase + fStart - 1] : 0.0f;
-						float s6 = (fStart >= 0 && fStart < p.frames) ? localIn[planeBase + fStart] : 0.0f;
-						float s5 = (fStart + 1 >= 0 && fStart + 1 < p.frames) ? localIn[planeBase + fStart + 1] : 0.0f;
-						float s4 = (fStart + 2 >= 0 && fStart + 2 < p.frames) ? localIn[planeBase + fStart + 2] : 0.0f;
-						float s3 = (fStart + 3 >= 0 && fStart + 3 < p.frames) ? localIn[planeBase + fStart + 3] : 0.0f;
-						float s2 = (fStart + 4 >= 0 && fStart + 4 < p.frames) ? localIn[planeBase + fStart + 4] : 0.0f;
-						float s1 = (fStart + 5 >= 0 && fStart + 5 < p.frames) ? localIn[planeBase + fStart + 5] : 0.0f;
+						int planeBase = trackBase + c * p.frames;
+						int start = planeBase + fStart;
+						float s11 = fStart >= 5 ? dspLoudnessSample(data[start - 5]) : 0.0f;
+						float s10 = fStart >= 4 ? dspLoudnessSample(data[start - 4]) : 0.0f;
+						float s9 = fStart >= 3 ? dspLoudnessSample(data[start - 3]) : 0.0f;
+						float s8 = fStart >= 2 ? dspLoudnessSample(data[start - 2]) : 0.0f;
+						float s7 = fStart >= 1 ? dspLoudnessSample(data[start - 1]) : 0.0f;
+						float s6 = dspLoudnessSample(data[start]);
+						float s5 = fStart < p.frames - 1 ? dspLoudnessSample(data[start + 1]) : 0.0f;
+						float s4 = fStart < p.frames - 2 ? dspLoudnessSample(data[start + 2]) : 0.0f;
+						float s3 = fStart < p.frames - 3 ? dspLoudnessSample(data[start + 3]) : 0.0f;
+						float s2 = fStart < p.frames - 4 ? dspLoudnessSample(data[start + 4]) : 0.0f;
+						float s1 = fStart < p.frames - 5 ? dspLoudnessSample(data[start + 5]) : 0.0f;
 						for (int f = fStart; f < fEnd; f++) {
-							float s0 = (f + 6 < p.frames) ? localIn[planeBase + f + 6] : 0.0f;
+							float s0 = f < p.frames - 6 ? dspLoudnessSample(data[planeBase + f + 6]) : 0.0f;
 							chunkSq = dspKahanAdd(chunkSq, s6 * s6);
-							chunkTp = max(chunkTp, max(dspAbs(s6), dspTruePeak4xLocal(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11)));
+							chunkTp = max(chunkTp, dspTruePeak4xLocal(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11));
 							s11 = s10;
 							s10 = s9;
 							s9 = s8;

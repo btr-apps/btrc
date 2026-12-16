@@ -1,0 +1,6 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_system"
+exports = []
+children = ["CLI", "CloudFiles", "Concurrency", "Daemon", "FUSE", "FileSystem", "Graph", "IPC", "Memory", "Platform", "Power", "Process", "Telemetry", "Terminal"]

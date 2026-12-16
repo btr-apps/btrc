@@ -1162,6 +1162,7 @@ class IRGlobalDecl {
 	public bool isExtern;
 	public bool isVolatile;
 	public bool effectiveIsVolatile;
+	public bool cExport = false;
 	public IRGlobalDecl(string cType, string name) {
 		self.cType = cType;
 		self.name = name;
@@ -1388,6 +1389,8 @@ class IREnumDef {
 	public string name;
 	public Vector<IREnumValue> values;
 	public bool isPrivate;
+	/* Exact C payload spelling guarded by a generated lock-free proof. */
+	public string atomicPayload = "";
 	public IREnumDef(string name) {
 		self.name = name;
 		self.values = [];

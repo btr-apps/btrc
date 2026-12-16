@@ -1,0 +1,802 @@
+//! Worker side of a version 5 audio exchange. The host's callback only
+//! publishes requests. This endpoint belongs to the isolated process,
+//! where one processor services the pipe and synchronous requests.
+//!
+//! Hold beginControl() through a command that reads or replaces processor
+//! state. Always call endControl() in finally. Stop the worker outside a
+//! command and before disposing the processor. Only the creator unlinks
+//! the shared region.
+
+import Library.Core.Time.Timer;
+import Library.Media.Realtime.AudioPipeline;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.RealtimeVoice;
+import Library.Media.Realtime.RealtimeWorkerPool;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.IPC.SharedRegion;
+
+/// Bridge to the processor loaded in the worker. Parameter enumeration is
+/// fixed until the peer closes. The four borrowed planes cover exactly the
+/// sub-block being processed and expire on return. MIDI kinds are 0 note
+/// on, 1 note off and 2 control change. Offsets are local to the sub-block.
+///
+/// The peer snapshots the persistent parameter values before each group
+/// of transient writes. Restoration uses applyParameter(..., false) too.
+/// No callback may retain a plane or re-enter the peer.
+interface IAudioExchangeProcessor {
+	// Control thread only, before a direct offline packet. A live packet
+	// can never trigger a device or plug-in reconfiguration.
+	bool prepareRate(int sampleRate);
+	int parameterCount();
+	uint parameterId(int index);
+	double parameterValue(int index);
+	bool applyParameter(int index, double value, int sampleOffset, bool persistent);
+	void reset();
+	bool midi(int offset, int kind, int channel, int data1, int data2);
+	void transport(double bpm, double beat, double seconds, bool playing, bool recording, bool cycleOn, int numerator, int denominator);
+	bool render(int frames, int sampleRate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR);
+	int latencySamples();
+}
+
+// The fixed protocol admits at most AUDIO_PIPELINE_MAX_PARAMS controls.
+// Store index + 1, leaving zero for an empty slot. Even a full catalog
+// uses only half of the table. Lookups never allocate or stringify IDs.
+const int AUDIO_CONTROL_SLOTS = AUDIO_PIPELINE_MAX_PARAMS * 2;
+
+struct AudioControlIndex {
+	uint ids[AUDIO_CONTROL_SLOTS];
+	int slots[AUDIO_CONTROL_SLOTS];
+};
+
+class AudioControls {
+	@noThrow
+	private class int slot(struct AudioControlIndex* table, uint id) {
+		uint hash = id * 2654435769u;
+		int slot = (int)((hash ^ (hash >> 16)) % (uint)AUDIO_CONTROL_SLOTS);
+		for (int probe = 0; probe < AUDIO_CONTROL_SLOTS; probe++) {
+			if (table->slots[slot] == 0 || table->ids[slot] == id) { return slot; }
+			slot++;
+			if (slot == AUDIO_CONTROL_SLOTS) { slot = 0; }
+		}
+		return -1;
+	}
+
+	@noThrow
+	class bool insert(struct AudioControlIndex* table, uint id, int index) {
+		if (id == 0xffffffffu || index < 0 || index >= AUDIO_PIPELINE_MAX_PARAMS) { return false; }
+		int slot = AudioControls.slot(table, id);
+		if (slot < 0 || table->slots[slot] != 0) { return false; }
+		table->ids[slot] = id;
+		table->slots[slot] = index + 1;
+		return true;
+	}
+
+	@noThrow
+	class int lookup(struct AudioControlIndex* table, uint id) {
+		int slot = AudioControls.slot(table, id);
+		return slot < 0 ? -1 : table->slots[slot] - 1;
+	}
+}
+
+struct AudioExchangeState {
+	int count;
+	struct AudioControlIndex controls;
+	int eventIndices[AUDIO_PIPELINE_MAX_EVENTS];
+	double baseline[AUDIO_PIPELINE_MAX_PARAMS];
+};
+
+struct AudioExchangeRequest {
+	int frames;
+	int rate;
+	uint flags;
+	double tempo;
+	double beats;
+	double seconds;
+	int numerator;
+	int denominator;
+	uint eventCount;
+	uint pointCount;
+	struct AudioPipelineMidiEvent* events;
+	struct AudioPipelinePoint* points;
+	float* inL;
+	float* inR;
+	float* outL;
+	float* outR;
+};
+
+// Keep the thread body separate from the owner of its join handle. The
+// region and processor stay alive if joining fails and must be retried.
+class AudioExchangeService implements INativeWorkerBody {
+	private SharedRegion _region;
+	private struct AudioPipelineMapping* _mapping;
+	private IAudioExchangeProcessor _processor;
+	private struct AudioPipelineRate* _rate = null;
+	private IAudioExchangeProcessor? _replacement = null;
+	private int _nextRate = 0;
+	private int _activeRate = 0;
+	private RealtimeVoice<struct AudioExchangeState> _storage;
+	private struct AudioExchangeState* _state;
+	private Atomic<bool> _busy;
+	private Atomic<bool> _command;
+	private Atomic<bool> _stop;
+	private Atomic<int> _lastProcUs;
+	private AudioThreadGroup _group;
+	private bool _promoted = false;
+	private int _numerator = 4;
+	private int _denominator = 4;
+
+	public AudioExchangeService(SharedRegion region, IAudioExchangeProcessor processor, int sampleRate = 0) {
+		var mapping = AudioPipeline.layout(region.borrow(), region.size());
+		if (mapping->magic != AUDIO_PIPELINE_MAGIC || mapping->version != AUDIO_PIPELINE_VERSION ||
+			AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR || AudioPipelines.acquire(&mapping->liveMode) != 0u) {
+			throw "Incompatible or active audio exchange";
+		}
+		int count = processor.parameterCount();
+		if (count < 0 || count > AUDIO_PIPELINE_MAX_PARAMS) { throw "Invalid audio parameter count"; }
+		self._region = region;
+		self._mapping = mapping;
+		self._processor = processor;
+		self._rate = AudioPipeline.rateControl(region.borrow(), region.size());
+		self._activeRate = sampleRate;
+		self._group = AudioThreadGroup();
+		self._storage = new RealtimeVoice<struct AudioExchangeState>(1);
+		var state = self._storage.state();
+		self._state = state;
+		state->count = count;
+		for (int i = 0; i < count; i++) {
+			uint id = processor.parameterId(i);
+			if (!AudioControls.insert(&state->controls, id, i)) { throw "Invalid or duplicate native audio parameter ID"; }
+		}
+		self._busy.init(false);
+		self._command.init(false);
+		self._stop.init(false);
+		self._lastProcUs.init(0);
+	}
+
+	public void close() {
+		self._rate = null;
+		self._replacement = null;
+		self._mapping = null;
+		self._state = null;
+		self._storage.close();
+		self._region.close();
+	}
+
+	public int lastProcUs() { return self._lastProcUs.load(MemoryOrder.ACQUIRE); }
+
+	private int lookup(uint id) { return AudioControls.lookup(&self._state->controls, id); }
+
+	public uint ratePhase() {
+		return self._rate == null ? AUDIO_RATE_IDLE : AudioPipelines.acquire(&self._rate->phase);
+	}
+
+	public int requestedRate() {
+		if (self.ratePhase() != AUDIO_RATE_PREPARE) { return 0; }
+		uint previous = AudioPipelines.acquire(&self._rate->previous);
+		uint next = AudioPipelines.acquire(&self._rate->requested);
+		if (previous == 0u || previous == next || next == 0u || next > 2147483647u ||
+			(self._activeRate > 0 && (uint)self._activeRate != previous)) { return -1; }
+		return (int)next;
+	}
+
+	// A timeout can cancel preparation while the factory is still inside
+	// the plug-in. Never let a late completion undo that cancellation.
+	public bool answerRate(uint phase) {
+		if (self._rate == null) { return false; }
+		Atomic<uint>* cell = (Atomic<uint>*)&self._rate->phase;
+		uint expected = AUDIO_RATE_PREPARE;
+		return cell[0].compareExchangeStrong(&expected, phase, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+	}
+
+	// Command admission is held for installation. No processor reference
+	// changes hands on the audio worker. The first new-rate packet may
+	// arrive before the command owner receives the commit message.
+	public bool stageRate(IAudioExchangeProcessor next, int rate) {
+		if (rate <= 0 || rate != self.requestedRate() || self._replacement != null || next == self._processor ||
+			next.latencySamples() != self._processor.latencySamples() || next.parameterCount() != self._state->count) { return false; }
+		for (int i = 0; i < self._state->count; i++) {
+			if (next.parameterId(i) != self._processor.parameterId(i)) { return false; }
+		}
+		self._replacement = next;
+		self._nextRate = rate;
+		if (self.answerRate(AUDIO_RATE_READY)) { return true; }
+		self._replacement = null;
+		self._nextRate = 0;
+		return false;
+	}
+
+	private bool previousPacketPending() {
+		var mapping = self._mapping;
+		uint done = AudioPipelines.acquire(&mapping->pipeDoneRespSeq);
+		if (done != AudioPipelines.acquire(&mapping->pipeNextReqSeq)) {
+			uint next = done == 0xffffffffu ? 1u : done + 1u;
+			var slot = &mapping->pipeSlots[(next - 1u) & (AUDIO_PIPELINE_PIPE_SLOTS - 1u)];
+			if (AudioPipelines.acquire(&slot->reqSeq) != next || slot->sampleRate != (uint)self._nextRate) { return true; }
+		}
+		return AudioPipelines.acquire(&mapping->reqSeq) != AudioPipelines.acquire(&mapping->respSeq) &&
+			mapping->sampleRate != (uint)self._nextRate;
+	}
+
+	public bool finishRate(bool commit) {
+		if (self.ratePhase() != (commit ? AUDIO_RATE_COMMIT : AUDIO_RATE_CANCEL)) { return false; }
+		if (commit) {
+			var next = self._replacement;
+			if (next == null || self.previousPacketPending()) { return false; }
+			self._processor = next;
+			self._activeRate = self._nextRate;
+		}
+		self._replacement = null;
+		self._nextRate = 0;
+		AudioPipelines.publish(&self._rate->previous, (uint)self._activeRate);
+		AudioPipelines.publish(&self._rate->phase, AUDIO_RATE_IDLE);
+		return true;
+	}
+
+	// Never replace a supervisor's shutdown or clear a prior error with
+	// a successful response from another slot.
+	private void fail() {
+		Atomic<uint>* status = (Atomic<uint>*)&self._mapping->status;
+		uint expected = status[0].load(MemoryOrder.ACQUIRE);
+		if (expected < AUDIO_PIPELINE_ERROR) {
+			status[0].compareExchangeStrong(&expected, AUDIO_PIPELINE_ERROR, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+		}
+	}
+
+	// Commands may wait for the in-flight render. The render worker only
+	// attempts admission once and continues servicing requests after release.
+	@blocking(threadWait)
+	public void enter() {
+		self._command.store(true, MemoryOrder.RELEASE);
+		while (self._busy.exchange(true, MemoryOrder.ACQUIRE)) { Timer.sleep(0.00005); }
+	}
+
+	// An idle command turn must not queue behind a render or admit work
+	// for a processor replaced since the notification was observed.
+	public bool tryEnter(IAudioExchangeProcessor processor) {
+		if (processor != self._processor || self._busy.exchange(true, MemoryOrder.ACQUIRE)) { return false; }
+		self._command.store(true, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	public void leave() {
+		self._busy.store(false, MemoryOrder.RELEASE);
+		self._command.store(false, MemoryOrder.RELEASE);
+	}
+
+	private bool applyControl(uint id, double value) {
+		int index = self.lookup(id);
+		if (index < 0) { return true; }
+		if (!isfinite(value) || !self._processor.applyParameter(index, value, 0, true)) { return false; }
+		var next = self._replacement;
+		return next == null || next.applyParameter(index, value, 0, true);
+	}
+
+	// Called only by the admitted consumer. Bound the pass by the enqueue
+	// cursor observed on entry. An unfinished producer keeps its turn and
+	// the overflow table until the next pass. Never let a later value for
+	// that ID overtake the reserved cell.
+	public int drain() {
+		var mapping = self._mapping;
+		uint position = AudioPipelines.acquire(&mapping->controlDequeue);
+		uint limit = AudioPipelines.acquire(&mapping->controlEnqueue);
+		int applied = 0;
+		for (uint i = 0u; position != limit && i < AUDIO_PIPELINE_CONTROL_SLOTS; i++) {
+			var cell = &mapping->control[position & (AUDIO_PIPELINE_CONTROL_SLOTS - 1u)];
+			if (AudioPipelines.acquire(&cell->sequence) != position + 1u) { return -1; }
+			uint kind = cell->kind;
+			uint id = cell->paramId;
+			double value = cell->value;
+			AudioPipelines.publish(&cell->sequence, position + AUDIO_PIPELINE_CONTROL_SLOTS);
+			position++;
+			AudioPipelines.publish(&mapping->controlDequeue, position);
+			if (kind == AUDIO_PIPELINE_CONTROL_RESET) {
+				self._processor.reset();
+				if (self._replacement != null) { self._replacement.reset(); }
+			}
+			else if (kind != AUDIO_PIPELINE_CONTROL_PARAM || !self.applyControl(id, value)) {
+				self.fail();
+				return -1;
+			}
+			applied++;
+		}
+		if (position != limit) { self.fail(); return -1; }
+		Atomic<uint>* latest = (Atomic<uint>*)&mapping->latestDirty;
+		if (latest[0].load(MemoryOrder.ACQUIRE) == 0u) { return applied; }
+		// A second burst could already have filled the ring and overflowed.
+		// Finish those cells before consuming its coalesced values.
+		if (AudioPipelines.acquire(&mapping->controlEnqueue) != position) { return -1; }
+		if (latest[0].exchange(0u, MemoryOrder.ACQ_REL) == 0u) { return applied; }
+		for (uint i = 0u; i < AUDIO_PIPELINE_LATEST_SLOTS; i++) {
+			var cell = &mapping->latest[i];
+			Atomic<uint>* dirty = (Atomic<uint>*)&cell->dirty;
+			if (dirty[0].exchange(0u, MemoryOrder.ACQ_REL) == 0u) { continue; }
+			uint key = AudioPipelines.acquire(&cell->key);
+			Atomic<long long>* source = (Atomic<long long>*)&cell->valueBits;
+			long long bits = source[0].load(MemoryOrder.RELAXED);
+			double value = 0.0;
+			memcpy(&value, &bits, sizeof(double));
+			if (key == 0u || !self.applyControl(key - 1u, value)) { self.fail(); return -1; }
+			applied++;
+		}
+		return applied;
+	}
+
+	private bool validate(struct AudioExchangeRequest* block) {
+		if (block->frames <= 0 || block->frames > AUDIO_PIPELINE_MAX_FRAMES || block->rate <= 0 ||
+			!isfinite(block->tempo) || !isfinite(block->beats) || !isfinite(block->seconds) ||
+			block->eventCount > (uint)AUDIO_PIPELINE_MAX_EVENTS || block->pointCount > AUDIO_PIPELINE_POINTS) { return false; }
+		var state = self._state;
+		uint last = 0u;
+		for (uint i = 0u; i < block->eventCount; i++) {
+			var event = &block->events[i];
+			if (event->sampleOffset < last || event->sampleOffset >= (uint)block->frames || event->kind > 3u) { return false; }
+			last = event->sampleOffset;
+			if (event->kind == 3u) {
+				int index = self.lookup(event->paramId);
+				if (index < 0 || !isfinite(event->paramValue)) { return false; }
+				state->eventIndices[i] = index;
+			}
+		}
+		last = 0u;
+		int group = 0;
+		for (uint i = 0u; i < block->pointCount; i++) {
+			var point = &block->points[i];
+			uint offset = (uint)point->offset;
+			if (offset < last || offset >= (uint)block->frames || (int)point->index >= state->count || !isfinite(point->value)) { return false; }
+			group = offset == last ? group + 1 : 1;
+			if (group > AUDIO_PIPELINE_MAX_PARAMS) { return false; }
+			last = offset;
+		}
+		return true;
+	}
+
+	private bool eventAt(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, uint index, int start) {
+		var event = &block->events[index];
+		int offset = (int)event->sampleOffset - start;
+		if (event->kind == 3u) {
+			return processor.applyParameter(self._state->eventIndices[index], event->paramValue, offset, true);
+		}
+		return processor.midi(offset, (int)event->kind, (int)event->chOrFlags & 15, (int)event->data1 & 127, (int)event->data2 & 127);
+	}
+
+	private bool slice(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, int start, int end) {
+		double beat = block->beats;
+		double seconds = block->seconds;
+		bool playing = (block->flags & AUDIO_PIPELINE_PLAYING) != 0u;
+		if (playing && start != 0) {
+			beat += (double)start * block->tempo / (60.0 * (double)block->rate);
+			seconds += (double)start / (double)block->rate;
+		}
+		processor.transport(block->tempo, beat, seconds, playing, (block->flags & AUDIO_PIPELINE_RECORDING) != 0u,
+			(block->flags & AUDIO_PIPELINE_CYCLE) != 0u, block->numerator, block->denominator);
+		size_t frames = (size_t)(end - start);
+		return processor.render(end - start, block->rate, Span(block->inL + start, frames), Span(block->inR + start, frames),
+			Span(block->outL + start, frames), Span(block->outR + start, frames));
+	}
+
+	private bool restore(IAudioExchangeProcessor processor, int index) {
+		try { return processor.applyParameter(index, self._state->baseline[index], 0, false); }
+		catch (string reason) { return false; }
+	}
+
+	// Each group is an entire temporary snapshot. Read every baseline
+	// first, including repeated indices, because some providers implement
+	// a transient by writing their persistent parameter until restoration.
+	private bool processRange(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, int start, int end, uint first, uint next, uint event, uint eventEnd) {
+		while (event < eventEnd && block->events[event].sampleOffset == (uint)start) {
+			if (!self.eventAt(processor, block, event, start)) { return false; }
+			event++;
+		}
+		var state = self._state;
+		for (uint i = first; i < next; i++) {
+			int index = (int)block->points[i].index;
+			double saved = processor.parameterValue(index);
+			if (!isfinite(saved)) { return false; }
+			state->baseline[index] = saved;
+		}
+		bool ok = true;
+		uint applied = first;
+		try {
+			while (applied < next) {
+				var point = &block->points[applied];
+				applied++;
+				if (!processor.applyParameter((int)point->index, (double)point->value, 0, false)) {
+					ok = false;
+					break;
+				}
+			}
+			while (ok && event < eventEnd) {
+				ok = self.eventAt(processor, block, event, start);
+				// A later persistent event supersedes the original baseline.
+				if (ok && first < next && block->events[event].kind == 3u) {
+					int index = state->eventIndices[event];
+					state->baseline[index] = processor.parameterValue(index);
+				}
+				event++;
+			}
+			if (ok) { ok = self.slice(processor, block, start, end); }
+		} finally {
+			for (uint i = first; i < applied; i++) {
+				if (!self.restore(processor, (int)block->points[i].index)) { ok = false; }
+			}
+		}
+		return ok;
+	}
+
+	private bool render(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block) {
+		if (!self.validate(block)) { return false; }
+		self._numerator = block->numerator;
+		self._denominator = block->denominator;
+		if ((block->flags & AUDIO_PIPELINE_RESET_PIPE) != 0u) { processor.reset(); }
+		uint point = 0u;
+		uint event = 0u;
+		int start = 0;
+		while (start < block->frames) {
+			uint first = point;
+			while (point < block->pointCount && (int)block->points[point].offset == start) { point++; }
+			int end = point < block->pointCount ? (int)block->points[point].offset : block->frames;
+			uint firstEvent = event;
+			while (event < block->eventCount && block->events[event].sampleOffset < (uint)end) { event++; }
+			if (!self.processRange(processor, block, start, end, first, point, firstEvent, event)) { return false; }
+			start = end;
+		}
+		return true;
+	}
+
+	private bool execute(struct AudioExchangeRequest* block) {
+		long long before = RealtimeWorkers.nowNanoseconds();
+		bool ok = false;
+		try {
+			if (block->tempo <= 1.0) { block->tempo = 120.0; }
+			var next = self._replacement;
+			IAudioExchangeProcessor processor = next != null && block->rate == self._nextRate ? next : self._processor;
+			ok = self.render(processor, block);
+			int latency = processor.latencySamples();
+			self._mapping->latencySamples = latency > 0 ? (uint)latency : 0u;
+		} catch (string reason) { ok = false; }
+		long long elapsed = RealtimeWorkers.nowNanoseconds() - before;
+		int micros = elapsed <= 0LL ? 0 : elapsed > 2147483647000LL ? 2147483647 : (int)(elapsed / 1000LL);
+		self._mapping->lastProcUs = (uint)micros;
+		self._lastProcUs.store(micros, MemoryOrder.RELEASE);
+		if (!ok) { self.fail(); }
+		return ok;
+	}
+
+	// Requests submitted via process_shm are owned by the command thread.
+	// reqSeq requests are owned by the producer until the matching respSeq.
+	public bool synchronous(int frames, int sampleRate, bool direct) {
+		var mapping = self._mapping;
+		if (direct) {
+			// process_shm passes its dimensions out of band. Publish them
+			// back with the output so readL/readR see exactly this block.
+			if (AudioPipelines.acquire(&mapping->reqSeq) != AudioPipelines.acquire(&mapping->respSeq)) { return false; }
+			if (self.ratePhase() != AUDIO_RATE_IDLE || !self._processor.prepareRate(sampleRate)) { return false; }
+			self._activeRate = sampleRate;
+			mapping->frameCount = (uint)frames;
+			mapping->sampleRate = (uint)sampleRate;
+			mapping->inChannels = 2u;
+			mapping->outChannels = 2u;
+		}
+		struct AudioExchangeRequest block = {};
+		block.frames = frames;
+		block.rate = sampleRate;
+		block.flags = mapping->transportFlags;
+		block.tempo = mapping->tempoBpm;
+		block.beats = mapping->songPosBeats;
+		block.seconds = mapping->songPosSeconds;
+		block.numerator = mapping->timeSigNum > 0u && mapping->timeSigNum <= 2147483647u ? (int)mapping->timeSigNum : 4;
+		block.denominator = mapping->timeSigDen > 0u && mapping->timeSigDen <= 2147483647u ? (int)mapping->timeSigDen : 4;
+		block.eventCount = mapping->eventCount;
+		block.pointCount = mapping->pointCount;
+		block.events = &mapping->events[0];
+		block.points = &mapping->points[0];
+		block.inL = &mapping->inL[0];
+		block.inR = &mapping->inR[0];
+		block.outL = &mapping->outL[0];
+		block.outR = &mapping->outR[0];
+		bool ok = false;
+		if (block.pointCount <= (uint)AUDIO_PIPELINE_MAX_PARAMS) { ok = self.execute(&block); }
+		else { self.fail(); }
+		if (direct) {
+			mapping->eventCount = 0u;
+			mapping->pointCount = 0u;
+		}
+		return ok;
+	}
+
+	private void pipeline(struct AudioPipelineSlot* slot, uint sequence) {
+		struct AudioExchangeRequest block = {};
+		block.frames = (int)slot->frameCount;
+		block.rate = (int)slot->sampleRate;
+		block.flags = slot->transportFlags;
+		block.tempo = slot->tempoBpm > 1.0 ? slot->tempoBpm : 120.0;
+		block.beats = slot->songPosBeats;
+		block.seconds = block.beats * 60.0 / block.tempo;
+		// v5 slots carry no signature or MIDI. Keep the last admitted
+		// signature without reading the producer's next sync packet.
+		block.numerator = self._numerator;
+		block.denominator = self._denominator;
+		block.pointCount = slot->pointCount;
+		block.points = &slot->points[0];
+		block.inL = &slot->inL[0];
+		block.inR = &slot->inR[0];
+		block.outL = &slot->outL[0];
+		block.outR = &slot->outR[0];
+		bool ok = self.execute(&block);
+		AudioPipelines.publish(&slot->status, ok ? AUDIO_PIPELINE_OK : AUDIO_PIPELINE_ERROR);
+		AudioPipelines.publish(&slot->respSeq, sequence);
+		AudioPipelines.publish(&self._mapping->pipeDoneRespSeq, sequence);
+	}
+
+	// Consume no more than one request from each channel per turn.
+	// Acquire each request before draining controls so edits made before
+	// publication have landed before its first sample is processed.
+	private bool service() {
+		var mapping = self._mapping;
+		uint done = AudioPipelines.acquire(&mapping->pipeDoneRespSeq);
+		bool pipe = AudioPipelines.acquire(&mapping->pipeNextReqSeq) != done;
+		uint request = AudioPipelines.acquire(&mapping->reqSeq);
+		bool sync = request != AudioPipelines.acquire(&mapping->respSeq);
+		if (!pipe && !sync && AudioPipelines.acquire(&mapping->controlEnqueue) == AudioPipelines.acquire(&mapping->controlDequeue)
+			&& AudioPipelines.acquire(&mapping->latestDirty) == 0u) { return false; }
+		if (self._command.load(MemoryOrder.ACQUIRE) || self._busy.exchange(true, MemoryOrder.ACQUIRE)) { return false; }
+		try {
+			if (self._stop.load(MemoryOrder.ACQUIRE) || AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) { return false; }
+			int count = self.drain();
+			if (count < 0) { return false; }
+			if (pipe) {
+				uint next = done == 0xffffffffu ? 1u : done + 1u;
+				var slot = &mapping->pipeSlots[(next - 1u) & (AUDIO_PIPELINE_PIPE_SLOTS - 1u)];
+				if (AudioPipelines.acquire(&slot->reqSeq) != next) { self.fail(); return false; }
+				self.pipeline(slot, next);
+			}
+			if (sync && AudioPipelines.acquire(&mapping->status) < AUDIO_PIPELINE_ERROR) {
+				self.synchronous((int)mapping->frameCount, (int)mapping->sampleRate, false);
+				AudioPipelines.publish(&mapping->respSeq, request);
+			}
+			return count != 0 || pipe || sync;
+		} finally { self._busy.store(false, MemoryOrder.RELEASE); }
+	}
+
+	public bool ready() { return AudioPipelines.acquire(&self._mapping->status) < AUDIO_PIPELINE_ERROR; }
+
+	public bool start() {
+		if (!self.ready()) { return false; }
+		self._stop.store(false, MemoryOrder.RELEASE);
+		AudioPipelines.publish(&self._mapping->liveMode, 1u);
+		return true;
+	}
+
+	public void stop() {
+		self._stop.store(true, MemoryOrder.RELEASE);
+		AudioPipelines.publish(&self._mapping->liveMode, 0u);
+	}
+
+	private bool current(uint revision) {
+		return !self._stop.load(MemoryOrder.ACQUIRE) && self.ready() &&
+			AudioPipelines.acquire(&self._mapping->rtConfigSeq) == revision;
+	}
+
+	// Membership and scheduling are independent. Never query hardware
+	// while still promoted, even if the system refused to demote us.
+	private void leaveSchedule() {
+		AudioPipelines.publish(&self._mapping->workerWorkgroupJoined, 0u);
+		self._group.leave();
+		if (self._promoted && RealtimeThreads.demoteCurrentThread()) { self._promoted = false; }
+		AudioPipelines.publish(&self._mapping->workerPromoted, self._promoted ? 1u : 0u);
+	}
+
+	private void schedule(struct AudioPipelineConfiguration* config) {
+		self.leaveSchedule();
+		if (self._promoted || !self.current(config->revision)) { return; }
+		self._group.prepare(config->deviceUid);
+		// A route change or shutdown can race device lookup. Do not
+		// publish a successful join for an obsolete configuration.
+		if (!self.current(config->revision)) { return; }
+		uint period = config->periodUs;
+		long long nanos = period >= 500u && period <= 50000u ? (long long)period * 1000LL : 0LL;
+		self._promoted = RealtimeThreads.promoteCurrentThread(nanos);
+		bool joined = self._promoted && self.current(config->revision) && self._group.join();
+		if (!self.current(config->revision)) { self.leaveSchedule(); return; }
+		AudioPipelines.publish(&self._mapping->workerPromoted, self._promoted ? 1u : 0u);
+		AudioPipelines.publish(&self._mapping->workerWorkgroupJoined, joined ? 1u : 0u);
+	}
+
+	// Only the isolated worker parks. The v5 producer has no wake syscall
+	// and never waits. Give a just-active pipeline a short polling window,
+	// then yield the CPU. A periodic rest also bounds continuous RT time.
+	@blocking(threadWait)
+	public int workLoop() {
+		var mapping = self._mapping;
+		struct AudioPipelineConfiguration config = {};
+		bool configured = false;
+		long long rested = RealtimeWorkers.nowNanoseconds();
+		long long active = 0LL;
+		try {
+			while (!self._stop.load(MemoryOrder.ACQUIRE) && self.ready()) {
+				uint revision = AudioPipelines.acquire(&mapping->rtConfigSeq);
+				if ((!configured || revision != config.revision) && AudioPipelines.tryReadConfiguration(mapping, &config)) {
+					self.schedule(&config);
+					configured = true;
+				}
+				bool work = self.service();
+				long long now = RealtimeWorkers.nowNanoseconds();
+				if (work) { active = now; }
+				if (now <= 0LL || now - rested >= 10000000LL || (!work && now - active >= 50000LL)) {
+					Timer.sleep(0.00005);
+					rested = RealtimeWorkers.nowNanoseconds();
+				}
+			}
+		} catch (string reason) {
+			self.fail();
+			return 1;
+		} finally {
+			self.leaveSchedule();
+			self._group.close();
+			self._promoted = false;
+			AudioPipelines.publish(&mapping->workerPromoted, 0u);
+			AudioPipelines.publish(&mapping->liveMode, 0u);
+		}
+		return 0;
+	}
+}
+
+/// Control-thread owner of the isolated processor. Use the logical name
+/// returned by AudioExchange.name(), including on Windows. Do not pass
+/// the creator's OS-specific external name.
+class AudioExchangePeer {
+	private AudioExchangeService? _service = null;
+	private NativeWorker? _worker = null;
+	private bool _control = false;
+
+	private AudioExchangePeer(AudioExchangeService service) { self._service = service; }
+
+	class AudioExchangePeer open(string logicalName, IAudioExchangeProcessor processor, int sampleRate = 0) {
+		if (processor == null) { throw "Missing audio exchange processor"; }
+		var region = SharedRegion.open(logicalName);
+		try { return AudioExchangePeer(AudioExchangeService(region, processor, sampleRate)); }
+		catch (string reason) {
+			region.close();
+			throw reason;
+		}
+	}
+
+	// Only the peer's command thread may enter here. The worker never
+	// calls back into this object, so no nested wait is possible.
+	@blocking(threadWait)
+	private int acquireControl() {
+		var service = self._service;
+		if (service == null || self._control || !service.ready()) { return -1; }
+		service.enter();
+		return self.admit(service);
+	}
+
+	private int admit(AudioExchangeService service) {
+		try {
+			if (!service.ready()) { return -1; }
+			int count = service.drain();
+			self._control = count >= 0;
+			return count;
+		} finally {
+			if (!self._control) { service.leave(); }
+		}
+	}
+
+	/// Drain queued controls before running an isolated host command.
+	/// Pair every successful call with endControl(), including on failure.
+	@blocking(threadWait)
+	public bool beginControl() { return self.acquireControl() >= 0; }
+
+	/// One attempt to service an idle notification. Only the command
+	/// thread may call this. On false leave the notification pending.
+	public bool tryBeginControl(IAudioExchangeProcessor processor) {
+		var service = self._service;
+		if (service == null || self._control || !service.ready() || !service.tryEnter(processor)) { return false; }
+		return self.admit(service) >= 0;
+	}
+
+	public void endControl() {
+		var service = self._service;
+		if (!self._control || service == null) { return; }
+		self._control = false;
+		service.leave();
+	}
+
+	/// Command-thread mailbox for a replacement. Only the short install
+	/// and final handoff require control admission. Open, initialize and
+	/// dispose the native processor outside admission.
+	public uint ratePhase() {
+		var service = self._service;
+		return service == null ? AUDIO_RATE_IDLE : service.ratePhase();
+	}
+
+	public bool changingRate() { return self.ratePhase() != AUDIO_RATE_IDLE; }
+
+	public int requestedRate() {
+		var service = self._service;
+		return service == null ? 0 : service.requestedRate();
+	}
+
+	public void rejectRate() {
+		var service = self._service;
+		if (service != null) { service.answerRate(AUDIO_RATE_REJECTED); }
+	}
+
+	public bool stageRate(IAudioExchangeProcessor next, int rate) {
+		var service = self._service;
+		return self._control && service != null && service.stageRate(next, rate);
+	}
+
+	public bool finishRate(bool commit) {
+		var service = self._service;
+		return self._control && service != null && service.finishRate(commit);
+	}
+
+	/// Acquire and release automatically unless already in a command.
+	/// Returns the number of controls drained, or -1 on failed admission.
+	@blocking(threadWait)
+	public int drainControl() {
+		var service = self._service;
+		if (service == null) { return -1; }
+		if (self._control) { return service.drain(); }
+		int count = self.acquireControl();
+		if (count >= 0) { self.endControl(); }
+		return count;
+	}
+
+	/// A direct offline request uses the same renderer, control ordering
+	/// and restoration as a live packet. Stop live servicing first.
+	@blocking(threadWait)
+	public bool process(int frames, int sampleRate) {
+		var service = self._service;
+		if (service == null || self._worker != null || frames <= 0 || frames > AUDIO_PIPELINE_MAX_FRAMES || sampleRate <= 0) { return false; }
+		bool acquire = !self._control;
+		if (acquire && !self.beginControl()) { return false; }
+		try { return service.synchronous(frames, sampleRate, true); }
+		finally { if (acquire) { self.endControl(); } }
+	}
+
+	public int lastProcUs() {
+		var service = self._service;
+		return service == null ? 0 : service.lastProcUs();
+	}
+
+	/// Start and join on the isolated command thread, outside a control
+	/// command. A failed join retains the mapping for another attempt.
+	@blocking(threadWait)
+	public bool setLive(bool enabled) {
+		var service = self._service;
+		if (service == null || self._control) { return false; }
+		var active = self._worker;
+		if (enabled) {
+			if (active != null) { return service.ready(); }
+			var worker = NativeWorker();
+			if (!service.start()) { return false; }
+			if (worker.start(service) != NATIVE_WORKER_STARTED) {
+				service.stop();
+				return false;
+			}
+			self._worker = worker;
+			return true;
+		}
+		if (active == null) { return true; }
+		service.stop();
+		if (!active.join()) { return false; }
+		self._worker = null;
+		return true;
+	}
+
+	/// The mapping belongs to the supervisor. Stop and unmap only the
+	/// worker's borrow. False retains the worker and any live processor.
+	@blocking(threadWait)
+	public bool close() {
+		var service = self._service;
+		if (service == null) { return true; }
+		if (!self.setLive(false)) { return false; }
+		service.close();
+		self._service = null;
+		return true;
+	}
+
+	public void __del__() { self.close(); }
+}

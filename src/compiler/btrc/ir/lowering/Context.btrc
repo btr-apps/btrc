@@ -33,11 +33,61 @@ class DeclarationOwnershipScope {
 	}
 }
 
+/* One class's placement, including loads carried forward from earlier classes. */
+class MethodShardPlan {
+	private Vector<Node> methods;
+	private Vector<int> before;
+	public Vector<int> after = [];
+	public Vector<int> assigned = [];
+
+	public MethodShardPlan(Vector<Node> methods, Vector<int> weights, Vector<int> loads) {
+		self.methods = methods;
+		self.before = loads;
+		for load in loads { self.after.push(load); }
+		/* Struct, constructor, destructor and wrappers belong to shard zero. */
+		self.after.set(0, self.after.get(0) + 25);
+		Vector<int> order = [];
+		for (int i = 0; i < methods.length; i++) {
+			order.push(i);
+			self.assigned.push(0);
+		}
+		/* Equal weights retain declaration order. Equal loads choose the first shard. */
+		order.sortBy((int a, int b) => weights.get(a) > weights.get(b) || (weights.get(a) == weights.get(b) && a < b));
+		for index in order {
+			int shard = 0;
+			for (int bin = 1; bin < self.after.length; bin++) {
+				if (self.after.get(bin) < self.after.get(shard)) { shard = bin; }
+			}
+			self.assigned.set(index, shard);
+			self.after.set(shard, self.after.get(shard) + weights.get(index));
+		}
+	}
+
+	public bool matches(Vector<Node> methods, Vector<int> loads) {
+		if (self.before.length != loads.length || self.methods.length != methods.length) { return false; }
+		for (int i = 0; i < loads.length; i++) { if (self.before.get(i) != loads.get(i)) { return false; } }
+		for (int i = 0; i < methods.length; i++) { if (self.methods.get(i) != methods.get(i)) { return false; } }
+		return true;
+	}
+}
+
+/* Dispatch linkage applies to all prototypes. Only reachable, non-generic
+ * interfaces can supply bodies. Keep every match for a joined C symbol. */
+class InterfaceDispatchIndex {
+	public Map<string, Vector<Node>> methods = {};
+	public Map<string, bool> symbols = {};
+	public Map<string, Vector<string>> activeOwners = {};
+	public Map<string, bool> activeInterfaces = {};
+
+	public InterfaceDispatchIndex() {}
+}
+
 /* Program-wide lowering results that every module-unit lowering of one
  * program shares. Each is a pure function of the analyzed program, computed
  * by the first lowering that needs it and then only read. */
 class LoweringProgramFacts {
 	public Map<string, IRFunction> errorDefinitions = {};
+	public Map<Node, MethodShardPlan> methodShards = {};
 	public bool sourceConfigured = false;
 	public string sourceFile = "";
 	public int stdlibLineCount = 0;
@@ -51,7 +101,14 @@ class LoweringProgramFacts {
 	public Vector<string> nativeIncludeHeaders = [];
 	public Map<string, bool> externallyDefinedGlobals = {};
 	public Vector<Node> interfaceDecls = [];
+	public InterfaceDispatchIndex? interfaceDispatch = null;
 	public Vector<Node> preprocessorDecls = [];
+	/* Header and tuple discovery need all declarations, including native
+	 * interfaces and GPU layouts omitted by ordinary body reachability. */
+	public Map<string, Vector<Node>> sourceByGroup = {};
+	public Map<string, Vector<Node>> structsByGroup = {};
+	public Map<string, bool> gpuTypes = {};
+	public bool headerIndexComputed = false;
 	public Map<string, Vector<Node>> enumsByGroup = {};
 	public Map<string, Vector<Node>> declsByGroup = {};
 	public Map<string, Vector<FeNativeImportedDeclaration>> nativeDeclsByGroup = {};
@@ -389,8 +446,7 @@ class LoweringContext {
 
 	public IRModule activeModule() {
 		if (self.module == null) {
-			fprintf(stderr, "error: lowering context has no active IR module\n");
-			exit(1);
+			throw "error: lowering context has no active IR module";
 		}
 		IRModule active = self.module;
 		return active;

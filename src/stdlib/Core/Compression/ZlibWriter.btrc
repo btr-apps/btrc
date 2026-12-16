@@ -1,0 +1,156 @@
+//! Append a zlib stream to a byte buffer without retaining the full input.
+//!
+//! @example
+//!     import Library.Core.Bytes;
+//!     import Library.Core.Compression.ZlibWriter;
+//!
+//!     var output = Bytes();
+//!     var writer = ZlibWriter(output);
+//!     writer.append(Bytes.fromString("hello"));
+//!     writer.finish();
+//!     if (output.readU32BE(output.length - 4) != 0x062c0215u) { return 1; }
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+
+import ./Adler32.btrc;
+import ./DeflateCodes.btrc;
+
+/// Writes one RFC 1950 stream using a fixed Huffman block and greedy matches.
+/// The 64 KiB window holds the last 32 KiB of history and the next input.
+class ZlibWriter {
+	private Bytes stream;
+	private DeflateCodes tables = DeflateCodes();
+	private Adler32 checksum = Adler32();
+	private Bytes window = Bytes.zeros(65536);
+	private Array<int> latest;
+	private int baseOffset = 0;
+	private int cursor = 0;
+	private int end = 0;
+	private bool finished = false;
+	private unsigned int hold = 0u;
+	private int held = 0;
+	// The fixed literal and length codes, already reversed for the bit order.
+	private Array<int> codes;
+	private Array<int> sizes;
+
+	/// Starts a stream at the end of output. Leave output alone until finish.
+	public ZlibWriter(Bytes output) {
+		self.stream = output;
+		self.latest = Array(32768);
+		self.latest.fill(-1);
+		self.codes = Array(288);
+		self.sizes = Array(288);
+		for (int i = 0; i < 288; i++) {
+			var size = DeflateCodes.literalWidth(i);
+			var code = i < 144 ? 48 + i : i < 256 ? 400 + i - 144 : i < 280 ? i - 256 : 192 + i - 280;
+			self.codes.set(i, ZlibWriter.reversed(code, size));
+			self.sizes.set(i, size);
+		}
+		self.stream.append(0x78);
+		self.stream.append(0x01);
+		self.bits(3, 3);
+	}
+
+	// A prefix code is written from its most significant bit.
+	class int reversed(int code, int size) {
+		int result = 0;
+		for (int bit = 0; bit < size; bit++) { result |= ((code >> bit) & 1) << (size - 1 - bit); }
+		return result;
+	}
+
+	private void bits(int value, int count) {
+		self.hold |= (unsigned int)value << self.held;
+		self.held += count;
+		while (self.held >= 8) {
+			self.stream.append((int)(self.hold & 255u));
+			self.hold >>= 8;
+			self.held -= 8;
+		}
+	}
+
+	private void symbol(int value) { self.bits(self.codes.get(value), self.sizes.get(value)); }
+
+	private void match(int length, int distance) {
+		int index = 28;
+		while (self.tables.lengthBase.get(index) > length) { index--; }
+		self.symbol(257 + index);
+		self.bits(length - self.tables.lengthBase.get(index), self.tables.lengthExtra.get(index));
+		int code = 29;
+		while (self.tables.distanceBase.get(code) > distance) { code--; }
+		self.bits(ZlibWriter.reversed(code, 5), 5);
+		self.bits(distance - self.tables.distanceBase.get(code), self.tables.distanceExtra.get(code));
+	}
+
+	class int hash(Span<const unsigned char> data, int at) {
+		var key = ((unsigned int)data[at] << 16) | ((unsigned int)data[at + 1] << 8) | (unsigned int)data[at + 2];
+		return (int)((key * 2654435761u) >> 17);
+	}
+
+	// Keep two bytes beyond the longest match so the last hash in a match
+	// is independent of where the caller split the input.
+	private void emitAvailable(bool finishing) {
+		var data = self.window.asConstSpan();
+		int i = self.cursor;
+		while (i < self.end && (finishing || self.end - i >= 260)) {
+			var at = i - self.baseOffset;
+			int length = 0;
+			int distance = 0;
+			if (self.end - i >= 3) {
+				var slot = ZlibWriter.hash(data, at);
+				var candidate = self.latest.get(slot);
+				self.latest.set(slot, i);
+				if (candidate >= self.baseOffset && i - candidate <= 32768) {
+					var most = self.end - i < 258 ? self.end - i : 258;
+					distance = i - candidate;
+					while (length < most && data[at - distance + length] == data[at + length]) { length++; }
+				}
+			}
+			if (length < 3) {
+				self.symbol((int)data[at]);
+				i++;
+				continue;
+			}
+			self.match(length, distance);
+			for (int k = 1; k < length && self.end - i - k >= 3; k++) {
+				self.latest.set(ZlibWriter.hash(data, at + k), i + k);
+			}
+			i += length;
+		}
+		self.cursor = i;
+	}
+
+	/// Consumes bytes before returning. The caller may immediately reuse them.
+	/// @throws "Finished zlib stream" after finish
+	/// @throws "Zlib input too large" if the total exceeds the byte index range
+	public void append(Bytes bytes) {
+		if (self.finished) { throw "Finished zlib stream"; }
+		if (bytes.length > 2147483647 - self.end) { throw "Zlib input too large"; }
+		self.checksum.append(bytes.asConstSpan());
+		int offset = 0;
+		while (offset < bytes.length) {
+			if (self.end - self.baseOffset == self.window.length) {
+				self.emitAvailable(false);
+				var nextBase = self.cursor - 32768;
+				self.window.copyInto(nextBase - self.baseOffset, self.window, 0, self.end - nextBase);
+				self.baseOffset = nextBase;
+			}
+			var used = self.end - self.baseOffset;
+			var room = self.window.length - used;
+			var count = bytes.length - offset < room ? bytes.length - offset : room;
+			bytes.copyInto(offset, self.window, used, count);
+			self.end += count;
+			offset += count;
+		}
+	}
+
+	/// Writes the remaining codes and Adler-32 trailer exactly once.
+	public void finish() {
+		if (self.finished) { return; }
+		self.finished = true;
+		self.emitAvailable(true);
+		self.symbol(256);
+		if (self.held > 0) { self.bits(0, 8 - self.held); }
+		self.stream.appendU32BE(self.checksum.value());
+	}
+}

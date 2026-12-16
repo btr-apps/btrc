@@ -5,6 +5,7 @@ import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Interop.Callback;
 import Library.Media.Image;
+import Library.UI.Fonts.SelectedText;
 import Library.UI.Fonts.TextRun;
 import Library.UI.Native.App;
 import Library.UI.Native.ApplicationNativeWake;
@@ -1091,6 +1092,10 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			}
 			var view = WebDomView.findById(targetId);
 			if (view == null) { continue; }
+			if ((kind == BTRC_WEB_DOM_EVENT_INPUT || kind == BTRC_WEB_DOM_EVENT_COMMIT || kind == BTRC_WEB_DOM_EVENT_CANCEL ||
+				kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT || kind == BTRC_WEB_DOM_EVENT_SLIDER_COMMIT ||
+				kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET || kind == BTRC_WEB_DOM_EVENT_SELECT_CHANGE) &&
+				!view.acceptsInput((unsigned long long)btrcWebDomEventTimestampNs())) { continue; }
 			if (kind == BTRC_WEB_DOM_EVENT_CLICK) {
 				view.dispatchClick();
 			} else if (kind == BTRC_WEB_DOM_EVENT_INPUT) {
@@ -1100,7 +1105,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			} else if (kind == BTRC_WEB_DOM_EVENT_CANCEL) {
 				view.dispatchTextCancel();
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT) {
-				view.dispatchSliderInput(btrcWebDomEventValue());
+				view.dispatchSliderInput(btrcWebDomEventValue(), btrcWebDomEventIntData() != 0);
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_COMMIT) {
 				view.dispatchSliderCommit(btrcWebDomEventValue());
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET) {
@@ -1658,8 +1663,56 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	public CallbackCancellation pollClose() { return self._closed ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
 }
 
+/* Cache the quoted CSS name and its last verified weight per text cache.
+ * The browser supplies measurements for the submitted text only. */
+interface IWebTextFace extends ITextFontState {
+	bool owns(TextFont source);
+	string family();
+	bool needsCheck(TextRun run);
+	void verify(int weight, double mono, double namedMono, double serif, double namedSerif);
+}
+
+class WebTextFace implements IWebTextFace {
+	private TextFont _source;
+	private string _css;
+	private int _verifiedWeight = 0;
+
+	public WebTextFace(TextFont source) {
+		self._source = source;
+		string name = source.family();
+		for (int i = 0; i < name.length; i++) {
+			if ((unsigned char)name[i] < 32 || name[i] == 127) { throw "Invalid browser font family"; }
+		}
+		// Commas, whitespace and CSS keywords belong to one literal name.
+		self._css = "\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+	}
+
+	public bool owns(TextFont source) { return self._source == source; }
+	public string family() { return self._css; }
+
+	public bool needsCheck(TextRun run) {
+		if (self._verifiedWeight == run.weight()) { return false; }
+		// Spaces and emoji can come from fallback even for an installed face.
+		string text = run.text();
+		for (int i = 0; i < text.length; i++) {
+			if (Strings.isAlnum(text[i])) { return true; }
+		}
+		return false;
+	}
+
+	public void verify(int weight, double mono, double namedMono, double serif, double namedSerif) {
+		if (mono == serif) { return; }
+		if (mono == namedMono && serif == namedSerif) { throw "Browser font unavailable for this text: " + self._source.family(); }
+		if (namedMono == namedSerif) { self._verifiedWeight = weight; }
+	}
+}
+
 /// Package provider wiring `Library.UI.Native` (`GUI`) to the browser DOM on `web-wasm32`.
 class GUIProvider {
+	// DOM focus events here describe the window, not the active element.
+	class bool hasFocus(IView view) { return false; }
+	class bool requestFocus(IView view) { return WebDomView.requestFocus(view); }
+
 	/// Browser WebAssembly UI executes on the main browser thread.
 	class void requireUIThread() {}
 
@@ -1716,7 +1769,10 @@ class GUIProvider {
 		return WebFilePicker(application).chooseFile(request);
 	}
 
-	/// Rasterizes a text run via an offscreen HTML5 2D `<canvas>` into white straight-alpha RGBA pixels.
+	/// The toolkit's text engine requires the application thread.
+	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return (TextRunRasterizer)null; }
+
+	/// Canvas handles browser fonts. Packaged faces stay in the OpenType renderer.
 	class void rasterizeText(IApplication? application, TextRasterization request) {
 		if (application == null) { throw "Initialize GUI before creating views or running work"; }
 		if (request == null) { throw "Text rasterization request is missing"; }
@@ -1725,14 +1781,34 @@ class GUIProvider {
 			request.complete(Image.empty());
 			return;
 		}
+		var source = run.font();
+		if (source.data() != null) {
+			SelectedText.rasterize(request);
+			return;
+		}
+		string family = "";
+		double widths[4];
+		double* check = null;
+		IWebTextFace? face = null;
+		if (!source.isSystem()) {
+			face = (IWebTextFace?)run.fontState;
+			if (face == null || !face.owns(source)) {
+				face = WebTextFace(source);
+				run.fontState = face;
+			}
+			family = face.family();
+			if (face.needsCheck(run)) { check = &widths[0]; }
+		}
 		int width = 0;
 		int height = 0;
-		unsigned char* pixels = btrcWebDomRasterizeText(run.text(), (double)run.fontSize(), run.weight(), run.lineHeight(), &width, &height);
+		unsigned char* pixels = btrcWebDomRasterizeText(run.text(), family, (double)run.fontSize(), run.weight(), run.lineHeight(), &width, &height, check);
 		if (pixels == null || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
 			if (pixels != null) { btrcWebDomFreePixels(pixels); }
+			if (face != null) { throw "Browser cannot render font: " + source.family(); }
 			throw "Browser DOM text rasterization failed";
 		}
 		try {
+			if (face != null && check != null) { face.verify(run.weight(), widths[0], widths[1], widths[2], widths[3]); }
 			var image = Image(width, height);
 			memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
 			request.complete(image);

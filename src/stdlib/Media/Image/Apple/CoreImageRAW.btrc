@@ -1,0 +1,87 @@
+//! A system reference renderer for comparing linear RAW processing on macOS.
+//! The context is reused across files. Each render completes on a private
+//! half-float Metal texture before returning to the caller.
+//!
+//! @platform macos Requires Core Image RAW filters and a Metal device.
+
+import Library.Core.Math;
+import ./AppleEncodedImageDecoder.btrc;
+
+/// One completed linear sRGB frame. Its owner keeps the texture alive.
+class CoreImageFrame {
+	public int width;
+	public int height;
+	public MTLTexture texture;
+
+	public CoreImageFrame(MTLTexture texture, int width, int height) {
+		self.texture = texture;
+		self.width = width;
+		self.height = height;
+	}
+}
+
+/// Create one renderer per decode worker. No draft or embedded JPEG
+/// shortcuts are used, including when requesting a smaller output.
+class CoreImageRAW {
+	private MTLDevice _device;
+	private CIContext _context;
+	private CGColorSpaceRef _linear;
+
+	public CoreImageRAW() {
+		var device = MTLCreateSystemDefaultDevice();
+		if (device == null) { throw "No Metal device"; }
+		var linear = CGColorSpaceCreateWithName(kCGColorSpaceLinearSRGB);
+		var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		int format = (int)kCIFormatRGBAh;
+		var number = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &format);
+		if (linear == null || options == null || number == null) { throw "Cannot configure linear RAW output"; }
+		CFDictionarySetValue(options, kCIContextWorkingFormat, number);
+		CFDictionarySetValue(options, kCIContextWorkingColorSpace, linear);
+		CFDictionarySetValue(options, kCIContextCacheIntermediates, kCFBooleanFalse);
+		var context = CIContext.contextWithMTLDevice(device, options);
+		if (context == null) { throw "Cannot create a Metal Core Image context"; }
+		self._device = device;
+		self._context = context;
+		self._linear = linear;
+	}
+
+	/// Render the original at up to maxEdge pixels on its longest side.
+	/// Zero requests the camera's native resolution. Completion includes
+	/// GPU execution so elapsed time represents a usable image.
+	@blocking(io, gpuWait)
+	public CoreImageFrame decode(string path, int maxEdge = 0) {
+		var url = ImageIOInput.fileURL(path);
+		if (url == null) { throw "Cannot create the RAW file URL"; }
+		var filter = CIRAWFilter.filterWithImageURL(url);
+		if (filter == null) { throw "Core Image cannot open this RAW file"; }
+		filter.setDraftModeEnabled(false);
+		filter.setBoostAmount(0.0f);
+		filter.setLuminanceNoiseReductionAmount(0.0f);
+		filter.setColorNoiseReductionAmount(0.0f);
+		filter.setSharpnessAmount(0.0f);
+		filter.setGamutMappingEnabled(false);
+		if (filter.isLensCorrectionSupported()) { filter.setLensCorrectionEnabled(false); }
+		var size = filter.nativeSize();
+		double longest = Math.maxDouble(size.width, size.height);
+		if (maxEdge > 0 && longest > (double)maxEdge) { filter.setScaleFactor((float)((double)maxEdge / longest)); }
+		var image = filter.outputImage();
+		if (image == null) { throw "Core Image produced no RAW raster"; }
+		var extent = CGRectIntegral(image.extent());
+		double w = extent.size.width;
+		double h = extent.size.height;
+		if (!(w > 0.0 && h > 0.0 && w <= 2147483647.0 && h <= 2147483647.0)) { throw "Invalid Core Image RAW extent"; }
+		var descriptor = MTLTextureDescriptor.texture2DDescriptorWithPixelFormat(MTLPixelFormatRGBA16Float, (unsigned long)w, (unsigned long)h, false);
+		descriptor.setUsage(MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget);
+		descriptor.setStorageMode(MTLStorageModePrivate);
+		var texture = self._device.newTextureWithDescriptor(descriptor);
+		if (texture == null) { throw "Metal could not allocate the RAW texture"; }
+		var destination = CIRenderDestination.initWithMTLTexture(texture, null);
+		destination.setColorSpace(self._linear);
+		// Place the integral source rectangle at texture origin, including
+		// cameras whose processed extent starts at a nonzero coordinate.
+		CGPoint origin = {0.0, 0.0};
+		var task = self._context.startTaskToRender(image, extent, destination, origin);
+		if (task == null || task.waitUntilCompletedAndReturnError() == null) { throw "Core Image could not finish RAW rendering"; }
+		return CoreImageFrame(texture, (int)w, (int)h);
+	}
+}

@@ -17,11 +17,12 @@ import Library.UI.Native.Shim.ShimView;
 /* A GTK entry. GTK owns the editing, the selection, the composition, the
  * clipboard and undo; this keeps what the contract adds: the accepted text,
  * and an interaction that ends in one commit or one cancel. */
-class ShimTextField extends ShimNodeView implements ITextField, IShimTextTarget {
+class ShimTextField extends ShimNodeView implements IQueryEditor, IInlineTextEditor, IShimTextTarget {
 	private BtrcShimControl* _control;
 	/* The text as the entry reads, with a composition in progress included. */
 	private string _text;
 	private string _acceptedText;
+	private bool _finishUnchanged = false;
 	private bool _composing = false;
 	private bool _interacting = false;
 	private bool _focusPrepared = false;
@@ -151,7 +152,7 @@ class ShimTextField extends ShimNodeView implements ITextField, IShimTextTarget 
 		bool dirty = self._text != self._acceptedText;
 		self._interacting = false;
 		try {
-			if (dirty) {
+			if (dirty || self._finishUnchanged) {
 				var event = self.snapshot(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE);
 				self._acceptedText = self._text;
 				var channel = self._commit; var ticket = self._commitTicket;
@@ -226,7 +227,29 @@ class ShimTextField extends ShimNodeView implements ITextField, IShimTextTarget 
 	public void setText(string text) {
 		self.node().requireOpen();
 		if (text == null) { throw "Native text field text is missing"; }
-		if (self._acceptedText == text) { return; }
+		if (self._acceptedText != text) { self.replaceText(text); }
+	}
+
+	public void finishUnchangedEdits() { self._finishUnchanged = true; }
+
+	public void bindText(string text) {
+		self.node().requireOpen();
+		if (text == null) { throw "Native text field text is missing"; }
+		self.replaceText(text);
+		var draft = self._draft; if (draft != null) { draft.discardPending(); }
+		var commit = self._commit; if (commit != null) { commit.discardPending(); }
+		var cancel = self._cancel; if (cancel != null) { cancel.discardPending(); }
+	}
+
+	public long long replaceQuery(string text) {
+		self.node().requireOpen();
+		if (text == null) { throw "Native search query is missing"; }
+		if (self._text != text) { self.replaceText(text); }
+		else if (!self._composing) { self._acceptedText = text; }
+		return self._sequence;
+	}
+
+	private void replaceText(string text) {
 		if (self._modelRevision == 9223372036854775807LL) { throw "Text model revisions exhausted"; }
 		self.cancelInteraction(CONTROL_ORIGIN_MODEL, CONTROL_CANCEL_MODEL_REPLACEMENT, false);
 		self._text = text; self._acceptedText = text; self._modelRevision++;

@@ -1,0 +1,28 @@
+import ../../../../src/runtime/core/ErrorPolicy.btrc;
+
+int main() {
+	char message[6];
+	char saved[6];
+	int pending = 0;
+	error_keep(&pending, message, sizeof(message), "abcdef");
+	error_keep(&pending, message, sizeof(message), "other");
+	if (pending != 1 || message[0] != 'a' || message[4] != 'e' || message[5] != 0) { return 1; }
+	if (error_take(&pending, message, saved, sizeof(saved)) != 1 || pending != 0) { return 2; }
+	error_keep(&pending, message, sizeof(message), null);
+	if (message[0] != 'U' || message[4] != 'o' || message[5] != 0) { return 3; }
+	if (error_take(&pending, message, null, 0) != 1 || pending != 0) { return 4; }
+	if (error_take(&pending, message, saved, sizeof(saved)) != 0) { return 5; }
+	error_keep(&pending, message, sizeof(message), saved);
+	if (message[0] != 'a' || message[4] != 'e') { return 6; }
+	copy_error_message(message, sizeof(message), message + 1);
+	if (message[0] != 'b' || message[3] != 'e' || message[4] != 0) { return 7; }
+	copy_error_message(message + 1, sizeof(message) - 1, message);
+	if (message[0] != 'b' || message[1] != 'b' || message[4] != 'e' || message[5] != 0) { return 8; }
+	copy_error_message(message, 0, "x");
+	if (message[0] != 'b') { return 9; }
+	copy_error_message(message, 1, "x");
+	if (message[0] != 0 || message[1] != 'b') { return 10; }
+	copy_error_message(saved, sizeof(saved), null);
+	if (saved[0] != 0) { return 11; }
+	return 0;
+}

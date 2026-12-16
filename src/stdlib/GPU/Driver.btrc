@@ -5,9 +5,7 @@
  *
  * GPUDriver holds what every class needs around a driver call: turning a
  * failure record into the thrown message, and the bounded waits. */
-import Library.Core.Bytes;
 import Library.Core.Collections.Array;
-import Library.Core.Math.Float;
 import Library.Core.Text.Strings;
 
 class GPUDriver {
@@ -166,13 +164,13 @@ class GPUStagingBuffer {
 	public void copyUints(Array<uint> target, int offset) {
 		if (target == null) { throw "Missing GPU readback destination"; }
 		Span<const unsigned char> words = Span(self.wordBytes(), (size_t)self._byteCount);
-		target.copyPackedWords(offset, words, 4, false, PackedSample.unsigned32);
+		target.copyPackedScalars(offset, words);
 	}
 
 	public void copyFloats(Array<float> target, int offset) {
 		if (target == null) { throw "Missing GPU readback destination"; }
 		Span<const unsigned char> words = Span(self.wordBytes(), (size_t)self._byteCount);
-		target.copyPackedWords(offset, words, 4, false, Float.fromBits);
+		target.copyPackedScalars(offset, words);
 	}
 
 	public unsigned long long byteCount() { return self._byteCount; }

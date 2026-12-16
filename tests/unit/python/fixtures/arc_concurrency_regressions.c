@@ -622,7 +622,7 @@ static void test_snapshot_during_terminal_cycle_drain(void) {
             (volatile void*)&second->next, node_slot_access,
             first, second, &node_type, 0) != 0) abort();
     __btrc_arc_release(first, &node_type);
-    if (__btrc_suspect_count != 1) abort();
+    if (__btrc_suspect_index.count != 1) abort();
     if (__btrc_arc_replace_edge(
             (volatile void*)&root->next, node_slot_access,
             first, root, &node_type, 0) != 0) abort();

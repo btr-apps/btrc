@@ -180,6 +180,9 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		}
 	}
 
+	/* AppKit delivers segment actions inline. There is no queued snapshot. */
+	public void bindSelectedIndex(int index) { self.setSelectedIndex(index); }
+
 	public void setSegments(Vector<string> labels, int selectedIndex = 0) {
 		var control = self.control();
 		if (labels == null) { throw "Segment labels are missing"; }

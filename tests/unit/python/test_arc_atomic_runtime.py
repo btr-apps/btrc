@@ -265,7 +265,7 @@ static int test_topology_join_handoff(void) {{
     if (pthread_join(worker, NULL)) return 12;
     if (atomic_load_explicit(&destroyed, memory_order_relaxed) != before + 1)
         return 13;
-    if (__btrc_suspect_count == 0 || !__btrc_arc_topology_flush_pending)
+    if (__btrc_suspect_index.count == 0 || !__btrc_arc_topology_flush_pending)
         return 14;
     __btrc_arc_topology_complete(&topology);
     if (atomic_load_explicit(&destroyed, memory_order_relaxed) != before + 3)

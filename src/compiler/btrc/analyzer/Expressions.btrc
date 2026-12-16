@@ -143,6 +143,10 @@ class ExpressionTypeResolver {
 
 	public Node? genericArgumentType(Node argument, Map<string, Node> variables) {
 		if (argument.kind == NK_IDENTIFIER && self.analyzed.funcTable.has(argument.name) && !variables.has(argument.name)) {
+			if (self.analyzed.realtimeContextTypes.length > 0) {
+				string key = AstIdentity.key(argument);
+				if (self.analyzed.realtimeContextTypes.has(key)) { return self.analyzed.realtimeContextTypes.get(key); }
+			}
 			Node declaration = self.analyzed.funcTable.get(argument.name);
 			/* An entry point's name is a shader value (gpu-native.md 2.10). */
 			if (declaration.gpu != null) { return self.gpuCalls.entryValueType(argument, variables); }
@@ -960,6 +964,7 @@ class ExpressionTypeResolver {
 				if (varTypes.has(callee.name)) { return null; }
 				string gpuForm = self.gpuCallForm(node, varTypes);
 				if (gpuForm == "gpu-only") { return SemanticTypeSystem.primitive("void"); }
+				if (gpuForm == "simd") { return SemanticTypeSystem.primitive(GpuValueSemantics.cpuResult(callee.name)); }
 				if (!gpuForm.isEmpty()) {
 					GpuCpuOperation? operation = self.gpuCallOperation(node, varTypes);
 					return operation == null ? null : self.gpuValues.typeExpr(operation.returns);

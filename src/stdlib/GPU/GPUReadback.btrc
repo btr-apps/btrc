@@ -66,10 +66,11 @@ class GPUReadback implements ICallbackRegistration {
 
 	/* Records the copy of `width` x `height` texels of `texture` into the
 	 * batch. */
-	private void recordTexels(GPUCommandBatch batch, BtrcGpuTexture* texture, int width, int height, GPUTextureFormat format) {
+	private void recordTexels(GPUCommandBatch batch, BtrcGpuTexture* texture, int width, int height, GPUTextureFormat format, int x = 0, int y = 0) {
 		int texel = GPUTextureFormats.bytesPerPixel(format);
 		if (texel == 0 || format == GPU_FORMAT_DEPTH32_FLOAT_STENCIL8) { throw "GPU readback cannot copy a combined depth and stencil texture"; }
 		unsigned long long rowBytes = (unsigned long long)width * (unsigned long long)texel;
+		if (rowBytes > 4294967295ULL) { throw "GPU texture row exceeds the staging layout"; }
 		self._width = width;
 		self._height = height;
 		self._format = format;
@@ -77,7 +78,7 @@ class GPUReadback implements ICallbackRegistration {
 		self._byteCount = rowBytes * (unsigned long long)height;
 		var staging = self._device.driverAcquireReadback(self._byteCount);
 		self._staging = staging;
-		var region = GPUDriver.region(texture, 0, 0, 0, width, height, 1);
+		var region = GPUDriver.region(texture, x, y, 0, width, height, 1);
 		BtrcGpuTexelLayout layout;
 		memset(&layout, 0, sizeof(BtrcGpuTexelLayout));
 		layout.bytesPerRow = (uint32_t)rowBytes;
@@ -135,12 +136,20 @@ class GPUReadback implements ICallbackRegistration {
 	/// Records the copy of the whole texture (mip level 0) into the batch. The
 	/// texture needs GPU_TEXTURE_USE_COPY_SOURCE.
 	class GPUReadback ofTexture(GPUCommandBatch batch, GPUTexture2D source, CallbackScope? owner = null) {
+		return GPUReadback.ofTextureRegion(batch, source, 0, 0, source.width(), source.height(), owner);
+	}
+
+	/// Record a rectangular readback into the existing batch. Storage and
+	/// transfer sizes depend on the rectangle alone.
+	class GPUReadback ofTextureRegion(GPUCommandBatch batch, GPUTexture2D source, int x, int y, int width, int height, CallbackScope? owner = null) {
+		GPUTextureFormats.requireRegion(x, y, width, height, source.width(), source.height(), "readback");
+		if (source.sampleCount() != 1) { throw "Resolve a multisampled GPU texture before readback"; }
 		var readback = GPUReadback(batch.device());
 		readback.track(owner);
 		try {
 			if ((source.driverUsage() & GPU_TEXTURE_USE_COPY_SOURCE) == 0) { throw "GPU texture was not created with GPU_TEXTURE_USE_COPY_SOURCE"; }
 			readback._batch = batch;
-			readback.recordTexels(batch, source.driverTexture(), source.width(), source.height(), source.format());
+			readback.recordTexels(batch, source.driverTexture(), width, height, source.format(), x, y);
 		} catch (string failure) {
 			readback.close();
 			throw failure;
@@ -277,6 +286,14 @@ class GPUReadback implements ICallbackRegistration {
 	/// Copies a completed readback into binary32 array elements and closes it.
 	public void copyFloats(Array<float> target, int offset = 0) {
 		self.readyBytes().copyFloats(target, offset);
+		self.close();
+	}
+
+	/// Copy a completed float texture into reusable storage, widening
+	/// binary16 components. A rejected target can be retried.
+	public void copyFloatTexels(Array<float> target, int offset = 0) {
+		if (!self._texels) { throw "Expected a texture readback"; }
+		GPUTextureFormats.copyFloatTexels(self.readyBytes(), self._format, target, offset);
 		self.close();
 	}
 

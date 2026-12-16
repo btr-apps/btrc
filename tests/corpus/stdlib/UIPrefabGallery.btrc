@@ -46,6 +46,19 @@ int main() {
 	rows.update(432.0, 352.0, 0.0, 4, 110.0);
 	if (host.top != 440.0 || rows.placements != 20) { return 6; }
 
+	// The parent can be entirely above or below this section. Never
+	// clamp to the first or last page of the child as it leaves sight.
+	rows.updateEmbedded(432.0, 176.0, 0.0, 176.0, 4, 88.0);
+	if (rows.window.first != rows.window.end) { return 19; }
+	rows.updateEmbedded(432.0, 176.0, 0.5, 176.0, 4, 88.0);
+	if (rows.window.offset != -175.5 || rows.window.visibleFirst != 0 || rows.window.visibleEnd != 4 || rows.window.end != 8) { return 20; }
+	if (rows.box(0, 0).y != rows.documentBox(0, 0).y + 175.5f) { return 21; }
+	double sectionEnd = 176.0 + rows.window.contentHeight;
+	rows.updateEmbedded(432.0, 176.0, sectionEnd - 0.5, 176.0, 4, 88.0);
+	if (rows.window.visibleFirst != grid.count - 4 || rows.window.visibleEnd != grid.count || rows.window.first != grid.count - 8) { return 22; }
+	rows.updateEmbedded(432.0, 176.0, sectionEnd, 176.0, 4, 88.0);
+	if (rows.window.first != rows.window.end || rows.slot(grid.count - 1) >= 0) { return 23; }
+
 	Vector<string> titles = [];
 	for (int i = 0; i < 99999; i++) { titles.push("Track"); }
 	titles.push("End");

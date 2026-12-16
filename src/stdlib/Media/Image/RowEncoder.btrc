@@ -1,0 +1,47 @@
+import Library.Media.Image.Pixels;
+
+// A codec sees only validated ranges. Releasing the sink drops partial
+// output and scratch buffers without invalidating a finished file.
+interface IImageRowWriter {
+	void writeRows(Image rows, int first, int count);
+	Bytes complete();
+}
+
+class ImageRowEncoder implements IImageRowEncoder {
+	private IImageRowWriter? _writer;
+	private int _width;
+	private int _remaining;
+
+	public ImageRowEncoder(int width, int height, IImageRowWriter writer) {
+		self._width = width;
+		self._remaining = height;
+		self._writer = writer;
+	}
+
+	@blocking(compute)
+	public void appendRows(Image rows, int first, int count) {
+		var writer = self._writer;
+		if (writer == null) { throw "Image encoder is closed"; }
+		if (rows == null || rows.width != self._width || first < 0 || count < 0 ||
+			count > self._remaining || first > rows.height - count) { throw "Invalid image encoder rows"; }
+		if (count == 0) { return; }
+		try {
+			writer.writeRows(rows, first, count);
+			self._remaining -= count;
+		} catch (string error) {
+			self.close();
+			throw error;
+		}
+	}
+
+	@blocking(compute)
+	public Bytes finish() {
+		var writer = self._writer;
+		if (writer == null) { throw "Image encoder is closed"; }
+		if (self._remaining != 0) { throw "Image encoder is missing rows"; }
+		try { return writer.complete(); }
+		finally { self.close(); }
+	}
+
+	public void close() { self._writer = null; }
+}

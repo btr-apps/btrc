@@ -286,12 +286,12 @@ class ArgumentSpec {
 		}
 		if (self.type == ARGUMENT_LIST) {
 			if (!value.isArray()) { return f"{self.name} must be a list"; }
-			var items = value.elements();
-			if (self.maximumItems >= 0 && items.length > self.maximumItems) { return f"{self.name} holds at most {self.maximumItems} items"; }
+			if (self.maximumItems >= 0 && value.length > self.maximumItems) { return f"{self.name} holds at most {self.maximumItems} items"; }
 			var item = self.item;
 			if (item == null) { return null; }
-			for (int index = 0; index < items.length; index++) {
-				string? problem = item.check(items.get(index));
+			if (item.type == ARGUMENT_TEXT && item.maximumLength < 0 && value.isStringArray()) { return null; }
+			for (int index = 0; index < value.length; index++) {
+				string? problem = item.check(value.at(index));
 				if (problem != null) { return f"{self.name}[{index}]: {problem}"; }
 			}
 			return null;
@@ -373,7 +373,8 @@ class CommandArguments {
 	/// @returns its items as strings
 	public Vector<string> texts(string name) {
 		Vector<string> values = [];
-		for item in self.list(name) { values.push(item.asString()); }
+		var items = self.value(name);
+		for (int i = 0; i < items.length; i++) { values.push(items.at(i).asString()); }
 		return values;
 	}
 

@@ -1,0 +1,36 @@
+//! Exception state for a single execution context. The host supplies the
+//! pending flag and storage, and invokes callbacks with an empty context.
+
+@noThrow
+void* memmove(void* destination, const void* source, size_t count);
+
+// The source may be a suffix of the destination or the same buffer.
+// Read at most capacity - 1 bytes even if the source has no terminator.
+@noThrow
+void copy_error_message(char* destination, size_t capacity, const char* source) {
+	if (destination == (char*)0 || capacity == (size_t)0) { return; }
+	size_t length = (size_t)0;
+	if (source != (const char*)0) {
+		while (length < capacity - (size_t)1 && source[length] != 0) { length++; }
+		memmove(destination, source, length);
+	}
+	destination[length] = (char)0;
+}
+
+// A second throw cannot mask the original exception.
+@noThrow
+void error_keep(int* pending, char* buffer, size_t capacity, const char* message) {
+	if (*pending != 0) { return; }
+	copy_error_message(buffer, capacity, message == (const char*)0 ? "Unknown exception" : message);
+	*pending = 1;
+}
+
+// Park the current exception in a caller-owned frame. A nested callback or
+// destructor can then use the same context without losing the outer error.
+@noThrow
+int error_take(int* pending, const char* buffer, char* saved, size_t capacity) {
+	if (*pending == 0) { return 0; }
+	copy_error_message(saved, capacity, buffer);
+	*pending = 0;
+	return 1;
+}

@@ -1,0 +1,16 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_game_ui"
+exports = ["SceneFont", "SceneView"]
+
+[dependencies]
+core = { path = "../../Core" }
+game_render = { path = "../Render" }
+game_scene = { path = "../Scene" }
+gpu = { path = "../../GPU" }
+interop_callback = { path = "../../Interop/Callback" }
+media_image = { path = "../../Media/Image" }
+system_concurrency = { path = "../../System/Concurrency" }
+ui_fonts = { path = "../../UI/Fonts" }
+ui_native = { path = "../../UI/Native" }

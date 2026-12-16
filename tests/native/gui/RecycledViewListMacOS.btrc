@@ -2,17 +2,30 @@
 // NSTableView. Scrolls to the end and back through the scroll API, checks
 // every bound slot shows its row's text, and reads the row count VoiceOver
 // sees through the table's accessibility, in process.
+import Library.Core.Reactive.StateCell;
 import Library.Interop.Callback;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.App;
+import Library.UI.Native.IStack;
+import Library.UI.Native.RecycledSlots;
 import Library.Media.Image.Pixels;
 import Library.Testing.Expect;
 import Library.UI.Native;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Prefabs.ListPrefab;
 import Library.UI.Native.IButton;
 import Library.UI.Native.ILabel;
 import Library.UI.Native.IPanel;
 import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IScrollView;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.Menu;
 import Library.UI.Native.RecycledViewList;
+import Library.UI.Native.UIAppDriver;
 
 /* Composite row (panel + label + button) used to verify cell recycling across
  * reload(true) + setContentSize (#367). */
@@ -29,11 +42,14 @@ class ReloadCompositeSlot {
 	}
 }
 
-class ReloadCompositeRows implements IRecycledRows {
+class ReloadCompositeRows implements IRecycledRows, IRecycledSlotLayout {
 	public int total = 4;
 	public int creates = 0;
 	public int binds = 0;
 	public int unbinds = 0;
+	public int layouts = 0;
+	public double lastWidth = 0.0;
+	public double lastHeight = 0.0;
 	public int failures = 0;
 	public string firstFailure = "";
 	private Vector<ReloadCompositeSlot> _slots = [];
@@ -56,6 +72,16 @@ class ReloadCompositeRows implements IRecycledRows {
 	public int kind(int index) { (void)index; return 0; }
 
 	public double height(int index) { (void)index; return 56.0; }
+
+	public @ui void arrangeSlot(IView slot, double width, double height) {
+		var row = self.findSlot(slot);
+		if (row == null || !row.bound) { self.fail("layout requires a bound slot"); return; }
+		row.label.arrange(12.0, (height - 24.0) * 0.5, width - 136.0, 24.0);
+		row.action.arrange(width - 108.0, (height - 32.0) * 0.5, 96.0, 32.0);
+		self.lastWidth = width;
+		self.lastHeight = height;
+		self.layouts++;
+	}
 
 	public long long key(int index) { return (long long)index; }
 
@@ -187,6 +213,339 @@ int checkShown(RecycledViewList list, Rows rows, string when) {
 	return problems;
 }
 
+void keyedLabels() {
+	Vector<string> initial = ["A", "B", "A"];
+	var items = new StateCell<Vector<string>>(initial);
+	var context = UIMountContext();
+	var stack = (IStack?)UI.forEach(items, (string item, int index) => UI.text(f"{item} {index}")).mount(context);
+	if (stack == null) { throw "Expected a short keyed stack"; }
+	var first = stack.childAt(0);
+	var second = stack.childAt(1);
+	var duplicate = stack.childAt(2);
+	int controls = context.stats().nativeControlCount();
+	items.set(["B", "A", "A"]);
+	Expect.isTrue(stack.childAt(0) == second && stack.childAt(1) == first && stack.childAt(2) == duplicate);
+	var label = (ILabel?)second;
+	if (label == null) { throw "Expected a plain text row"; }
+	Expect.strEq(label.text(), "B 0", "the retained label now describes its new position");
+	Expect.intEq(context.stats().nativeControlCount(), controls);
+	items.set(["A"]);
+	Expect.intEq(context.registry().labels().length, 1, "retired controls leave the window registry");
+	context.dispose();
+	stack.close();
+}
+
+class RowSelection implements IIntHandler, IApplicationWork {
+	public int count = 0;
+	public int selected = -1;
+
+	@ui
+	public void accept(int index) {
+		self.count++;
+		self.selected = index;
+	}
+
+	public void run() { GUI.requestQuit(); }
+}
+
+void recycledAction(IWindow window) {
+	Vector<string> initial = ["First", "Second", "Second"];
+	var items = new StateCell<Vector<string>>(initial);
+	var selection = RowSelection();
+	var stats = UIMountStats();
+	var registry = UIMountRegistry();
+	var rows = UIForEachRecycledRows(items, (string item, int index) => UIStringRow(items, selection), 28.0, stats, registry);
+	var slots = RecycledSlots(rows);
+	int slot = slots.create(0);
+	var host = slots.view(slot);
+	window.attachRoot(host);
+	host.arrange(0.0, 0.0, 300.0, 28.0);
+	slots.bind(slot, 0);
+	var button = registry.buttons().get(0);
+	int controls = stats.nativeControlCount();
+	Expect.strEq(button.title(), "First");
+	Expect.isTrue(button.activate());
+	items.set(["Second", "Second", "First"]);
+	slots.bind(slot, 2);
+	Expect.strEq(button.title(), "First");
+	slots.unbind(slot);
+	items.set(["New", "Second", "Second"]);
+	slots.bind(slot, 1);
+	Expect.strEq(button.title(), "Second");
+	Expect.intEq(stats.nativeControlCount(), controls);
+	Expect.isTrue(registry.buttons().length == 1 && registry.buttons().get(0) == button);
+	Expect.isTrue(button.activate());
+	GUI.postAfter(0.05, selection);
+	GUI.run();
+	Expect.intEq(selection.count, 1, "a queued press from the first binding must not hit its replacement");
+	Expect.intEq(selection.selected, 1, "equal titles select by their current position");
+	// GUI.run closes the native window before it returns.
+	slots.unbindAll();
+	rows.disposeAll();
+}
+
+void recycledStrip(IWindow window) {
+	Vector<string> initial = [];
+	var items = new StateCell<Vector<string>>(initial);
+	var context = UIMountContext();
+	var selection = RowSelection();
+	double width = 96.0;
+	double gap = 4.0;
+	double pitch = width + gap;
+	var scroll = (IScrollView?)UI.rows(items, selection, width, true).gap(gap).mount(context);
+	if (scroll == null) { throw "A horizontal strip needs a native scroll view"; }
+	window.attachRoot(scroll);
+	scroll.arrange(0.0, 0.0, pitch * 2.0, 44.0);
+	Expect.intEq(scroll.childCount(), 0);
+	Vector<string> titles = [];
+	for (int i = 0; i < 1000; i++) { titles.push(f"Insert {i}"); }
+	items.set(titles);
+	int opened = scroll.childCount();
+	Expect.isTrue(opened > 2 && opened < titles.length);
+	var button = context.registry().buttons().get(0);
+	Expect.strEq(button.title(), titles.get(0));
+	// Drive the strip through a mounted child. Only discrete vertical
+	// notches borrow its horizontal stride. A trackpad stays in points.
+	Expect.isTrue(UIAppDriver.injectScrollNative(0, 24.0, 16.0, 0.0, -1.0, false, 0, 0, 0u, 0.0));
+	Expect.isTrue(scroll.offset().x == pitch && scroll.offset().y == 0.0);
+	Expect.isTrue(UIAppDriver.injectScrollNative(0, 24.0, 16.0, -5.0, 2.0, true, 0, 0, 0u, 0.0));
+	Expect.isTrue(scroll.offset().x == pitch + 5.0);
+	Expect.isTrue(UIAppDriver.injectScrollNative(0, 24.0, 16.0, 0.0, 2.0, false, 0, 0, 0u, 0.0));
+	Expect.isTrue(scroll.offset().x == 0.0 && scroll.childCount() == opened);
+	var focus = (IToolbarButton?)button;
+	if (focus != null) { focus.requestToolbarFocus(); }
+	bool focused = focus != null && focus.hasToolbarFocus();
+	// A parent sizes the mounted IView directly, including on AppKit.
+	scroll.arrange(0.0, 0.0, pitch * 3.0, 44.0);
+	Expect.intEq(scroll.childCount(), opened + 1);
+	Expect.isTrue(button == context.registry().buttons().get(0));
+	if (focused && focus != null) { Expect.isTrue(focus.hasToolbarFocus(), "resize preserves the first responder"); }
+	int controls = context.stats().nativeControlCount();
+	int added = opened * 3;
+	Vector<string> shifted = [];
+	for (int i = 0; i < added; i++) { shifted.push(f"New {i}"); }
+	for title in titles { shifted.push(title); }
+	items.set(shifted);
+	Expect.isTrue(scroll.offset().x == (double)added * pitch, "prepend follows the leading item beyond one window");
+	Expect.strEq(button.title(), titles.get(0));
+	if (focused && focus != null) { Expect.isTrue(focus.hasToolbarFocus(), "a moved item keeps its native responder"); }
+	items.set(titles);
+	Expect.isTrue(scroll.offset().x == 0.0);
+	Expect.intEq(context.stats().nativeControlCount(), controls);
+	var end = scroll.offset();
+	end.x = pitch * (double)titles.length;
+	scroll.scrollToOffset(end);
+	// Resize before the queued native scroll arrives. Bind the current window.
+	scroll.arrange(0.0, 0.0, pitch * 3.0, 48.0);
+	Expect.isTrue(scroll.offset().x == pitch * (double)(titles.length - 3) && scroll.offset().y == 0.0);
+	if (focused && focus != null) { Expect.isTrue(!focus.hasToolbarFocus(), "recycling the host releases its nested button"); }
+	bool last = false;
+	for action in context.registry().buttons() {
+		if (action.title() == titles.get(titles.length - 1)) { last = true; }
+	}
+	Expect.isTrue(last, "the last item is reachable on the horizontal axis");
+	Expect.intEq(context.stats().nativeControlCount(), controls, "jumping to the end reuses the original buttons");
+	items.set(initial);
+	Expect.isTrue(scroll.offset().x == 0.0);
+	window.detachRoot();
+	context.dispose();
+}
+
+class NamedChoices implements IListActions {
+	public bool reverse = false;
+	public int chosen = -1;
+	private Vector<string> _ids = ["room-a", "room-b", "hall"];
+	private Vector<string> _labels = ["Room, A", "Room, B", "Hall"];
+	private int at(int index) { return self.reverse ? self._ids.length - 1 - index : index; }
+	public int count() { return self._ids.length; }
+	public string itemId(int index) { return self._ids.get(self.at(index)); }
+	public string title(int index) { return self.at(index) == 2 ? "Hall" : "Room"; }
+	public string accessibleName(int index) { return self._labels.get(self.at(index)); }
+	public int selection() { return self.indexOfId("room-a"); }
+	public int indexOfId(string id) {
+		for (int i = 0; i < self._ids.length; i++) {
+			if (self._ids.get(i) == id) { return self.at(i); }
+		}
+		return -1;
+	}
+	@ui
+	public void choose(int index) { self.chosen = index; }
+}
+
+class SectionChoices implements IListButtonSection {
+	public NamedChoices names = NamedChoices();
+	public int count() { return self.names.count(); }
+	public string itemId(int index) { return self.names.itemId(index); }
+	public string title(int index) { return self.names.title(index); }
+	public string accessibleName(int index) { return self.names.accessibleName(index); }
+	public string toolTip(int index) { return "Choose this room"; }
+	public bool selected(int index) { return self.itemId(index) != "room-b"; }
+	@ui
+	public void choose(int index) { self.names.choose(index); }
+}
+
+void sectionChoices(IWindow window) {
+	var scroll = GUI.createScrollView();
+	window.attachRoot(scroll);
+	scroll.arrange(0.0, 0.0, 320.0, 180.0);
+	scroll.setContentSize(320.0, 540.0);
+	var scope = CallbackScope();
+	var source = SectionChoices();
+	var section = ListButtonSection(ListButtonSection.compile(26.0), source, scroll, scroll, scope);
+	section.update("rooms", 1LL, 8.0, 52.0, 304.0, scroll.scrollOffset(), 180.0);
+	var first = section.buttonAt(0);
+	var third = section.buttonAt(2);
+	if (first == null || third == null) { throw "Missing choices inside the parent scroller"; }
+	Expect.isTrue(first.isSelected() && third.isSelected());
+	Expect.strEq(first.accessibilityLabel(), "Room, A");
+	var focus = (IToolbarButton?)first;
+	if (focus == null) { throw "Expected an AppKit button"; }
+	focus.requestToolbarFocus();
+	source.names.reverse = true;
+	section.update("rooms", 2LL, 8.0, 52.0, 284.0, scroll.scrollOffset(), 180.0);
+	Expect.isTrue(section.buttonAt(2) == first && section.buttonAt(0) == third && focus.hasToolbarFocus(), "sorting retains each native button and its responder");
+	scroll.scrollTo(180.0);
+	section.update("rooms", 2LL, 8.0, 52.0, 284.0, scroll.scrollOffset(), 180.0);
+	Expect.isTrue(section.buttonAt(2) == null && !first.isVisible() && !focus.hasToolbarFocus(), "a clipped section retires its native targets");
+	scroll.scrollTo(0.0);
+	section.update("other", 2LL, 8.0, 52.0, 284.0, scroll.scrollOffset(), 180.0);
+	Expect.isTrue(section.buttonAt(2) != null && !focus.hasToolbarFocus());
+	section.clear();
+	window.detachRoot();
+	scope.cancel();
+	scroll.close();
+}
+
+void keyboardChoices(IWindow window) {
+	var scope = CallbackScope();
+	var model = NamedChoices();
+	var inlineMenu = Menu("Choices");
+	ListPicker.addChoices(inlineMenu, "Room", model, window.contentHeight(), 1, 4, 4, false);
+	Expect.intEq(inlineMenu.items.length, model.count());
+	Expect.isTrue(inlineMenu.items.get(model.selection()).checked);
+	var compactMenu = Menu("Choices");
+	ListPicker.addChoices(compactMenu, "Room", model, 1.0, 1, 4, 4, false);
+	Expect.intEq(compactMenu.items.length, 1);
+	Expect.intEq(compactMenu.items.get(0).id, 4);
+	var actions = ListButtons(model, scope);
+	var list = actions.mount(ScrollViewViewport());
+	window.attachRoot(list.root());
+	list.arrange(0.0, 0.0, 260.0, 2.0 * actions.uniformHeight());
+	var first = actions.buttonAt(0);
+	var other = actions.buttonAt(1);
+	if (first == null || other == null) { throw "Missing native choices"; }
+	Expect.strEq(first.title(), other.title());
+	Expect.strEq(other.accessibilityLabel(), "Room, B");
+	Expect.isTrue(first.isSelected() && !other.isSelected());
+	Expect.isTrue(actions.focusSelection());
+	var down = AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_DOWN, AppKeyModifiers(false, false, false, false));
+	down.textEditing = true;
+	Expect.isTrue(!actions.handleKey(down), "a composing field owns its arrows");
+	down.textEditing = false;
+	Expect.isTrue(actions.handleKey(down));
+	var focus = (IToolbarButton?)other;
+	Expect.isTrue(focus != null && focus.hasToolbarFocus(), "an arrow moves focus, not selection");
+	Expect.isTrue(first.isSelected() && !other.isSelected() && model.chosen == -1);
+	model.reverse = true;
+	list.reload();
+	Expect.isTrue(actions.buttonAt(2) == first && first.isSelected());
+	Expect.isTrue(focus != null && focus.hasToolbarFocus(), "reordering preserves the other result's responder");
+	Expect.isTrue(actions.handleKey(down));
+	var selected = (IToolbarButton?)first;
+	Expect.isTrue(selected != null && selected.hasToolbarFocus());
+	list.arrange(0.0, 0.0, 260.0, actions.uniformHeight());
+	Expect.intEq(list.focusedButtonRow(), 2);
+	var keys = AppKeyModifiers(false, false, false, false);
+	Expect.isTrue(actions.handleKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_PAGE_UP, keys)));
+	Expect.intEq(list.focusedButtonRow(), 1);
+	Expect.isTrue(actions.handleKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_PAGE_DOWN, keys)));
+	Expect.intEq(list.focusedButtonRow(), 2);
+	Expect.intEq(model.chosen, -1);
+	window.detachRoot();
+	(void)list.close();
+	var horizontal = ListButtons(model, scope);
+	var strip = horizontal.mount(ScrollViewViewport(true));
+	window.attachRoot(strip.root());
+	strip.arrange(0.0, 0.0, horizontal.uniformHeight() * 2.0, 32.0);
+	Expect.isTrue(strip.focusButton(0));
+	Expect.isTrue(!strip.handleButtonKey(down), "the horizontal strip leaves vertical keys to the window");
+	Expect.isTrue(strip.handleButtonKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_RIGHT, keys)));
+	Expect.intEq(strip.focusedButtonRow(), 1);
+	Expect.isTrue(strip.handleButtonKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_END, keys)));
+	Expect.intEq(strip.focusedButtonRow(), 2);
+	Expect.isTrue(strip.handleButtonKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_LEFT, keys)));
+	Expect.intEq(strip.focusedButtonRow(), 1);
+	Expect.isTrue(strip.handleButtonKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_HOME, keys)));
+	Expect.intEq(strip.focusedButtonRow(), 0);
+	Expect.intEq(model.chosen, -1);
+	window.detachRoot();
+	(void)strip.close();
+	var host = GUI.createPanel(RGBA(0, 0, 0, 0), 0.0);
+	window.attachRoot(host);
+	var picker = ListPicker(host, scope, "Cancel");
+	picker.show("Room", model, window.contentWidth(), window.contentHeight());
+	Expect.isTrue(picker.handleKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_HOME, keys)));
+	Expect.isTrue(picker.handleKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_ESCAPE, keys)));
+	Expect.isTrue(!picker.isVisible() && model.chosen == -1, "Escape dismisses the picker without committing the cursor");
+	var names = NamedChoices();
+	picker.show("Other room", names, window.contentWidth(), window.contentHeight());
+	Expect.isTrue(picker.handleKey(down));
+	picker.resize(window.contentWidth(), window.contentHeight() * 0.8);
+	Expect.isTrue(picker.handleKey(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_SPACE, keys)));
+	Expect.isTrue(!picker.isVisible() && names.chosen == 1 && model.chosen == -1, "activation after resize belongs only to the new source");
+	window.detachRoot();
+	scope.cancel();
+	host.close();
+}
+
+void prefabSelection(IWindow window) {
+	var scope = CallbackScope();
+	var props = PrefabProps(ListPrefab().schema());
+	var rows = ListRecycledRows(props, PrefabBindings(), scope);
+	var list = rows.mount();
+	Expect.isTrue(list.isOpen() && list.pollCompletion() == CALLBACK_CANCELLATION_NOT_REQUESTED);
+	scope.track(list);
+	window.attachRoot(list.root());
+	list.arrange(0.0, 0.0, 360.0, 480.0);
+	Vector<string> titles = [];
+	for (int i = 0; i < 1000; i++) { titles.push("Untitled"); }
+	props.setList("rows", titles);
+	list.update();
+	Expect.isTrue(list.slotCount > 0 && list.slotCount < titles.length, "an initially empty native list grows only a window");
+	list.scrollToRow(titles.length / 2, RECYCLED_ROW_CENTER);
+	int anchor = list.firstRow;
+	long long binds = list.bindCount;
+	props.setInt("selected", anchor);
+	props.setInt("selected", anchor + 1);
+	Expect.isTrue(list.firstRow == anchor && list.bindCount == binds, "selection keeps the scroll anchor and native controls");
+	int selected = 0;
+	int held = -1;
+	for (int slot = 0; slot < list.slotCount; slot++) {
+		int row = list.rowOfSlot(slot);
+		if (row < 0) { continue; }
+		var button = (IButton?)list.slotView(slot);
+		if (button == null) { throw "A List row needs a native button"; }
+		Expect.strEq(button.title(), titles.get(row), "selection leaves the accessible title intact");
+		Expect.isTrue(button.isSelected() == (row == anchor + 1));
+		if (button.isSelected()) { selected++; held = slot; }
+	}
+	Expect.intEq(selected, 1);
+	var control = list.slotView(held);
+	var focus = (IToolbarButton?)control;
+	if (focus != null) { focus.requestToolbarFocus(); }
+	bool focused = focus != null && focus.hasToolbarFocus();
+	list.reload(false);
+	Expect.intEq(list.bindCount, binds, "unchanged table data needs no native rebinding");
+	list.reload(true);
+	Expect.isTrue(list.bindCount > binds && list.firstRow == anchor);
+	Expect.isTrue(list.slotView(held) == control && list.rowOfSlot(held) == anchor + 1);
+	if (focused && focus != null) { Expect.isTrue(focus.hasToolbarFocus(), "same-key refresh does not detach the focused table cell"); }
+	window.detachRoot();
+	rows.dispose();
+	scope.cancel();
+	Expect.isTrue(!list.isOpen() && list.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+}
+
 int main() {
 	GUI.initialize();
 	var window = GUI.createWindow("Recycled rows", 360.0, 480.0);
@@ -267,7 +626,30 @@ int main() {
 	Expect.intEq(reloadRows.unbinds, reloadRows.binds);
 	Expect.intEq(reloadRows.failures, 0);
 
+	var nested = ReloadCompositeRows();
+	var viewport = ScrollViewViewport(gap=4.0, layout=nested);
+	var controls = RecycledViewList(nested, viewport);
+	window.attachRoot(controls.root());
+	controls.arrange(0.0, 0.0, 360.0, 480.0);
+	int bindings = nested.binds;
+	int layouts = nested.layouts;
+	Expect.isTrue(layouts > 0 && nested.lastHeight == nested.height(0) - 4.0, "children receive usable height");
+	controls.arrange(0.0, 0.0, 300.0, 480.0);
+	Expect.isTrue(nested.layouts > layouts && nested.lastWidth == 300.0 && nested.binds == bindings, "resize without rebinding controls");
+	layouts = nested.layouts;
+	controls.update();
+	Expect.intEq(nested.layouts, layouts, "unchanged bounds preserve composite layout");
+	window.detachRoot();
+	Expect.isTrue(controls.close() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.intEq(nested.failures, 0);
+	Expect.intEq(nested.unbinds, bindings);
+
 	print("PASS: closing the list unbinds every bound row");
-	window.close();
+	prefabSelection(window);
+	sectionChoices(window);
+	keyboardChoices(window);
+	recycledStrip(window);
+	keyedLabels();
+	recycledAction(window);
 	return 0;
 }

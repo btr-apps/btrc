@@ -196,8 +196,13 @@ class ConstantValidator {
 				SemanticIntegerConstant value = self.integerConstant(self.state.analyzed.globalInitializers.get(expression.name), restrictEnum, enumOwner, allowedMembers);
 				self.evaluatingGlobals.remove(expression.name);
 				if (!value.valid || !value.known) { return self.invalidConstant(); }
-				if (target.base == "bool") { return self.knownConstant(value.value != 0 ? 1 : 0); }
-				return self.convertKnownIntegral(value.value, self.integralCastRange(target, self.state.analyzed));
+				SemanticIntegerConstant converted = target.base == "bool" ? self.knownConstant(value.value != 0 ? 1 : 0) : self.convertKnownIntegral(value.value, self.integralCastRange(target, self.state.analyzed));
+				/* Record only the use being checked, never an initializer
+				 * recursively visited in another declaration's scope. */
+				if (!restrictEnum && self.evaluatingGlobals.length == 0 && converted.valid && converted.known) {
+					self.state.analyzed.recordConstantGlobalRead(expression, converted.value);
+				}
+				return converted;
 			}
 			if (expression.name != "NULL" && SemanticTypeSystem.isCIntegerIdentifier(expression.name)) {
 				return self.unknownConstant();

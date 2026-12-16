@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 
 from src.compiler.python.abi.generated import GeneratedTargetRow
 from src.compiler.python.frontend.native.models import NativeHeaderSource
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
-from src.compiler.python.syntax.ast.generated import Program, RichEnumDecl, TypedefDecl
+from src.compiler.python.syntax.ast.generated import Program, RichEnumDecl, StructDecl, TypedefDecl
 
 from .aggregates import AggregateAnalyzer
 from .calls import CallAnalyzer
@@ -29,7 +30,7 @@ from .macros import SourceMacroAnalyzer
 from .ownership import CallableValueSemantics, OwnershipAnalyzer
 from .program import AnalysisSession, AnalyzedProgram, DeclarationIndex
 from .reachability import StdlibReachability
-from .realtime import RealtimeAnalyzer, UiEffectAnalyzer, VerifiabilityAnalyzer
+from .realtime import RealtimeAnalyzer, UiEffectAnalyzer, VerifiabilityAnalyzer, VerificationRunner
 from .statements import StatementAnalyzer
 from .storage import StorageModel
 from .types import NumericLiteralSemantics, TypeIdentity, TypeSystem
@@ -84,7 +85,7 @@ class SemanticAnalyzer:
         expressions = ExpressionAnalyzer(
             session, declarations, index, types, aggregates, storage, ownership, calls, gpu, generics, flow
         )
-        realtime = RealtimeAnalyzer(session, index, runtime_helpers)
+        realtime = RealtimeAnalyzer(session, index, runtime_helpers, literal_semantics)
         ui_effects = UiEffectAnalyzer(session, index)
         verifiability = VerifiabilityAnalyzer(session, index)
         statements = StatementAnalyzer(
@@ -163,6 +164,7 @@ class SemanticAnalyzer:
         external_realtime_witnesses: Mapping[str, tuple[str, str, tuple[str, ...]]] | None = None,
         external_diverges: frozenset[str] | None = None,
         external_borrow_only: Mapping[str, frozenset[int]] | None = None,
+        verification_runner: VerificationRunner | None = None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
@@ -186,8 +188,9 @@ class SemanticAnalyzer:
             state.external_borrow_only = external_borrow_only
         self.ownership.begin()
         self.statements.begin()
-        self.declarations.register(program)
-        self.declarations.validate_void_and_unnamed_parameters(program)
+        self.declarations.register(program, verification_runner)
+        if not self._parallel_signatures(program, verification_runner, parameters=True):
+            self.declarations.validate_void_and_unnamed_parameters(program)
         AspectWeaver(self.session, self.index).weave_program(program)
         StateAndLambdaLowerer(self.session, self.index, self.declarations).lower_program(program)
         dsp_lowerer = DspLowerer(self.session, self.index, self.declarations)
@@ -196,10 +199,14 @@ class SemanticAnalyzer:
         self.types.normalize_declarations(program)
         self.statements.validate_declarations(program)
         self.declarations.resolve_interface_parents(program)
-        self.hierarchy.validate(program)
+        contracts = self._parallel_signatures(program, verification_runner, parameters=False)
+        if not contracts:
+            self.hierarchy.validate(program)
         self.ownership.compute_cyclable_flags()
-        self.aggregates.validate_declarations(program)
-        self.flow.compute_nonreturning_callables(program)
+        self.aggregates.validate_declarations(
+            program, signatures_checked=contracts, layouts=self._layout_plan(program, verification_runner)
+        )
+        self.flow.compute_nonreturning_callables(program, verification_runner)
         if prune_stdlib:
             self._update_stdlib_reachability(program, initial=True)
         for declaration in state.declarations(program):
@@ -223,6 +230,7 @@ class SemanticAnalyzer:
             program,
             external_blocking_effects=external_blocking_effects,
             summarize=summarize,
+            runner=verification_runner,
         )
         inferred_blocking_effects = self.ui_effects.analyze(
             program,
@@ -233,8 +241,9 @@ class SemanticAnalyzer:
             collect_blocking_effects=collect_blocking_effects or summarize,
             summarize=summarize,
             external_blocking_effects=external_blocking_effects,
+            runner=verification_runner,
         )
-        self.verifiability.analyze(program)
+        self.verifiability.analyze(program, verification_runner)
         self.ownership.validate_generic_type_facts()
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
@@ -316,9 +325,11 @@ class SemanticAnalyzer:
                 )
             ),
             hosted_call_ids=set(state.hosted_call_ids),
+            realtime_context_ids=set(state.realtime_context_ids),
             gpu_value_call_ids=set(state.gpu_value_call_ids),
             realtime_safe_callables=realtime_safe_callables,
             realtime_bounded_loop_ids=set(state.realtime_bounded_loop_ids),
+            positive_divisor_ids=set(state.positive_divisor_ids),
             inferred_blocking_effects=inferred_blocking_effects,
             realtime_witnesses=realtime_witnesses,
             nonreturning_callable_ids=self.flow.nonreturning_callable_ids(),
@@ -335,6 +346,7 @@ class SemanticAnalyzer:
             constant_array_bound_ids=set(state.constant_array_bound_ids),
             jump_body_ids=set(state.jump_body_ids),
             array_bound_values=dict(state.array_bound_values),
+            constant_global_reads=dict(state.constant_global_reads),
             initializer_slot_plans=dict(state.initializer_slot_plans),
             designator_index_values=dict(state.designator_index_values),
             source_macros=self.index.source_macros,
@@ -343,6 +355,80 @@ class SemanticAnalyzer:
             diags=state.diagnostics,
             occurrences=state.occurrences,
         )
+
+    def _parallel_signatures(self, program: Program, runner: VerificationRunner | None, *, parameters: bool) -> bool:
+        """Run only diagnostic scans. The owner still normalizes types and binds names.
+
+        Parameter checks visit nested callable types and lambdas. Class and
+        by-value contracts need the later, resolved interface tables. Each
+        wave closes before the next phase can borrow the same worker budget.
+        """
+        if runner is None or self.session.errors:
+            return False
+        declarations = program.declarations
+        if parameters:
+            declarations = self.declarations.type_views(declarations, runner.jobs)
+        spans = self.declarations.verification_ranges(declarations, runner.jobs, nested=parameters)
+        if not spans:
+            return False
+
+        def validate(first: int, last: int) -> None:
+            view = Program(declarations=declarations[first:last])
+            if parameters:
+                self.declarations.validate_void_and_unnamed_parameters(view)
+            else:
+                self.hierarchy.validate(view)
+                self.aggregates.validate_signatures(view)
+
+        # Any worker diagnostic requests the original serial cascade, including
+        # aggregate cycle checks, so ordering and file provenance are unchanged.
+        checks = [partial(validate, *span) for span in spans]
+        phase = "signature-parameters" if parameters else "signature-contracts"
+        return runner.run(checks, self.session, phase=phase)
+
+    def _layout_plan(self, program: Program, runner: VerificationRunner | None) -> dict[str, set[str]] | None:
+        """Build by-value edges in independent ranges. Only the owner reports cycles."""
+        if runner is None or runner.jobs < 2 or self.session.errors:
+            return None
+        records = [
+            decl
+            for decl in program.declarations
+            if isinstance(decl, RichEnumDecl) or (isinstance(decl, StructDecl) and not decl.is_forward)
+        ]
+        spans = self.declarations.verification_ranges(records, runner.jobs, nested=False, layouts=True)
+        if not spans:
+            return None
+
+        def inspect(first: int, last: int) -> str:
+            rows = []
+            for declaration in records[first:last]:
+                with self.session.source(declaration.source_file):
+                    targets = self.aggregates.layout_dependencies(declaration)
+                rows.append("\t".join((declaration.name, str(len(targets)), *sorted(targets))))
+            return "\n".join((*rows, "!"))
+
+        replies: list[str] = []
+        checks = [partial(inspect, *span) for span in spans]
+        if not runner.run(checks, self.session, phase="aggregate-layouts", results=replies):
+            return None
+        if len(replies) != len(spans):
+            return None
+        graph: dict[str, set[str]] = {}
+        for (first, last), reply in zip(spans, replies, strict=True):
+            rows = reply.split("\n")
+            if len(rows) != last - first + 1 or rows.pop() != "!":
+                return None
+            for index, row in enumerate(rows, first):
+                fields = row.split("\t")
+                if len(fields) < 2 or fields[1] != str(len(fields) - 2):
+                    return None
+                name, targets = fields[0], fields[2:]
+                if not name or name != records[index].name or name in graph:
+                    return None
+                if any(t not in self.index.struct_definitions and t not in self.index.rich_enum_table for t in targets):
+                    return None
+                graph[name] = set(targets)
+        return graph
 
     def _stdlib_reachability_plan(self, program: Program):
         state = self.session

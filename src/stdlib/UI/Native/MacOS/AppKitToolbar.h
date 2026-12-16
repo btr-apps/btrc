@@ -15,12 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface NSToolbarItem (BTRCCommands)
 + (NSToolbarItem *)btrcCommand:(NSString *)identifier label:(NSString *)label image:(nullable NSImage *)image toggle:(BOOL)toggle;
-+ (NSToolbarItem *)btrcMenu:(NSString *)identifier menu:(NSMenu *)menu;
-+ (NSToolbarItem *)btrcSearch:(NSString *)identifier;
-- (nullable NSSearchField *)btrcSearchField;
 - (void)btrcSetLabel:(NSString *)label;
-- (BOOL)btrcChecked;
-- (void)btrcSetChecked:(BOOL)checked;
 @end
 
 NS_ASSUME_NONNULL_END

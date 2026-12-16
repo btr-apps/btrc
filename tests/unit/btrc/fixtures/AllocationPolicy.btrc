@@ -1,0 +1,18 @@
+// The same policy applies whether a target returns null or a freeable
+// address for a zero-byte calloc. A zero-byte resize is a release.
+int main() {
+	unsigned long long before = __btrc_allocation_count();
+	void* empty = __btrc_safe_calloc((size_t)0, (size_t)1);
+	free(empty);
+	if (__btrc_allocation_count() != before + 1ULL) { return 1; }
+	unsigned char* bytes = (unsigned char*)__btrc_safe_calloc((size_t)4, (size_t)2);
+	for (int i = 0; i < 8; i++) {
+		if (bytes[i] != 0) { free(bytes); return 2; }
+	}
+	bytes[7] = 73;
+	unsigned char* grown = (unsigned char*)__btrc_safe_realloc(bytes, (size_t)16);
+	if (grown[7] != 73) { free(grown); return 3; }
+	void* released = __btrc_safe_realloc(grown, (size_t)0);
+	if (released != null) { free(released); return 4; }
+	return __btrc_allocation_count() == before + 3ULL ? 0 : 5;
+}

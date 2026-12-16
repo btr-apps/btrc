@@ -22,7 +22,7 @@ from .hosted_abi import (
 )
 from .intrinsic_effects import IntrinsicEffectManifest
 from .native_headers import NativeHeaderDescriptionSet
-from .runtime import RuntimeCatalogGenerator, RuntimeManifest
+from .runtime import RuntimeCatalogGenerator, RuntimeManifest, bootstrap_provider
 from .stdlib_symbols import StdlibSymbolIndexGenerator
 from .textmate import TextMateGrammarGenerator
 from .verification import (
@@ -282,7 +282,10 @@ class CompilerCodegenCommand:
         staged.replace(path)
 
     def _sources(self) -> GeneratedSourceSet:
-        runtime = RuntimeManifest.load(self._repository_root / "src/runtime/core/manifest.toml")
+        bootstrap = bootstrap_provider(self._repository_root)
+        runtime = RuntimeManifest.load(
+            self._repository_root / "src/runtime/core/manifest.toml", bootstrap_header=bootstrap.content
+        )
         intrinsic_effects = IntrinsicEffectManifest.load(self._repository_root / "src/language/intrinsic_effects.toml")
         hosted_abi = HostedAbiManifest.load(
             self._repository_root / "src/language/hosted_abi.toml",
@@ -296,6 +299,7 @@ class CompilerCodegenCommand:
                 *AstBinaryCodecGenerator.for_repository(self._repository_root).artifacts(),
                 *InfixOperatorGenerator(self._repository_root).artifacts(),
                 *NativeAbiCatalogGenerator(self._repository_root).artifacts(),
+                bootstrap,
                 *RuntimeCatalogGenerator(runtime, intrinsic_effects).artifacts(),
                 *HostedAbiCatalogGenerator(hosted_abi, targets).artifacts(),
                 *GpuCatalogGenerator(gpu).artifacts(),

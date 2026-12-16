@@ -46,6 +46,7 @@ from .packages import (
     PackageTarget,
     PackageUniverse,
     ResolvedPackages,
+    StdlibComposition,
 )
 from .symbol_index import StdlibSymbolIndex
 
@@ -137,7 +138,9 @@ class CompilationGroups:
             return self.PROGRAM
         group = self._resolved.get(source_file)
         if group is None:
-            group = self._membership.get(SourceDependencyGraph.canonical_file(source_file), self.PROGRAM)
+            group = self._membership.get(source_file)
+            if group is None:
+                group = self._membership.get(SourceDependencyGraph.canonical_file(source_file), self.PROGRAM)
             self._resolved[source_file] = group
         return group
 
@@ -161,6 +164,9 @@ class SourceDependencyGraph:
     _canonical: tuple[dict[str, set[str]], frozenset[str]] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+    _identities: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _partition: tuple[str, CompilationGroups] | None = field(default=None, init=False, repr=False, compare=False)
+    _direct: dict[str, set[str]] | None = field(default=None, init=False, repr=False, compare=False)
 
     def record_read(self, identity: SourceReadIdentity) -> None:
         previous = self._reads.get(identity.path)
@@ -183,17 +189,35 @@ class SourceDependencyGraph:
     def canonical_file(path: str) -> str:
         return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
-    def ensure_source(self, source: str) -> None:
+    def identity(self, path: str) -> str:
+        """Canonicalize each spelling once in this resolution's graph."""
+        identity = self._identities.get(path)
+        if identity is None:
+            identity = self.canonical_file(path)
+            self._identities[path] = identity
+        return identity
+
+    def _invalidate(self) -> None:
         self._canonical = None
-        self._outgoing.setdefault(os.path.abspath(source), set())
+        self._partition = None
+        self._direct = None
+        self._identities.clear()
+
+    def ensure_source(self, source: str) -> None:
+        source = os.path.abspath(source)
+        if source not in self._outgoing:
+            self._outgoing[source] = set()
+            self._invalidate()
 
     def add(self, source: str, target: str, kind: SourceDependencyKind) -> None:
         source = os.path.abspath(source)
         target = os.path.abspath(target)
-        self.ensure_source(source)
-        self.ensure_source(target)
-        self._outgoing[source].add(SourceDependency(target, kind))
-        self._canonical = None
+        dependencies = self._outgoing.setdefault(source, set())
+        dependency = SourceDependency(target, kind)
+        if dependency not in dependencies:
+            dependencies.add(dependency)
+            self._outgoing.setdefault(target, set())
+            self._invalidate()
 
     def add_import(self, source: str, target: str) -> None:
         self.add(source, target, SourceDependencyKind.IMPORT)
@@ -210,19 +234,18 @@ class SourceDependencyGraph:
                 yield source, dependency
 
     def has_target(self, target: str) -> bool:
-        return self.canonical_file(target) in self._canonical_edges()[1]
+        return self.identity(target) in self._canonical_edges()[1]
 
     def _canonical_edges(self) -> tuple[dict[str, set[str]], frozenset[str]]:
         """The visibility adjacency over canonical paths, with every canonical edge target."""
         if self._canonical is None:
-            adjacency: dict[str, set[str]] = {}
+            adjacency: dict[str, set[str]] = {self.identity(path): set() for path in self._outgoing}
             targets: set[str] = set()
             for source, dependency in self.iter_edges():
-                canonical_source = self.canonical_file(source)
-                canonical_target = self.canonical_file(dependency.target)
+                canonical_source = self.identity(source)
+                canonical_target = self.identity(dependency.target)
                 targets.add(canonical_target)
-                adjacency.setdefault(canonical_source, set()).add(canonical_target)
-                adjacency.setdefault(canonical_target, set())
+                adjacency[canonical_source].add(canonical_target)
                 if dependency.kind is SourceDependencyKind.INCLUDE:
                     adjacency[canonical_target].add(canonical_source)
             self._canonical = (adjacency, frozenset(targets))
@@ -239,9 +262,9 @@ class SourceDependencyGraph:
         return tuple(
             sorted(
                 (
-                    self.canonical_file(source),
+                    self.identity(source),
                     dependency.kind.value,
-                    self.canonical_file(dependency.target),
+                    self.identity(dependency.target),
                 )
                 for source, dependency in self.iter_edges()
             )
@@ -255,16 +278,13 @@ class SourceDependencyGraph:
         it depends on; members and ties are ordered by canonical path.
         """
 
-        adjacency: dict[str, set[str]] = {self.canonical_file(root): set()}
-        for path in self._outgoing:
-            adjacency.setdefault(self.canonical_file(path), set())
-        for source, dependency in self.iter_edges():
-            canonical_source = self.canonical_file(source)
-            canonical_target = self.canonical_file(dependency.target)
-            adjacency.setdefault(canonical_source, set()).add(canonical_target)
-            adjacency.setdefault(canonical_target, set())
-            if dependency.kind is SourceDependencyKind.INCLUDE:
-                adjacency[canonical_target].add(canonical_source)
+        root = self.identity(root)
+        if self._partition is not None and self._partition[0] == root:
+            return self._partition[1]
+        adjacency = self._canonical_edges()[0]
+        if root not in adjacency:
+            # A synthetic root must never escape into the visibility graph.
+            adjacency = {**adjacency, root: set()}
         # Tarjan's algorithm emits each component after every component it
         # reaches, which is already dependency order.
         index: dict[str, int] = {}
@@ -304,13 +324,43 @@ class SourceDependencyGraph:
                             if member == node:
                                 break
                         groups.append(tuple(sorted(members)))
-        return CompilationGroups(tuple(groups))
+        result = CompilationGroups(tuple(groups))
+        for path in self._outgoing:
+            result._resolved[path] = result.group_of(self.identity(path))
+        self._partition = (root, result)
+        self._direct = None
+        return result
+
+    def group_imports(
+        self, groups: CompilationGroups, *, edge_rows: dict[str, list[str]] | None = None
+    ) -> dict[str, set[str]]:
+        """Borrow the direct graph for analysis, unit keys and header emission.
+
+        A modular scan also needs each original edge for the file-order
+        digest, including multiple spellings that collapse to one owner.
+        """
+        current = self._partition is not None and groups is self._partition[1]
+        if current and self._direct is not None and edge_rows is None:
+            return self._direct
+        direct: dict[str, set[str]] = {group: set() for group in groups.names()}
+        for source, edge in self.iter_edges():
+            owner = groups.group_of(source)
+            if owner not in direct:
+                continue
+            target = groups.group_of(edge.target)
+            if target in direct:
+                direct[owner].add(target)
+            if edge_rows is not None:
+                edge_rows.setdefault(owner, []).append(f"{self.identity(source)}\t{self.identity(edge.target)}")
+        if current:
+            self._direct = direct
+        return direct
 
     def visibility_reachable(self, start: str) -> set[str]:
         """Return files visible from ``start`` under import/include rules."""
 
         adjacency = self._canonical_edges()[0]
-        canonical_start = self.canonical_file(start)
+        canonical_start = self.identity(start)
         seen = {canonical_start}
         pending = list(adjacency.get(canonical_start, ()))
         while pending:
@@ -475,9 +525,17 @@ class ResolvedSource:
         add_text(self.root_source_path)
         add_text(self.native_plan.canonical_json())
         add_text(self.native_cache_identity or "")
+        # Keep the exact provenance byte stream, without stat and path
+        # encoding per line. Absolute normalized spellings need no stat.
+        paths: dict[str, bytes] = {}
         for source_file, native_line in self.source_positions:
-            normalized = os.path.abspath(source_file) if os.path.exists(source_file) else source_file
-            add_text(normalized)
+            prefix = paths.get(source_file)
+            if prefix is None:
+                absolute = os.path.abspath(source_file)
+                normalized = absolute if absolute == source_file or os.path.exists(source_file) else source_file
+                encoded = normalized.encode("utf-8", errors="surrogatepass")
+                paths[source_file] = prefix = len(encoded).to_bytes(8, "big") + encoded
+            digest.update(prefix)
             digest.update(int(native_line).to_bytes(8, "big", signed=True))
         for source, kind, target in self.graph.cache_records():
             add_text(source)
@@ -2516,23 +2574,15 @@ class StdlibRepository:
 
     @staticmethod
     def _manifest_exported_files(stdlib_root: str, root_manifest: str) -> list[str]:
-        reader = PackageManifestReader()
         validator = PackageManifestValidator()
-        pending = [os.path.realpath(root_manifest)]
-        seen: set[str] = set()
         files: list[str] = []
-        while pending:
-            manifest_path = pending.pop(0)
-            if manifest_path in seen or not os.path.isfile(manifest_path):
-                continue
-            seen.add(manifest_path)
-            try:
-                manifest = reader.read(manifest_path)
-                modules = validator.exported_modules(manifest, manifest_path)
-                dependencies = validator.dependencies(manifest, manifest_path)
-            except (OSError, ValueError) as error:
-                raise IncludeResolutionError(f"cannot read stdlib manifest {manifest_path!r}: {error}") from error
-            package_dir = os.path.dirname(manifest_path)
+        try:
+            composition = StdlibComposition.load(stdlib_root, require_stdlib=False)
+        except (OSError, ValueError) as error:
+            raise IncludeResolutionError(f"cannot read stdlib manifest {root_manifest!r}: {error}") from error
+        for package in composition:
+            package_dir = package.root
+            modules = validator.exported_modules(package.manifest, package.path)
             if modules is not None:
                 for module_path in modules:
                     files.append(os.path.relpath(os.path.realpath(module_path), stdlib_root).replace(os.sep, "/"))
@@ -2545,15 +2595,6 @@ class StdlibRepository:
                         if filename.endswith(".btrc"):
                             full = os.path.realpath(os.path.join(dirpath, filename))
                             files.append(os.path.relpath(full, stdlib_root).replace(os.sep, "/"))
-            for specification in dependencies.values():
-                if "path" in specification:
-                    target_root = os.path.realpath(os.path.join(package_dir, specification["path"]))
-                    try:
-                        inside = os.path.commonpath((stdlib_root, target_root)) == stdlib_root
-                    except ValueError:
-                        inside = False
-                    if inside:
-                        pending.append(os.path.join(target_root, "btrc.toml"))
         return files
 
     def prelude_files(self) -> tuple[str, ...]:
@@ -2846,6 +2887,19 @@ class StdlibRepository:
         return StdlibSymbolIndex.render(self.symbol_index_digest(files), self.parsed_symbol_owners(files))
 
 
+class SourceScans(Protocol):
+    """Prepare isolated files in input order, or defer the batch to the owner."""
+
+    def scan(
+        self,
+        scanner: SourceDirectiveScanner,
+        stdlib: StdlibRepository,
+        inputs: list[tuple[str, str | None]],
+    ) -> list[tuple[list[SourceDirective], set[str]]] | None: ...
+
+    def finish(self) -> None: ...
+
+
 class _SourceImportResolver(Protocol):
     stdlib: StdlibRepository
 
@@ -2857,8 +2911,10 @@ class _SourceImportResolver(Protocol):
         included=None,
         *,
         exit_on_error=True,
+        use_cache=True,
         environment=None,
         include_prelude=False,
+        source_scans=None,
     ): ...
 
     def resolve(self, source, source_path, packages, included=None, *, exit_on_error=True): ...
@@ -2868,6 +2924,31 @@ class _SourceImportResolver(Protocol):
 
 class SourceResolver:
     """Own package setup, import/include resolution, and stdlib composition."""
+
+    @staticmethod
+    def bootstrap(
+        source: str, source_path: str, target: PackageTarget, profile: str = "--bootstrap-runtime"
+    ) -> ResolvedSource:
+        """Condition one isolated input without consulting manifests, locks or implicit providers."""
+        path = os.path.abspath(source_path)
+        conditioned = SourceConditionals(ConditionalEnvironment(target)).condition(source, path)
+        if SourceDirectiveScanner().scan(conditioned.text):
+            raise IncludeResolutionError(f"{profile} requires one source without imports or native providers")
+        graph = SourceDependencyGraph()
+        graph.ensure_source(path)
+        graph.record_tests(conditioned.tests)
+        lines = conditioned.text.count("\n") + 1
+        return ResolvedSource(
+            user_source=conditioned.text,
+            source=conditioned.text,
+            provenance=(path,) * lines,
+            source_positions=tuple((path, line) for line in range(1, lines + 1)),
+            graph=graph,
+            prelude_disabled=True,
+            root_source_path=os.path.realpath(path),
+            native_plan=NativeLinkPlan.empty(target),
+            conditional_tests=conditioned.tests,
+        )
 
     def __init__(
         self,
@@ -2900,6 +2981,7 @@ class SourceResolver:
         resolve_natives: bool = True,
         target: str | None = None,
         profile: dict[str, float] | None = None,
+        source_scans: SourceScans | None = None,
     ) -> ResolvedSource:
         """Resolve one root file into text, provenance, and dependency graph."""
 
@@ -2918,6 +3000,7 @@ class SourceResolver:
             use_cache=use_cache,
             environment=environment,
             include_prelude=include_stdlib and strict_imports,
+            source_scans=source_scans,
         )
         self._timed(profile, "resolve_includes", start)
 

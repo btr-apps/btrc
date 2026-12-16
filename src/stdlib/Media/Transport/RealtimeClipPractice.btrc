@@ -17,6 +17,17 @@ import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
 import Library.Media.Transport.PracticeInputProjection;
 
+/// Most recent missing or dropped input for two distinct mappings.
+/// A delayed capture may still belong to a finishing loop. Both ends are
+/// exclusive output device frames before latency compensation. A zero end
+/// means no gap. Valid silence never creates a gap.
+struct PracticeInputGaps {
+	long long generation;
+	long long endDeviceFrame;
+	long long previousGeneration;
+	long long previousEndDeviceFrame;
+};
+
 /// One contiguous run of captured input within a device callback. A loop
 /// wrap splits the callback so every sample has the same clock mapping.
 struct PracticeInputBlockHeader {
@@ -36,7 +47,8 @@ struct PracticeInputBlockHeader {
 	long long anchorDeviceFrame;
 	/// Practice frame at that anchor.
 	long long anchorTransportFrame;
-	/// Rate ratio including the playback speed at capture time.
+	/// Rate ratio including playback speed. Zero marks a stationary
+	/// capture run whose samples share the same transport frame.
 	double transportFramesPerDeviceFrame;
 	/// Device rate used to bound the projection interval.
 	int deviceSampleRate;
@@ -116,7 +128,7 @@ class PracticeInputBlocks {
 	@realtime
 	class long long transportFrameAt(struct PracticeInputBlockHeader header, uint index) {
 		if (index >= header.frames) { return -1LL; }
-		if (index == 0u) { return header.transportFrame; }
+		if (index == 0u || header.transportFramesPerDeviceFrame == 0.0) { return header.transportFrame; }
 		long long offset = (long long)index;
 		long long observed = header.observedDeviceFrame > 9223372036854775807LL - offset ? 9223372036854775807LL : header.observedDeviceFrame + offset;
 		long long result = 0LL;
@@ -451,10 +463,12 @@ class RealtimeClipPracticeTelemetry {
 	private long long _mappedTransportFrame;
 	private RealtimeClipPracticePhase _phase;
 	private RealtimeClipInputMonitorState _monitorState;
+	private bool _inputAvailable;
 	private unsigned long long _callbacks;
 	private unsigned long long _capturedInputFrames;
 	private unsigned long long _monitoredInputFrames;
 	private unsigned long long _droppedInputFrames;
+	private struct PracticeInputGaps _inputGaps;
 	private unsigned long long _droppedTelemetrySnapshots;
 	private unsigned long long _countInClicks;
 	private unsigned long long _metronomeClicks;
@@ -471,17 +485,20 @@ class RealtimeClipPracticeTelemetry {
 	/// `mappingGeneration` or `inputLatencyFrames` is negative, `inputPeakPermille`
 	/// is outside 0 to 1000, or a latency or xrun count is nonzero while marked
 	/// unknown
-	public RealtimeClipPracticeTelemetry(long long deviceFrame, long long mappingGeneration, long long mappedTransportFrame, RealtimeClipPracticePhase phase, RealtimeClipInputMonitorState monitorState, unsigned long long callbacks, unsigned long long capturedInputFrames, unsigned long long monitoredInputFrames, unsigned long long droppedInputFrames, unsigned long long droppedTelemetrySnapshots, unsigned long long countInClicks, unsigned long long metronomeClicks, int inputPeakPermille, bool inputLatencyKnown, long long inputLatencyFrames, bool xrunsKnown, unsigned long long xruns, unsigned long long callbackViolations) {
-		if (deviceFrame < 0LL || mappingGeneration < 0LL || inputPeakPermille < 0 || inputPeakPermille > 1000 || inputLatencyFrames < 0LL || (!inputLatencyKnown && inputLatencyFrames != 0LL) || (!xrunsKnown && xruns != 0ULL)) { throw "invalid realtime practice telemetry"; }
+	public RealtimeClipPracticeTelemetry(long long deviceFrame, long long mappingGeneration, long long mappedTransportFrame, RealtimeClipPracticePhase phase, RealtimeClipInputMonitorState monitorState, unsigned long long callbacks, unsigned long long capturedInputFrames, unsigned long long monitoredInputFrames, unsigned long long droppedInputFrames, unsigned long long droppedTelemetrySnapshots, unsigned long long countInClicks, unsigned long long metronomeClicks, int inputPeakPermille, bool inputLatencyKnown, long long inputLatencyFrames, bool xrunsKnown, unsigned long long xruns, unsigned long long callbackViolations, bool inputAvailable = false, long long gapGeneration = 0LL, long long gapEnd = 0LL, long long previousGapGeneration = 0LL, long long previousGapEnd = 0LL) {
+		if (gapGeneration < 0LL || gapEnd < 0LL || previousGapGeneration < 0LL || previousGapEnd < 0LL || deviceFrame < 0LL || mappingGeneration < 0LL || inputPeakPermille < 0 || inputPeakPermille > 1000 || inputLatencyFrames < 0LL || (!inputLatencyKnown && inputLatencyFrames != 0LL) || (!xrunsKnown && xruns != 0ULL)) { throw "invalid realtime practice telemetry"; }
 		self._deviceFrame = deviceFrame;
 		self._mappingGeneration = mappingGeneration;
 		self._mappedTransportFrame = mappedTransportFrame;
 		self._phase = phase;
 		self._monitorState = monitorState;
+		self._inputAvailable = inputAvailable;
 		self._callbacks = callbacks;
 		self._capturedInputFrames = capturedInputFrames;
 		self._monitoredInputFrames = monitoredInputFrames;
 		self._droppedInputFrames = droppedInputFrames;
+		struct PracticeInputGaps gaps = {gapGeneration, gapEnd, previousGapGeneration, previousGapEnd};
+		self._inputGaps = gaps;
 		self._droppedTelemetrySnapshots = droppedTelemetrySnapshots;
 		self._countInClicks = countInClicks;
 		self._metronomeClicks = metronomeClicks;
@@ -515,6 +532,12 @@ class RealtimeClipPracticeTelemetry {
 	/// @returns the phase
 	public RealtimeClipPracticePhase phase() { return self._phase; }
 
+	/// Whether the configured dry channel had samples in this block.
+	/// A buffer of digital silence counts even with monitoring disabled.
+	/// A missing channel or zero-frame callback does not. Queue drops and
+	/// discontinuities are tracked separately.
+	public bool inputAvailable() { return self._inputAvailable; }
+
 	/// What input monitoring did in the block.
 	///
 	/// @returns the monitor state
@@ -535,13 +558,18 @@ class RealtimeClipPracticeTelemetry {
 	/// @returns the count
 	public unsigned long long monitoredInputFrames() { return self._monitoredInputFrames; }
 
-	/// Captured frames lost because the capture queue was full.
+	/// Input frames lost to capture overflow or exhausted timing history.
 	///
 	/// Poll `pollPracticeInput` more often or raise
 	/// `RealtimeClipTransportLimits.captureCapacity`.
 	///
 	/// @returns the count
 	public unsigned long long droppedInputFrames() { return self._droppedInputFrames; }
+
+	/// Retained interruption boundaries for the latest two affected mappings.
+	/// Subtract inputLatencyFrames() before comparing an end with the
+	/// observedDeviceFrame of a captured run from that mapping.
+	public struct PracticeInputGaps inputGaps() { return self._inputGaps; }
 
 	/// Snapshots lost because the telemetry queue was full.
 	///

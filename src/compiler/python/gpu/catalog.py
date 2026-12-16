@@ -206,6 +206,8 @@ class GpuCatalog:
     """
 
     _SCALAR_RANK: ClassVar[dict[str, int]] = {"i32": 1, "u32": 2, "f32": 3}
+    # CPU-only. Never add this pair to the shader value or overload tables.
+    FLOAT8: ClassVar[GpuType] = GpuType.vector_of("f32", 8)
     _CLASS_SCALARS: ClassVar[dict[str, tuple[str, ...]]] = {
         "F": ("f32",),
         "I": ("i32", "u32"),
@@ -292,6 +294,7 @@ class GpuCatalog:
         hosted = {"bool", "int", "uint", "float", "byte", "unsigned char", "unsigned int", "int64_t", "uint64_t"}
         self._builtin_type_names = frozenset(
             (set(self._value_types) - hosted)
+            | {"Float8"}
             | set(self._contexts)
             | set(self._resources)
             | set(self._call_types)
@@ -322,6 +325,8 @@ class GpuCatalog:
 
     def type_name(self, gpu_type: GpuType) -> str:
         """A type as source code writes it, for diagnostics."""
+        if gpu_type.rows == 8:
+            return "Float8"
         if gpu_type.kind == "void":
             return "void"
         if gpu_type.kind == "array":
@@ -396,6 +401,8 @@ class GpuCatalog:
         """
         if gpu_type.kind != "vector" or not 1 <= len(name) <= 4:
             return None
+        if gpu_type.rows == 8:
+            return (name, GpuType.vector_of("f32", 4)) if name in ("low", "high") else None
         for letters in self._SWIZZLE_SETS:
             if all(letter in letters[: gpu_type.rows] for letter in name):
                 canonical = "".join("xyzw"[letters.index(letter)] for letter in name)
@@ -537,14 +544,21 @@ class GpuCatalog:
 
     def is_cpu_value_name(self, name: str) -> bool:
         """A built-in vector, matrix or 16-bit storage type: a C struct of the runtime."""
-        return name in self._value_rows or name in self.STORAGE_NAMES
+        return name == "Float8" or name in self._value_rows or name in self.STORAGE_NAMES
+
+    def cpu_value_type(self, name: str) -> GpuType | None:
+        if name == "Float8":
+            return self.FLOAT8
+        return self._value_types.get(name) if name in self._value_rows else None
 
     def cpu_c_type(self, name: str) -> str:
         """The C twin of a built-in value type name (``btrc_Float3``)."""
-        return self.c_type(self._value_types[name])
+        return "btrc_Float8" if name == "Float8" else self.c_type(self._value_types[name])
 
     def cpu_helper(self, operation: str, gpu_type: GpuType) -> str:
         """The runtime helper ``__btrc_gpu_<operation>_<type>``."""
+        if gpu_type.rows == 8:
+            return f"__btrc_simd8_{operation}"
         return f"__btrc_gpu_{operation}_{self.cpu_type_name(gpu_type)}"
 
     def cpu_type_name(self, gpu_type: GpuType) -> str:
@@ -569,8 +583,8 @@ class GpuCatalog:
         row = self._functions.get(call_name) if call_name else None
         if row is not None and row.op == "bitcast" and base != "float" and base not in self._CPU_UNSIGNED:
             return None
-        value = self._value_types.get(base)
-        if value is not None and base in self._value_rows:
+        value = self.cpu_value_type(base)
+        if value is not None:
             return value
         if base in self.STORAGE_NAMES or base == "float" or float_literal:
             return GpuType.FLOAT
@@ -651,7 +665,7 @@ class GpuCatalog:
             if len(arguments) != 1 or not arguments[0].is_numeric_scalar:
                 return None
             return GpuCpuOperation(self.cpu_helper("from_float", target), (GpuCpuArgument(GpuType.FLOAT),), target)
-        target = self._value_types.get(name) if name in self._value_rows else None
+        target = self.cpu_value_type(name)
         if target is None:
             return None
         if target.is_vector:
@@ -690,7 +704,7 @@ class GpuCatalog:
             and arguments[0].is_vector
             and arguments[0].scalar == target.scalar
             and sum(pieces) == target.rows
-            and pieces in ([2, 1], [3, 1], [2, 2], [2, 1, 1])
+            and pieces in ([2, 1], [3, 1], [2, 2], [2, 1, 1], [4, 4])
             and all(
                 argument.is_numeric_scalar or (argument.is_vector and argument.scalar == target.scalar)
                 for argument in arguments
@@ -710,6 +724,10 @@ class GpuCatalog:
         The helper is named for the type the row's first class binds (or its
         first parameter's type); a scalar blend factor of ``mix`` is splatted.
         """
+        if any(argument.rows == 8 for argument in arguments):
+            if name != "fma" or arguments != [self.FLOAT8] * 3:
+                return None
+            return GpuCpuOperation(self.cpu_helper(name, self.FLOAT8), (GpuCpuArgument(self.FLOAT8),) * 3, self.FLOAT8)
         match = self.resolve(name, arguments)
         if match is None or match.row.op not in ("builtin", "bitcast"):
             return None

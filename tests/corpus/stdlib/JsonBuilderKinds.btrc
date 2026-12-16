@@ -7,6 +7,19 @@ import Library.Testing.Expect;
 bool threw(string error, string expected) { return error.contains(expected); }
 
 int main() {
+	Vector<string> fields = ["history", "tones"];
+	var partial = JSONValue.parseSkippingArrays("{\"player\":{\"history\":[{\"row\":[1,2]},null],\"tones\":[],\"other\":{\"tones\":[4]}},\"history\":[1]}", "player", fields);
+	Expect.isTrue(partial.get("player").get("history").stringify() == "[null]");
+	Expect.isTrue(partial.get("player").get("tones").length == 0);
+	Expect.isTrue(partial.get("player").get("other").get("tones").at(0).asInt() == 4 && partial.get("history").at(0).asInt() == 1);
+	Expect.isTrue(JSONValue.parseSkippingArrays("{\"tones\":[1,2]}", "", fields).get("tones").stringify() == "[null]");
+	Expect.isTrue(JSONValue.parseSkippingArrays("{\"tones\":[{\"x\":1,\"x\":2}]}", "", fields).isError());
+	Expect.isTrue(JSONValue.parseSkippingArrays("{\"tones\":[1,]}", "", fields).isError());
+	Expect.isTrue(JSONValue.parseSkippingArrays("{\"tones\":[1]}!", "", fields).isError());
+	Expect.intEq(JSONValue.parse("4294967297").asExactInteger(), 4294967297LL);
+	bool fraction = false;
+	try { JSONValue.parse("1.25").asExactInteger(); } catch (string error) { fraction = true; }
+	Expect.isTrue(fraction);
 	JSONValue number = JSONValue.makeInt(1);
 	bool refused = false;
 	try { number.push(JSONValue.makeInt(2)); } catch (string error) { refused = threw(error, "array"); }

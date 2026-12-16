@@ -150,7 +150,7 @@ static void test_multiple_owners(void) {
     adopt_slot(first, &first->next, target);
     retain_slot(second, &second->next, target);
     remove_slot(first, &first->next);
-    if (target->arc.live_witness != second || __btrc_suspect_count != 0) abort();
+    if (target->arc.live_witness != second || __btrc_suspect_index.count != 0) abort();
     release_external(first);
     remove_slot(second, &second->next);
     release_external(second);
@@ -164,7 +164,7 @@ static void test_latest_owner_removed_first(void) {
     adopt_slot(first, &first->next, target);
     retain_slot(second, &second->next, target);
     remove_slot(second, &second->next);
-    if (target->arc.live_witness != first || __btrc_suspect_count != 0)
+    if (target->arc.live_witness != first || __btrc_suspect_index.count != 0)
         abort();
     remove_slot(first, &first->next);
     release_external(first);
@@ -203,7 +203,7 @@ static void test_rooted_ring(void) {
     retain_slot(third, &third->next, first);
     __btrc_arc_retain(third);
     release_external(third);
-    if (__btrc_suspect_count != 0) abort();
+    if (__btrc_suspect_index.count != 0) abort();
     release_external(first);
     __btrc_flush_cycles();
     expect_once(40); expect_once(41); expect_once(42);
@@ -235,9 +235,9 @@ static void test_reverse_worklist_finds_alternate_root(void) {
     retain_slot(cycle, &cycle->next, target);
     __btrc_arc_retain(target);
     release_external(target);
-    if (__btrc_suspect_count != 0) abort();
+    if (__btrc_suspect_index.count != 0) abort();
     remove_slot(root, &root->next);
-    if (__btrc_suspect_count != 1) abort();
+    if (__btrc_suspect_index.count != 1) abort();
     release_external(root);
     __btrc_flush_cycles();
     expect_once(60); expect_once(61); expect_once(62);
@@ -271,7 +271,7 @@ static void test_shared_child_release_work_is_bounded(void) {
         __btrc_arc_retain(target);
         release_external(target);
         /* Count actual visited owners, independent of machine speed. */
-        if (__btrc_reverse_count != 2 || __btrc_suspect_count != 0) abort();
+        if (__btrc_reverse_count != 2 || __btrc_suspect_index.count != 0) abort();
     }
     for (int i = owner_count - 1; i >= 0; i--) {
         release_external(owners[i]);
@@ -390,10 +390,10 @@ int main(void) {
     test_shared_child_release_work_is_bounded();
     test_all_three_node_graphs_and_roots();
     test_collection_after_every_root_removal_order();
-    if (__btrc_suspect_count != 0) abort();
+    if (__btrc_suspect_index.count != 0) abort();
     __btrc_cycle_state_cleanup();
-    if (__btrc_reverse_queue || __btrc_reverse_keys
-            || __btrc_reverse_marks) abort();
+    if (__btrc_reverse_path.queue || __btrc_reverse_path.parent
+            || __btrc_reverse_seen.keys || __btrc_reverse_seen.marks) abort();
     return 0;
 }
 """

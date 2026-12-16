@@ -16,6 +16,7 @@ SOURCE = r"""
 import Library.Core.Math;
 import Library.Core.Memory.RuntimeCounters;
 import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.RealtimeReverb;
 import Library.Media.DSP.Signal;
@@ -105,6 +106,23 @@ int exercise(struct RealtimeReverbPlan plan, int channels) {
 int automation(struct RealtimeReverbState* s, struct RealtimeReverbPlan plate) {
 	if (RealtimeReverb.bind(s, s->memory, RealtimeReverb.requiredSamples(plate) - 1, plate)) { return 1; }
 	if (s->plan.model != REVERB_HALL) { return 2; }
+	// The direct renderer honors an explicit fade length. A repeated
+	// notification must not postpone the endpoint or clear the tank.
+	struct RealtimeReverbPlan original = s->plan;
+	struct RealtimeReverbPlan edit = original;
+	edit.damping = 0.875f;
+	edit.gain[0] = 0.25f;
+	RealtimeReverb.processFrame(s, 1.0f, -1.0f);
+	for (int j = 0; j < 4; j++) {
+		if (!RealtimeReverb.setParams(s, edit, 4)) { return 10; }
+		RealtimeReverb.processFrame(s, 0.0f, 0.0f);
+		float t = (float)(j + 1) * 0.25f;
+		if (Math.fabs(s->feedback.gain[0] - (original.gain[0] + (edit.gain[0] - original.gain[0]) * t)) > 0.000001f) { return 11; }
+		if (s->feedback.decay.remaining != 3 - j || s->feedback.damping.remaining != 3 - j) { return 12; }
+	}
+	if (s->written != 5 || s->feedback.damping.value != edit.damping || s->feedback.gain[0] != edit.gain[0]) { return 13; }
+	if (!RealtimeReverb.setParams(s, original, 0) || s->feedback.gain[0] != original.gain[0]) { return 14; }
+	RealtimeReverb.reset(s);
 	RealtimeReverb.setMix(s, 0.0f, 4);
 	for (int k = 0; k < 4; k++) {
 		int i = k + 1;
@@ -129,6 +147,15 @@ int automation(struct RealtimeReverbState* s, struct RealtimeReverbPlan plate) {
 		if (y.left != expected || y.right != -y.left) { return 7; }
 	}
 	if (s->plan.model != REVERB_PLATE || s->pendingFade != 0) { return 8; }
+	// A layout edit can complete during a bypass ramp without ending it.
+	plate.preDelay = 0;
+	RealtimeReverb.setBypassed(s, true, 4);
+	if (!RealtimeReverb.setParams(s, plate, 2)) { return 9; }
+	RealtimeReverb.processFrame(s, 1.0f, -1.0f);
+	RealtimeReverb.processFrame(s, 1.0f, -1.0f);
+	if (s->plan.preDelay != 0 || s->active.value != 0.5f || s->active.remaining != 2) { return 10; }
+	RealtimeReverb.reset(s);
+	if (s->active.value != 0.0f || s->active.remaining != 0 || s->written != 0) { return 11; }
 	return 0;
 }
 
@@ -153,6 +180,92 @@ int firstReflection(struct RealtimeReverbPlan plan, int lineFrames, float depth,
 		low = pole * low + (1.0f - pole) * kernel * 0.35f * diffusion * diffusion * diffusion * diffusion;
 		hp = low - previous + dc * hp;
 		if (Math.fabs(y.left - 0.45f * hp) > 0.00002f || y.right != 0.0f) { return 1; }
+	}
+	return 0;
+}
+
+@realtime
+int studioBypass(struct StudioReverbState* s, struct RealtimeReverbPlan plan) {
+	StudioReverb.reset(s);
+	plan.mix = 1.0f;
+	plan.preDelay = 8;
+	if (!StudioReverb.setParams(s, plan)) { return 1; }
+	StudioReverb.setBypassed(s, true, 4);
+	float pair[4] = {1.0f, -1.0f, 1.0f, -1.0f};
+	if (StudioReverb.processBlock(s, Span(pair), 2, 3) || s->active.remaining != 4) { return 2; }
+	if (!StudioReverb.processBlock(s, Span(pair), 2, 2)) { return 3; }
+	if (pair[0] != 0.25f || pair[1] != -0.25f || pair[2] != 0.5f || pair[3] != -0.5f) { return 4; }
+	// Reverse at half gain. Duplicate events must keep the original deadline.
+	StudioReverb.setBypassed(s, false, 2);
+	float mono[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	if (!StudioReverb.processBlock(s, Span(mono), 1, 1) || mono[0] != 0.25f) { return 5; }
+	StudioReverb.setBypassed(s, false, 8);
+	StudioReverb.processWet(s, 1.0f, -1.0f);
+	if (s->active.value != 1.0f || s->active.remaining != 0 || s->preWritten != 4) { return 6; }
+	// The last samples of this block are already dry. Neither the pre-delay
+	// nor the feedback lines may release old input on the next activation.
+	StudioReverb.setBypassed(s, true, 2);
+	mono[0] = 1.0f;
+	if (!StudioReverb.processBlock(s, Span(mono), 1, 4)) { return 7; }
+	if (mono[0] != 0.5f || mono[1] != 1.0f || mono[2] != 1.0f || mono[3] != 1.0f) { return 8; }
+	var wet = StudioReverb.processWet(s, 1.0f, 1.0f);
+	if (wet.left != 0.0f || wet.right != 0.0f || s->preWritten != 0 || s->written != 0 || s->primed) { return 9; }
+	StudioReverb.setBypassed(s, false, 3);
+	int frames = s->lineCapacity;
+	for (int i = 0; i < frames; i++) {
+		wet = StudioReverb.processWet(s, 0.0f, 0.0f);
+		if (wet.left != 0.0f || wet.right != 0.0f) { return 10; }
+	}
+	StudioReverb.setBypassed(s, true, 0);
+	if (s->active.value != 0.0f || s->written != 0 || s->preWritten != 0) { return 11; }
+	StudioReverb.setBypassed(s, false, 4);
+	StudioReverb.reset(s);
+	if (s->active.value != 1.0f || s->active.remaining != 0) { return 12; }
+	return 0;
+}
+
+@realtime
+int dormantTank(struct RealtimeReverbPlan room, struct RealtimeReverbPlan impulse, StudioReverbMotion motion) {
+	float storage[5632 + STUDIO_IR_SAMPLES] = {};
+	struct StudioReverbState s = {};
+	if (!StudioReverb.bind(&s, storage, 5632, 256, 128, 512, motion)) { return 1; }
+	s.impulseOffset = 5632;
+	room.diffusion = 0.0f;
+	room.depth = 0.0f;
+	room.highPass = 0.0f;
+	room.damping = 0.0f;
+	for (int i = 0; i < 8; i++) {
+		room.diffuser[i] = 4;
+		room.delay[i] = 16.0f;
+		room.gain[i] = 0.0f;
+	}
+	if (!StudioReverb.setParams(&s, room)) { return 2; }
+	StudioReverb.processWet(&s, 0.5f, -0.25f);
+	if (!StudioReverb.setParams(&s, impulse)) { return 3; }
+	float pair[16] = {};
+	if (!StudioReverb.processBlock(&s, Span(pair), 2, 1)) { return 4; }
+	if (!StudioReverb.setParams(&s, room) || s.written != 1) { return 5; }
+	if (!StudioReverb.setParams(&s, impulse)) { return 6; }
+	if (!StudioReverb.processBlock(&s, Span(pair), 2, 3) || s.written != 1) { return 7; }
+	if (!StudioReverb.setParams(&s, impulse)) { return 8; }
+	if (!StudioReverb.processBlock(&s, Span(pair), 2, 5) || s.written != 0 || s.preWritten != 10) { return 9; }
+	if (!StudioReverb.setParams(&s, room)) { return 10; }
+	for (int i = 0; i < 64; i++) {
+		var silent = StudioReverb.processWet(&s, 0.0f, 0.0f);
+		if (silent.left != 0.0f || silent.right != 0.0f) { return 11; }
+	}
+	// Write an impulse to slot three, then shrink the active period to
+	// one. Growing it later must not read the abandoned slot.
+	for (int i = 0; i < 3; i++) { StudioReverb.processWet(&s, 0.0f, 0.0f); }
+	StudioReverb.processWet(&s, 1.0f, -1.0f);
+	for (int i = 0; i < 8; i++) { room.diffuser[i] = 1; }
+	if (!StudioReverb.setParams(&s, room)) { return 12; }
+	for (int i = 0; i < 32; i++) { StudioReverb.processWet(&s, 0.0f, 0.0f); }
+	for (int i = 0; i < 8; i++) { room.diffuser[i] = 4; }
+	if (!StudioReverb.setParams(&s, room)) { return 13; }
+	for (int i = 0; i < 64; i++) {
+		var silent = StudioReverb.processWet(&s, 0.0f, 0.0f);
+		if (silent.left != 0.0f || silent.right != 0.0f) { return 14; }
 	}
 	return 0;
 }
@@ -234,8 +347,98 @@ int checkStudio(struct RealtimeReverbPlan plan, struct RealtimeReverbPlan edit, 
 			if (work[i] != 0.0f) { return 18; }
 		}
 	}
+	int bypass = studioBypass(&s, plan);
+	if (bypass != 0) { return 22 + bypass; }
 	if (pool[0] != -9.0f || pool[5633] != -9.0f) { return 19; }
 	return 0;
+}
+
+// A single impulse reaches the feedback lines after four one-frame
+// diffusers. Change both controls on the first audible reflection, then
+// reverse damping independently while decay still heads to its endpoint.
+@realtime
+int feedbackEdits(struct RealtimeReverbPlan plan, StudioReverbMotion motion) {
+	float memory[5632];
+	struct StudioReverbState s = {};
+	if (!StudioReverb.bind(&s, memory, 5632, 256, 128, 512, motion)) { return 1; }
+	plan.damping = 0.0f;
+	plan.highPass = 0.0f;
+	plan.diffusion = 0.0f;
+	plan.depth = 0.0f;
+	for (int i = 0; i < 8; i++) {
+		plan.diffuser[i] = 1;
+		plan.delay[i] = 16.0f;
+		plan.gain[i] = 0.25f;
+	}
+	if (!StudioReverb.setParams(&s, plan)) { return 2; }
+	for (int i = 0; i < 20; i++) { StudioReverb.processWet(&s, i == 0 ? 1.0f : 0.0f, 0.0f); }
+	int duration = EffectControls.rampFrames(plan.sampleRate);
+	plan.damping = 0.75f;
+	for (int i = 0; i < 8; i++) { plan.gain[i] = 0.75f; }
+	for (int i = 0; i < duration; i++) {
+		if (i == (duration >> 2)) { plan.damping = 0.125f; }
+		if (!StudioReverb.setParams(&s, plan)) { return 3; }
+		var y = StudioReverb.processWet(&s, 0.0f, 0.0f);
+		if (i == 0 && Math.fabs(y.left - 0.2925f * (1.0f - 0.75f / (float)duration)) > 0.00001f) { return 4; }
+		float expected = 0.25f + 0.5f * (float)(i + 1) / (float)duration;
+		if (Math.fabs(s.feedback.gain[7] - expected) > 0.000001f || s.feedback.decay.remaining != duration - i - 1) { return 5; }
+	}
+	if (s.feedback.damping.remaining != (duration >> 2) || s.feedback.gain[0] != 0.75f) { return 6; }
+	plan.gain[0] = 0.375f;
+	if (!StudioReverb.setParams(&s, plan)) { return 7; }
+	StudioReverb.processWet(&s, 0.0f, 0.0f);
+	StudioReverb.reset(&s);
+	if (s.feedback.damping.remaining != 0 || s.feedback.decay.remaining != 0) { return 8; }
+	if (s.feedback.damping.value != plan.damping || s.feedback.gain[0] != plan.gain[0]) { return 9; }
+	var silent = StudioReverb.processWet(&s, 0.0f, 0.0f);
+	return silent.left == 0.0f && silent.right == 0.0f ? 0 : 10;
+}
+
+// Compare a continuous render with short, uneven callbacks while a room
+// is ringing. The edit and the bypass reversal both interrupt oscillator
+// interpolation. Repeating the current mix must leave its clock alone.
+@realtime
+int studioFragments(struct RealtimeReverbPlan plan, StudioReverbMotion motion) {
+	float poolA[5632];
+	float poolB[5632];
+	struct StudioReverbState a = {};
+	struct StudioReverbState b = {};
+	if (!StudioReverb.bind(&a, &poolA[0], 5632, 256, 128, 512, motion)) { return 1; }
+	if (!StudioReverb.bind(&b, &poolB[0], 5632, 256, 128, 512, motion)) { return 2; }
+	if (!StudioReverb.setParams(&a, plan) || !StudioReverb.setParams(&b, plan)) { return 3; }
+	float full[70];
+	float pieces[70];
+	Span<float> split = Span(pieces);
+	bool audible = false;
+	for (int part = 0; part < 67; part++) {
+		if (part == 7 || part == 8 || part == 9 || part == 15) {
+			if (part == 7) { plan.mix = 0.57f; }
+			else if (part == 8) { plan.damping = 0.87f; plan.gain[2] = 0.34f; }
+			else if (part == 9) { plan.damping = 0.1f; plan.gain[2] = 0.79f; }
+			else { plan.depth *= 0.75f; }
+			if (!StudioReverb.setParams(&a, plan) || !StudioReverb.setParams(&b, plan)) { return 4; }
+		}
+		if (part == 20 || part == 21) {
+			StudioReverb.setBypassed(&a, part == 20, 83);
+			StudioReverb.setBypassed(&b, part == 20, 83);
+		}
+		if (part == 48) { StudioReverb.reset(&a); StudioReverb.reset(&b); }
+		for (int j = 0; j < 70; j++) {
+			float x = part < 48 && j == 0 ? 0.4f : 0.0f;
+			full[j] = x;
+			pieces[j] = x;
+		}
+		if (!StudioReverb.processBlock(&a, Span(full), 2, 35)) { return 5; }
+		if (!StudioReverb.processBlock(&b, split, 2, 1)) { return 6; }
+		if (!StudioReverb.setParams(&b, plan)) { return 7; }
+		if (!StudioReverb.processBlock(&b, split.sliceFrom((size_t)2), 2, 11)) { return 8; }
+		if (!StudioReverb.processBlock(&b, split.sliceFrom((size_t)24), 2, 23)) { return 9; }
+		for (int j = 0; j < 70; j++) {
+			if (full[j] != pieces[j] || (part >= 48 && full[j] != 0.0f)) { return 10; }
+			if (j > 1 && full[j] != 0.0f) { audible = true; }
+		}
+	}
+	return audible ? 0 : 11;
 }
 
 int compareBatch() {
@@ -281,6 +484,48 @@ int ambienceFeedback() {
 	return 0;
 }
 
+// The first line has a positive sample at every short tap and a negative
+// one at every long tap. All other lines start silent. The two reads must
+// crossfade linearly, including when the direction changes mid-transition.
+@realtime
+int roomChanges(struct RealtimeReverbState* s, struct RealtimeReverbPlan small, struct RealtimeReverbPlan large, struct RealtimeReverbPlan middle) {
+	int first = small.diffuser[0] + small.diffuser[1] + small.diffuser[2] + small.diffuser[3];
+	int length = s->plan.line[0];
+	if (length != large.line[0] || s->plan.delay[0] != small.delay[0]) { return 1; }
+	float split = (small.delay[0] + large.delay[0]) * 0.5f;
+	for (int i = 0; i < length; i++) { s->memory[first + i] = (float)(length - i) < split ? 1.0f : -1.0f; }
+	s->written = small.sampleRate;
+	if (!RealtimeReverb.setParams(s, large, 8)) { return 2; }
+	if (!RealtimeReverb.setParams(s, large, 16) || s->room.blend.remaining != 8) { return 13; }
+	for (int i = 0; i < 4; i++) {
+		if (i == 2 && !RealtimeReverb.setParams(s, large, 8)) { return 3; }
+		var pair = RealtimeReverb.processFrame(s, 0.0f, 0.0f);
+		float expected = (1.0f - (float)(i + 1) * 0.25f) * DSP_INV_SQRT8;
+		if (fabsf(pair.left - expected) > 0.000001f || pair.right != 0.0f) { return 4; }
+	}
+	if (s->room.blend.remaining != 4 || s->room.damping.remaining != 4) { return 5; }
+	if (!RealtimeReverb.setParams(s, small, 4)) { return 6; }
+	for (int i = 0; i < 4; i++) {
+		var pair = RealtimeReverb.processFrame(s, 0.0f, 0.0f);
+		float expected = (float)(i + 1) * 0.25f * DSP_INV_SQRT8;
+		if (fabsf(pair.left - expected) > 0.000001f || pair.right != 0.0f) { return 7; }
+	}
+	if (s->room.damping.value != small.damping || s->room.blend.remaining != 0) { return 8; }
+	RealtimeReverb.setParams(s, large, 4);
+	RealtimeReverb.processFrame(s, 0.0f, 0.0f);
+	RealtimeReverb.setParams(s, middle, 5);
+	if (s->room.queuedFrames != 5) { return 9; }
+	for (int i = 0; i < 8; i++) { RealtimeReverb.processFrame(s, 0.0f, 0.0f); }
+	if (s->written != small.sampleRate || s->room.blend.remaining != 0 || s->room.current.delay[0] != middle.delay[0]) { return 10; }
+	RealtimeReverb.setParams(s, large, 8);
+	RealtimeReverb.processFrame(s, 0.0f, 0.0f);
+	RealtimeReverb.setParams(s, small, 8);
+	RealtimeReverb.reset(s);
+	if (s->written != 0 || s->room.queuedFrames != 0 || s->room.current.delay[0] != small.delay[0]) { return 11; }
+	if (s->room.damping.value != small.damping || s->room.blend.remaining != 0) { return 12; }
+	return 0;
+}
+
 int main() {
 	if (RealtimeReverb.studioControl(0).maximum != 3.0f || RealtimeReverb.studioControl(4).id != "ir_preset") { return 1; }
 	if (RealtimeReverb.studioControl(5).defaultValue != 0.3f) { return 2; }
@@ -293,6 +538,18 @@ int main() {
 	if (RealtimeReverb.requiredSamples(bounded) == 0 || !(bounded.gain[7] > hall.gain[7])) { return 6; }
 	int rc = ambienceFeedback();
 	if (rc != 0) { return 6 + rc; }
+	var small = RealtimeReverb.pedal(48000, 0, 0, 1000);
+	var large = RealtimeReverb.pedal(48000, 1000, 1000, 1000);
+	var middle = RealtimeReverb.pedal(48000, 450, 500, 1000);
+	var ambience = RealtimeReverbProcessor(small, RealtimeReverb.requiredSamples(large));
+	var compact = ambience.view();
+	unsigned long long start = RuntimeCounters.allocations();
+	rc = roomChanges(compact, small, large, middle);
+	if (rc != 0) { return 180 + rc; }
+	if (RuntimeCounters.allocationsSince(start) != 0ULL) { return 194; }
+	var fixed = RealtimeReverbProcessor(small);
+	var limited = fixed.view();
+	if (RealtimeReverb.setParams(limited, large, 32) || limited->plan.delay[0] != small.delay[0]) { return 195; }
 	rc = exercise(hall, 2);
 	if (rc != 0) { return 10 + rc; }
 	rc = exercise(plate, 1);
@@ -312,11 +569,24 @@ int main() {
 	if (rc != 0) { return 70 + rc; }
 	struct RealtimeReverbPlan room = RealtimeReverb.studio(8000, REVERB_ROOM, 0.75f, 0.0f, 0.4f, 1.0f);
 	struct RealtimeReverbPlan highRate = RealtimeReverb.studio(768000, REVERB_HALL, 2.2f, 14.0f, 0.35f, 0.5f, 124, 480, 254);
+	var impulse = RealtimeReverb.impulse(8000, 0, 0.0f, 1.0f);
 	before = RuntimeCounters.allocations();
+	rc = dormantTank(room, impulse, REVERB_BLOCK_MOTION);
+	if (rc != 0) { return 200 + rc; }
+	rc = dormantTank(room, impulse, REVERB_SAMPLE_MOTION);
+	if (rc != 0) { return 220 + rc; }
+	rc = feedbackEdits(room, REVERB_SAMPLE_MOTION);
+	if (rc != 0) { return 230 + rc; }
+	rc = feedbackEdits(room, REVERB_BLOCK_MOTION);
+	if (rc != 0) { return 240 + rc; }
 	rc = checkStudio(room, highRate, REVERB_SAMPLE_MOTION);
 	if (rc != 0) { return 80 + rc; }
 	rc = checkStudio(room, highRate, REVERB_BLOCK_MOTION);
 	if (rc != 0) { return 110 + rc; }
+	rc = studioFragments(room, REVERB_BLOCK_MOTION);
+	if (rc != 0) { return 140 + rc; }
+	rc = studioFragments(room, REVERB_SAMPLE_MOTION);
+	if (rc != 0) { return 160 + rc; }
 	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 140; }
 	return compareBatch();
 }

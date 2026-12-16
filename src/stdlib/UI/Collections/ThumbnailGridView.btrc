@@ -65,6 +65,7 @@ import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPass;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
+import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailGridCommands;
@@ -107,8 +108,8 @@ class GalleryThumbnailSource implements IThumbnailSource {
 	/// @returns whether a picture was available
 	@blocking(io, gpuWait, threadWait, compute, spawn)
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
-		var image = self._source.decodeItem(item, tile.edge);
-		if (image.isEmpty()) { return false; }
+		var image = self._source.decodeItem(item, tile.edge, tile);
+		if (tile.requested() || image.isEmpty()) { return false; }
 		tile.writeImage(image);
 		return true;
 	}
@@ -119,6 +120,7 @@ class GalleryThumbnailSource implements IThumbnailSource {
 class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBinding, IImageGridPreparation {
 	private ThumbnailGridOptions _options;
 	private bool _prepareAsync;
+	private TaskScheduler? _scheduler;
 	private ThumbnailGrid? _grid = null;
 	private IImageGridSource? _source = null;
 	private Map<int, int> _positions = {};
@@ -133,7 +135,9 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 	///
 	/// @param options thumbnail settings
 	/// @param prepareAsync enable only when the owner polls readyForFormat before drawing
-	public GalleryThumbnailContent(ThumbnailGridOptions options, bool prepareAsync = false) {
+	/// @param scheduler borrowed scheduler, or null for the process scheduler
+	public GalleryThumbnailContent(ThumbnailGridOptions options, bool prepareAsync = false, TaskScheduler? scheduler = null) {
+		self._scheduler = scheduler;
 		self._options = options;
 		self._prepareAsync = prepareAsync;
 		self._order = Array(0);
@@ -142,7 +146,7 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 
 	/// Creates the pools on the gallery's GPU device.
 	public void open(GPUDevice device, GPUTextureFormat format, IImageGridSource source) {
-		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options, null, self._prepareAsync);
+		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options, self._scheduler, self._prepareAsync);
 		self._grid = grid;
 		self._source = source;
 		self._catalogAspects = Array(source.itemCount());
@@ -178,10 +182,16 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 		var source = self._source;
 		if (grid == null || source == null) { return; }
 		if (!order.complete || order.catalogCount != source.itemCount()) { throw "Gallery order does not match the catalog"; }
-		if (self._catalogAspects.length != order.catalogCount) { self._catalogAspects = Array(order.catalogCount); }
+		if (self._catalogAspects.length != order.catalogCount) {
+			Array<unsigned short> resized = Array(order.catalogCount);
+			if (order.catalogCount > self._catalogAspects.length && self._catalogAspects.length > 0) {
+				resized.copyFrom(0, self._catalogAspects, 0, self._catalogAspects.length);
+			}
+			self._catalogAspects = resized;
+		}
 		self._prepared = order;
 		self._nextAspect = 0;
-		grid.setCatalogOrder(order.items(), self._catalogAspects);
+		grid.setPreparedOrder(order, self._catalogAspects);
 		self._busy = true;
 	}
 
@@ -229,6 +239,15 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 		if (pos >= 0 && source != null && owner.layout != IMAGE_GRID_FIXED) { self.measure(grid, source, pos > 256 ? pos - 256 : 0, 512); }
 		grid.placeViewport(width, height, owner.scrollY, pos);
 		owner.scrollY = (float)grid.offset;
+	}
+
+	/// Starts the same bounded requests the first frame will consume.
+	public void prefetchViewport(ImageGrid grid, float width, float height) {
+		var tiles = self._grid;
+		if (tiles == null || tiles.length == 0 || width <= 1.0f || height <= 1.0f) { return; }
+		self.place(tiles, grid, width, height, -1);
+		tiles.prefetchViewport();
+		self._busy = true;
 	}
 
 	/// Keeps a surviving tile centered at its old screen coordinate.
@@ -338,7 +357,7 @@ class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBindi
 		return grid == null ? 0 : grid.pendingCount;
 	}
 
-	/// Joins the workers and releases the gallery's pools.
+	/// Drains thumbnail work and releases the gallery's pools.
 	public void close() {
 		var grid = self._grid;
 		if (grid != null) { grid.close(); }

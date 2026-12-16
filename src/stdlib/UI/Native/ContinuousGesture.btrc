@@ -2,8 +2,92 @@
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.System.Platform;
 import Library.UI.Native.App;
 import Library.UI.Native.IView;
+
+/// Filter accidental changes of spread during two-finger scrolling. The
+/// first accepted frame carries all movement since the pinch began.
+class PinchDeadzone {
+	/// Fractional change of spread needed to begin zooming.
+	public double threshold = 0.05;
+	private double _accumulated = 0.0;
+	private bool _engaged = false;
+
+	public PinchDeadzone() {}
+
+	/// Whether the current pinch has passed the activation threshold.
+	public bool engaged() { return self._engaged; }
+
+	/// Discard a partial gesture when the target changes.
+	public void reset() {
+		self._accumulated = 0.0;
+		self._engaged = false;
+	}
+
+	/// A phase-less zoom is independent of the current pinch. Always retire
+	/// an ended or cancelled stream even if the final delta is malformed.
+	public AppMagnifyEvent? filter(AppMagnifyEvent event) {
+		if (event.phase == APP_GESTURE_BEGAN) { self.reset(); }
+		if (event.phase == APP_GESTURE_ENDED || event.phase == APP_GESTURE_CANCELLED) {
+			bool delivered = self._engaged;
+			self.reset();
+			if (!delivered) { return null; }
+			if (event.phase == APP_GESTURE_CANCELLED || !Math.isFinite(event.magnification)) {
+				return AppMagnifyEvent(0.0, event.logicalX, event.logicalY, event.phase, event.modifiers);
+			}
+			return event;
+		}
+		if (!Math.isFinite(event.magnification)) { return null; }
+		if (event.phase == APP_GESTURE_NONE || self._engaged) { return event; }
+		self._accumulated += event.magnification;
+		if (Math.absDouble(Math.expDouble(self._accumulated) - 1.0) < self.threshold) { return null; }
+		self._engaged = true;
+		return AppMagnifyEvent(self._accumulated, event.logicalX, event.logicalY, APP_GESTURE_BEGAN, event.modifiers);
+	}
+}
+
+/// Adapt compositor pinch frames to incremental magnification without
+/// consuming direct contacts, swipes or ordinary wheel motion.
+class PinchGestureMagnify implements IViewTouchHandler, IViewTouchGestureHandler {
+	private IViewMagnifyHandler _target;
+	private double _lastScale = 1.0;
+
+	public PinchGestureMagnify(IViewMagnifyHandler target) { self._target = target; }
+
+	/// Use native magnification on macOS. Other providers can also deliver
+	/// cumulative pinch through the separate compositor gesture entry point.
+	class void bind(IView view, CallbackScope scope, IViewMagnifyHandler handler) {
+		var magnify = view.onMagnify(handler, scope);
+		try {
+			if (!Platform.isMacOS()) { view.onTouch(PinchGestureMagnify(handler), scope); }
+		} catch (string error) { magnify.cancel(); throw error; }
+	}
+
+	/// Convert cumulative spread to a per-event logarithmic change.
+	public AppMagnifyEvent? convert(AppTouchGesture gesture, AppKeyModifiers modifiers) {
+		if (gesture.kind != APP_TOUCH_GESTURE_PINCH) { return null; }
+		if (gesture.phase == APP_GESTURE_BEGAN) { self._lastScale = 1.0; }
+		double scale = gesture.scale > 0.0 && Math.isFinite(gesture.scale) ? gesture.scale : self._lastScale;
+		double delta = gesture.phase == APP_GESTURE_CANCELLED ? 0.0 : Math.logDouble(scale) - Math.logDouble(self._lastScale);
+		self._lastScale = gesture.phase == APP_GESTURE_CANCELLED || gesture.phase == APP_GESTURE_ENDED ? 1.0 : scale;
+		return AppMagnifyEvent(delta, gesture.originX, gesture.originY, gesture.phase, modifiers);
+	}
+
+	/// Providers that report a combined contact and gesture stream.
+	public bool touches(AppTouchEvent event) { return self.touchGesture(event); }
+
+	/// Providers that dispatch only to registered compositor handlers.
+	public bool touchGesture(AppTouchEvent event) {
+		var gesture = event.gesture;
+		if (gesture == null) { return false; }
+		var converted = self.convert(gesture, event.modifiers);
+		if (converted == null) { return false; }
+		self._target.magnify(converted);
+		return true;
+	}
+}
 
 /// Stable contact identifier and 2D position in touch-surface or view logical points.
 class TouchPoint2D {
@@ -90,13 +174,16 @@ class ContinuousTransformFrame {
 		self.fingerCount = fingerCount;
 		self.anchorX = anchorX;
 		self.anchorY = anchorY;
-		self.deltaX = deltaX;
-		self.deltaY = deltaY;
-		self.scaleFactor = scaleFactor > 0.0 && Math.isFinite(scaleFactor) ? scaleFactor : 1.0;
-		self.rotationRadians = Math.isFinite(rotationRadians) ? rotationRadians : 0.0;
-		self.velocityX = Math.isFinite(velocityX) ? velocityX : 0.0;
-		self.velocityY = Math.isFinite(velocityY) ? velocityY : 0.0;
-		self.scaleVelocity = Math.isFinite(scaleVelocity) ? scaleVelocity : 0.0;
+		// Cancellation ends the interaction. Native events can still
+		// carry deltas, which must never move the newly focused surface.
+		bool cancelled = phase == APP_GESTURE_CANCELLED;
+		self.deltaX = cancelled ? 0.0 : deltaX;
+		self.deltaY = cancelled ? 0.0 : deltaY;
+		self.scaleFactor = !cancelled && scaleFactor > 0.0 && Math.isFinite(scaleFactor) ? scaleFactor : 1.0;
+		self.rotationRadians = !cancelled && Math.isFinite(rotationRadians) ? rotationRadians : 0.0;
+		self.velocityX = !cancelled && Math.isFinite(velocityX) ? velocityX : 0.0;
+		self.velocityY = !cancelled && Math.isFinite(velocityY) ? velocityY : 0.0;
+		self.scaleVelocity = !cancelled && Math.isFinite(scaleVelocity) ? scaleVelocity : 0.0;
 		self.isMomentum = isMomentum;
 		self.isDirectTouch = isDirectTouch;
 		self.timestampNs = timestampNs;
@@ -115,6 +202,12 @@ class ContinuousTransformFrame {
 
 	/// Whether this frame ends the fingers' part of a gesture (a lift or a cancel), however small its deltas.
 	public bool endsTouch() { return self.stage == CONTINUOUS_TRANSFORM_LIFTED || self.stage == CONTINUOUS_TRANSFORM_CANCELLED; }
+
+	/// Whether this sample can move a viewport. Stationary beginnings and
+	/// lifts are valid so that gesture owners still observe both boundaries.
+	public bool valid() {
+		return self.phase != APP_GESTURE_CANCELLED && self.scaleFactor > 0.0 && Math.isFinite(self.scaleFactor) && Math.isFinite(self.anchorX) && Math.isFinite(self.anchorY) && Math.isFinite(self.deltaX) && Math.isFinite(self.deltaY);
+	}
 
 	/// Reports whether this frame carries non-trivial translation, zoom, rotation or phase transitions.
 	public bool hasTransform() { return self.phase != APP_GESTURE_NONE || self.deltaX != 0.0 || self.deltaY != 0.0 || self.scaleFactor != 1.0 || self.rotationRadians != 0.0; }
@@ -238,6 +331,13 @@ class TransformCapabilities {
 /// their pan is scaled so a stroke across the trackpad crosses about `trackpadGain` of the
 /// view, as `MediaPagerInteraction` does.
 class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureHandler, IViewScrollHandler, IViewMagnifyHandler {
+	/// Lock an indirect pinch to its initial hit target. Wheel events and
+	/// direct touch retain their own anchors, including during a pinch.
+	public bool pinMagnifyAnchor = false;
+	private bool _nativeStreams = false;
+	private bool _magnifying = false;
+	private double _magnifyX = 0.0;
+	private double _magnifyY = 0.0;
 	/// Minimum active fingers required to drive raw touch continuous transforms (default `2`).
 	public int minimumFingers = 2;
 	/// Whether horizontal pan reaches the handler (default true).
@@ -328,6 +428,23 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 		self.minimumFingers = minimumFingers;
 	}
 
+	/// Bind a canvas to system scroll, momentum and magnify, direct fingers
+	/// and compositor gestures. On macOS, registering for raw trackpad
+	/// contacts would take precedence over system scrolling and its tail.
+	class ContinuousTransformSolver bind(IView view, CallbackScope scope, IContinuousTransformHandler handler, bool pinMagnifyAnchor = false) {
+		var solver = ContinuousTransformSolver(handler);
+		solver.pinMagnifyAnchor = pinMagnifyAnchor;
+		solver._nativeStreams = true;
+		var bindings = CallbackScope();
+		scope.track(bindings);
+		try {
+			if (!Platform.isMacOS()) { view.onTouch(solver, bindings); }
+			view.onScroll(solver, bindings);
+			view.onMagnify(solver, bindings);
+		} catch (string error) { bindings.cancel(); throw error; }
+		return solver;
+	}
+
 	/// Creates a continuous transform solver configured with a `TransformCapability` bitmask preset.
 	class ContinuousTransformSolver withCapabilities(int capabilityMask, IContinuousTransformHandler? handler = null, int minimumFingers = 2) {
 		var solver = ContinuousTransformSolver(handler, minimumFingers);
@@ -411,6 +528,7 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 
 	/// Discards all tracked touch contacts, velocities and active momentum.
 	public void reset() {
+		self._magnifying = false;
 		self._rawTouchSessionActive = false;
 		self._gestureSessionActive = false;
 		self._sessionDirect = false;
@@ -576,8 +694,9 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 	}
 
 	private ContinuousTransformFrame? feedCompositorGesture(AppTouchEvent event, AppTouchGesture gesture) {
-		double ax = gesture.originX + gesture.translationX;
-		double ay = gesture.originY + gesture.translationY;
+		bool pinned = self.pinMagnifyAnchor && gesture.kind == APP_TOUCH_GESTURE_PINCH;
+		double ax = pinned ? gesture.originX : gesture.originX + gesture.translationX;
+		double ay = pinned ? gesture.originY : gesture.originY + gesture.translationY;
 		unsigned long long tsNs = ContinuousTransformSolver.secondsToNs(event.timestamp);
 		if (gesture.phase == APP_GESTURE_CANCELLED || event.isCancelled()) {
 			if (!self._gestureSessionActive) { return null; }
@@ -864,12 +983,21 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 				return null;
 			}
 		}
-		if (!self.allowZoom) { return null; }
+		if (!self.allowZoom) { self._magnifying = false; return null; }
+		if (event.phase == APP_GESTURE_BEGAN) {
+			self._magnifyX = event.logicalX;
+			self._magnifyY = event.logicalY;
+			self._magnifying = Math.isFinite(event.logicalX) && Math.isFinite(event.logicalY);
+		}
+		bool pinned = self.pinMagnifyAnchor && self._magnifying && event.phase != APP_GESTURE_NONE;
+		if (event.phase == APP_GESTURE_ENDED || event.phase == APP_GESTURE_CANCELLED) { self._magnifying = false; }
 		self._momentumActive = false;
-		double clamped = Math.maxDouble(-1.5, Math.minDouble(1.5, event.magnification));
+		double clamped = Math.isFinite(event.magnification) ? Math.maxDouble(-1.5, Math.minDouble(1.5, event.magnification)) : 0.0;
 		double scaleFactor = Math.expDouble(clamped);
 		var phase = event.phase == APP_GESTURE_NONE ? APP_GESTURE_CHANGED : event.phase;
-		return self.emit(ContinuousTransformFrame(phase, 2, event.logicalX, event.logicalY, 0.0, 0.0, scaleFactor, 0.0, 0.0, 0.0, 0.0, false, false, self._lastTimestampNs, 0.0, []));
+		double x = pinned ? self._magnifyX : event.logicalX;
+		double y = pinned ? self._magnifyY : event.logicalY;
+		return self.emit(ContinuousTransformFrame(phase, 2, x, y, 0.0, 0.0, scaleFactor, 0.0, 0.0, 0.0, 0.0, false, false, self._lastTimestampNs, 0.0, []));
 	}
 
 	/// Advances exponential post-release momentum decay by `dtSec` seconds, returning null once settled or inactive.
@@ -905,12 +1033,15 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 
 	/// `IViewTouchHandler` entry point feeding raw multi-touch contact frames into this solver.
 	public bool touches(AppTouchEvent event) {
+		if (self._nativeStreams && event.gesture == null && !event.touches.isEmpty() && !event.touches.get(0).isDirectTouch()) { return false; }
 		var frame = self.feedTouch(event);
 		return frame != null || self._rawTouchSessionActive;
 	}
 
 	/// `IViewTouchGestureHandler` entry point feeding compositor gestures into this solver.
 	public bool touchGesture(AppTouchEvent event) {
+		var gesture = event.gesture;
+		if (gesture == null || gesture.kind == APP_TOUCH_GESTURE_HOLD) { return false; }
 		var frame = self.feedTouch(event);
 		return frame != null || self._gestureSessionActive;
 	}

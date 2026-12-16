@@ -14,6 +14,33 @@ def _instance_arguments(analyzed, base: str) -> set[tuple[str, ...]]:
     return {tuple(argument.base for argument in arguments) for arguments in analyzed.generic_instances.get(base, ())}
 
 
+def test_explicit_method_argument_propagates_from_enclosing_method_only():
+    analyzed = _analyze(
+        """
+        class Storage<U> { public class U value { get; set; } }
+        class Item { public Item() {} }
+        class Reader {
+            public Reader() {}
+            public T read<T>() { return Storage<T>.value; }
+            public T write<T>(T value) {
+                Storage<T>.value = value;
+                return self.read<T>();
+            }
+        }
+        int main() {
+            Reader reader = new Reader();
+            Item value = new Item();
+            return reader.write<Item>(value) == value ? 0 : 1;
+        }
+        """
+    )
+    assert not analyzed.errors, analyzed.errors
+    expected = analyzed.generic_method_instances["Reader", "write"]
+    assert analyzed.generic_method_instances["Reader", "read"] == expected
+    assert [(arg.base, arg.pointer_depth) for _, args in expected for arg in args] == [("Item", 1)]
+    assert _instance_arguments(analyzed, "Storage") == {("Item",)}
+
+
 def test_static_initializer_closes_generic_argument_without_error():
     analyzed = _analyze(
         """

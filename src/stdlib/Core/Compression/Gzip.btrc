@@ -22,7 +22,7 @@
 //!     if (!refused) { return 1; }
 
 import Library.Core.Bytes;
-import Library.Core.Collections.Array;
+import Library.Core.Bytes.CRC32;
 import Library.Core.Collections.Vector;
 import Library.Core.Memory.BufferPool;
 
@@ -40,35 +40,13 @@ import ./DeflateStream.btrc;
 ///     if (checksum.crc(digits, 0, digits.length) != 0xCBF43926u) { return 1; }
 ///     if (checksum.crc(digits, 3, 3) != 0u) { return 1; }
 class GzipCRC32 {
-	private Array<int> table;
+	private CRC32 _checksum = CRC32();
 
-	/// Builds the 256-entry lookup table; reuse one instance for many
-	/// checksums.
-	public GzipCRC32() {
-		self.table = Array(256);
-		for (int n = 0; n < 256; n++) {
-			unsigned int value = (unsigned int)n;
-			for (int k = 0; k < 8; k++) { value = (value & 1u) != 0u ? 0xedb88320u ^ (value >> 1) : value >> 1; }
-			self.table.set(n, (int)value);
-		}
-	}
+	/// Reuse the checksum table for each member of the stream.
+	public GzipCRC32() {}
 
-	/// The CRC-32 of the bytes from `start` up to, not including, `end`.
-	///
-	/// @param bytes the data
-	/// @param start the first offset to include
-	/// @param end the offset after the last byte to include
-	/// @returns the finished checksum; 0 for an empty range
-	/// @throws "Invalid CRC-32 input range" when the range is not inside
-	/// `bytes`
-	public unsigned int crc(Bytes bytes, int start, int end) {
-		if (start < 0 || end < start || end > bytes.length) { throw "Invalid CRC-32 input range"; }
-		unsigned int value = 0xffffffffu;
-		for (int i = start; i < end; i++) {
-			value = (unsigned int)self.table.get((int)((value ^ (unsigned int)bytes.get(i)) & 255u)) ^ (value >> 8);
-		}
-		return value ^ 0xffffffffu;
-	}
+	/// The CRC of the half-open byte range.
+	public unsigned int crc(Bytes bytes, int start, int end) { return self._checksum.crc(bytes, start, end); }
 }
 
 /// Decodes concatenated gzip members and verifies their sizes and CRC-32 checksums.
@@ -98,7 +76,7 @@ class Gzip {
 		if (input == null || input.length == 0 || maximum < 0) { throw "Invalid gzip input"; }
 		Vector<int> range = [0, input.length];
 		var stream = DeflateStream(input, range, pool);
-		var crc = GzipCRC32();
+		var crc = CRC32();
 		var result = Bytes();
 		int initialReserve = input.length <= maximum / 2 ? input.length * 2 : maximum;
 		if (initialReserve > 0 && initialReserve <= 16777216) { result.reserve(initialReserve); }

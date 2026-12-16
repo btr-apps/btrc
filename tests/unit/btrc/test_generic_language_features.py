@@ -78,6 +78,40 @@ def _first_error_message(stderr: str) -> str:
 POSITIVE_PARITY_CASES = [
     pytest.param(
         """
+        class Slot<T> {
+            public class T item { get; set; }
+        }
+        class Entry<T> {
+            public T value;
+            public Entry(T value) { self.value = value; }
+        }
+        class Lookup {
+            public Lookup() {}
+            public T read<T>() { return Slot<T>.item; }
+            public T put<T>(T value) {
+                Slot<T>.item = value;
+                return self.read<T>();
+            }
+            public U choose<T, U>(T first, U second) {
+                (void)first;
+                return second;
+            }
+        }
+        int main() {
+            Lookup lookup = new Lookup();
+            Entry<int> entry = new Entry<int>(7);
+            if (lookup.put(entry) != entry) { return 1; }
+            if (lookup.put<int>(9) != 9 || lookup.read<int>() != 9) { return 2; }
+            if (lookup.read<Entry<int>>() != entry || lookup.read<Entry<int>>().value != 7) { return 3; }
+            if (lookup.choose<int, int>(1, 5) != lookup.choose(2, 5)) { return 4; }
+            if (entry.value < 10 && entry.value > (8)) { return 5; }
+            return 0;
+        }
+        """,
+        id="explicit-method-types-and-witness-free-lookup",
+    ),
+    pytest.param(
+        """
         class Base {
             public int baseTag;
             public int count { get; set; }
@@ -658,6 +692,30 @@ def test_generic_language_features_module_units_parity(
 
 
 EXACT_DIAGNOSTIC_CASES = [
+    pytest.param(
+        "class Reader { public Reader() {} public T echo<T>(T value) { return value; } }\n"
+        "int main() { Reader r = new Reader(); r.echo<int, int>(1); return 0; }\n",
+        "Generic method 'echo' requires 1 type argument(s)",
+        id="explicit-method-wrong-arity",
+    ),
+    pytest.param(
+        "class Reader { public Reader() {} public int get() { return 0; } }\n"
+        "int main() { Reader r = new Reader(); return r.get<int>(); }\n",
+        "Method 'get' does not take type arguments",
+        id="explicit-type-on-non-generic-method",
+    ),
+    pytest.param(
+        "class Reader { public Reader() {} public int tag<T>() { return 1; } }\n"
+        "int main() { Reader r = new Reader(); return r.tag<Missing>(); }\n",
+        "Type argument 1 of method 'tag' uses unknown by-value type 'Missing'",
+        id="unknown-explicit-method-type",
+    ),
+    pytest.param(
+        "class Reader { public Reader() {} public T echo<T>(T value) { return value; } }\n"
+        'int main() { Reader r = new Reader(); return r.echo<int>("bad"); }\n',
+        "Argument 'value' to 'Reader.echo()' expects 'int' but got 'string'",
+        id="explicit-method-value-type-mismatch",
+    ),
     pytest.param(
         "class Base<T> { public Base() {} }\nclass Child<T> extends Base { public Child() {} }\nint main() { return 0; }\n",
         "Parent class 'Base' expects 1 generic argument(s), got 0",

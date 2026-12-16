@@ -154,6 +154,7 @@ class CompositeToolbar implements IConformanceCase {
 		var scope = CallbackScope();
 		toolbar.onItemPressed(log, scope);
 		toolbar.onToggleChanged(log, scope);
+		toolbar.setItemNavigation("go", true);
 		toolbar.setItemChecked("pin", true);
 		window.show();
 		Unavailable.presentable(window, turns);

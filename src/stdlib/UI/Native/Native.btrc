@@ -3,9 +3,12 @@
 import Library.Core.AOP.CallSite;
 import Library.Core.Memory.CycleCollector;
 import Library.Interop.Callback;
+import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.BackgroundDispatch;
+import Library.UI.Native.ControlEvents;
+import Library.UI.Native.ViewportMetrics;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.IView;
 import Library.UI.Native.IClipboard;
@@ -83,6 +86,18 @@ class GUI {
 		if (!GUIApplicationSlot.appName.isEmpty()) { application.setAppName(GUIApplicationSlot.appName); }
 	}
 
+	/// Whether keyboard input belongs to this control or a descendant.
+	/// Includes the shared field editor on AppKit. Returns false for closed
+	/// views and providers without a native focus query.
+	@RequireUIThread
+	class bool hasFocus(IView view) { return view.isOpen() && GUIProvider.hasFocus(view); }
+
+	/// Ask a mounted, eligible view to take keyboard focus. A true result
+	/// means the provider accepted the request. A toolkit can apply it
+	/// later, so use hasFocus when deciding who owns a shortcut.
+	@RequireUIThread
+	class bool requestFocus(IView view) { return view.isOpen() && GUIProvider.requestFocus(view); }
+
 	/// Sets the display name shown for the application in system menus and chrome. May be called before or after `GUI.initialize()`.
 	@RequireUIThread
 	class void setAppName(string name) {
@@ -141,6 +156,15 @@ class GUI {
 	/// Creates an editable native text field with an initial value and placeholder.
 	@RequireUIThread
 	class ITextField createTextField(string text = "", string placeholder = "") { return GUIApplicationSlot.require().createTextField(text, placeholder); }
+
+	/// Create a native secret entry, or return null when the host lacks one.
+	/// Omit the field in that case. Never put a secret in a plain text field.
+	@RequireUIThread
+	class ISecureTextField? createSecureTextField(string placeholder = "") {
+		var provider = (ISecureTextFieldProvider?)GUIApplicationSlot.require();
+		if (provider == null) { return null; }
+		return provider.createSecureTextField(placeholder);
+	}
 
 	/// Creates an empty container whose children can be attached or reordered.
 	@RequireUIThread
@@ -296,6 +320,15 @@ class GUI {
 	@RequireUIThread
 	class void rasterizeText(TextRasterization request) { GUIProvider.rasterizeText(GUIApplicationSlot.active, request); }
 
+	/// Returns the selected text rasterizer when the provider can shape and
+	/// draw independently on a worker. No views or application are retained.
+	/// Give each task its own TextRasterization and publish only the result.
+	/// Keep the normal UI-thread path when this capability is unavailable.
+	///
+	/// @param font the source used by every run sent to this worker
+	/// @returns a synchronous worker callback or (TextRunRasterizer)null
+	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return GUIProvider.workerTextRasterizer(font); }
+
 	/// Captures the requested view or composed layers through the native provider.
 	@RequireUIThread
 	class Image capture(IView root, Vector<GUICaptureLayer> layers) { return GUIProvider.capture(GUIApplicationSlot.require(), root, layers); }
@@ -326,7 +359,7 @@ class GUI {
 
 	/// Runs an `IBackgroundWork` off the UI thread and delivers completion or failure to `@ui` `completion` on the UI executor.
 	@RequireUIThread
-	class BackgroundDispatchHandle dispatchBackground(IBackgroundWork work, IBackgroundCompletion completion, CallbackScope? owner = null) {
+	class BackgroundDispatchHandle dispatchBackground(IBackgroundWork work, IBackgroundCompletion completion, CallbackScope? owner = null, TaskLane lane = TASK_IO, TaskPriority priority = TASK_INTERACTIVE) {
 		var application = GUIApplicationSlot.require();
 		var dispatcher = GUIBackgroundDispatcher.require(application);
 		var handle = BackgroundDispatchHandle();
@@ -335,14 +368,13 @@ class GUI {
 			owner.track(handle);
 		}
 		var action = GUIBackgroundWorkAction(work, completion, handle);
-		var job = BackgroundDispatchJob(action, handle, dispatcher.readyQueue(), dispatcher.publisher(), dispatcher.nextSequence());
-		dispatcher.submit(job);
+		dispatcher.submit(action, handle, lane, priority);
 		return handle;
 	}
 
 	/// Runs a zero-argument `CFunction<T>` work action off the UI thread and delivers its result to `onComplete` (or error to `onError`) on the UI executor.
 	@RequireUIThread
-	class BackgroundDispatchHandle dispatchBackgroundValue<T>(CFunction<T> work, CFunction<void, T> onComplete, IBackgroundErrorHandler? onError = null, CallbackScope? owner = null) {
+	class BackgroundDispatchHandle dispatchBackgroundValue<T>(CFunction<T> work, CFunction<void, T> onComplete, IBackgroundErrorHandler? onError = null, CallbackScope? owner = null, TaskLane lane = TASK_CPU, TaskPriority priority = TASK_INTERACTIVE) {
 		var application = GUIApplicationSlot.require();
 		var dispatcher = GUIBackgroundDispatcher.require(application);
 		var handle = BackgroundDispatchHandle();
@@ -351,8 +383,7 @@ class GUI {
 			owner.track(handle);
 		}
 		var action = new GUIBackgroundValueAction<T>(work, onComplete, onError, handle);
-		var job = BackgroundDispatchJob(action, handle, dispatcher.readyQueue(), dispatcher.publisher(), dispatcher.nextSequence());
-		dispatcher.submit(job);
+		dispatcher.submit(action, handle, lane, priority);
 		return handle;
 	}
 
@@ -433,6 +464,92 @@ class GUI {
 			CycleCollector.collect();
 		}
 		return result;
+	}
+}
+
+/// A single native choice for a width-constrained row. Measure the actual
+/// segment labels, including translations. If they cannot all fit, expose
+/// the same choices in one native pop-up. Neither presentation changes the
+/// row height or emits a user action when relabeled or resized.
+class NativeChoice implements ISegmentedControlHandler, ISelectionControlEventHandler {
+	private IContainer _root;
+	private ISegmentedControl _segments;
+	private ISelect _menu;
+	private ISegmentedControlHandler _handler;
+	private double _width = -1.0;
+	private double _natural = 0.0;
+	private double _height = 0.0;
+	private bool _compact = false;
+
+	/// Attach root() once, then call fit() with the available width.
+	public NativeChoice(string name, Vector<string> labels, int selected, ISegmentedControlHandler handler, CallbackScope scope) {
+		self._handler = handler;
+		self._root = GUI.createContainer();
+		self._segments = GUI.createSegmentedControl(labels, selected);
+		self._menu = GUI.createSelect();
+		self._root.attach(self._segments);
+		self._root.attach(self._menu);
+		self._menu.setVisible(false);
+		self.setItems(name, labels, selected);
+		self._segments.onCommit(self, scope);
+		self._menu.onCommit(self, scope);
+	}
+
+	/// Both presentations belong to this parent-owned view.
+	public IContainer root() { return self._root; }
+
+	/// Replace the choices or their display language without losing placement.
+	public void setItems(string name, Vector<string> labels, int selected) {
+		self._segments.setAccessibilityLabel(name);
+		self._menu.setAccessibilityLabel(name);
+		self._segments.setSegments(labels, selected);
+		self._menu.setItems(labels, selected);
+		self._natural = self._segments.fittingWidth();
+		self._height = ControlMetrics.fit(self._segments.fittingHeight(), self._menu.fittingHeight());
+		double width = self._width;
+		self._width = -1.0;
+		if (width >= 0.0) { self.fit(width); }
+	}
+
+	/// Select from the model without invoking the registered handler.
+	public void setSelectedIndex(int index) {
+		if (self._segments.selectedIndex() == index && self._menu.selectedIndex() == index) { return; }
+		self._segments.setSelectedIndex(index);
+		self._menu.setSelectedIndex(index);
+	}
+
+	/// The last committed choice, independent of a pop-up highlight.
+	public int selectedIndex() { return self._segments.selectedIndex(); }
+
+	/// Place the child inside the row and return the row's natural height.
+	public double fit(double width) {
+		if (self._width == width) { return self._height; }
+		self._width = width;
+		bool compact = self._natural <= 0.0 || self._natural > width;
+		if (self._compact != compact) {
+			self._compact = compact;
+			self._segments.setVisible(!compact);
+			self._menu.setVisible(compact);
+		}
+		if (compact) { self._menu.arrange(0.0, 0.0, width, self._height); }
+		else { self._segments.arrange(0.0, 0.0, width, self._height); }
+		return self._height;
+	}
+
+	/// Deliver only a selection from the currently displayed control.
+	public @ui void segmentSelected(int index) {
+		if (self._compact || !self._root.isOpen() || !self._root.isVisible() || self._segments.selectedIndex() != index) { return; }
+		self._menu.setSelectedIndex(index);
+		self._handler.segmentSelected(index);
+	}
+
+	/// Ignore stale commits after a menu replacement or a return to segments.
+	public @ui void selectionEvent(SelectionControlEvent event) {
+		if (!self._compact || !self._root.isOpen() || !self._root.isVisible() || event.phase != CONTROL_PHASE_COMMIT || self._menu.selectedKey() != event.acceptedKey) { return; }
+		int index = self._menu.selectedIndex();
+		if (index < 0) { return; }
+		self._segments.setSelectedIndex(index);
+		self._handler.segmentSelected(index);
 	}
 }
 

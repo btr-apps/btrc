@@ -13,10 +13,22 @@ import Library.System.Process.ShellWords;
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <pthread/qos.h>
+// QOS_CLASS_UTILITY in the Darwin sys/qos.h ABI.
+const int BTRC_DARWIN_UTILITY = 0x11;
+#elif defined(__linux__)
+#include <sched.h>
+// SCHED_BATCH in the Linux scheduling ABI, also when libc hides GNU macros.
+const int BTRC_LINUX_BATCH = 3;
+#endif
 
 /* One captured child stream. The parent only reads after poll(2) marks the
  * descriptor ready, so stdout and stderr can both fill without deadlocking. */
@@ -310,6 +322,33 @@ class NativePipeState {
 }
 
 class ProcessHostProvider {
+	class string executablePath() {
+#if defined(__APPLE__)
+		unsigned int size = 0;
+		_NSGetExecutablePath(null, &size);
+		if (size == 0) { return ""; }
+		char* raw = (char*)malloc((size_t)size);
+		if (raw == null) { return ""; }
+		char* resolved = null;
+		if (_NSGetExecutablePath(raw, &size) == 0) { resolved = realpath(raw, null); }
+		free(raw);
+#else
+		char* resolved = realpath("/proc/self/exe", null);
+#endif
+		return resolved == null ? "" : __btrc_string_adopt(resolved);
+	}
+
+	class void lowerPriority() {
+		if (getpriority((int)PRIO_PROCESS, 0) < 10) { setpriority((int)PRIO_PROCESS, 0, 10); }
+#if defined(__APPLE__)
+		pthread_set_qos_class_self_np(BTRC_DARWIN_UTILITY, 0);
+		setiopolicy_np((int)IOPOL_TYPE_DISK, (int)IOPOL_SCOPE_PROCESS, (int)IOPOL_UTILITY);
+#elif defined(__linux__)
+		struct sched_param parameters = {0};
+		sched_setscheduler(0, BTRC_LINUX_BATCH, &parameters);
+#endif
+	}
+
 	class int exitCode(int raw) { return __btrc_posix_exit_code(raw); }
 
 	class int terminatingSignal(int raw) { return __btrc_posix_terminating_signal(raw); }
@@ -1077,6 +1116,17 @@ class ProcessHostProvider {
 				throw "Child input closed";
 			}
 		}
+	}
+
+	class int receiveInput(Bytes input, long long deadline) {
+		char buffer[8192];
+		while (ProcessHostProvider.waitPipeReady(STDIN_FILENO, (int)POLLIN, deadline)) {
+			ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
+			if (count > (ssize_t)0) { input.appendRaw(buffer, (int)count); }
+			if (count >= (ssize_t)0) { return (int)count; }
+			if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { throw "Cannot read command pipe"; }
+		}
+		return -1;
 	}
 
 	class Bytes? readPipe(NativePipeState state, long long deadline = 0LL) {

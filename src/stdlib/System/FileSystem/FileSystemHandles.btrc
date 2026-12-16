@@ -34,7 +34,9 @@ import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
 
-/// A flushed replacement that stays at a temporary name until publication.
+/// An exclusive replacement kept under a private name until publication.
+/// Streamed bytes can be backpatched until the first publication attempt.
+/// Text and exact copies arrive sealed. A sealed candidate is immutable.
 class StagedFile {
 	private NativeDirectoryState parent;
 	private FileSnapshot parentIdentity;
@@ -43,8 +45,13 @@ class StagedFile {
 	private string directory;
 	private string destination;
 	private string temporary;
+	private FileSnapshot? _installed = null;
+	private bool _writing = true;
+	private long long _extent = 0LL;
+	private int _mode;
+	private FileSystemError? _failure = null;
 
-	private StagedFile(NativeDirOpen parent, NativeFileOpen file, string directory, string destination, string temporary) {
+	private StagedFile(NativeDirOpen parent, NativeFileOpen file, string directory, string destination, string temporary, int mode) {
 		self.parent = parent.state();
 		self.parentIdentity = parent.openedSnapshot();
 		self.file = file.state();
@@ -52,13 +59,13 @@ class StagedFile {
 		self.directory = directory;
 		self.destination = destination;
 		self.temporary = temporary;
+		self._mode = mode;
 		btrcOwnExactFileSystemHandle();
 	}
 
-	/// Creates an exclusive candidate on the same filesystem as `destination`.
-	/// Package plumbing for `FileSystem.stageText`.
-	class StagedFile? prepare(string parentPath, string destination, string text, int mode, bool durable = true) {
-		if (parentPath == null || parentPath.isEmpty() || !FileSystemHostProvider.validPublicationName(destination) || text == null || mode < 0 || mode > 0o7777) { return null; }
+	/// Opens one exclusive candidate relative to the held parent directory.
+	class StagedFile? begin(string parentPath, string destination, int mode) {
+		if (parentPath == null || parentPath.isEmpty() || !FileSystemHostProvider.validPublicationName(destination) || mode < 0 || mode > 0o7777) { return null; }
 		string directory = FileSystemHostProvider.absolutePublicationDirectory(parentPath);
 		if (directory.isEmpty()) { return null; }
 		var parent = FileSystemHostProvider.openPublicationDirectory(directory, destination, mode);
@@ -67,12 +74,82 @@ class StagedFile {
 		for attempt in range(128) {
 			string temporary = prefix + Strings.fromInt(attempt);
 			if (temporary == destination.toLower()) { continue; }
-			var file = FileSystemHostProvider.stageTextAt(parent.state(), temporary, text, mode, durable);
-			if (file.ok()) { return StagedFile(parent, file, directory, destination, temporary); }
-			if (!FileSystemHostProvider.isStageCollision(file.error().nativeCode())) { break; }
+			var writer = FileSystemHostProvider.beginStageAt(parent.state(), temporary, mode);
+			if (!writer.ok()) {
+				if (FileSystemHostProvider.isStageCollision(writer.error().nativeCode())) { continue; }
+				break;
+			}
+			return StagedFile(parent, writer, directory, destination, temporary, mode);
 		}
 		FileSystemHostProvider.closePublicationDirectory(parent.state(), directory);
 		return null;
+	}
+
+	/// Eager candidates use the same exclusive writer as streaming output.
+	class StagedFile? prepare(string parentPath, string destination, string text, int mode, bool durable = true, FileHandle? source = null) {
+		if (text == null || (source != null && !text.isEmpty())) { return null; }
+		var candidate = StagedFile.begin(parentPath, destination, mode);
+		if (candidate == null) { return null; }
+		if (source != null) {
+			try {
+				source.copyToStage(candidate.file, candidate.temporary);
+			} catch (string failure) {
+				candidate.discard();
+				throw failure;
+			}
+		}
+		if (candidate.seal(text, durable) != null) { return null; }
+		return candidate;
+	}
+
+	/// Writes a full block at an absolute byte offset. A failed write may
+	/// have changed a prefix, so the candidate can only be discarded.
+	public FileSystemError? writeAt(long long offset, Bytes data) {
+		if (!self._writing || self.temporary.isEmpty()) { return FileSystemError.closed("write candidate", self.destination); }
+		if (self._failure != null) { return self._failure; }
+		if (offset < 0LL || data == null || offset > 9223372036854775807LL - (long long)data.length) {
+			self._failure = FileSystemError.invalid("write candidate", self.destination);
+			return self._failure;
+		}
+		if (data.length == 0) { return null; }
+		self._failure = FileSystemHostProvider.writeFileAt(self.file, self.temporary, offset, data);
+		long long end = offset + (long long)data.length;
+		if (self._failure == null && end > self._extent) { self._extent = end; }
+		return self._failure;
+	}
+
+	private FileSystemError? seal(string text, bool durable) {
+		self._writing = false;
+		// finishStageAt consumes the writer on both success and failure.
+		var writer = NativeFileOpen.Ok(self.file, self.identity);
+		var pin = FileSystemHostProvider.finishStageAt(self.parent, self.temporary, writer, text, self._mode, durable);
+		if (!pin.ok()) {
+			self.releaseParent();
+			return pin.error();
+		}
+		self.file = pin.state();
+		self.identity = pin.openedSnapshot();
+		return null;
+	}
+
+	/// Byte extent including holes. Rewriting earlier bytes never grows it.
+	public long long size() { return self._writing ? self._extent : self.identity.size(); }
+
+	/// Commit an exact copy and retain its identity through the rename. A
+	/// subsequent replacement at the destination cannot supply this snapshot.
+	public FileSnapshot publishVersion() { return self.commitVersion(false); }
+
+	/// Install only if the name is still unused. A concurrent creator wins
+	/// without losing its file. Unsupported filesystems fail closed.
+	public FileSnapshot publishNewVersion() { return self.commitVersion(true); }
+
+	private FileSnapshot commitVersion(bool exclusive) {
+		var result = self.publishHeld(true, true, exclusive);
+		if (result.isDurabilityUncertain()) { throw f"Published {self.destination} but could not confirm durability or identity"; }
+		if (!result.ok()) { throw result.error().message(); }
+		var installed = self._installed;
+		if (installed == null) { throw f"Missing published revision for {self.destination}"; }
+		return installed;
 	}
 
 	private FileSystemError? validateDirectory() {
@@ -85,10 +162,15 @@ class StagedFile {
 	private FileSystemError? releaseHandles() {
 		if (!self.parent.isOpen()) { return null; }
 		var fileClose = FileSystemHostProvider.closeFile(self.file, self.temporary);
+		var failure = self.releaseParent();
+		if (!fileClose.ok()) { return fileClose.error(); }
+		return failure;
+	}
+
+	private FileSystemError? releaseParent() {
 		var parentClose = FileSystemHostProvider.closePublicationDirectory(self.parent, self.directory);
 		self.temporary = "";
 		btrcReleaseExactFileSystemHandle();
-		if (!fileClose.ok()) { return fileClose.error(); }
 		if (!parentClose.ok()) { return parentClose.error(); }
 		return null;
 	}
@@ -97,14 +179,38 @@ class StagedFile {
 	/// directory when `durable` is true. A failed replacement can be retried or
 	/// discarded. A successful rename consumes the candidate even when the
 	/// following barrier or close reports uncertain durability.
-	public DurableReplaceResult publish(bool durable = true) {
+	public DurableReplaceResult publish(bool durable = true) { return self.publishHeld(durable, false, false); }
+
+	private DurableReplaceResult publishHeld(bool durable, bool captureVersion, bool exclusive) {
 		if (self.temporary.isEmpty()) { return DurableReplaceResult.Failed(FileSystemError.closed("publish candidate", self.destination)); }
+		var failure = self._failure;
+		if (failure != null) { return DurableReplaceResult.Failed(failure); }
+		if (self._writing) {
+			var error = self.seal("", durable);
+			if (error != null) { return DurableReplaceResult.Failed(error); }
+			if (self.identity.size() != self._extent) {
+				var mismatch = FileSystemError.changed("validate candidate size", self.destination);
+				self._failure = mismatch;
+				return DurableReplaceResult.Failed(mismatch);
+			}
+		}
 		var before = self.validateDirectory();
 		if (before != null) { return DurableReplaceResult.Failed(before); }
-		var published = FileSystemHostProvider.publishStageAt(self.parent, self.temporary, self.identity, self.destination);
+		var published = FileSystemHostProvider.publishStageAt(self.parent, self.temporary, self.identity, self.destination, exclusive);
 		if (published.isFailed()) { return published; }
 		FileSystemError? barrier = durable ? FileSystemHostProvider.flushPublicationDirectory(self.parent, self.directory) : null;
 		var after = self.validateDirectory();
+		if (captureVersion && after == null) {
+			// Rename can advance change time. Read the new metadata from the
+			// pinned file, then confirm that the name still refers to it.
+			var held = FileSystemHostProvider.snapshotFile(self.file, self.destination);
+			var named = FileSystemHostProvider.inspectDirectoryEntry(self.parent, self.destination, self.destination, self.identity);
+			if (!held.ok()) { after = held.error(); }
+			else if (!named.ok()) { after = named.error(); }
+			else if (!self.identity.sameVersion(held.value()) || !held.value().sameStatusVersion(named.value())) {
+				after = FileSystemError.changed("confirm published revision", self.destination);
+			} else { self._installed = held.value(); }
+		}
 		var closed = self.releaseHandles();
 		if (published.isDurabilityUncertain()) { return published; }
 		if (barrier != null) { return DurableReplaceResult.DurabilityUncertain(barrier); }
@@ -117,6 +223,14 @@ class StagedFile {
 	/// already-consumed candidates succeed. A different file at that name is retained.
 	public bool discard() {
 		if (self.temporary.isEmpty()) { return true; }
+		if (self._writing) {
+			self._writing = false;
+			self._failure = FileSystemError.closed("discard candidate", self.destination);
+			var closed = FileSystemHostProvider.closeFile(self.file, self.temporary);
+			bool removed = FileSystemHostProvider.discardStageAt(self.parent, self.temporary, self.identity);
+			var released = self.releaseParent();
+			return closed.ok() && removed && released == null;
+		}
 		if (!FileSystemHostProvider.discardStageAt(self.parent, self.temporary, self.identity)) { return false; }
 		return self.releaseHandles() == null;
 	}
@@ -696,6 +810,53 @@ class FileHandle {
 		return FileSystemHostProvider.readFileAt(self._state, self._path, offset, maximumBytes);
 	}
 
+	/// Fills a range of existing storage without resizing it or allocating a chunk.
+	/// Returns null on success and FS_CHANGED on early EOF. Discard the range
+	/// after an error, since earlier reads may already have filled part of it.
+	///
+	/// @param offset first byte in the open file
+	/// @param target caller-owned storage
+	/// @param count number of bytes to read
+	/// @param start first byte in the destination
+	public FileSystemError? readExactInto(long long offset, Bytes target, int count, int start = 0) {
+		if (!self.isOpen()) { return FileSystemError.closed("read file", self._path); }
+		if (target == null || start < 0 || count < 0 || start > target.length - count ||
+			offset < 0LL || offset > 9223372036854775807LL - (long long)count) { return FileSystemError.invalid("read file", self._path); }
+		int done = 0;
+		while (done < count) {
+			int want = count - done;
+			if (want > 65536) { want = 65536; }
+			int received = 0;
+			var problem = FileSystemHostProvider.readFileBuffer(self._state, self._path, offset + (long long)done, target.rawPointer() + start + done, want, &received);
+			if (problem != null) { return problem; }
+			if (received <= 0 || received > want) { return FileSystemError.changed("read file", self._path); }
+			done += received;
+		}
+		return null;
+	}
+
+	/// Fill the next block of the opened revision. Reuse the same nonempty
+	/// buffer for every call. Only the final partial block shrinks it.
+	/// Returns false exactly at the opened length. Call requireCurrent()
+	/// before publishing anything computed from the sequence.
+	public bool readBlockInto(long long offset, Bytes block) {
+		if (!self.isOpen() || block == null || block.length == 0 || offset < 0LL || offset > self._openedSnapshot.size()) {
+			throw "A file block needs an open file, a valid offset and nonempty storage";
+		}
+		long long left = self._openedSnapshot.size() - offset;
+		if (left == 0LL) { return false; }
+		if (left < (long long)block.length) { block.resize((int)left); }
+		var failure = self.readExactInto(offset, block, block.length);
+		if (failure != null) { throw failure.message(); }
+		return true;
+	}
+
+	/// Reject edits, metadata changes and replacement of the name since open.
+	public void requireCurrent() {
+		var failure = ExactFileSnapshot.validate(self._openedSnapshot, self.snapshot(), self._path, "confirm file revision", true);
+		if (failure != null) { throw failure.message(); }
+	}
+
 	/// Writes all bytes at the given position without resolving the path.
 	/// Returns null on success. An error can follow a partial write.
 	public FileSystemError? writeAt(long long offset, Bytes data) {
@@ -828,6 +989,23 @@ class FileHandle {
 		return FileSystemHostProvider.punchHeldHole(self._state, self._path, offset, length);
 	}
 
+	/// Fill a fresh publication candidate directly from the held file.
+	/// The fallback reuses one buffer, including the short final read.
+	public void copyToStage(NativeFileState writer, string name) {
+		if (!self.isOpen() || !writer.isOpen()) { throw "Cannot copy a closed file"; }
+		var shared = FileSystemHostProvider.cloneFile(writer.unixDescriptor(), name, self._state.unixDescriptor());
+		if (shared == null) { return; }
+		long long total = self._openedSnapshot.size();
+		if (total == 0LL) { return; }
+		var buffer = Bytes.zeros(total < 1048576LL ? (int)total : 1048576);
+		long long offset = 0LL;
+		while (self.readBlockInto(offset, buffer)) {
+			var writeError = FileSystemHostProvider.writeFileAt(writer, name, offset, buffer);
+			if (writeError != null) { throw writeError.message(); }
+			offset += (long long)buffer.length;
+		}
+	}
+
 	/// Replaces this writable file's contents with a copy-on-write clone of the held source.
 	/// Neither name is looked up. There is no fallback to copying bytes.
 	///
@@ -940,20 +1118,20 @@ class ExactFileSnapshot {
 	/// @returns null when `held` succeeded and is the same version as `expected`;
 	/// otherwise `held`'s own error (`FS_NOT_FOUND` restated as `FS_CHANGED`) or an
 	/// `FS_CHANGED` error
-	class FileSystemError? validate(FileSnapshot expected, FileSnapshotResult held, string path, string operation) {
+	class FileSystemError? validate(FileSnapshot expected, FileSnapshotResult held, string path, string operation, bool strict = false) {
 		if (!held.ok()) {
 			FileSystemError error = held.error();
 			return error.kind() == FS_NOT_FOUND ? error.asChange(operation, path) : error;
 		}
 		FileSnapshot current = held.value();
-		if (!current.sameVersion(expected)) {
+		if (strict ? !current.sameStatusVersion(expected) : !current.sameVersion(expected)) {
 			return FileSystemError.changed(operation, path);
 		}
 		FileSnapshotResult named = FileHandle.inspectExact(path);
 		if (!named.ok()) {
 			return named.error().asChange(operation, path);
 		}
-		if (!expected.sameVersion(named.value())) {
+		if (strict ? !expected.sameStatusVersion(named.value()) : !expected.sameVersion(named.value())) {
 			return FileSystemError.changed(operation, path);
 		}
 		return null;
@@ -1080,26 +1258,9 @@ class RegularFileSnapshot {
 		if (beforeMismatch != null) {
 			return ExactBytesRead.Err(beforeMismatch);
 		}
-		Bytes content = Bytes();
-		if (byteCount > 0) {
-			content.reserve(byteCount);
-		}
-		long long remaining = (long long)byteCount;
-		long long cursor = offset;
-		while (remaining > 0LL) {
-			int want = remaining > 65536LL ? 65536 : (int)remaining;
-			FileReadResult chunk = file.readAt(cursor, want);
-			if (chunk.isFailed()) {
-				return ExactBytesRead.Err(chunk.error());
-			}
-			if (chunk.isEnd() || chunk.bytes().length == 0) {
-				return ExactBytesRead.Err(FileSystemError.changed("read regular file snapshot", self._path));
-			}
-			Bytes piece = chunk.bytes();
-			content.appendBytes(piece);
-			cursor = cursor + (long long)piece.length;
-			remaining = remaining - (long long)piece.length;
-		}
+		Bytes content = Bytes.zeros(byteCount);
+		var problem = file.readExactInto(offset, content, byteCount);
+		if (problem != null) { return ExactBytesRead.Err(problem); }
 		FileSnapshotResult after = file.snapshot();
 		FileSystemError? afterMismatch = ExactFileSnapshot.validate(self._revision, after, self._path, "read regular file snapshot");
 		if (afterMismatch != null) {
@@ -1446,6 +1607,24 @@ class TemporaryDirectory {
 			return TemporaryDirectoryOpen.Err(created.error());
 		}
 		return TemporaryDirectoryOpen.Ok(TemporaryDirectory(created.path(), created.state(), created.openedSnapshot()));
+	}
+
+	/// Reserve a private directory beside a destination for same-volume publication.
+	/// Keep its identity until close. Never recursively remove an unverified path.
+	class TemporaryDirectoryOpen createIn(string parent, string prefix) {
+		if (parent == null || parent.isEmpty() || prefix == null || !TemporaryDirectory.validPrefix(prefix)) {
+			return TemporaryDirectoryOpen.Err(FileSystemError.invalid("create temporary directory", parent));
+		}
+		string path = "";
+		try { path = FileSystemHostProvider.reserveTemporaryDirIn(parent, prefix); }
+		catch (string reason) { return TemporaryDirectoryOpen.Err(FileSystemError(FS_IO, "create temporary directory", parent, 0, reason)); }
+		NativeDirOpen opened = FileSystemHostProvider.openDirectoryExact(path);
+		if (!opened.ok()) {
+			/* Only remove an empty directory when a lease could not be acquired. */
+			FileSystemHostProvider.removeDirectoryPath(path);
+			return TemporaryDirectoryOpen.Err(opened.error());
+		}
+		return TemporaryDirectoryOpen.Ok(TemporaryDirectory(path, opened.state(), opened.openedSnapshot()));
 	}
 
 	/// Whether `close` has not run yet.

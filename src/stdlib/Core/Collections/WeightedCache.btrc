@@ -1,0 +1,133 @@
+//! Fixed-slot storage for reference values with a caller-supplied byte cost.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Map;
+
+/// Indices keep the recency queue acyclic. Vacant slots reuse next for the free list.
+class WeightedCacheSlot<T> {
+	public string key = "";
+	public T? value = null;
+	public long long cost = 0LL;
+	public int previous = -1;
+	public int next = -1;
+}
+
+/// A single-owner cache bounded by both entry count and retained payload bytes.
+/// Reserve the directory and slots once. Hits promote entries in constant time
+/// on average. Insertion costs one lookup plus the entries it displaces.
+/// Charge the backing storage held by each value, including any spare capacity.
+/// The caller owns synchronization and must replace entries whose cost changes.
+class WeightedCache<T> {
+	private Map<string, int> _index = {};
+	private Array<WeightedCacheSlot<T>> _slots;
+	private int _free = -1;
+	private int _oldest = -1;
+	private int _newest = -1;
+	private long long _used = 0LL;
+	private long long _budget;
+
+	public WeightedCache(int capacity, long long byteBudget) {
+		if (capacity < 0 || byteBudget < 0LL) { throw "Cache limits must be non-negative"; }
+		self._budget = byteBudget;
+		self._index.reserve(capacity);
+		self._slots = new Array<WeightedCacheSlot<T>>(capacity);
+		for (int i = capacity - 1; i >= 0; i--) {
+			var slot = new WeightedCacheSlot<T>();
+			slot.next = self._free;
+			self._free = i;
+			self._slots[i] = slot;
+		}
+	}
+
+	public int count() { return self._index.length; }
+	public long long bytes() { return self._used; }
+
+	/// Probe without changing eviction order.
+	public bool has(string key) { return self._index.has(key); }
+
+	/// Check the cost before preparing an expensive copy.
+	public bool canFit(long long cost) {
+		return self._slots.length > 0 && cost >= 0LL && cost <= self._budget;
+	}
+
+	private void unlink(int i) {
+		var slot = self._slots[i];
+		if (slot.previous < 0) { self._oldest = slot.next; }
+		else { self._slots[slot.previous].next = slot.next; }
+		if (slot.next < 0) { self._newest = slot.previous; }
+		else { self._slots[slot.next].previous = slot.previous; }
+	}
+
+	private void append(int i) {
+		var slot = self._slots[i];
+		slot.previous = self._newest;
+		slot.next = -1;
+		if (self._newest < 0) { self._oldest = i; }
+		else { self._slots[self._newest].next = i; }
+		self._newest = i;
+	}
+
+	/// A hit becomes the most recently used entry.
+	public T? get(string key) {
+		int i = self._index.getOrDefault(key, -1);
+		if (i < 0) { return null; }
+		if (i != self._newest) {
+			self.unlink(i);
+			self.append(i);
+		}
+		return self._slots[i].value;
+	}
+
+	private void discard(int i) {
+		var slot = self._slots[i];
+		self.unlink(i);
+		self._index.remove(slot.key);
+		self._used -= slot.cost;
+		slot.key = "";
+		slot.cost = 0LL;
+		slot.previous = -1;
+		slot.next = self._free;
+		self._free = i;
+		slot.value = null;
+	}
+
+	public bool remove(string key) {
+		int i = self._index.getOrDefault(key, -1);
+		if (i < 0) { return false; }
+		self.discard(i);
+		return true;
+	}
+
+	/// Rejected writes preserve both the old value and its place in the queue.
+	/// Evict from the cold end until the new value fits, comparing by subtraction
+	/// so even a budget of the largest signed integer is safe.
+	public bool put(string key, T value, long long bytes) {
+		if (key == null || value == null || !self.canFit(bytes)) { return false; }
+		self.remove(key);
+		while (self._free < 0 || self._used > self._budget - bytes) {
+			self.discard(self._oldest);
+		}
+		int i = self._free;
+		var slot = self._slots[i];
+		self._free = slot.next;
+		slot.key = key;
+		slot.value = value;
+		slot.cost = bytes;
+		self._used += bytes;
+		self._index.put(key, i);
+		self.append(i);
+		return true;
+	}
+
+	/// Shrinking the budget immediately releases the least recently used values.
+	public void setByteBudget(long long byteBudget) {
+		if (byteBudget < 0LL) { throw "Cache limits must be non-negative"; }
+		self._budget = byteBudget;
+		while (self._used > byteBudget) { self.discard(self._oldest); }
+	}
+
+	/// Drop every retained value, keeping the preallocated slots and directory.
+	public void clear() {
+		while (self._oldest >= 0) { self.discard(self._oldest); }
+	}
+}

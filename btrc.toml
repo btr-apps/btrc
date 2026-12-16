@@ -6,6 +6,10 @@ name = "btrc"
 [workspace]
 build_dir = "build"
 
+[checks]
+# Freeze SDK native paths and bytes pending runtime or provider review (#412).
+native_source_hash = "dd92e9d3255bfe49a10ce248258f716eae541a34b8e59ef7c592305a8d2a2177"
+
 # ─── Canonical workspace tasks ───────────────────────────────────────────────
 
 [task.all]

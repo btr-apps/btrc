@@ -2,7 +2,8 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolbarGroup", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+children = ["Tray", "WebView"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUViewOverlay", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISegmentedControl", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "IntervalSelection", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitButtonDriver", "MacOS.AppKitBundle", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MacOS.WindowCleanupProbe", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "NativeScrollOverlay", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolbarGroup", "ToolbarOverflow", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -37,6 +38,16 @@ os = ["web"]
 module = "Shim.ToolkitFeatures"
 implementation = "Shim.PlatformTextLayout"
 os = ["linux", "windows", "android", "ios"]
+
+[[package.providers]]
+module = "Shim.GUIProvider"
+implementation = "MacOS.MacOSSystemText"
+os = ["ios"]
+
+[[package.providers]]
+module = "Shim.GUIProvider"
+implementation = "Shim.SelectedTextProvider"
+os = ["linux", "windows", "android"]
 
 [[package.providers]]
 module = "WebView"
@@ -129,7 +140,7 @@ symbols = [
 	"btrcShimWindowPlace", "btrcShimWindowPlaceHole", "btrcShimWindowEndPlacement", "btrcShimWindowDrawControls", "btrcShimButtonCreate",
 	"btrcShimButtonSetTitle", "btrcShimButtonSetCentered", "btrcShimButtonBeginSymbol", "btrcShimButtonSymbolLine", "btrcShimButtonSymbolTriangle",
 	"btrcShimButtonSymbolRectangle", "btrcShimButtonSymbolCircle", "btrcShimButtonSetBordered", "btrcShimButtonSetSelected",
-	"btrcShimButtonSetTransparent", "btrcShimButtonSetRole", "btrcShimLabelCreate", "btrcShimLabelSetText", "btrcShimLabelSetSecondary", "btrcShimLabelSetCentered",
+	"btrcShimButtonSetTransparent", "btrcShimButtonSetRole", "btrcShimLabelCreate", "btrcShimLabelSetText", "btrcShimLabelSetSecondary",
 	"btrcShimLabelSetWrapping", "btrcShimLabelSetMonospacedDigits", "btrcShimLabelSetColor", "btrcShimLabelSetAlignment", "btrcShimSpinnerCreate", "btrcShimSpinnerSetRunning", "btrcShimSpinnerSetColor", "btrcShimLevelCreate", "btrcShimLevelSetValue",
 	"btrcShimSliderCreate", "btrcShimSliderSet", "btrcShimSliderSetAccentColor", "btrcShimSliderSetTrackColor", "btrcShimSelectCreate", "btrcShimSelectClear", "btrcShimSelectAppend", "btrcShimSelectShow",
 	"btrcShimSelectDismiss", "btrcShimSelectNaturalWidth", "btrcShimTextCreate", "btrcShimTextSet", "btrcShimTextSetPlaceholder", "btrcShimTextSetAlignment", "btrcShimTextSetBorderless",
@@ -148,7 +159,7 @@ standard = "c11"
 symbols = [
 	"btrcShimHostBeginPlacement", "btrcShimHostPlace", "btrcShimHostPlaceHole", "btrcShimHostEndPlacement", "btrcShimHostWidth", "btrcShimHostHeight",
 	"btrcShimToolbarCreate", "btrcShimToolbarAddButton", "btrcShimToolbarAddToggle", "btrcShimToolbarAddMenu", "btrcShimToolbarAddSearch", "btrcShimToolbarAddSpace",
-	"btrcShimToolbarAddSeparator", "btrcShimToolbarSetItemEnabled", "btrcShimToolbarSetItemChecked", "btrcShimToolbarSetItemLabel", "btrcShimToolbarSetSearchText", "btrcShimToolbarContentInset", "btrcShimSplitCreate",
+	"btrcShimToolbarAddSeparator", "btrcShimToolbarSetItemEnabled", "btrcShimToolbarSetItemChecked", "btrcShimToolbarSetItemLabel", "btrcShimToolbarSetSearchText", "btrcShimToolbarFocusSearch", "btrcShimToolbarContentInset", "btrcShimSplitCreate",
 	"btrcShimSplitPane", "btrcShimSplitSetWidths", "btrcShimSplitSetCollapsed", "btrcShimSplitCollapsed", "btrcShimSplitWidth", "btrcShimSplitAddItem",
 	"btrcShimSplitSelectItem", "btrcShimTableCreate", "btrcShimTableAddColumn", "btrcShimTableSetRowCount", "btrcShimTableSetCell", "btrcShimTableReloadRows",
 	"btrcShimTableSetOutline", "btrcShimTableSetSelection", "btrcShimTableSelectedCount", "btrcShimTableSelected", "btrcShimTableScrollToRow", "btrcShimTableSetSort",
@@ -458,6 +469,7 @@ symbols = [
 	"-[NSTextStorage editedRange]",
 	"-[NSTextField initWithFrame:]", "-[NSTextField becomeFirstResponder]", "-[NSTextField selectText:]", "-[NSTextField mouseDown:]",
 	"-[NSSearchField initWithFrame:]", "-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]",
+	"-[NSSecureTextField initWithFrame:]", "-[NSSecureTextField becomeFirstResponder]", "-[NSSecureTextField selectText:]", "-[NSSecureTextField mouseDown:]",
 	"-[NSSearchFieldCell setSearchButtonCell:]", "-[NSSearchFieldCell setCancelButtonCell:]",
 	"-[NSTextField cell]", "-[NSTextFieldCell setWraps:]", "-[NSTextFieldCell setScrollable:]",
 	"-[NSTextField currentEditor]",
@@ -474,9 +486,11 @@ symbols = [
 	"-[NSTextField setPlaceholderString:]", "-[NSTextField setEnabled:]", "-[NSTextField isEnabled]",
 	"-[NSTextField setFont:]", "+[NSFont systemFontOfSize:]",
 	"-[NSTextField setAlignment:]", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "NSTextAlignmentRight",
-	"-[NSTextField setBezelStyle:]", "NSTextFieldRoundedBezel", "-[NSTextField setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge",
+	"-[NSTextField setBezelStyle:]", "NSTextFieldRoundedBezel", "-[NSTextField setControlSize:]", "NSControlSizeLarge",
 	"-[NSTextField abortEditing]", "-[NSTextField removeFromSuperview]",
-	"-[NSTextField frame]", "-[NSTextField setFrame:]", "-[NSTextField btrcApplySingleBezelForHeight:]", "-[NSTextField btrcSetBorderless:height:]"
+	"-[NSTextField frame]", "-[NSTextField setFrame:]", "-[NSTextFieldCell cellSize]",
+	"-[NSTextField setBordered:]", "-[NSTextField setBezeled:]", "-[NSTextField setDrawsBackground:]",
+	"-[NSTextField focusRingType]", "-[NSTextField setFocusRingType:]", "NSFocusRingTypeNone", "-[NSTextField setNeedsDisplay:]"
 ]
 os = ["macos"]
 main-thread-globals = ["NSTextStorageDidProcessEditingNotification", "NSTextViewDidChangeSelectionNotification"]
@@ -502,6 +516,17 @@ superclass = "NSSearchField"
 overrides = ["-[NSSearchField becomeFirstResponder]", "-[NSSearchField selectText:]", "-[NSSearchField mouseDown:]"]
 cancellation = "entry-barrier"
 super-admission = { "-[NSSearchField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSSearchField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSSearchField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
+
+[native.bindings.callbacks."-[NSSecureTextField initWithFrame:].self"]
+interface = "IAppKitSecureAdmission"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSSecureTextField"
+overrides = ["-[NSSecureTextField becomeFirstResponder]", "-[NSSecureTextField selectText:]", "-[NSSecureTextField mouseDown:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSSecureTextField becomeFirstResponder]" = { before = "beforeBecomeFirstResponder", after = "afterBecomeFirstResponder" }, "-[NSSecureTextField selectText:]" = { before = "beforeSelectText", after = "afterSelectText" }, "-[NSSecureTextField mouseDown:]" = { before = "beforeMouseDown", after = "afterMouseDown" } }
 
 [native.bindings.callbacks."-[NSTextField setTarget:].target"]
 interface = "IAppKitSearchAction"
@@ -538,7 +563,7 @@ read-only-borrows = ["sel_registerName.str"]
 
 [[native.frameworks]]
 name = "AppKit"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSToolbar", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.AppKitBitmap", "MacOS.AppKitBundle", "MacOS.AppKitControlSize", "MacOS.AppKitButtonDriver", "MacOS.WindowCleanupProbe", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSCursor", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.AppKitColor", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSegmentedControl", "MacOS.MacOSSelect", "MacOS.MacOSToolbar", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -636,18 +661,33 @@ activation-failure = "abort"
 cancellation = "entry-barrier"
 
 [[native.bindings]]
+module = "MacOS.AppKitControlSize"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSFont systemFontSizeForControlSize:]", "NSControlSizeMini", "NSControlSizeSmall", "NSControlSizeRegular", "NSControlSizeLarge",
+	"-[NSView autoresizingMask]", "-[NSView setAutoresizingMask:]", "NSViewHeightSizable", "NSViewMinYMargin", "NSViewMaxYMargin",
+	"-[NSView frame]", "-[NSView setFrame:]", "-[NSView superview]"
+]
+os = ["macos"]
+
+[[native.bindings]]
 module = "MacOS.MacOSButton"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSButton new]", "-[NSButton title]", "-[NSButton setTitle:]", "-[NSButton setButtonType:]", "-[NSButton setBezelStyle:]", "-[NSButton setContinuous:]",
-	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleRounded", "NSBezelStyleToolbar", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
+	"NSButtonTypeMomentaryPushIn", "NSButtonTypePushOnPushOff", "NSBezelStyleToolbar", "-[NSButton setEnabled:]", "-[NSButton isEnabled]", "-[NSButton performClick:]",
 	"-[NSButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSButton setState:]", "-[NSButton state]", "NSControlStateValueOn", "NSControlStateValueOff",
 	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]", "-[NSButton setImage:]", "-[NSButton setImagePosition:]", "NSImageLeading",
 	"-[NSButton setImageHugsTitle:]", "-[NSButton setAlignment:]", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "-[NSButton setTransparent:]", "-[NSButton setBordered:]",
-	"-[NSButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge", "NSImageOnly", "NSNoImage",
-	"-[NSButton btrcConfigureTruncation]", "-[NSButton btrcSetButtonRole:bordered:]"
+	"-[NSButton setControlSize:]", "NSImageOnly", "NSNoImage",
+	"-[NSButton window]", "-[NSWindow firstResponder]", "-[NSWindow makeFirstResponder:]",
+	"-[NSButton setLineBreakMode:]", "NSLineBreakByTruncatingTail",
+	"NSBezelStyleFlexiblePush", "-[NSButton setHasDestructiveAction:]", "-[NSButton setShowsBorderOnlyWhileMouseInside:]",
+	"-[NSButton setBezelColor:]", "-[NSButton setContentTintColor:]", "+[NSColor systemRedColor]", "+[NSColor controlAccentColor]"
 ]
 os = ["macos"]
 
@@ -705,6 +745,41 @@ activation-failure = "abort"
 cancellation = "entry-barrier"
 
 [[native.bindings]]
+module = "MacOS.AppKitBitmap"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+symbols = ["-[NSBitmapImageRep TIFFRepresentation]", "-[NSData length]", "-[NSData getBytes:length:]"]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.AppKitBundle"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "+[NSBundle bundleWithPath:]", "-[NSBundle objectForInfoDictionaryKey:]", "-[NSBundle imageForResource:]",
+	"-[NSImage representations]", "-[NSImage TIFFRepresentation]", "-[NSImageRep pixelsWide]", "-[NSImageRep pixelsHigh]",
+	"+[NSBitmapImageRep imageRepsWithData:]", "-[NSArray count]", "-[NSArray objectAtIndex:]"
+]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.AppKitButtonDriver"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSApplication sharedApplication]", "-[NSApplication isRunning]", "-[NSApplication postEvent:atStart:]",
+	"-[NSView bounds]", "-[NSView visibleRect]", "-[NSView isHiddenOrHasHiddenAncestor]", "-[NSView convertRect:toView:]",
+	"-[NSView convertPoint:fromView:]", "-[NSView hitTest:]", "-[NSView superview]", "-[NSView window]",
+	"-[NSWindow isVisible]", "-[NSWindow contentView]", "-[NSWindow windowNumber]", "-[NSWindow sendEvent:]",
+	"+[NSEvent mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:]",
+	"NSEventTypeLeftMouseDown", "NSEventTypeLeftMouseUp"
+]
+
+[[native.bindings]]
 module = "MacOS.AppKitText"
 header = "MacOS/AppKit.h"
 language = "objective-c"
@@ -720,8 +795,7 @@ standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "-[NSView bounds]", "-[NSView convertRectToBacking:]", "-[NSView setNeedsDisplay:]",
 	"-[NSView bitmapImageRepForCachingDisplayInRect:]", "-[NSView cacheDisplayInRect:toBitmapImageRep:]", "-[NSView btrcCacheDisplayInRect:toBitmapImageRep:]",
-	"-[NSBitmapImageRep pixelsWide]", "-[NSBitmapImageRep pixelsHigh]", "-[NSBitmapImageRep TIFFRepresentation]",
-	"-[NSData length]", "-[NSData getBytes:length:]"
+	"-[NSBitmapImageRep pixelsWide]", "-[NSBitmapImageRep pixelsHigh]"
 ]
 os = ["macos"]
 
@@ -737,11 +811,38 @@ symbols = [
 os = ["macos"]
 
 [[native.bindings]]
+module = "MacOS.MacOSCursor"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"-[NSResponder init]", "-[NSResponder mouseEntered:]", "-[NSResponder cursorUpdate:]", "-[NSResponder mouseExited:]",
+	"-[NSTrackingArea initWithRect:options:owner:userInfo:]", "-[NSView addTrackingArea:]", "-[NSView removeTrackingArea:]",
+	"NSTrackingCursorUpdate", "NSTrackingMouseEnteredAndExited", "NSTrackingActiveInKeyWindow", "NSTrackingInVisibleRect",
+	"-[NSView window]", "-[NSView bounds]", "-[NSView convertPoint:fromView:]", "-[NSView visibleRect]", "-[NSView isHiddenOrHasHiddenAncestor]",
+	"-[NSWindow invalidateCursorRectsForView:]", "-[NSWindow mouseLocationOutsideOfEventStream]",
+	"-[NSCursor initWithImage:hotSpot:]", "-[NSCursor set]", "+[NSCursor arrowCursor]", "+[NSCursor IBeamCursor]",
+	"+[NSCursor pointingHandCursor]", "+[NSCursor crosshairCursor]", "+[NSCursor openHandCursor]", "+[NSCursor closedHandCursor]",
+	"+[NSCursor resizeLeftRightCursor]", "+[NSCursor resizeUpDownCursor]", "+[NSCursor btrcDiagonalResizeFromLeft:]",
+	"+[NSCursor dragCopyCursor]", "+[NSCursor operationNotAllowedCursor]"
+]
+
+[native.bindings.callbacks."-[NSResponder init].self"]
+interface = "IAppKitCursorEvents"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSResponder"
+overrides = ["-[NSResponder mouseEntered:]", "-[NSResponder cursorUpdate:]", "-[NSResponder mouseExited:]"]
+
+[[native.bindings]]
 module = "MacOS.MacOSView"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSView new]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView superview]", "-[NSView bounds]", "-[NSView isFlipped]", "-[NSView setHidden:]", "-[NSView isHidden]", "-[NSView fittingSize]", "-[NSView isDescendantOf:]", "-[NSView addSubview:positioned:relativeTo:]", "NSWindowAbove", "NSWindowBelow", "-[NSView removeFromSuperview]", "-[NSView btrcSetCursorKind:]", "-[NSView btrcSetPixelCursor:width:height:hotX:hotY:scale:]", "-[NSView setToolTip:]", "-[NSView toolTip]", "-[NSView setAccessibilityLabel:]", "-[NSView accessibilityLabel]"]
+symbols = ["+[NSThread isMainThread]", "+[NSView new]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView superview]", "-[NSView bounds]", "-[NSView isFlipped]", "-[NSView setHidden:]", "-[NSView isHidden]", "-[NSView fittingSize]", "-[NSView isDescendantOf:]", "-[NSView addSubview:positioned:relativeTo:]", "NSWindowAbove", "NSWindowBelow", "-[NSView removeFromSuperview]", "-[NSView setToolTip:]", "-[NSView toolTip]", "-[NSView setAccessibilityLabel:]", "-[NSView accessibilityLabel]"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -780,11 +881,19 @@ symbols = [
 os = ["macos"]
 
 [[native.bindings]]
+module = "MacOS.AppKitColor"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+symbols = ["+[NSColor colorWithSRGBRed:green:blue:alpha:]"]
+os = ["macos"]
+
+[[native.bindings]]
 module = "MacOS.MacOSPanel"
 header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSBox new]", "-[NSBox setBoxType:]", "NSBoxCustom", "-[NSBox setTitlePosition:]", "NSNoTitle", "-[NSBox setBorderWidth:]", "-[NSBox setBorderColor:]", "-[NSBox contentView]", "-[NSBox contentViewMargins]", "-[NSBox setContentViewMargins:]", "-[NSBox setFillColor:]", "-[NSBox setCornerRadius:]", "+[NSColor colorWithSRGBRed:green:blue:alpha:]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView setWantsLayer:]", "-[NSView layer]", "-[CALayer setCornerRadius:]", "-[CALayer setMasksToBounds:]", "-[NSView setAppearance:]", "+[NSAppearance appearanceNamed:]", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"]
+symbols = ["+[NSThread isMainThread]", "+[NSBox new]", "-[NSBox setBoxType:]", "NSBoxCustom", "-[NSBox setTitlePosition:]", "NSNoTitle", "-[NSBox setBorderWidth:]", "-[NSBox setBorderColor:]", "-[NSBox contentView]", "-[NSBox contentViewMargins]", "-[NSBox setContentViewMargins:]", "-[NSBox setFillColor:]", "-[NSBox setCornerRadius:]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView setWantsLayer:]", "-[NSView layer]", "-[CALayer setCornerRadius:]", "-[CALayer setMasksToBounds:]", "-[NSView setAppearance:]", "+[NSAppearance appearanceNamed:]", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -800,7 +909,18 @@ module = "MacOS.MacOSLabel"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSTextField labelWithString:]", "-[NSTextField setPreferredMaxLayoutWidth:]", "-[NSView frame]", "-[NSTextField setStringValue:]", "-[NSTextField stringValue]", "-[NSTextField setFont:]", "-[NSTextField btrcSetLabelFontSize:bold:monospacedDigits:]", "-[NSTextField btrcSetWrapping:preferredMaxWidth:]", "-[NSTextField setTextColor:]", "-[NSTextField setAlignment:]", "NSTextAlignmentCenter", "NSTextAlignmentLeft", "NSTextAlignmentRight", "+[NSFont systemFontOfSize:]", "+[NSFont boldSystemFontOfSize:]", "+[NSColor labelColor]", "+[NSColor secondaryLabelColor]", "+[NSColor colorWithSRGBRed:green:blue:alpha:]", "-[NSTextField setUsesSingleLineMode:]", "-[NSTextField setMaximumNumberOfLines:]", "-[NSTextField setLineBreakMode:]", "NSLineBreakByWordWrapping", "NSLineBreakByTruncatingTail"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSTextField labelWithString:]",
+	"-[NSTextField setStringValue:]", "-[NSTextField stringValue]", "-[NSTextField setFont:]",
+	"+[NSFont systemFontOfSize:]", "+[NSFont boldSystemFontOfSize:]", "+[NSFont monospacedDigitSystemFontOfSize:weight:]",
+	"NSFontWeightRegular", "NSFontWeightBold", "-[NSTextField setTextColor:]",
+	"+[NSColor labelColor]", "+[NSColor secondaryLabelColor]",
+	"-[NSTextField setAlignment:]", "NSTextAlignmentCenter", "NSTextAlignmentLeft", "NSTextAlignmentRight",
+	"-[NSTextField setUsesSingleLineMode:]", "-[NSTextField setMaximumNumberOfLines:]", "-[NSTextField setLineBreakMode:]",
+	"NSLineBreakByWordWrapping", "NSLineBreakByTruncatingTail", "-[NSTextField setPreferredMaxLayoutWidth:]",
+	"-[NSTextField setContentCompressionResistancePriority:forOrientation:]",
+	"NSLayoutPriorityDefaultLow", "NSLayoutPriorityDefaultHigh", "NSLayoutConstraintOrientationHorizontal"
+]
 os = ["macos"]
 
 [[native.bindings]]
@@ -808,7 +928,13 @@ module = "MacOS.MacOSImageHandle"
 header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSImage btrcImageWithRGBA:width:height:]"]
+symbols = [
+	"-[NSBitmapImageRep initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:]",
+	"NSCalibratedRGBColorSpace", "NSBitmapFormatAlphaNonpremultiplied",
+	"-[NSBitmapImageRep getBitmapDataPlanes:]", "-[NSBitmapImageRep bytesPerRow]", "-[NSBitmapImageRep bytesPerPlane]",
+	"-[NSBitmapImageRep bitmapImageRepByRetaggingWithColorSpace:]", "+[NSColorSpace sRGBColorSpace]",
+	"-[NSImage initWithSize:]", "-[NSImage addRepresentation:]", "-[NSImageRep setSize:]"
+]
 os = ["macos"]
 
 [[native.bindings]]
@@ -834,7 +960,8 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSGridView gridViewWithNumberOfColumns:rows:]",
-	"-[NSGridView numberOfColumns]", "-[NSGridView numberOfRows]", "-[NSGridView cellAtColumnIndex:rowIndex:]", "-[NSGridView btrcCellSlotForView:]",
+	"-[NSGridView numberOfColumns]", "-[NSGridView numberOfRows]", "-[NSGridView cellAtColumnIndex:rowIndex:]", "-[NSGridView cellForView:]",
+	"-[NSGridCell column]", "-[NSGridCell row]", "-[NSGridView indexOfColumn:]", "-[NSGridView indexOfRow:]",
 	"-[NSGridView columnAtIndex:]", "-[NSGridView rowAtIndex:]", "-[NSGridView setXPlacement:]", "-[NSGridView setYPlacement:]",
 	"NSGridCellPlacementFill", "NSGridCellPlacementCenter", "NSGridViewSizeForContent",
 	"-[NSGridView setColumnSpacing:]", "-[NSGridView setRowSpacing:]", "-[NSGridColumn setWidth:]", "-[NSGridColumn setHidden:]", "-[NSGridRow setHeight:]", "-[NSGridRow setHidden:]",
@@ -862,7 +989,6 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"-[NSPopUpButton initWithFrame:pullsDown:]", "-[NSPopUpButton setCell:]",
-	"-[NSView autoresizingMask]", "-[NSView setAutoresizingMask:]", "NSViewHeightSizable", "NSViewMinYMargin", "NSViewMaxYMargin",
 	"-[NSPopUpButtonCell initTextCell:pullsDown:]", "-[NSPopUpButtonCell performClickWithFrame:inView:]", "-[NSPopUpButtonCell trackMouse:inRect:ofView:untilMouseUp:]",
 	"-[NSMenu initWithTitle:]", "-[NSMenu performActionForItemAtIndex:]", "-[NSMenu performKeyEquivalent:]",
 	"-[NSMenuItem initWithTitle:action:keyEquivalent:]", "-[NSMenuItem accessibilityPerformPress]", "-[NSMenuItem accessibilityPerformPick]", "-[NSMenuItem accessibilityPerformCancel]", "-[NSMenuItem accessibilityPerformAction:]",
@@ -874,10 +1000,10 @@ symbols = [
 	"+[NSApplication sharedApplication]", "-[NSApplication currentEvent]",
 	"-[NSPopUpButton setMenu:]", "-[NSPopUpButton selectItemAtIndex:]", "-[NSPopUpButton indexOfSelectedItem]", "-[NSPopUpButton titleOfSelectedItem]",
 	"-[NSPopUpButton numberOfItems]", "-[NSPopUpButton setEnabled:]", "-[NSPopUpButton isEnabled]",
-	"-[NSPopUpButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSPopUpButton setControlSize:]", "NSControlSizeRegular", "NSControlSizeLarge",
+	"-[NSPopUpButton setFont:]", "+[NSFont systemFontOfSize:]", "-[NSPopUpButton setControlSize:]",
 	"+[NSMenu new]", "-[NSMenu setAutoenablesItems:]", "-[NSMenu addItem:]", "+[NSMenuItem new]", "-[NSMenuItem setTitle:]",
 	"-[NSPopUpButton itemAtIndex:]", "-[NSMenuItem setEnabled:]", "-[NSMenuItem isEnabled]",
-	"-[NSPopUpButton btrcIntrinsicHeight]"
+	"-[NSCell cellSize]"
 ]
 os = ["macos"]
 main-thread-globals = ["NSAccessibilityPressAction", "NSAccessibilityPickAction", "NSAccessibilityCancelAction"]
@@ -941,15 +1067,26 @@ symbols = [
 	"+[NSThread isMainThread]", "+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
 	"+[BTRCWindowToolbar new]", "-[BTRCWindowToolbar attachToWindow:]", "-[BTRCWindowToolbar detachFromWindow:]",
 	"-[BTRCWindowToolbar appendItem:]", "-[BTRCWindowToolbar appendSpace:]",
-	"+[NSToolbarItem btrcCommand:label:image:toggle:]", "+[NSToolbarItem btrcMenu:menu:]", "+[NSToolbarItem btrcSearch:]",
-	"-[NSToolbarItem btrcSearchField]", "-[NSToolbarItem btrcSetLabel:]", "-[NSToolbarItem btrcChecked]", "-[NSToolbarItem btrcSetChecked:]",
-	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]",
+	"+[NSToolbarItem btrcCommand:label:image:toggle:]", "-[NSToolbarItem btrcSetLabel:]",
+	"-[NSMenuToolbarItem initWithItemIdentifier:]", "-[NSMenuToolbarItem setMenu:]",
+	"-[NSToolbarItemGroup isSelectedAtIndex:]", "-[NSToolbarItemGroup setSelected:atIndex:]",
+	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]", "-[NSToolbarItem isVisible]",
 	"-[NSToolbarItem setTarget:]", "-[NSToolbarItem target]", "-[NSToolbarItem setAction:]", "-[NSToolbarItem action]",
 	"-[NSWindow toolbarStyle]", "-[NSWindow setToolbarStyle:]", "NSWindowToolbarStyleAutomatic", "NSWindowToolbarStyleExpanded",
-	"-[NSToolbarItem setVisibilityPriority:]", "NSToolbarItemVisibilityPriorityHigh", "NSToolbarItemVisibilityPriorityStandard", "NSToolbarItemVisibilityPriorityLow",
-	"-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]", "-[NSSearchField setStringValue:]",
+	"-[NSToolbarItem setNavigational:]", "-[NSToolbarItem setVisibilityPriority:]", "NSToolbarItemVisibilityPriorityHigh", "NSToolbarItemVisibilityPriorityStandard", "NSToolbarItemVisibilityPriorityLow",
+	"-[NSSearchToolbarItem initWithItemIdentifier:]", "-[NSSearchToolbarItem searchField]", "-[NSSearchToolbarItem setResignsFirstResponderWithCancel:]",
+	"-[NSSearchToolbarItem beginSearchInteraction]", "-[NSSearchToolbarItem endSearchInteraction]",
+	"-[NSSearchToolbarItem preferredWidthForSearchField]", "-[NSSearchToolbarItem setPreferredWidthForSearchField:]",
+	"-[NSToolbarItem setMenuFormRepresentation:]", "-[NSToolbarItem label]", "-[NSToolbarItem toolbar]", "-[NSToolbar setVisible:]", "-[NSToolbar isVisible]",
+	"NSToolbarItemVisibilityPriorityUser", "-[NSWindow contentView]", "-[NSView superview]", "-[NSView bounds]", "-[NSView layoutSubtreeIfNeeded]",
+	"-[NSWindow firstResponder]", "-[NSView isDescendantOf:]", "-[NSView window]", "-[NSView isHiddenOrHasHiddenAncestor]", "-[NSView visibleRect]",
+	"-[NSControl isEnabled]", "-[NSTextView isFieldEditor]",
+	"-[NSSearchField currentEditor]", "-[NSSearchField fittingSize]", "-[NSSearchField window]", "-[NSWindow makeFirstResponder:]",
+	"NSWindowDidResizeNotification", "NSControlTextDidBeginEditingNotification", "NSControlTextDidChangeNotification", "NSControlTextDidEndEditingNotification", "-[NSNotification name]",
+	"-[NSSearchField setSendsSearchStringImmediately:]", "-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]", "-[NSSearchField setStringValue:]", "-[NSSearchField abortEditing]",
 	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
 ]
+main-thread-globals = ["NSWindowDidResizeNotification", "NSControlTextDidBeginEditingNotification", "NSControlTextDidChangeNotification", "NSControlTextDidEndEditingNotification"]
 os = ["macos"]
 
 [native.bindings.callbacks."-[NSToolbarItem setTarget:].target"]
@@ -1021,9 +1158,9 @@ header = "MacOS/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"-[NSWindow isMiniaturized]", "-[NSWindow inLiveResize]", "-[NSWindow backingScaleFactor]", "-[NSWindow btrcRefreshRateMillihertz]", "-[NSWindow btrcDisplayId]", "-[NSWindow btrcBeginSheet:]", "-[NSWindow btrcEndSheet:]", "-[NSWindow btrcPromptTitle:message:defaultValue:placeholder:confirmLabel:cancelLabel:]", "-[NSWindow occlusionState]", "NSWindowOcclusionStateVisible",
+	"-[NSWindow isMiniaturized]", "-[NSWindow inLiveResize]", "-[NSWindow backingScaleFactor]", "-[NSWindow btrcRefreshRateMillihertz]", "-[NSWindow btrcDisplayId]", "-[NSWindow occlusionState]", "NSWindowOcclusionStateVisible",
 	"-[NSWindow btrcSupportsMode:]", "-[NSWindow btrcWatchModesWithWakeNotification:]", "-[NSWindow btrcRequestMode:on:wakeNotification:]", "-[NSWindow btrcModeActive:]", "-[NSWindow btrcTakeModeChange]", "-[NSWindow btrcModeChangeMode]", "-[NSWindow btrcModeChangeActive]", "-[NSWindow btrcModeChangeReason]", "-[NSWindow btrcTakePointerMotion]", "-[NSWindow btrcPointerMotionDeltaX]", "-[NSWindow btrcPointerMotionDeltaY]", "-[NSWindow btrcPointerMotionTimestampNs]", "-[NSWindow btrcEndModes]",
-	"-[NSWindow btrcAttachDisplayLink]", "-[NSWindow btrcSetDisplayFrameActive:wakeNotification:]", "-[NSWindow btrcRefreshDisplayFrameScreen]", "-[NSWindow btrcTakeDisplayFrame]", "-[NSWindow btrcDisplayFrameTimestampNs]", "-[NSWindow btrcDisplayFrameTargetTimestampNs]", "-[NSWindow btrcDisplayFrameRefreshRateMillihertz]", "-[NSWindow btrcDisplayFrameDisplayScale]", "-[NSWindow btrcDisplayFrameSequence]",
+	"-[NSWindow btrcAttachDisplayLinkWithWakeNotification:]",
 	"-[NSWindowDelegate windowDidResize:]", "-[NSWindowDelegate windowWillStartLiveResize:]", "-[NSWindowDelegate windowDidEndLiveResize:]", "-[NSWindowDelegate windowDidBecomeKey:]", "-[NSWindowDelegate windowDidResignKey:]", "-[NSWindowDelegate windowDidMiniaturize:]", "-[NSWindowDelegate windowDidDeminiaturize:]", "-[NSWindowDelegate windowDidChangeBackingProperties:]", "-[NSWindowDelegate windowDidChangeOcclusionState:]", "-[NSWindowDelegate windowDidChangeScreen:]",
 	"+[NSThread isMainThread]", "+[NSWindow new]", "-[NSWindow setReleasedWhenClosed:]",
 	"-[NSWindow setDelegate:]", "-[NSWindow delegate]", "-[NSWindowDelegate windowShouldClose:]", "-[NSWindowDelegate windowWillClose:]", "-[NSWindow endEditingFor:]",
@@ -1032,7 +1169,14 @@ symbols = [
 	"-[NSView autoresizingMask]", "-[NSView setAutoresizingMask:]", "NSViewWidthSizable", "NSViewHeightSizable", "-[NSView layoutSubtreeIfNeeded]",
 	"-[NSWindow makeKeyAndOrderFront:]", "-[NSWindow orderOut:]", "-[NSWindow isVisible]", "-[NSWindow isKeyWindow]", "-[NSWindow setContentMinSize:]",
 	"-[NSWindow setAppearance:]", "+[NSAppearance appearanceNamed:]", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua",
-	"+[NSAlert new]", "-[NSAlert setMessageText:]", "-[NSAlert setInformativeText:]", "-[NSAlert addButtonWithTitle:]", "-[NSAlert runModal]"
+	"+[NSAlert new]", "-[NSAlert setMessageText:]", "-[NSAlert setInformativeText:]", "-[NSAlert addButtonWithTitle:]", "-[NSAlert runModal]", "NSAlertFirstButtonReturn",
+	"-[NSAlert setAccessoryView:]", "-[NSAlert layout]", "-[NSAlert window]", "-[NSWindow setInitialFirstResponder:]",
+	"+[NSTextField textFieldWithString:]", "-[NSTextField setPlaceholderString:]", "-[NSTextField stringValue]",
+	"-[NSTextField frame]", "-[NSTextField setFrame:]", "-[NSTextField fittingSize]",
+	"-[NSWindow screen]", "+[NSScreen mainScreen]", "-[NSScreen visibleFrame]", "-[NSWindow setFrameOrigin:]",
+	"-[NSWindow setAnimationBehavior:]", "NSWindowAnimationBehaviorNone", "-[NSWindow parentWindow]", "-[NSWindow attachedSheet]",
+	"-[NSWindow addChildWindow:ordered:]", "NSWindowAbove", "-[NSWindow removeChildWindow:]", "-[NSWindow endSheet:]",
+	"-[NSWindow makeKeyWindow]", "+[NSApplication sharedApplication]", "-[NSApplication isActive]"
 ]
 os = ["macos"]
 
@@ -1063,9 +1207,13 @@ standard = "c11"
 symbols = [
 	"+[NSTimer scheduledTimerWithTimeInterval:repeats:block:]", "-[NSTimer invalidate]", "-[NSTimer isValid]",
 	"+[NSThread isMainThread]", "+[NSApplication sharedApplication]", "-[NSApplication finishLaunching]",
-	"-[NSApplication mainMenu]", "-[NSApplication setMainMenu:]", "-[NSApplication setWindowsMenu:]", "-[NSApplication btrcSetAppName:]",
-	"-[NSApplication btrcClipboardHasText]", "-[NSApplication btrcClipboardGetText]", "-[NSApplication btrcClipboardSetText:]",
-	"-[NSApplication btrcActivate]",
+	"-[NSApplication mainMenu]", "-[NSApplication setMainMenu:]", "-[NSApplication setWindowsMenu:]",
+	"-[NSMenu numberOfItems]", "-[NSMenu itemAtIndex:]", "-[NSMenuItem submenu]", "-[NSMenuItem action]",
+	"+[NSPasteboard generalPasteboard]", "NSPasteboardTypeString", "-[NSPasteboard clearContents]",
+	"-[NSPasteboard stringForType:]", "-[NSPasteboard setString:forType:]",
+	"-[NSApplication btrcRequestActivation]", "-[NSApplication unhide:]", "-[NSApplication orderedWindows]",
+	"-[NSArray count]", "-[NSArray objectAtIndex:]", "-[NSWindow canBecomeMainWindow]", "-[NSWindow isVisible]",
+	"-[NSWindow isMiniaturized]", "-[NSWindow deminiaturize:]", "-[NSWindow makeKeyAndOrderFront:]",
 	"+[NSMenu new]", "-[NSMenu setTitle:]", "-[NSMenu addItem:]", "-[NSMenu addItemWithTitle:action:keyEquivalent:]",
 	"+[NSMenuItem new]", "-[NSMenuItem setTitle:]", "-[NSMenuItem setSubmenu:]",
 	"-[NSApplication activationPolicy]", "-[NSApplication setActivationPolicy:]", "NSApplicationActivationPolicyRegular", "NSApplicationActivationPolicyAccessory",
@@ -1075,6 +1223,7 @@ symbols = [
 	"-[NSApplication postEvent:atStart:]", "+[NSEvent otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:]", "NSEventTypeApplicationDefined"
 ]
 os = ["macos"]
+main-thread-globals = ["NSPasteboardTypeString"]
 
 [native.bindings.callbacks."-[NSApplication setDelegate:].delegate"]
 interface = "IAppKitApplicationEvents"
@@ -1122,6 +1271,7 @@ symbols = [
 	"-[NSView frame]", "-[NSView setFrame:]",
 	"-[NSScrollView setBorderType:]", "NSNoBorder", "-[NSScrollView setDrawsBackground:]", "-[NSScrollView setAutomaticallyAdjustsContentInsets:]",
 	"-[NSScrollView setHasVerticalScroller:]", "-[NSScrollView setHasHorizontalScroller:]",
+	"+[NSScroller scrollerWidthForControlSize:scrollerStyle:]", "NSControlSizeRegular",
 	"-[NSScrollView setAutohidesScrollers:]", "-[NSScrollView setScrollerStyle:]", "NSScrollerStyleOverlay", "NSScrollerStyleLegacy", "-[NSScrollView flashScrollers]",
 	"-[NSScrollView setDocumentView:]", "-[NSScrollView documentView]", "-[NSScrollView contentView]",
 	"-[NSScrollView frame]", "-[NSScrollView setFrame:]", "-[NSScrollView tile]",
@@ -1138,7 +1288,7 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSView new]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView bounds]",
-	"-[NSView setWantsLayer:]", "-[NSView setClipsToBounds:]", "-[NSView setLayer:]", "-[NSView removeFromSuperview]",
+	"-[NSView setWantsLayer:]", "-[NSView setClipsToBounds:]", "-[NSView layer]", "-[NSView setLayer:]", "-[NSView removeFromSuperview]",
 	"-[NSView convertRectToBacking:]", "+[BtrcMetalHostView newHostView]", "-[BtrcMetalHostView setBtrcInputTransparent:]",
 	"-[BtrcMetalHostView btrcInputTransparent]",
 	"+[CAMetalLayer layer]", "-[CAMetalLayer setDrawableSize:]", "-[CAMetalLayer setContentsScale:]",
@@ -1156,7 +1306,7 @@ standard = "c11"
 os = ["macos"]
 
 [[native.sources]]
-modules = ["MacOS.MacOSWindow", "MacOS.MacOSView", "MacOS.MacOSViewCapture", "MacOS.MacOSContainer", "MacOS.MacOSGrid", "MacOS.MacOSButton", "MacOS.MacOSTextField", "MacOS.MacOSLabel", "MacOS.MacOSApplication", "MacOS.MacOSImageHandle"]
+modules = ["MacOS.MacOSWindow", "MacOS.MacOSView", "MacOS.MacOSViewCapture", "MacOS.MacOSApplication", "MacOS.MacOSCursor"]
 path = "MacOS/AppKitDisplay.m"
 language = "objective-c"
 standard = "c11"
@@ -1211,12 +1361,12 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreFoundation"
-modules = ["MacOS.CoreFoundation", "MacOS.MacOSSystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSImageHandle", "MacOS.MacOSCanvas2DView"]
+modules = ["MacOS.CoreFoundation", "MacOS.MacOSSystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSCanvas2DView"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreGraphics"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.MacOSSystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSImageHandle", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.MacOSSystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -1225,25 +1375,69 @@ header = "MacOS/CoreText.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"CGContextRef", "CGContextRetain", "CGColorSpaceRef", "CGColorSpaceRetain", "CGColorSpaceRelease",
+	"CGContextRef", "CGContextRetain", "CGColorSpaceRef",
 	"CTFontCreateUIFontForLanguage", "kCTFontUIFontSystem", "CTFontCreateCopyWithAttributes", "CTFontDescriptorCreateWithAttributes",
-	"CFTypeRef", "CFStringRef", "CFNumberRef", "CFMutableDictionaryRef", "CFDictionaryRef", "CFAttributedStringRef", "CTFontRef", "CTFontDescriptorRef", "CTLineRef", "CFRetain", "CFGetTypeID", "CFNumberGetTypeID", "CFStringGetTypeID",
+	"CTFontCreateWithName", "CTFontCopyFamilyName", "CTFontCopyFullName", "CTFontCopyPostScriptName", "CFStringCompare", "kCFCompareCaseInsensitive", "kCFCompareEqualTo",
+	"CFDataRef", "CFDataCreate", "CFArrayRef", "CFArrayGetCount", "CFArrayGetValueAtIndex",
+	"CFMutableArrayRef", "CFArrayCreateMutable", "CFArrayAppendValue", "kCFTypeArrayCallBacks", "kCTFontCascadeListAttribute",
+	"CTFontManagerCreateFontDescriptorsFromData", "CTFontDescriptorGetTypeID", "CTFontCreateWithFontDescriptor",
+	"CFTypeRef", "CFStringRef", "CFNumberRef", "CFMutableDictionaryRef", "CFDictionaryRef", "CFAttributedStringRef", "CTFontRef", "CTFontDescriptorRef", "CTLineRef", "CFRetain", "CFGetTypeID", "CFDictionaryGetTypeID", "CFDataGetTypeID", "CFNumberGetTypeID", "CFStringGetTypeID",
 	"CFDictionaryCreateMutable", "CFDictionarySetValue", "CFDictionaryRemoveAllValues", "kCFAllocatorDefault",
 	"kCFTypeDictionaryKeyCallBacks", "kCFTypeDictionaryValueCallBacks", "CFNumberCreate", "kCFNumberDoubleType",
 	"kCTFontWeightTrait", "kCTFontTraitsAttribute", "kCTFontAttributeName", "CFRelease",
-	"CFStringCreateWithBytes", "kCFStringEncodingUTF8", "CFAttributedStringCreate", "CTLineCreateWithAttributedString",
+	"CFStringCreateWithCString", "kCFStringEncodingUTF8", "CFAttributedStringCreate", "CTLineCreateWithAttributedString",
+	"CTLineGetGlyphRuns", "CTRunRef", "CTRunGetAttributes", "CTRunGetTypeID", "CTFontGetTypeID", "CFDictionaryGetValue", "CFEqual",
 	"CTLineGetTypographicBounds", "CTLineGetBoundsWithOptions", "kCTLineBoundsUseGlyphPathBounds",
 	"CGBitmapContextCreate", "kCGImageAlphaOnly", "CGContextSetShouldAntialias", "CGContextSetShouldSmoothFonts",
-	"CGContextSetTextMatrix", "CGAffineTransformMake", "CGContextSetTextPosition", "CTLineDraw", "CGContextRelease"
+	"CGContextScaleCTM", "CGContextSetTextMatrix", "CGAffineTransformMake", "CGContextSetTextPosition", "CTLineDraw", "CGContextRelease"
 ]
-owned-results = ["CGBitmapContextCreate", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithAttributes", "CTFontDescriptorCreateWithAttributes", "CFDictionaryCreateMutable", "CFNumberCreate", "CFStringCreateWithBytes", "CFAttributedStringCreate", "CTLineCreateWithAttributedString"]
-borrowed-parameters = ["CGBitmapContextCreate.space", "CGContextSetShouldAntialias.c", "CGContextSetShouldSmoothFonts.c", "CGContextSetTextMatrix.c", "CGContextSetTextPosition.c", "CTLineDraw.context", "CTFontCreateUIFontForLanguage.language", "CTFontCreateCopyWithAttributes.font", "CTFontCreateCopyWithAttributes.attributes", "CTFontDescriptorCreateWithAttributes.attributes", "CFDictionarySetValue.theDict", "CFDictionarySetValue.key", "CFDictionarySetValue.value", "CFDictionaryRemoveAllValues.theDict", "CFAttributedStringCreate.str", "CFAttributedStringCreate.attributes", "CTLineCreateWithAttributedString.attrString", "CTLineGetTypographicBounds.line", "CTLineGetBoundsWithOptions.line", "CTLineDraw.line", "CFGetTypeID.cf"]
-static-globals = ["kCTFontWeightTrait", "kCTFontTraitsAttribute", "kCTFontAttributeName"]
-os = ["macos"]
+owned-results = [
+	"CTFontCreateWithName", "CTFontCopyFamilyName", "CTFontCopyFullName", "CTFontCopyPostScriptName",
+	"CFDataCreate", "CTFontManagerCreateFontDescriptorsFromData", "CTFontCreateWithFontDescriptor",
+	"CFArrayCreateMutable",
+	"CGBitmapContextCreate", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithAttributes", "CTFontDescriptorCreateWithAttributes", "CFDictionaryCreateMutable", "CFNumberCreate", "CFStringCreateWithCString", "CFAttributedStringCreate", "CTLineCreateWithAttributedString"]
+borrowed-parameters = [
+	"CTFontCreateWithName.name", "CTFontCopyFamilyName.font", "CTFontCopyFullName.font", "CTFontCopyPostScriptName.font", "CFStringCompare.theString1", "CFStringCompare.theString2",
+	"CTFontManagerCreateFontDescriptorsFromData.data", "CFArrayGetCount.theArray", "CFArrayGetValueAtIndex.theArray", "CTFontCreateWithFontDescriptor.descriptor",
+	"CFArrayAppendValue.theArray", "CFArrayAppendValue.value",
+	"CTLineGetGlyphRuns.line", "CTRunGetAttributes.run", "CFDictionaryGetValue.theDict", "CFDictionaryGetValue.key", "CFEqual.cf1", "CFEqual.cf2",
+	"CGBitmapContextCreate.space", "CGContextSetShouldAntialias.c", "CGContextSetShouldSmoothFonts.c", "CGContextScaleCTM.c", "CGContextSetTextMatrix.c", "CGContextSetTextPosition.c", "CTLineDraw.context", "CTFontCreateUIFontForLanguage.language", "CTFontCreateCopyWithAttributes.font", "CTFontCreateCopyWithAttributes.attributes", "CTFontDescriptorCreateWithAttributes.attributes", "CFDictionarySetValue.theDict", "CFDictionarySetValue.key", "CFDictionarySetValue.value", "CFDictionaryRemoveAllValues.theDict", "CFAttributedStringCreate.str", "CFAttributedStringCreate.attributes", "CTLineCreateWithAttributedString.attrString", "CTLineGetTypographicBounds.line", "CTLineGetBoundsWithOptions.line", "CTLineDraw.line", "CFGetTypeID.cf"]
+read-only-borrows = ["CFStringCreateWithCString.cStr"]
+static-globals = ["kCTFontWeightTrait", "kCTFontTraitsAttribute", "kCTFontAttributeName", "kCTFontCascadeListAttribute"]
+os = ["macos", "ios"]
 
 [native.bindings.resource-parameters]
 "CFDictionarySetValue.key" = "CFTypeRef"
+"CFDictionaryGetValue.key" = "CFTypeRef"
 "CFDictionarySetValue.value" = "CFTypeRef"
+"CFArrayAppendValue.value" = "CFTypeRef"
+
+[native.bindings.resource-results]
+CFArrayGetValueAtIndex = "CFTypeRef"
+CFDictionaryGetValue = "CFTypeRef"
+
+[native.bindings.borrowed-results]
+CFArrayGetValueAtIndex = "theArray"
+CFDictionaryGetValue = "theDict"
+CTLineGetGlyphRuns = "line"
+CTRunGetAttributes = "run"
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFDataGetTypeID"
+
+[native.bindings.resources.CFArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFMutableArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
 [native.bindings.resources.CFTypeRef]
 ownership = "reference-counted"
@@ -1273,6 +1467,8 @@ release = "CFRelease"
 ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFDictionaryGetTypeID"
 
 [native.bindings.resources.CFAttributedStringRef]
 ownership = "reference-counted"
@@ -1283,11 +1479,22 @@ release = "CFRelease"
 ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CTFontGetTypeID"
+
+[native.bindings.resources.CTRunRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CTRunGetTypeID"
 
 [native.bindings.resources.CTFontDescriptorRef]
 ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CTFontDescriptorGetTypeID"
 
 [native.bindings.resources.CTLineRef]
 ownership = "reference-counted"
@@ -1301,8 +1508,8 @@ release = "CGContextRelease"
 
 [native.bindings.resources.CGColorSpaceRef]
 ownership = "reference-counted"
-retain = "CGColorSpaceRetain"
-release = "CGColorSpaceRelease"
+retain = "CFRetain"
+release = "CFRelease"
 
 [[native.frameworks]]
 name = "CoreText"
@@ -1317,7 +1524,7 @@ standard = "c11"
 symbols = [
 	"-[NSEvent type]", "-[NSEvent keyCode]", "-[NSEvent modifierFlags]", "-[NSEvent isARepeat]", "-[NSEvent window]", "-[NSEvent clickCount]",
 	"-[NSWindow isKeyWindow]", "-[NSWindow firstResponder]", "-[NSTextView isEditable]",
-	"NSEventTypeKeyDown", "NSEventTypeFlagsChanged", "NSEventModifierFlagOption",
+	"NSEventTypeKeyDown", "NSEventTypeKeyUp", "NSEventTypeFlagsChanged", "NSEventModifierFlagOption",
 	"NSEventModifierFlagShift", "NSEventModifierFlagControl", "NSEventModifierFlagCommand", "kVK_Space", "kVK_Option", "kVK_RightOption",
 	"kVK_Control", "kVK_RightControl", "kVK_Command", "kVK_RightCommand", "kVK_CapsLock", "kVK_Function",
 	"NX_DEVICELCTLKEYMASK", "NX_DEVICERCTLKEYMASK", "NX_DEVICELCMDKEYMASK", "NX_DEVICERCMDKEYMASK", "NSEventModifierFlagCapsLock", "NSEventModifierFlagFunction",
@@ -1345,8 +1552,9 @@ language = "objective-c"
 standard = "c11"
 os = ["macos"]
 symbols = [
-	"+[NSThread isMainThread]", "-[NSView convertPoint:fromView:]", "-[NSView hitTest:]", "-[NSView superview]", "-[NSView visibleRect]", "-[NSView isHiddenOrHasHiddenAncestor]", "-[NSView window]", "-[NSView bounds]", "-[NSView isFlipped]", "-[NSView isDescendantOf:]",
-	"-[NSWindow setAcceptsMouseMovedEvents:]", "-[NSWindow contentView]", "-[NSWindow firstResponder]",
+	"+[NSThread isMainThread]", "-[NSView convertPoint:fromView:]", "-[NSView hitTest:]", "-[NSView superview]", "-[NSView enclosingScrollView]", "-[NSView visibleRect]", "-[NSView isHiddenOrHasHiddenAncestor]", "-[NSView window]", "-[NSView bounds]", "-[NSView isFlipped]", "-[NSView isDescendantOf:]", "-[NSView acceptsFirstResponder]",
+	"-[NSWindow setAcceptsMouseMovedEvents:]", "-[NSWindow contentView]", "-[NSWindow firstResponder]", "-[NSWindow makeFirstResponder:]",
+	"-[NSTextView isFieldEditor]", "-[NSControl currentEditor]", "-[NSView subviews]", "-[NSArray count]", "-[NSArray objectAtIndex:]",
 	"-[NSEvent locationInWindow]", "-[NSEvent buttonNumber]", "-[NSEvent clickCount]", "-[NSEvent keyCode]", "-[NSEvent scrollingDeltaX]", "-[NSEvent scrollingDeltaY]", "-[NSEvent hasPreciseScrollingDeltas]", "-[NSEvent magnification]", "-[NSEvent phase]", "-[NSEvent momentumPhase]", "-[NSEvent trackingArea]",
 	"kVK_F10",
 	"NSEventTypeKeyDown", "NSEventTypeMouseMoved", "NSEventTypeMouseExited", "NSEventTypeLeftMouseDown", "NSEventTypeLeftMouseUp", "NSEventTypeLeftMouseDragged", "NSEventTypeRightMouseDown", "NSEventTypeRightMouseUp", "NSEventTypeRightMouseDragged", "NSEventTypeOtherMouseDown", "NSEventTypeOtherMouseUp", "NSEventTypeOtherMouseDragged", "NSEventTypeScrollWheel", "NSEventTypeMagnify", "NSEventTypeGesture", "NSEventTypeBeginGesture", "NSEventTypeEndGesture",
@@ -1383,17 +1591,18 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"-[NSSlider initWithFrame:]", "-[NSSlider accessibilityPerformIncrement]", "-[NSSlider accessibilityPerformDecrement]", "-[NSSlider setAccessibilityValue:]", "-[NSNumber doubleValue]",
-	"+[NSSlider new]", "-[NSSlider setMinValue:]", "-[NSSlider setMaxValue:]", "-[NSSlider setNumberOfTickMarks:]",
-	"-[NSSlider setAllowsTickMarkValuesOnly:]", "-[NSSlider closestTickMarkValueToValue:]", "-[NSSlider setContinuous:]",
-	"-[NSSlider doubleValue]", "-[NSSlider setDoubleValue:]", "-[NSSlider setEnabled:]", "-[NSSlider isEnabled]", "-[NSView setToolTip:]", "-[NSView toolTip]", "-[NSView setNeedsDisplay:]",
+	"-[NSSlider setMinValue:]", "-[NSSlider setMaxValue:]", "-[NSSlider setNumberOfTickMarks:]",
+	"-[NSSlider setAllowsTickMarkValuesOnly:]", "-[NSSlider setContinuous:]",
+	"-[NSSlider doubleValue]", "-[NSSlider setDoubleValue:]", "-[NSSlider setEnabled:]", "-[NSSlider isEnabled]", "-[NSView setNeedsDisplay:]",
 	"-[NSWindow firstResponder]", "-[NSWindow makeFirstResponder:]", "-[NSSlider cell]", "-[NSSlider setCell:]",
-	"+[NSSliderCell new]", "-[NSSliderCell knobThickness]", "-[NSSliderCell barRectFlipped:]", "-[NSSliderCell knobRectFlipped:]",
+	"+[NSSliderCell new]", "-[NSSliderCell barRectFlipped:]", "-[NSSliderCell knobRectFlipped:]",
 	"-[NSSliderCell sliderType]", "-[NSSliderCell setSliderType:]", "-[NSSliderCell controlSize]", "-[NSSliderCell setControlSize:]",
 	"-[NSSliderCell minValue]", "-[NSSliderCell setMinValue:]", "-[NSSliderCell maxValue]", "-[NSSliderCell setMaxValue:]",
 	"-[NSSliderCell numberOfTickMarks]", "-[NSSliderCell setNumberOfTickMarks:]", "-[NSSliderCell tickMarkPosition]", "-[NSSliderCell setTickMarkPosition:]",
 	"-[NSSliderCell allowsTickMarkValuesOnly]", "-[NSSliderCell setAllowsTickMarkValuesOnly:]", "-[NSSliderCell isContinuous]", "-[NSSliderCell setContinuous:]",
 	"-[NSSliderCell isEnabled]", "-[NSSliderCell setEnabled:]", "-[NSSliderCell doubleValue]", "-[NSSliderCell setDoubleValue:]",
-	"-[NSSlider btrcSetAccentColorCustom:red:green:blue:alpha:]", "-[NSSlider btrcSetTrackColorCustom:red:green:blue:alpha:]", "-[NSSlider btrcReplaceStaleCell]"
+	"+[BtrcAccentSliderCell new]", "-[BtrcAccentSliderCell setHasAccent:]", "-[BtrcAccentSliderCell setAccentColor:]",
+	"-[BtrcAccentSliderCell setHasTrack:]", "-[BtrcAccentSliderCell setTrackColor:]"
 ]
 os = ["macos"]
 
@@ -1746,12 +1955,17 @@ os = ["ios"]
 
 [[native.frameworks]]
 name = "CoreGraphics"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "MacOS.MacOSSystemText"]
 os = ["ios"]
 
 [[native.frameworks]]
 name = "CoreText"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "MacOS.MacOSSystemText"]
+os = ["ios"]
+
+[[native.frameworks]]
+name = "CoreFoundation"
+modules = ["MacOS.MacOSSystemText"]
 os = ["ios"]
 
 [[native.frameworks]]
@@ -2285,9 +2499,7 @@ standard = "c11"
 symbols = [
 	"BtrcDisplayLinkState", "BtrcDisplayLinkWakeFn",
 	"btrcDisplayLinkFromHandle", "btrcDisplayLinkSetWake",
-	"btrcDisplayLinkSetActive", "btrcDisplayLinkRefreshScreen", "btrcDisplayLinkDetach",
-	"btrcDisplayLinkTake", "btrcDisplayLinkTimestampNs", "btrcDisplayLinkTargetTimestampNs",
-	"btrcDisplayLinkRefreshRateMillihertz", "btrcDisplayLinkDisplayScale", "btrcDisplayLinkSequence"
+	"btrcDisplayLinkSetActive", "btrcDisplayLinkRefreshScreen", "btrcDisplayLinkDetach"
 ]
 os = ["macos"]
 
@@ -2444,7 +2656,7 @@ read-only-borrows = [
 	"btrcWebDomChooseFileAsync.defaultName", "btrcWebDomChooseFileAsync.filters",
 	"btrcWebDomChooseDirectoryAsync.title", "btrcWebDomChooseDirectoryAsync.initialDirectory",
 	"btrcWebDomDownloadFile.path",
-	"btrcWebDomRasterizeText.text",
+	"btrcWebDomRasterizeText.text", "btrcWebDomRasterizeText.family",
 	"btrcWebDomCaptureSetLayerRGBA.pixels",
 	"btrcWebDriverSetResponse.responseJson",
 	"btrcWebDriverSendJson.requestJson",
@@ -2480,7 +2692,7 @@ symbols = [
 	"btrcWebDomViewDestroy", "btrcWebDomHostWidth", "btrcWebDomHostHeight",
 	"btrcWebDomToolbarCreate", "btrcWebDomToolbarAddButton", "btrcWebDomToolbarAddToggle", "btrcWebDomToolbarAddMenu", "btrcWebDomToolbarAddSearch",
 	"btrcWebDomToolbarAddSpace", "btrcWebDomToolbarAddSeparator", "btrcWebDomToolbarSetItemEnabled", "btrcWebDomToolbarSetItemChecked",
-	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarSetSearchText", "btrcWebDomToolbarContentInset",
+	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarSetSearchText", "btrcWebDomToolbarFocusSearch", "btrcWebDomToolbarContentInset",
 	"btrcWebDomSplitCreate", "btrcWebDomSplitPane", "btrcWebDomSplitSetWidths", "btrcWebDomSplitSetCollapsed", "btrcWebDomSplitCollapsed",
 	"btrcWebDomSplitWidth", "btrcWebDomSplitAddItem", "btrcWebDomSplitSelectItem",
 	"btrcWebDomTableCreate", "btrcWebDomTableAddColumn", "btrcWebDomTableSetRowCount", "btrcWebDomTableSetCell", "btrcWebDomTableReloadRows",

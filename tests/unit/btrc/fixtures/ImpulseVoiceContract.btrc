@@ -1,0 +1,320 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.ImpulseVoice;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.DSP.Sidechain;
+import Library.Media.DSP.StudioVoice;
+import Library.Media.Realtime.RealtimeVoice;
+
+int impulseBytes() {
+	var blob = Bytes();
+	try { StudioImpulse.fromBytes(blob); return 1; } catch (string reason) {}
+	blob.appendU32LE(0x3f000000u);
+	try { StudioImpulse.fromBytes(blob); return 2; } catch (string reason) {}
+	blob.appendU32LE(0x80000000u);
+	blob.appendU32LE(0xbf800000u);
+	blob.appendU32LE(0x3f800000u);
+	var decoded = StudioImpulse.fromBytes(blob);
+	if (decoded.length != 2 || decoded.left.get(0) != 0.5f || decoded.right.get(1) != 1.0f) { return 3; }
+	if (floatBitsToUint(decoded.right.get(0)) != 0x80000000u || !decoded.toBytes().equals(blob)) { return 4; }
+	blob.appendU32LE(0u);
+	blob.appendU32LE(0x7fc00000u);
+	try { StudioImpulse.fromBytes(blob); return 5; } catch (string reason) {}
+	decoded.right.set(0, uintBitsToFloat(0xff800000u));
+	try { decoded.toBytes(); return 6; } catch (string reason) {}
+	Array<float> a = Array(1);
+	Array<float> b = Array(2);
+	try { StudioImpulse.fromChannels(a, b); return 7; } catch (string reason) {}
+	a.set(0, uintBitsToFloat(0x7f800000u));
+	try { StudioImpulse.fromChannels(a, a); return 8; } catch (string reason) {}
+	return 0;
+}
+
+@realtime
+float excitation(int i) {
+	if (i == 0) { return 1.0f; }
+	if (i == 31) { return -0.5f; }
+	if (i == 513) { return 0.25f; }
+	if (i == 1031) { return 0.125f; }
+	return 0.0f;
+}
+
+// A scalar bounce and a live renderer share the prepared response. They
+// must not share the input history, cursor, accumulator or FFT workspace.
+@realtime
+int renderPair(struct StudioVoiceView live, struct StudioVoiceView detached, Span<float> result) {
+	float pcm[194] = {};
+	int start = 0;
+	for (int block = 0; block < 96; block++) {
+		int frames = (block & 3) == 0 ? 1 : ((block & 3) == 1 ? 13 : ((block & 3) == 2 ? 37 : 97));
+		for (int i = 0; i < frames; i++) {
+			float x = excitation(start + i);
+			pcm[i * 2] = x;
+			pcm[i * 2 + 1] = -0.5f * x;
+		}
+		if (!StudioVoices.processBlock(live, 0, block == 0, true, Span(pcm), 2, frames)) { return 9; }
+		for (int i = 0; i < frames; i++) {
+			float x = excitation(start + i);
+			var out = StudioVoices.reverbFrame(detached, 0, x, -0.5f * x);
+			if (out.left != pcm[i * 2] || out.right != pcm[i * 2 + 1]) { return 10; }
+			if (!result.trySet((size_t)(2 * (start + i)), out.left) || !result.trySet((size_t)(2 * (start + i) + 1), out.right)) { return 11; }
+		}
+		start += frames;
+	}
+	return 0;
+}
+
+float tap(Array<float> samples, int i) {
+	return i >= 0 && i < samples.length ? samples.get(i) : 0.0f;
+}
+
+float expected(Array<float> samples, int i) {
+	return tap(samples, i) - 0.5f * tap(samples, i - 31) + 0.25f * tap(samples, i - 513) + 0.125f * tap(samples, i - 1031);
+}
+
+// At 8 kHz each handoff lasts eight frames. The impulse is already in
+// the return when we turn away. Its fourth tap lands after reversing the
+// fade and its last tap must disappear after a complete departure.
+@realtime
+int interruptedResponse(struct StudioVoiceView live, struct StudioVoiceView bounce) {
+	int sizes[8] = {1, 3, 1, 7, 1, 3, 5, 7};
+	int banks[8] = {1, 0, 1, 1, 1, 0, 0, 1};
+	int start = 0;
+	for (int part = 0; part < 8; part++) {
+		float block[14] = {};
+		int frames = sizes[part];
+		int bank = banks[part];
+		if (part == 0) { block[0] = 1.0f; block[1] = -0.5f; }
+		if (!StudioVoices.processBlock(live, bank, part == 0, true, Span(block), 2, frames)) { return 47; }
+		for (int i = 0; i < frames; i++) {
+			int frame = start + i;
+			float x = frame == 0 ? 1.0f : 0.0f;
+			var pair = StudioVoices.reverbFrame(bounce, bank, x, -0.5f * x);
+			if (pair.left != block[i * 2] || pair.right != block[i * 2 + 1]) { return 48; }
+			float expected = 0.0f;
+			if (frame == 2) { expected = 0.75f; }
+			if (frame == 4) { expected = 0.625f + 0.375f / 8.0f; }
+			if (frame == 12) { expected = 1.0f; }
+			if (pair.left != expected || pair.right != -0.5f * expected) { return 49; }
+		}
+		start += frames;
+	}
+	StudioVoices.reverbFrame(live, 1, 1.0f, 1.0f);
+	StudioVoices.reverbFrame(live, 0, 0.0f, 0.0f);
+	StudioVoices.reset(live);
+	for (int i = 0; i < 28; i++) {
+		var clean = StudioVoices.reverbFrame(live, 1, 0.0f, 0.0f);
+		if (clean.left != 0.0f || clean.right != 0.0f) { return 50; }
+	}
+	return 0;
+}
+
+// The tank must run, not freeze, during a brief excursion to convolution.
+// With no new excitation, the convolution contributes zero, so the exact
+// expected return is the uninterrupted tank times its remaining gain.
+@realtime
+int interruptedTank(struct StudioVoiceView toggled, struct StudioVoiceView reference) {
+	StudioVoices.reset(toggled);
+	StudioVoices.reset(reference);
+	for (int i = 0; i < 2051; i++) {
+		float x = (float)((i * 23) % 127 - 63) / 128.0f;
+		StudioVoices.reverbFrame(toggled, 0, x, -x);
+		StudioVoices.reverbFrame(reference, 0, x, -x);
+	}
+	bool heard = false;
+	for (int i = 0; i < 36; i++) {
+		int bank = i < 3 || (i >= 12 && i < 20) ? 1 : 0;
+		var actual = StudioVoices.reverbFrame(toggled, bank, 0.0f, 0.0f);
+		var original = StudioVoices.reverbFrame(reference, 0, 0.0f, 0.0f);
+		float gain = i < 3 ? 1.0f - (float)(i + 1) / 8.0f : 1.0f;
+		if (i >= 3 && i < 11) { gain = 0.625f + 0.375f * (float)(i - 2) / 8.0f; }
+		if (i >= 12) { gain = i < 20 ? 1.0f - (float)(i - 11) / 8.0f : 0.0f; }
+		if (Math.fabs(actual.left - original.left * gain) > 0.000001f || Math.fabs(actual.right - original.right * gain) > 0.000001f) { return 51; }
+		if (i < 3 && Math.fabs(actual.left) > 0.000001f) { heard = true; }
+	}
+	return heard ? 0 : 52;
+}
+
+int returnHandoffs() {
+	Array<float> taps = Array(26);
+	taps.fill(0.0f);
+	for i in [2, 4, 12, 25] { taps.set(i, 1.0f); }
+	var ir = StudioImpulse.fromChannels(taps, taps);
+	var model = EffectModels.studioReverb();
+	var a = StudioVoice(model, 8000, 0, 0, 256, 128, 512, ir);
+	var b = StudioVoice(model, 8000, 0, 0, 256, 128, 512, ir);
+	Vector<float> room = [0.0f, 1.5f, 0.0f, 0.35f, 1.0f, 0.0f];
+	Vector<float> impulse = [3.0f, 1.5f, 0.0f, 0.35f, 1.0f, 0.0f];
+	a.prepareBank(0, room);
+	b.prepareBank(0, room);
+	a.prepareBank(1, impulse);
+	b.prepareBank(1, impulse);
+	var live = a.view();
+	var bounce = b.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = interruptedResponse(live, bounce);
+	if (result == 0) { result = interruptedTank(live, bounce); }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 53; }
+	return result;
+}
+
+int customConvolution() {
+	// Exercise both handovers, a partial final partition, ring wraps and
+	// simultaneous reflections from earlier excitations on both channels.
+	int length = 4 * IMPULSE_LATE_HOP + 11;
+	Array<float> left = Array(length);
+	Array<float> right = Array(length);
+	for (int i = 0; i < length; i++) {
+		left.set(i, (float)((i & 31) - 15) / 64.0f);
+		right.set(i, (float)((i & 15) - 8) / 32.0f);
+	}
+	var ir = StudioImpulse.fromChannels(left, right);
+	var model = EffectModels.studioReverb();
+	var a = StudioVoice(model, 8000, 0, 0, 256, 128, 512, ir);
+	var b = StudioVoice(model, 8000, 0, 0, 256, 128, 512);
+	b.setImpulse(ir);
+	Vector<float> values = [3.0f, 1.5f, 1.0f, 0.35f, 1.0f, 2.0f];
+	a.prepareBank(0, values);
+	b.prepareBank(0, values);
+	float actual[7104] = {};
+	var live = a.view();
+	var detached = b.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = renderPair(live, detached, Span(actual));
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 12; }
+	for (int i = 0; i < 3552; i++) {
+		float l = actual[i * 2];
+		float r = actual[i * 2 + 1];
+		if (!Math.isFiniteFloat(l) || !Math.isFiniteFloat(r)) { return 13; }
+		// A 1 ms pre-delay at 8 kHz is the only timing shift.
+		if (Math.fabs(l - expected(left, i - 8)) > 0.00002f || Math.fabs(r + 0.5f * expected(right, i - 8)) > 0.00002f) { return 14; }
+		if (i >= 8 + 1031 + length && (l != 0.0f || r != 0.0f)) { return 15; }
+	}
+	// Discard a partially collected late block and a pending response.
+	for (int i = 0; i < 1319; i++) { StudioVoices.reverbFrame(live, 0, excitation(i), -excitation(i)); }
+	StudioVoices.reset(live);
+	for (int i = 0; i < length + 8; i++) {
+		var out = StudioVoices.reverbFrame(live, 0, i == 0 ? 1.0f : 0.0f, 0.0f);
+		if (Math.fabs(out.left - tap(left, i - 8)) > 0.00002f || out.right != 0.0f) { return 16; }
+	}
+	// Replace an idle owner without invalidating the other renderer.
+	a.setImpulse(null);
+	StudioVoices.reset(live);
+	var builtin = StudioImpulse(2);
+	for (int i = 0; i <= 8; i++) {
+		float x = i == 0 ? 1.0f : 0.0f;
+		var first = StudioVoices.reverbFrame(live, 0, x, 0.0f);
+		var second = StudioVoices.reverbFrame(detached, 0, x, 0.0f);
+		if (i == 8 && (first.left != builtin.left.get(0) || second.left != left.get(0))) { return 17; }
+	}
+	return 0;
+}
+
+@realtime
+int sidechainSlices(struct SidechainBusView bus, struct SidechainDelayView direct, struct SidechainDelayView aligned) {
+	float first[4] = {0.5f, -0.5f, 0.75f, -0.75f};
+	float shortSlice[2] = {1.0f, -1.0f};
+	float odd[3] = {};
+	float output[4] = {};
+	float pair[2] = {};
+	if (Sidechains.publish(bus, 0, 0LL, Span(first)) || Sidechains.publish(bus, 0, 1LL, Span(odd))) { return 18; }
+	if (Sidechains.publish(bus, 2, 1LL, Span(first)) || Sidechains.publish(bus, -1, 1LL, Span(first))) { return 19; }
+	long long sequence = 4294967295LL;
+	if (!Sidechains.publish(bus, 1, sequence, Span(first)) || Sidechains.publish(bus, 1, sequence, Span(shortSlice))) { return 20; }
+	if (!Sidechains.read(bus, 1, sequence, direct, Span(output)) || output[0] != 0.5f || output[3] != -0.75f) { return 21; }
+	if (!Sidechains.read(bus, 1, sequence, aligned, Span(output)) || output[0] != 0.0f || output[3] != 0.0f) { return 22; }
+	if (Sidechains.read(bus, 0, sequence, direct, Span(output)) || output[0] != 0.0f) { return 23; }
+	// A missing source must not leak the previous block. The three-frame
+	// alignment delay still returns its two queued samples one slice later.
+	sequence++;
+	if (Sidechains.read(bus, 1, sequence, aligned, Span(pair)) || pair[1] != 0.0f) { return 24; }
+	if (Sidechains.read(bus, 1, sequence, direct, Span(output)) || output[2] != 0.0f) { return 25; }
+	sequence++;
+	if (!Sidechains.publish(bus, 1, sequence, Span(first))) { return 26; }
+	if (Sidechains.read(bus, 1, sequence, direct, Span(pair))) { return 27; }
+	if (!Sidechains.readRange(bus, 1, sequence, direct, Span(pair), 0) || pair[0] != 0.5f) { return 47; }
+	if (!Sidechains.readRange(bus, 1, sequence, direct, Span(pair), 1) || pair[1] != -0.75f) { return 48; }
+	if (Sidechains.readRange(bus, 1, sequence, direct, Span(pair), 2147483647) || pair[1] != 0.0f) { return 49; }
+	if (!Sidechains.read(bus, 1, sequence, aligned, Span(output)) || output[0] != 0.5f || output[3] != -0.75f) { return 28; }
+	Sidechains.reset(aligned);
+	// Reuse the low word only. An old high word cannot satisfy the stamp.
+	sequence += 4294967296LL;
+	if (Sidechains.read(bus, 1, sequence, direct, Span(output)) || output[0] != 0.0f) { return 29; }
+	if (!Sidechains.publish(bus, 1, sequence, Span(shortSlice)) || Sidechains.publish(bus, 1, sequence - 1LL, Span(first))) { return 30; }
+	if (!Sidechains.read(bus, 1, sequence, aligned, Span(pair)) || pair[0] != 0.0f || pair[1] != 0.0f) { return 31; }
+	if (!Sidechains.read(bus, 1, sequence, direct, Span(pair)) || pair[0] != 1.0f || pair[1] != -1.0f) { return 32; }
+	Sidechains.reset(aligned);
+	if (!Sidechains.align(direct, Span(first), Span(output)) || output[0] != 0.5f || output[3] != -0.75f) { return 41; }
+	if (!Sidechains.align(aligned, Span(first), Span(output)) || output[0] != 0.0f || output[3] != 0.0f) { return 42; }
+	if (Sidechains.align(aligned, Span(odd), Span(odd)) || Sidechains.align(aligned, Span(pair), Span(output))) { return 43; }
+	if (!Sidechains.align(aligned, Span(pair), Span(pair)) || pair[0] != 0.0f || pair[1] != 0.0f) { return 44; }
+	if (!Sidechains.align(aligned, Span(output), Span(output)) || output[0] != 0.5f || output[3] != -0.75f) { return 45; }
+	if (!Sidechains.align(aligned, Span(pair), Span(pair)) || pair[0] != 1.0f || pair[1] != -1.0f) { return 46; }
+	return 0;
+}
+
+// Compare the graph adapter with explicit aligned key samples. The key
+// disappears in the middle slice, and a seek drops the pending final pair.
+@realtime
+int busInsert(struct StudioVoiceView graph, struct StudioVoiceView reference, struct SidechainBusView bus, struct SidechainDelayView delay) {
+	float key[64] = {};
+	float expectedKey[64] = {};
+	float a[64] = {};
+	float b[64] = {};
+	struct SidechainDelayView noScratch = {};
+	if (StudioVoices.processSidechainBlock(graph, 0, true, false, Span(a), bus, 0, 1LL, noScratch, 32)) { return 34; }
+	for (int part = 0; part < 4; part++) {
+		long long sequence = (long long)part + 1LL;
+		bool fresh = part == 0 || part == 3;
+		for (int i = 0; i < 64; i++) {
+			key[i] = (i & 1) == 0 ? 0.95f : -0.75f;
+			a[i] = (i & 1) == 0 ? 0.125f : -0.25f;
+			b[i] = a[i];
+			bool audible = i < 2 ? part == 1 : part != 1;
+			expectedKey[i] = audible ? key[i] : 0.0f;
+		}
+		if (part != 1 && !Sidechains.publish(bus, 0, sequence, Span(key))) { return 35; }
+		if (part == 0) {
+			if (!StudioVoices.processSidechainBlock(graph, 0, fresh, false, Span(a), bus, 0, sequence, delay, 32)) { return 36; }
+		} else {
+			if (!StudioVoices.processSidechainBlock(graph, 0, fresh, false, Span(a, (size_t)14), bus, 0, sequence, delay, 7)) { return 50; }
+			if (!StudioVoices.processSidechainBlock(graph, 0, false, false, Span(a + 14, (size_t)50), bus, 0, sequence, delay, 25, 7)) { return 51; }
+		}
+		if (!StudioVoices.processKeyedBlock(reference, 0, fresh, false, Span(b), Span(expectedKey), 2, 32)) { return 37; }
+		for (int i = 0; i < 64; i++) { if (a[i] != b[i]) { return 38; } }
+		if (StudioVoices.reductionDb(graph) != StudioVoices.reductionDb(reference)) { return 39; }
+	}
+	return 0;
+}
+
+int main() {
+	int result = impulseBytes();
+	if (result != 0) { return result; }
+	result = customConvolution();
+	if (result != 0) { return result; }
+	result = returnHandoffs();
+	if (result != 0) { return result; }
+	var owner = SidechainBus(2, 2);
+	var direct = SidechainDelay(0);
+	var aligned = SidechainDelay(3);
+	unsigned long long before = RuntimeCounters.allocations();
+	result = sidechainSlices(owner.view(), direct.view(), aligned.view());
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 33; }
+	if (result != 0) { return result; }
+	var bus = SidechainBus(1, 32);
+	var delay = SidechainDelay(1, 32);
+	var graph = StudioVoice(EffectModels.studioGate(), 48000);
+	var reference = StudioVoice(EffectModels.studioGate(), 48000);
+	Vector<float> controls = [-24.0f, 3.0f, 0.2f, 0.0f, 20.0f, -60.0f];
+	graph.prepareBank(0, controls);
+	reference.prepareBank(0, controls);
+	before = RuntimeCounters.allocations();
+	result = busInsert(graph.view(), reference.view(), bus.view(), delay.view());
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 40; }
+	return result;
+}

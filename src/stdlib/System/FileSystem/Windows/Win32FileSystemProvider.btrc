@@ -593,6 +593,12 @@ class FileSystemHostProvider {
 		return described;
 	}
 
+	class FileSystemError? readFileBuffer(NativeFileState state, string path, long long offset, char* buffer, int count, int* received) {
+		int status = __btrc_win_fs_read_at(state.handle, offset, buffer, count, received);
+		if (status != 0) { return FileSystemHostProvider.errorFromNative("read file", path, status); }
+		return null;
+	}
+
 	class FileReadResult readFileAt(NativeFileState state, string path, long long offset, int maximumBytes) {
 		if (!state.isOpen()) {
 			return FileReadResult.Failed(FileSystemError.closed("read file", path));
@@ -608,10 +614,10 @@ class FileSystemHostProvider {
 			return FileReadResult.Failed(FileSystemHostProvider.resourceExhausted("read file", path, "out of memory reading file chunk"));
 		}
 		int received = 0;
-		int status = __btrc_win_fs_read_at(state.handle, offset, raw, maximumBytes, &received);
-		if (status != 0) {
+		var problem = FileSystemHostProvider.readFileBuffer(state, path, offset, raw, maximumBytes, &received);
+		if (problem != null) {
 			free(raw);
-			return FileReadResult.Failed(FileSystemHostProvider.errorFromNative("read file", path, status));
+			return FileReadResult.Failed(problem);
 		}
 		if (received == 0) {
 			free(raw);
@@ -822,7 +828,7 @@ class FileSystemHostProvider {
 
 	class bool isStageCollision(int code) { return code == WIN_ERROR_ALREADY_EXISTS || code == WIN_ERROR_FILE_EXISTS; }
 
-	class NativeFileOpen stageTextAt(NativeDirectoryState parent, string name, string text, int mode, bool durable = true) {
+	class NativeFileOpen beginStageAt(NativeDirectoryState parent, string name, int mode) {
 		void* descriptor = null;
 		int status = 0;
 		if ((mode & 0o077) == 0) { status = __btrc_win_fs_private_descriptor(0, &descriptor); }
@@ -839,7 +845,17 @@ class FileSystemHostProvider {
 			__btrc_win_fs_close(writer);
 			return NativeFileOpen.Err(created.error());
 		}
-		status = __btrc_win_fs_write_all(writer, text, text.length);
+		return NativeFileOpen.Ok(NativeFileState(writer), created.value());
+	}
+
+	// The pinned writer contains either the copied bytes or an empty file
+	// followed by the text below. Finish always consumes that writer.
+	class NativeFileOpen finishStageAt(NativeDirectoryState parent, string name, NativeFileOpen stage, string text, int mode, bool durable) {
+		var created = stage.openedSnapshot();
+		void* writer = stage.state().handle;
+		int status = 0;
+		(void)mode;
+		if (!text.isEmpty()) { status = __btrc_win_fs_write_all(writer, text, text.length); }
 		if (status == 0 && durable) { status = __btrc_win_fs_flush(writer); }
 		void* pin = null;
 		if (status == 0) { status = __btrc_win_fs_open_at(parent.handle, name, WIN_PURPOSE_INSPECT, 0, WIN_SHAPE_FILE, null, &pin); }
@@ -853,11 +869,11 @@ class FileSystemHostProvider {
 		NativeFileState handle = NativeFileState(pin);
 		var finalVersion = closed == 0 ? FileSystemHostProvider.snapshotFile(handle, name) : FileSnapshotResult.Err(FileSystemHostProvider.errorFromNative("close candidate", name, closed));
 		if (finalVersion.ok()) {
-			if (!finalVersion.value().sameObject(created.value())) { finalVersion = FileSnapshotResult.Err(FileSystemError.changed("validate staged file", name)); }
+			if (!finalVersion.value().sameObject(created)) { finalVersion = FileSnapshotResult.Err(FileSystemError.changed("validate staged file", name)); }
 			else { finalVersion = FileSystemHostProvider.inspectDirectoryEntry(parent, name, name, finalVersion.value()); }
 		}
 		if (finalVersion.ok()) { return NativeFileOpen.Ok(handle, finalVersion.value()); }
-		FileSystemHostProvider.discardStageAt(parent, name, created.value());
+		FileSystemHostProvider.discardStageAt(parent, name, created);
 		FileSystemHostProvider.closeFile(handle, name);
 		return NativeFileOpen.Err(finalVersion.error());
 	}
@@ -883,7 +899,7 @@ class FileSystemHostProvider {
 		return removed && closed.ok();
 	}
 
-	class DurableReplaceResult publishStageAt(NativeDirectoryState parent, string name, FileSnapshot expected, string destination) {
+	class DurableReplaceResult publishStageAt(NativeDirectoryState parent, string name, FileSnapshot expected, string destination, bool exclusive) {
 		var opened = FileSystemHostProvider.openStageForMutation(parent, name);
 		if (!opened.ok()) {
 			var error = opened.error();
@@ -894,7 +910,7 @@ class FileSystemHostProvider {
 			FileSystemHostProvider.closeFile(opened.state(), name);
 			return DurableReplaceResult.Failed(FileSystemError.changed("validate publication candidate", name));
 		}
-		int status = __btrc_win_fs_rename_at(opened.state().handle, parent.handle, destination, 1);
+		int status = __btrc_win_fs_rename_at(opened.state().handle, parent.handle, destination, exclusive ? 0 : 1);
 		var closed = FileSystemHostProvider.closeFile(opened.state(), name);
 		if (status != 0) { return DurableReplaceResult.Failed(FileSystemHostProvider.errorFromNative("publish candidate", destination, status)); }
 		if (!closed.ok()) { return DurableReplaceResult.DurabilityUncertain(closed.error()); }

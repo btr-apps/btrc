@@ -353,6 +353,7 @@ void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* pl
 	GtkWidget* entry = gtk_search_entry_new();
 	g_object_set_data(G_OBJECT(entry), "btrc-item", GINT_TO_POINTER(item));
 	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(entry), placeholder == NULL || placeholder[0] == '\0' ? NULL : placeholder);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL, textOf(placeholder), -1);
 	g_signal_connect(entry, "changed", G_CALLBACK(onToolSearch), control);
 	addItem(toolbar, item, entry, false);
 }
@@ -389,6 +390,13 @@ void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool chec
 	toolbar->silent = false;
 }
 
+void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item) {
+	ToolItem* entry = findItem(toolbarOf(control), item);
+	if (entry != NULL && GTK_IS_SEARCH_ENTRY(entry->widget) && gtk_widget_is_sensitive(entry->widget)) {
+		gtk_widget_grab_focus(entry->widget);
+	}
+}
+
 void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
 	Toolbar* toolbar = toolbarOf(control);
 	ToolItem* entry = findItem(toolbar, item);
@@ -405,6 +413,7 @@ void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char*
 	if (entry == NULL) { return; }
 	if (GTK_IS_SEARCH_ENTRY(entry->widget)) {
 		gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(entry->widget), textOf(label));
+		gtk_accessible_update_property(GTK_ACCESSIBLE(entry->widget), GTK_ACCESSIBLE_PROPERTY_LABEL, textOf(label), -1);
 	} else if (entry->symbol) {
 		gtk_widget_set_tooltip_text(entry->widget, textOf(label));
 		gtk_accessible_update_property(GTK_ACCESSIBLE(entry->widget), GTK_ACCESSIBLE_PROPERTY_LABEL, textOf(label), -1);
@@ -1734,6 +1743,7 @@ const char* btrcShimBackdropLimitation(void) { return "GTK has no system backdro
 const BtrcShimHostFamily btrcGtkHostFamily = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimToolbarFamily btrcGtkToolbarFamily = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimToolbarSearchFamily btrcGtkToolbarSearchFamily = {.size = sizeof(BtrcShimToolbarSearchFamily), BTRC_SHIM_TOOLBAR_SEARCH(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
+const BtrcShimToolbarFocusFamily btrcGtkToolbarFocusFamily = {.size = sizeof(BtrcShimToolbarFocusFamily), BTRC_SHIM_TOOLBAR_FOCUS(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimSplitFamily btrcGtkSplitFamily = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimTableFamily btrcGtkTableFamily = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};
 const BtrcShimPopoverFamily btrcGtkPopoverFamily = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_GTK_ENTRY, BTRC_GTK_VOID_ENTRY)};

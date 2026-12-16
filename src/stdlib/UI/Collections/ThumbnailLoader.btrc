@@ -40,6 +40,7 @@ enum ThumbnailJobResult {
 /// Draws thumbnail jobs on worker threads. Internal to `ThumbnailGrid`.
 class ThumbnailLoader implements ITaskHandler {
 	private IThumbnailSource _source;
+	private IThumbnailSource _preview;
 	private Vector<GPUTilePool> _pools = [];
 	private Vector<ThumbnailTile> _tiles = [];
 	private Vector<GPUTileTarget> _targets = [];
@@ -47,9 +48,13 @@ class ThumbnailLoader implements ITaskHandler {
 	private int _stages;
 	private Atomic<unsigned int>* _claims = null;
 	private int _claimCount = 0;
+	private int _scratchBase = 0;
 	private Array<int> _claimBase;
 	/// The stage mask of each job.
 	public Array<int> jobMask;
+	/// Nonzero only for speculative cache reads. Captured before dispatch
+	/// because the viewport can change while a job waits for a worker.
+	public Array<int> jobPreview;
 	/// The source index captured at submission, independent of the current sort.
 	public Array<int> jobSource;
 	/// The slot each job writes per stage: `job * stages + stage`.
@@ -65,8 +70,10 @@ class ThumbnailLoader implements ITaskHandler {
 	/// @param source draws the items
 	/// @param pools the stage pools
 	/// @param jobs how many jobs can be outstanding
-	/// @param workers how many worker threads may call it
-	public ThumbnailLoader(IThumbnailSource source, Vector<GPUTilePool> pools, int jobs, int workers) {
+	/// @param workers number of exclusive decode slots
+	/// @param intermediateSource cache lookup for optional previews
+	public ThumbnailLoader(IThumbnailSource source, Vector<GPUTilePool> pools, int jobs, int workers, IThumbnailSource? intermediateSource = null) {
+		self._preview = intermediateSource != null ? intermediateSource : source;
 		self._source = source;
 		for pool in pools { self._pools.push(pool); }
 		self._stages = pools.length;
@@ -83,11 +90,13 @@ class ThumbnailLoader implements ITaskHandler {
 		}
 		self._claimBase[self._stages] = slots;
 		self._claimCount = slots;
-		/* A flag per job follows the slot claims. The owner can retire a
-		 * dispatched job without racing the worker over a pair of bounds. */
-		self._claims = (Atomic<unsigned int>*)calloc((size_t)slots + (size_t)jobs, sizeof(Atomic<unsigned int>));
+		// Slot claims, per-job retirement flags and per-worker scratch sizes
+		// share one atomic table. Telemetry never reads a live tile reference.
+		self._scratchBase = slots + jobs;
+		self._claims = (Atomic<unsigned int>*)calloc((size_t)self._scratchBase + (size_t)workers, sizeof(Atomic<unsigned int>));
 		if (self._claims == null) { throw f"ThumbnailLoader claims for {slots} slots are out of memory"; }
 		self.jobMask = Array(jobs);
+		self.jobPreview = Array(jobs);
 		self.jobSource = Array(jobs);
 		self.jobSlot = Array(jobs * self._stages);
 		self.jobGeneration = Array(jobs * self._stages);
@@ -111,8 +120,9 @@ class ThumbnailLoader implements ITaskHandler {
 	public long long scratchBytes {
 		get {
 			long long bytes = 0LL;
-			for scratch in self._scratch {
-				if (scratch != null) { bytes += (long long)scratch.edge * (long long)scratch.edge * 4LL; }
+			for (int i = 0; i < self._scratch.length; i++) {
+				long long edge = (long long)self._claims[self._scratchBase + i].load(MemoryOrder.ACQUIRE);
+				bytes += edge * edge * 4LL;
 			}
 			return bytes;
 		}
@@ -167,10 +177,14 @@ class ThumbnailLoader implements ITaskHandler {
 			fine.openSpan(finePool);
 		}
 		var tile = self._tiles[worker];
-		tile.bind(fine, finest);
+		tile.bind(fine, finest, &self._claims[self._claimCount + job]);
 		tile.worker = worker;
-		if (!self._source.drawThumbnail(self.jobSource[job], tile) || tile.extent == 0) { return (int)THUMBNAIL_JOB_EMPTY; }
+		var source = self.jobPreview[job] != 0 ? self._preview : self._source;
+		bool drawn;
+		try { drawn = source.drawThumbnail(self.jobSource[job], tile); }
+		finally { tile.unbind(); }
 		if (!self.wanted(job)) { return (int)THUMBNAIL_JOB_DROPPED; }
+		if (!drawn || tile.extent == 0) { return (int)THUMBNAIL_JOB_EMPTY; }
 		int fineExtent = tile.extent;
 		self.jobExtent[job * self._stages + finest] = fineExtent;
 		for (int stage = finest - 1; stage >= 0; stage--) {
@@ -210,14 +224,15 @@ class ThumbnailLoader implements ITaskHandler {
 	private GPUTileScratch scratchFor(int worker, int edge) {
 		var held = self._scratch[worker];
 		if (held != null && held.edge >= edge) { return held; }
-		if (held != null) { held.close(); }
 		var grown = GPUTileScratch(edge);
+		if (held != null) { held.close(); }
 		self._scratch[worker] = grown;
+		self._claims[self._scratchBase + worker].store((unsigned int)edge, MemoryOrder.RELEASE);
 		return grown;
 	}
 
 	/// Drops the pools, targets and scratch so nothing they hold outlives
-	/// the grid. Call it after the scheduler has stopped.
+	/// the grid. Call it after the client has drained.
 	public void close() {
 		for target in self._targets { target.cancel(); }
 		for scratch in self._scratch {

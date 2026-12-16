@@ -4,64 +4,6 @@ manifest-version = 1
 name = "btrc_stdlib_runtime"
 exports = []
 
-# Every functional group is its own package; see README.md.
-[dependencies]
-Core = { path = "Core" }
-Crypto_Channel = { path = "Crypto/Channel" }
-Crypto_Hash = { path = "Crypto/Hash" }
-Crypto_Keys = { path = "Crypto/Keys" }
-Crypto_Primitives = { path = "Crypto/Primitives" }
-Data_SQLite = { path = "Data/SQLite" }
-GPU = { path = "GPU" }
-Hardware_Bluetooth = { path = "Hardware/Bluetooth" }
-Hardware_Gamepad = { path = "Hardware/Gamepad" }
-Hardware_HID = { path = "Hardware/HID" }
-Hardware_USB = { path = "Hardware/USB" }
-Interop_COM = { path = "Interop/COM" }
-Interop_Callback = { path = "Interop/Callback" }
-Interop_DBus = { path = "Interop/DBus" }
-Interop_Java = { path = "Interop/Java" }
-Interop_MCP = { path = "Interop/MCP" }
-ML = { path = "ML" }
-Media_Audio = { path = "Media/Audio" }
-Media_DSP = { path = "Media/DSP" }
-Media_Image = { path = "Media/Image" }
-Media_MIDI = { path = "Media/MIDI" }
-Media_Realtime = { path = "Media/Realtime" }
-Media_Transport = { path = "Media/Transport" }
-Net_HTTP = { path = "Net/HTTP" }
-Net_IPC = { path = "Net/IPC" }
-Net_Sockets = { path = "Net/Sockets" }
-Net_TLS = { path = "Net/TLS" }
-Scripting = { path = "Scripting" }
-System_CLI = { path = "System/CLI" }
-System_CloudFiles = { path = "System/CloudFiles" }
-System_Concurrency = { path = "System/Concurrency" }
-System_Daemon = { path = "System/Daemon" }
-System_FUSE = { path = "System/FUSE" }
-System_FileSystem = { path = "System/FileSystem" }
-System_Graph = { path = "System/Graph" }
-System_IPC = { path = "System/IPC" }
-System_Memory = { path = "System/Memory" }
-System_Platform = { path = "System/Platform" }
-System_Power = { path = "System/Power" }
-System_Process = { path = "System/Process" }
-System_Telemetry = { path = "System/Telemetry" }
-System_Terminal = { path = "System/Terminal" }
-Testing = { path = "Testing" }
-Testing_Goals = { path = "Testing/Goals" }
-UI_Canvas = { path = "UI/Canvas" }
-UI_Collections = { path = "UI/Collections" }
-UI_Declarative = { path = "UI/Declarative" }
-UI_Fonts = { path = "UI/Fonts" }
-UI_Icons = { path = "UI/Icons" }
-UI_Interaction = { path = "UI/Interaction" }
-UI_Layout = { path = "UI/Layout" }
-UI_Material = { path = "UI/Material" }
-UI_Native = { path = "UI/Native" }
-UI_Native_Tray = { path = "UI/Native/Tray" }
-UI_Native_WebView = { path = "UI/Native/WebView" }
-UI_Prefabs = { path = "UI/Prefabs" }
-UI_Render = { path = "UI/Render" }
-UI_Scroll = { path = "UI/Scroll" }
-UI_Theme = { path = "UI/Theme" }
+# Each domain owns its immediate packages. Compilation follows imports
+# and each package's own dependencies.
+children = ["Core", "Crypto", "Data", "GPU", "Game", "Hardware", "Interop", "ML", "Media", "Net", "Scripting", "System", "Testing", "UI"]

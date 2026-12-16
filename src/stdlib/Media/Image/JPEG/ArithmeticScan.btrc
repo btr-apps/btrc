@@ -77,9 +77,9 @@ class JPEGArithmeticScan {
 			if (high == 0) {
 				plane.predictor += self.difference(plane);
 				if (plane.predictor < -2048 || plane.predictor > 2047) { throw "Invalid JPEG DC predictor"; }
-				plane.coefficients.set(base, plane.predictor * unit);
+				plane.scanWrite(base, plane.predictor * unit);
 			} else if (self.coder.fixedBit() != 0) {
-				plane.coefficients.set(base, plane.coefficients.get(base) | unit);
+				plane.scanWrite(base, plane.scanValue(base) | unit);
 			}
 			start = 1;
 		}
@@ -87,17 +87,17 @@ class JPEGArithmeticScan {
 		int oldEnd = start - 1;
 		if (high != 0) {
 			oldEnd = end;
-			while (oldEnd >= start && plane.coefficients.get(base + oldEnd) == 0) { oldEnd--; }
+			while (oldEnd >= start && plane.scanValue(base + oldEnd) == 0) { oldEnd--; }
 		}
 		int k = start;
 		while (k <= end) {
 			if (k > oldEnd && self.coder.decision(bins + 3 * (k - 1)) != 0) { break; }
 			while (true) {
 				var bin = 3 * (k - 1);
-				var value = plane.coefficients.get(base + k);
+				var value = plane.scanValue(base + k);
 				if (high != 0 && value != 0) {
 					if (self.coder.decision(bins + bin + 2) != 0) {
-						plane.coefficients.set(base + k, value + (value < 0 ? -unit : unit));
+						plane.scanWrite(base + k, value + (value < 0 ? -unit : unit));
 					}
 					break;
 				}
@@ -108,7 +108,7 @@ class JPEGArithmeticScan {
 						var x2 = k <= self.conditioning.ac[plane.acTable] ? 189 : 217;
 						absolute = self.magnitude(bins, bin + 2, bin + 2, x2);
 					}
-					plane.coefficients.set(base + k, (negative == 0 ? absolute : -absolute) * unit);
+					plane.scanWrite(base + k, (negative == 0 ? absolute : -absolute) * unit);
 					break;
 				}
 				k++;

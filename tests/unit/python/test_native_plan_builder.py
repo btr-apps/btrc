@@ -23,13 +23,13 @@ from src.compiler.python.abi.hosted import TargetRepository
 from src.compiler.python.artifacts.cache import CompilerGenerationPublisher, CompilerOutput
 from src.compiler.python.artifacts.publication import ArtifactPublisher, PublicationLock, PublishedArtifact
 from src.compiler.python.frontend.packages import NativeGeneratedUnit, NativeLinkPlan, PackageTarget
+from src.runtime.link_plan.direct_records import DirectRecords
 from src.runtime.link_plan.native_plan import (
     NativeBuildReport,
     NativePlanBuilder,
     NativePlanError,
     NativePlanReader,
     RuntimeObjects,
-    _DirectRecords,
     _PreludeAccelerator,
     main,
 )
@@ -973,7 +973,7 @@ def _settle(root: Path) -> None:
     for path in (root, *root.rglob("*")):
         status = path.lstat()
         for stamp in (status.st_mtime_ns, status.st_ctime_ns):
-            while _DirectRecords.may_postdate(stamp, time.time_ns()):
+            while DirectRecords.may_postdate(stamp, time.time_ns()):
                 assert time.monotonic() < deadline, path
                 time.sleep(0.02)
 

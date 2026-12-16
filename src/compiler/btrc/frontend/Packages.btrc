@@ -214,6 +214,9 @@ class FeNativeDeclaration {
 	public Vector<string> environments = [];
 	public FeNativeAuxiliaryExecutable? auxiliary = null;
 	public FeNativeToolkit? toolkit = null;
+	public Vector<string> abiAtomics = [];
+	public Vector<string> abiAliases = [];
+	public string abiSource = "";
 
 	public FeNativeDeclaration(string kind, string packageName, string value, string detail, string language, string standard, Vector<string> operatingSystems, Vector<string> architectures, Vector<string> modules) {
 		self.kind = kind;
@@ -287,6 +290,22 @@ class FeNativeVariadicBinding {
 	public FeNativeVariadicBinding(string value, Vector<string> arguments) { self.value = value; self.arguments = arguments; }
 }
 
+class FeNativeRecordPropertyBinding {
+	public string alias;
+	public string result;
+	public string record;
+	public string output;
+	public string sizeParameter;
+	public string selector;
+	public string ownedFlag;
+	public Vector<string> presentFlags = [];
+	public Vector<string> presentValues = [];
+
+	public string identity() {
+		return f"{self.alias}:{self.result}:{self.record}:{self.output}:{self.sizeParameter}:{self.selector}:{self.ownedFlag}:" + Strings.join(self.presentFlags, ",") + ":" + Strings.join(self.presentValues, ",");
+	}
+}
+
 class FeNativeRecordSnapshotBinding {
 	public string result;
 	public string owner;
@@ -354,6 +373,7 @@ class FeNativeBinding {
 	public Map<string, FeNativeCopiedInputBinding> copiedInputs = {};
 	public Map<string, FeNativeInitializerBinding> initializers = {};
 	public Vector<FeNativeRecordSnapshotBinding> recordSnapshots = [];
+	public Vector<FeNativeRecordPropertyBinding> recordProperties = [];
 	public Map<string, FeNativeCopiedResultBinding> copiedResults = {};
 	public Map<string, FeNativeVariadicBinding> variadicCalls = {};
 	public Map<string, FeNativeOutputOffsetBinding> outputOffsets = {};
@@ -363,6 +383,8 @@ class FeNativeBinding {
 	public string packageName;
 	public string module;
 	public string header;
+	public string sdkProjection = "";
+	public string policyDigest = "";
 	public string language;
 	public string standard;
 	public Vector<string> symbols;
@@ -408,6 +430,28 @@ class FeNativeBinding {
 	public Vector<FeNativeMacroWrapperBinding> macroWrappers = [];
 	public Vector<FeNativeVtableBinding> vtables = [];
 	public Vector<string> borrowedParameters;
+
+	/// Use the same immutable SDK inputs for every app sharing the module store.
+	class string cacheRoot() {
+		string root = Environment.get("BTRC_MODULE_CACHE_DIR", "");
+		if (root.isEmpty()) { root = Environment.get("BTRC_CACHE_DIR", ""); }
+		return root.isEmpty() ? PathTools.join(Environment.get("HOME", ""), ".cache/btrc") : root;
+	}
+
+	/* A target that never imports this module need not touch the cache. */
+	public void prepareHeader() {
+		if (self.sdkProjection.isEmpty()) { return; }
+		var opened = RegularFileSnapshot.open(self.header, (long long)self.sdkProjection.length);
+		if (opened.ok()) {
+			var file = opened.value();
+			var read = file.readExactAt(0LL, self.sdkProjection.length);
+			file.close();
+			if (read.ok() && read.value().matchesSlice(self.sdkProjection, 0, self.sdkProjection.length)) { return; }
+		}
+		if (FileSystem.mkdirp(PathTools.dirname(self.header), 0o700) != 0 || !FePackageFileStore().writeAtomically(self.header, self.sdkProjection, 0o600)) {
+			FePackageFailure.fail(f"cannot publish SDK projection '{self.header}'");
+		}
+	}
 
 	public FeNativeBinding(string packageName, string module, string header, string language, string standard, Vector<string> symbols, Vector<string> operatingSystems, Vector<string> architectures) {
 		self.packageName = packageName;
@@ -575,6 +619,8 @@ class FePackageNode {
 }
 
 class FeParsedPackageManifest {
+	public bool hasChildren = false;
+	public Vector<string> children = [];
 	public Vector<FeModuleProvider> providers;
 	public string name;
 	public Vector<FeManifestDependency> dependencies;
@@ -606,7 +652,18 @@ class FeParsedPackageManifest {
 	public Vector<string> exportPaths(string root) {
 		FeManifestBlock? fields = self.packageFields;
 		if (fields == null) { return []; }
-		return fields.modulePaths(root, "exports", true);
+		Vector<string> paths = fields.modulePaths(root, "exports", true);
+		for child in self.children {
+			string directory = PathTools.join(root, child);
+			if (Platform.isWindows()) { directory = directory.toLower(); }
+			for modulePath in paths {
+				if (FeSourcePathPolicy.rootOwns(Platform.isWindows() ? modulePath.toLower() : modulePath, directory)) {
+					string path = PathTools.join(root, "btrc.toml");
+					FePackageFailure.fail(f"package manifest '{path}' cannot export child module '{modulePath}'");
+				}
+			}
+		}
+		return paths;
 	}
 
 	public Vector<string> preludePaths(string root) {
@@ -737,6 +794,11 @@ class FeManifestBlock {
 		self.rememberInventoryName("copiedResultNames", name);
 	}
 
+	public void declareRecordProperty(string name) {
+		if (self.hasInventoryName("recordPropertyNames", name)) { FePackageFailure.fail(f"duplicate record-properties table '{name}'"); }
+		self.rememberInventoryName("recordPropertyNames", name);
+	}
+
 	public void declareRecordSnapshot(string name) {
 		if (self.hasInventoryName("recordSnapshotNames", name)) { FePackageFailure.fail(f"duplicate record-snapshots table '{name}'"); }
 		self.rememberInventoryName("recordSnapshotNames", name);
@@ -795,6 +857,7 @@ class FeManifestBlock {
 		if (self.isProvider()) { return key == "module" || key == "implementation" || key == "os" || key == "arch" || key == "env"; }
 		if (self.isBinding()) {
 			if (key.startsWith("record-snapshots.")) { return true; }
+			if (key.startsWith("record-properties.")) { return true; }
 			if (key.startsWith("owned-outputs.") || key.startsWith("status-results.")) { return true; }
 			if (key.startsWith("copied-outputs.") || key.startsWith("com-sinks.")) { return true; }
 			if (key.startsWith("output-offsets.")) { return true; }
@@ -803,7 +866,7 @@ class FeManifestBlock {
 			if (key.startsWith("string-views.")) { return true; }
 			if (key.startsWith("unmanaged-handles.")) { return true; }
 			if (key.startsWith("rename.") || key.startsWith("enums.") || key.startsWith("macro-wrappers.") || key.startsWith("vtables.")) { return true; }
-			if (key == "strip-prefix") { return true; }
+			if (key == "strip-prefix" || key == "sdk-header" || key.startsWith("constants.")) { return true; }
 			if (key == "main-thread-globals" || key == "error-outputs") { return true; }
 			if (key.startsWith("callbacks.")) { return true; }
 			if (key.startsWith("resources.") || key.startsWith("borrowed-results.") || key.startsWith("resource-parameters.") || key.startsWith("resource-results.") || key == "owned-results" || key == "borrowed-parameters" || key == "static-globals") { return true; }
@@ -815,8 +878,9 @@ class FeManifestBlock {
 		if (self.tableName == "native.sources") {
 			return key == "path" || key == "language" || key == "standard";
 		}
+		if (self.tableName == "native.abi-headers") { return key == "name" || key == "source" || key == "atomics" || key == "aliases"; }
 		if (self.tableName == "native.headers" || self.tableName == "native.include-directories") {
-			return key == "path";
+			return key == "path" || (self.tableName == "native.headers" && key == "dependency");
 		}
 		if (self.tableName == "native.defines") {
 			return key == "name" || key == "value";
@@ -866,6 +930,8 @@ class FeManifestBlock {
 		}
 		return true;
 	}
+
+	public Vector<string> childDirectories() { return self.stringArray("children", true); }
 
 	private Vector<string> stringArray(string key, bool ordered = false) {
 		Vector<string> values = [];
@@ -1591,6 +1657,59 @@ class FeManifestBlock {
 			aliases.put(alias, true); binding.ownedOutputResources.put(name, FeNativeResourceOutputBinding(resource, size, alias));
 		}
 		if (self.inventoryCount("ownedOutputNames") > 0 && (binding.language != "c" || binding.resources.length == 0)) { FePackageFailure.fail("owned-outputs requires declared C resources"); }
+	}
+
+	private Vector<string> propertyPath(string value, int count) {
+		var parts = Strings.split(value, ".");
+		if (parts.length != count) { FePackageFailure.fail("invalid record-properties path"); }
+		for part in parts { if (!self.identifier(part)) { FePackageFailure.fail("invalid record-properties path"); } }
+		return parts;
+	}
+
+	private void finishRecordProperties(FeNativeBinding binding) {
+		for key in self.fields {
+			if (!key.startsWith("record-properties.")) { continue; }
+			var parts = Strings.split(key, ".");
+			if (parts.length != 3 || !self.hasInventoryName("recordPropertyNames", parts.get(1)) ||
+				!["output", "size", "selector", "record", "result", "owned-flag", "present-flags", "present-values"].contains(parts.get(2))) { FePackageFailure.fail("invalid record-properties fields"); }
+		}
+		if (!self.hasInventory("recordPropertyNames")) { return; }
+		if (binding.language != "c") { FePackageFailure.fail("record-properties requires named C projections"); }
+		Map<string, bool> names = {};
+		for name in binding.symbols { names.put(name, true); }
+		var aliases = self.inventoryNames("recordPropertyNames");
+		aliases.sort();
+		for alias in aliases {
+			string prefix = "record-properties." + alias + ".";
+			var row = FeNativeRecordPropertyBinding();
+			row.alias = alias;
+			row.result = self.requiredText(prefix + "result");
+			row.record = self.requiredText(prefix + "record");
+			row.output = self.requiredText(prefix + "output");
+			row.sizeParameter = self.requiredText(prefix + "size");
+			row.selector = self.requiredText(prefix + "selector");
+			row.ownedFlag = self.requiredText(prefix + "owned-flag");
+			if (!self.identifier(row.result) || !self.identifier(row.sizeParameter) || names.has(alias) || names.has(row.result) || alias == row.result || !binding.symbols.contains(row.record)) { FePackageFailure.fail("record-properties requires a selected record and distinct alias and result"); }
+			names.put(alias, true); names.put(row.result, true);
+			var output = self.propertyPath(row.output, 2);
+			var selector = self.propertyPath(row.selector, 2);
+			var flag = self.propertyPath(row.ownedFlag, 2);
+			if (!binding.symbols.contains(output.get(0)) || !binding.symbols.contains(selector.get(1)) || !binding.symbols.contains(flag.get(1)) ||
+				output.get(1) == selector.get(0) || output.get(1) == row.sizeParameter || selector.get(0) == row.sizeParameter) { FePackageFailure.fail("record-properties requires selected constants and distinct SDK parameters"); }
+			row.presentFlags = self.stringArray(prefix + "present-flags");
+			row.presentValues = self.stringArray(prefix + "present-values");
+			Map<string, bool> guarded = {};
+			for rules in [row.presentFlags, row.presentValues] {
+				rules.sort();
+				for rule in rules {
+					var parts = self.propertyPath(rule, 3);
+					if (guarded.has(parts.get(0)) || !binding.symbols.contains(parts.get(2))) { FePackageFailure.fail("record-properties requires distinct fields and selected guard constants"); }
+					guarded.put(parts.get(0), true);
+				}
+			}
+			if (guarded.length == 0) { FePackageFailure.fail("record-properties requires reference presence guards"); }
+			binding.recordProperties.push(row);
+		}
 	}
 
 	private void finishRecordSnapshots(FeNativeBinding binding) {
@@ -2525,23 +2644,90 @@ class FeManifestBlock {
 		}
 	}
 
+	/* SDK constants may name a macro, optionally qualified by its typedef.
+	 * Accept identifiers only. The SDK and the reader supply every value. */
+	private string sdkProjection(Vector<string> symbols) {
+		Vector<string> aliases = [];
+		for key in self.fields.keys() {
+			if (key.startsWith("constants.")) { aliases.push(key.substring(10, key.length - 10)); }
+		}
+		if (!self.fields.has("sdk-header")) {
+			if (aliases.length != 0) { FePackageFailure.fail(f"{self.context()}.constants requires sdk-header"); }
+			return "";
+		}
+		if (self.fields.has("header")) { FePackageFailure.fail(f"{self.context()} cannot combine header and sdk-header"); }
+		string name = self.requiredText("sdk-header", true);
+		if (name.isEmpty() || name.startsWith("/") || name.endsWith("/") || name.contains("//")) { FePackageFailure.fail(f"{self.context()}.sdk-header must be a relative SDK include name"); }
+		for part in Strings.split(name, "/") {
+			if (part == "." || part == ".." || !self.nativeName(part)) { FePackageFailure.fail(f"{self.context()}.sdk-header must be a relative SDK include name"); }
+		}
+		Vector<string> lines = ["#pragma once", "#include <" + name + ">"];
+		aliases.sortBy((string left, string right) => Strings.lessThan(left, right));
+		for alias in aliases {
+			var parts = Strings.split(self.requiredText("constants." + alias, true), ":");
+			bool valid = self.identifier(alias) && parts.length == 2;
+			for part in parts { if (!self.identifier(part)) { valid = false; } }
+			if (!valid) { FePackageFailure.fail(f"{self.context()}.constants must map identifiers to TYPE:NAME"); }
+			if (symbols.contains(alias)) { FePackageFailure.fail(f"{self.context()}.symbols contains a duplicate value"); }
+			symbols.push(alias);
+			lines.push("static const " + parts.get(0) + " " + alias + " = " + parts.get(1) + ";");
+		}
+		symbols.sortBy((string left, string right) => Strings.lessThan(left, right));
+		return Strings.join(lines, "\n") + "\n";
+	}
+
+	/* A header read cannot see ownership, renames, effects or callback
+	 * policy. Frame this binding alone, including ordered and empty tables. */
+	private string bindingPolicy(string packageName) {
+		var stamp = StringBuilder();
+		stamp.append("native-binding-v1:" + Strings.fromInt(packageName.length) + ":" + packageName);
+		stamp.append(Strings.fromInt(self.fields.length) + ":");
+		for name in self.fields {
+			string value = self.fields.get(name);
+			stamp.append(Strings.fromInt(name.length) + ":" + name);
+			stamp.append(Strings.fromInt(value.length) + ":" + value);
+		}
+		var tables = self.inventories;
+		if (tables != null) {
+			for kind in tables.keys().sorted() {
+				stamp.append(Strings.fromInt(kind.length) + ":" + kind);
+				var names = tables.get(kind);
+				stamp.append(Strings.fromInt(names.length) + ":");
+				for name in names { stamp.append(Strings.fromInt(name.length) + ":" + name); }
+			}
+		}
+		return SHA256.digest(stamp.toString());
+	}
+
 	public FeNativeBinding finishBinding(string root, string packageName) {
-		if (self.javaBinding()) { return self.finishJavaBinding(root, packageName); }
+		if (self.javaBinding()) {
+			var java = self.finishJavaBinding(root, packageName);
+			java.policyDigest = self.bindingPolicy(packageName);
+			return java;
+		}
 		self.validateFields();
 		if (!self.moduleName(self.requiredText("module"))) { FePackageFailure.fail(f"{self.context()}.module must be a dotted module name"); }
 		Vector<string> modules = self.modulePaths(root);
 		FeTargetSelector selector = self.targetSelector();
 		Vector<string> boundModules = [self.requiredText("module")];
 		self.requirePlatformDirectories(boundModules, selector);
-		string header = self.packagePath(root, "header", false);
 		Vector<string> symbols = self.stringArray("symbols");
+		string projection = self.sdkProjection(symbols);
+		string header = "";
+		if (projection.isEmpty()) { header = self.packagePath(root, "header", false); }
+		else {
+			string cache = FeNativeBinding.cacheRoot();
+			header = PathTools.join(PathTools.absolute(cache), "native-projections-v1/" + SHA256.digest(projection) + ".h");
+		}
 		if (symbols.length == 0) { FePackageFailure.fail(f"{self.context()}.symbols must be a non-empty array of qualified native names"); }
 		string language = self.requiredText("language");
 		for symbol in symbols { if (!self.nativeSymbol(symbol, language)) { FePackageFailure.fail(f"{self.context()}.symbols must be a non-empty array of qualified native names"); } }
 		string standard = self.requiredText("standard");
 		self.validateLanguage(language, standard);
 		var binding = FeNativeBinding(packageName, modules.get(0), header, language, standard, symbols, selector.operatingSystems, selector.architectures);
+		binding.policyDigest = self.bindingPolicy(packageName);
 		binding.environments = selector.environments;
+		binding.sdkProjection = projection;
 		self.finishResources(binding);
 		self.finishUnmanagedHandles(binding);
 		self.finishOwnedOutputs(binding);
@@ -2558,6 +2744,7 @@ class FeManifestBlock {
 		self.finishCallbacks(binding);
 		self.finishStringViews(binding);
 		self.finishRecordSnapshots(binding);
+		self.finishRecordProperties(binding);
 		binding.mainThreadGlobals = self.stringArray("main-thread-globals");
 		binding.staticGlobals = self.stringArray("static-globals");
 		for key in self.fields.keys() {
@@ -2567,7 +2754,8 @@ class FeManifestBlock {
 			string position = key.substring(prefix.length, key.length - prefix.length);
 			string resource = self.requiredText(key);
 			var parts = Strings.split(position, ".");
-			if (language != "c" || !binding.resources.has(resource) || parts.length != (parameter ? 2 : 1) || !symbols.contains(parts.get(0)) || (parameter && !self.identifier(parts.get(1)))) { FePackageFailure.fail("resource projections must map selected native positions to declared C resources"); }
+			bool valid = language == "objective-c" ? self.identifier(resource) : language == "c" && binding.resources.has(resource);
+			if (!valid || parts.length != (parameter ? 2 : 1) || !symbols.contains(parts.get(0)) || (parameter && !self.identifier(parts.get(1)))) { FePackageFailure.fail("resource projections must map selected native positions to declared C resources"); }
 			if (parameter) { binding.resourceParameters.put(position, resource); }
 			else { binding.resourceResults.put(position, resource); }
 		}
@@ -2912,7 +3100,31 @@ class FeManifestBlock {
 			} else { self.validateLanguage(language, standard); }
 			return self.selected(FeNativeDeclaration("source", packageName, self.packagePath(root, "path", false), "", language, standard, operatingSystems, architectures, modules), selector);
 		}
+		if (self.tableName == "native.abi-headers") {
+			string name = self.requiredText("name");
+			string source = self.requiredText("source");
+			if (!self.identifier(name)) { FePackageFailure.fail(f"{self.context()}.name must be an ASCII identifier"); }
+			if (!self.moduleName(source)) { FePackageFailure.fail(f"{self.context()}.source must name an imported module"); }
+			var header = FeNativeDeclaration("abi-header", packageName, name, source, "", "", operatingSystems, architectures, modules);
+			header.abiAtomics = self.stringArray("atomics", true);
+			header.abiAliases = self.stringArray("aliases", true);
+			return self.selected(header, selector);
+		}
 		if (self.tableName == "native.headers") {
+			if (self.fields.has("dependency")) {
+				string alias = self.requiredText("dependency");
+				if (!self.identifier(alias)) { FePackageFailure.fail(f"{self.context()}.dependency must be an ASCII identifier"); }
+				string relative = self.requiredText("path");
+				string lower = relative.toLower();
+				bool valid = lower.endsWith(".h") || lower.endsWith(".hh") || lower.endsWith(".hpp") || lower.endsWith(".hxx") || lower.endsWith(".inc");
+				for part in Strings.split(relative, "/") {
+					if (part.isEmpty() || part == "." || part == "..") { valid = false; }
+				}
+				if (!valid || relative.startsWith("/") || relative.indexOf("//") >= 0 || relative.indexOf("\\") >= 0 || relative.indexOf(":") >= 0) {
+					FePackageFailure.fail(f"{self.context()}.path must name a portable dependency header");
+				}
+				return self.selected(FeNativeDeclaration("header-import", packageName, relative, alias, "", "", operatingSystems, architectures, modules), selector);
+			}
 			return self.selected(FeNativeDeclaration("header", packageName, self.packagePath(root, "path", false), "", "", "", operatingSystems, architectures, modules), selector);
 		}
 		if (self.tableName == "native.include-directories") {
@@ -3021,7 +3233,7 @@ class FePackageManifestParser {
 		return FeManifestDependency(alias, path, git, revision);
 	}
 
-	private bool nativeTable(string name) { return name == "native.sources" || name == "native.headers" || name == "native.include-directories" || name == "native.defines" || name == "native.frameworks" || name == "native.pkg-config" || name == "native.libraries" || name == "native.bindings" || name == "native.auxiliary-executables" || name == "native.toolkits"; }
+	private bool nativeTable(string name) { return name == "native.sources" || name == "native.abi-headers" || name == "native.headers" || name == "native.include-directories" || name == "native.defines" || name == "native.frameworks" || name == "native.pkg-config" || name == "native.libraries" || name == "native.bindings" || name == "native.auxiliary-executables" || name == "native.toolkits"; }
 
 	/* Library.TOML throws on a malformed basic string. A manifest is user
 	 * input, so that becomes a package failure, as tomllib's decode error does
@@ -3078,6 +3290,7 @@ class FePackageManifestParser {
 		FeManifestBlock? block = null;
 		var packageFields = FeManifestBlock("package", self.manifestPath);
 		bool restrictedExports = false;
+		bool hasChildren = false;
 		bool dspOnly = false;
 		bool sawDspOnly = false;
 		bool sawVersion = false;
@@ -3139,6 +3352,12 @@ class FePackageManifestParser {
 					for component in Strings.split(parts.get(0), "::") { if (!self.identifier(component)) { selectedName = false; } }
 					if (block == null || !block.isBinding() || !selectedName || (parts.length != 1 && !(parts.length == 3 && parts.get(1) == "copied-inputs" && self.identifier(parts.get(2))))) { FePackageFailure.fail("initializers requires a preceding native binding and selected function table"); }
 					block.declareInitializer(name); section = initializerPrefix + name; continue;
+				}
+				string propertyPrefix = "native.bindings.record-properties.";
+				if (table.startsWith(propertyPrefix)) {
+					string name = TOML.unquote(table.substring(propertyPrefix.length, table.length - propertyPrefix.length));
+					if (block == null || !block.isBinding() || !self.identifier(name)) { FePackageFailure.fail("record-properties requires named C projections"); }
+					block.declareRecordProperty(name); section = propertyPrefix + name; continue;
 				}
 				string snapshotPrefix = "native.bindings.record-snapshots.";
 				if (table.startsWith(snapshotPrefix)) {
@@ -3301,7 +3520,7 @@ class FePackageManifestParser {
 					section = "native.bindings.resources." + name + subsection;
 					continue;
 				}
-				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results" || table == "native.bindings.rename") {
+				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results" || table == "native.bindings.rename" || table == "native.bindings.constants") {
 					if (block == null || !block.isBinding() || section == table) { FePackageFailure.fail("object-fields requires a preceding native binding"); }
 					section = table;
 					continue;
@@ -3337,9 +3556,10 @@ class FePackageManifestParser {
 				}
 				sawVersion = true;
 			} else if (section == "package") {
-				if (key == "exports" || key == "prelude") {
+				if (key == "exports" || key == "prelude" || key == "children") {
 					packageFields.set(key, raw);
 					if (key == "exports") { restrictedExports = true; }
+					if (key == "children") { hasChildren = true; }
 					continue;
 				}
 				if (key == "dsp_only") {
@@ -3367,12 +3587,10 @@ class FePackageManifestParser {
 			} else if (section == "dependencies") {
 				dependencies.push(self.dependency(key, raw));
 			} else {
-				string prefix = section.startsWith("native.bindings.copied-results.") || section.startsWith("native.bindings.resources.") || section.startsWith("native.bindings.callbacks.") || section.startsWith("native.bindings.string-views.") || section.startsWith("native.bindings.owned-outputs.") || section.startsWith("native.bindings.output-offsets.") || section.startsWith("native.bindings.variadic-calls.") || section.startsWith("native.bindings.unmanaged-handles.") ? section.substring(16, section.length - 16) + "." : section == "native.bindings.object-fields" ? "object-fields." : section == "native.bindings.borrowed-results" ? "borrowed-results." : section == "native.bindings.resource-parameters" ? "resource-parameters." : section == "native.bindings.resource-results" ? "resource-results." : section == "native.bindings.status-results" ? "status-results." : "";
-				if (section.startsWith("native.bindings.record-snapshots.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section.startsWith("native.bindings.initializers.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section.startsWith("native.bindings.copied-inputs.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section.startsWith("native.bindings.copied-outputs.") || section.startsWith("native.bindings.com-sinks.") || section.startsWith("native.bindings.natives.") || section.startsWith("native.bindings.classes.") || section.startsWith("native.bindings.enums.") || section.startsWith("native.bindings.macro-wrappers.") || section.startsWith("native.bindings.vtables.")) { prefix = section.substring(16, section.length - 16) + "."; }
-				if (section == "native.bindings.rename") { prefix = "rename."; }
+				// Table parsing above already validated and normalized the section.
+				// Nested properties retain their full path within this binding.
+				string root = "native.bindings.";
+				string prefix = section.startsWith(root) ? section.substring(root.length, section.length - root.length) + "." : "";
 				if (block == null) { FePackageFailure.fail(f"package manifest '{self.manifestPath}' field '{key}' requires a preceding native binding"); }
 				block.set(prefix + TOML.unquote(key), raw);
 			}
@@ -3399,6 +3617,16 @@ class FePackageManifestParser {
 		}
 		Vector<FeNativeDeclaration> none = [];
 		FeParsedPackageManifest parsed = FeParsedPackageManifest(packageName, dependencies, none);
+		parsed.hasChildren = hasChildren;
+		if (hasChildren) {
+			Map<string, bool> seen = {};
+			parsed.children = packageFields.childDirectories();
+			for child in parsed.children {
+				if (!self.identifier(child)) { FePackageFailure.fail(f"package manifest '{self.manifestPath}' package.children must be an ASCII identifier"); }
+				if (seen.has(child)) { FePackageFailure.fail(f"package manifest '{self.manifestPath}' package.children duplicates child '{child}'"); }
+				seen.put(child, true);
+			}
+		}
 		parsed.restrictedExports = restrictedExports;
 		parsed.dspOnly = dspOnly;
 		parsed.nativeBlocks = nativeBlocks;
@@ -3450,7 +3678,7 @@ class FePackageManifestParser {
 		parsed.providers = providers;
 		FeManifestBlock? packageFields = parsed.packageFields;
 		if (packageFields != null) {
-			parsed.exportedModules = packageFields.modulePaths(self.root, "exports", true);
+			parsed.exportedModules = parsed.exportPaths(self.root);
 			parsed.preludeModules = packageFields.modulePaths(self.root, "prelude", true);
 		}
 		for item in nativeDeclarations {
@@ -3640,6 +3868,125 @@ class FeNativeGeneratedUnit {
 	}
 }
 
+class FeStdlibPackage {
+	public string root;
+	public string path;
+	public string source;
+	public FeParsedPackageManifest manifest;
+	public Map<string, string> dependencies = {};
+
+	public FeStdlibPackage(string root, string path, string source, FeParsedPackageManifest manifest) {
+		self.root = root;
+		self.path = path;
+		self.source = source;
+		self.manifest = manifest;
+	}
+
+	public FePackageNode node(bool hashManifest = true) {
+		Vector<FeNativeDeclaration> none = [];
+		return FePackageNode(self.manifest.name, self.root, self.dependencies, self.root, hashManifest ? SHA256.digest(self.source) : "", none);
+	}
+}
+
+/* First enumerate ownership, then follow only dependency edges. A code-bearing
+ * parent can own a child that imports it without creating a build cycle. */
+class FeStdlibComposition {
+	private string root;
+	private FeSourceFileReader sourceFiles;
+	private FeSourcePathPolicy paths = FeSourcePathPolicy();
+	private Map<string, FeStdlibPackage> byRoot = {};
+	private Map<string, bool> visiting = {};
+	private Map<string, bool> finished = {};
+	private Vector<FeStdlibPackage> ordered = [];
+
+	public FeStdlibComposition(string root, FeSourceFileReader sourceFiles) {
+		self.root = FeCanonicalPath.absolute(root);
+		self.sourceFiles = sourceFiles;
+	}
+
+	private string targetRoot(string directory, FeManifestDependency dependency) {
+		if (dependency.path.isEmpty()) { FePackageFailure.fail(f"stdlib dependency '{dependency.alias}' must be a path package inside the stdlib"); }
+		string target = FeCanonicalPath.absolute(PathTools.join(directory, dependency.path));
+		if (!self.paths.identity(target).startsWith(self.paths.identity(self.root) + "/")) {
+			FePackageFailure.fail(f"stdlib dependency '{dependency.alias}' must stay inside the stdlib tree");
+		}
+		return target;
+	}
+
+	private void visit(FeStdlibPackage package) {
+		if (self.visiting.has(package.root)) { FePackageFailure.fail(f"stdlib package dependency cycle through '{package.path}'"); }
+		if (self.finished.has(package.root)) { return; }
+		self.visiting.put(package.root, true);
+		for dependency in package.manifest.dependencies {
+			string target = self.targetRoot(package.root, dependency);
+			string key = self.paths.identity(target);
+			if (!self.byRoot.has(key)) { FePackageFailure.fail(f"stdlib dependency '{dependency.alias}' in '{package.path}' targets unowned package '{target}'"); }
+			FeStdlibPackage provider = self.byRoot.get(key);
+			self.visit(provider);
+			package.dependencies.put(dependency.alias, provider.manifest.name);
+		}
+		self.visiting.remove(package.root);
+		self.finished.put(package.root, true);
+		self.ordered.push(package);
+	}
+
+	public Vector<FeStdlibPackage> load(bool requireStdlib = true) {
+		Vector<string> pending = [self.root];
+		Vector<FeStdlibPackage> packages = [];
+		Map<string, string> roots = {};
+		bool composed = false;
+		for (int index = 0; index < pending.length; index++) {
+			string directory = pending.get(index);
+			string key = self.paths.identity(directory);
+			if (self.byRoot.has(key)) {
+				if (composed) { FePackageFailure.fail(f"duplicate stdlib child ownership of '{directory}'"); }
+				continue;
+			}
+			string path = PathTools.join(directory, "btrc.toml");
+			string source = self.sourceFiles.readRequired(path);
+			FeParsedPackageManifest manifest = FePackageManifestParser(source, path, directory).parse(true);
+			string name = manifest.name;
+			if (directory == self.root) {
+				composed = manifest.hasChildren;
+				if ((composed || requireStdlib) && name != "btrc_stdlib_runtime") { FePackageFailure.fail("stdlib manifest must declare btrc_stdlib_runtime"); }
+			} else if ((composed || requireStdlib) && !name.startsWith("btrc_stdlib_")) {
+				FePackageFailure.fail(f"stdlib group '{directory}' must declare a btrc_stdlib_ package identity");
+			}
+			if (roots.has(name)) { FePackageFailure.fail(f"duplicate stdlib package identity '{name}' in '{roots.get(name)}' and '{directory}'"); }
+			roots.put(name, directory);
+			for child in manifest.children {
+				string target = PathTools.join(directory, child);
+				string childPath = PathTools.join(target, "btrc.toml");
+				if (FileSystem.isSymlink(target) || FileSystem.isSymlink(childPath)) { FePackageFailure.fail(f"stdlib child '{target}' must be a direct, non-symlink package"); }
+				if (!FileSystem.isFile(childPath)) { FePackageFailure.fail(f"stdlib child '{target}' is missing btrc.toml"); }
+				pending.push(target);
+			}
+			if (!composed) {
+				for dependency in manifest.dependencies { pending.push(self.targetRoot(directory, dependency)); }
+			}
+			FeStdlibPackage package = FeStdlibPackage(directory, path, source, manifest);
+			self.byRoot.put(key, package);
+			packages.push(package);
+		}
+		for package in packages { self.visit(package); }
+		return self.ordered;
+	}
+
+	/* A direct Library.* facade lookup must not bypass the ownership tree. */
+	public void checkOwners(Vector<string> sources) {
+		if (!self.byRoot.get(self.paths.identity(self.root)).manifest.hasChildren) { return; }
+		FePackageImportPolicy policy = FePackageImportPolicy();
+		string prefix = self.paths.identity(self.root) + "/";
+		for source in sources {
+			if (!self.paths.identity(source).startsWith(prefix)) { continue; }
+			string owner = policy.manifestOf(source);
+			if (owner.isEmpty() || !self.byRoot.has(self.paths.identity(PathTools.dirname(owner)))) {
+				FePackageFailure.fail(f"stdlib source '{source}' belongs to an unowned package");
+			}
+		}
+	}
+}
+
 class FeNativeLinkPlan {
 	public FePackageTarget target;
 	public Vector<FePackageNode> packages;
@@ -3769,6 +4116,88 @@ class FeNativeLinkPlan {
 		return reached;
 	}
 
+	/* A direct header request adds one package edge and the selected file.
+	 * Never activate the owner's modules, bindings or implementation. */
+	private void projectHeaders(Vector<FeNativeDeclaration> requests, Vector<FeNativeDeclaration> selected, Map<string, bool> reached, Map<string, bool> owners, Map<string, bool> edges) {
+		Map<string, FePackageNode> packages = {};
+		for package in self.packages { packages.put(package.name, package); }
+		Map<string, bool> consumers = {};
+		Map<string, string> published = {};
+		for item in selected {
+			if (!item.selectedFor(self.target)) { continue; }
+			if (item.kind == "source" && item.language != "rc") { consumers.put(item.packageName, true); }
+			if (item.kind == "header") { published.put(PathTools.dirname(item.value), ""); }
+			if (item.kind == "include-directory") { published.put(item.value, ""); }
+		}
+		Map<string, bool> names = {};
+		Map<string, Map<string, bool>> directories = {};
+		Vector<string> order = [];
+		Vector<string> unrestricted = [];
+		string os = self.target.operatingSystem;
+		requests.sortBy((FeNativeDeclaration left, FeNativeDeclaration right) => Strings.lessThan(left.sortKey(), right.sortKey()));
+		for request in requests {
+			FePackageNode consumer = packages.get(request.packageName);
+			string alias = request.detail;
+			string relative = request.value;
+			string context = f"native header '{consumer.name}:{alias}/{relative}'";
+			if (!consumer.dependencies.has(alias) || !packages.has(consumer.dependencies.get(alias))) {
+				FePackageFailure.fail(f"{context} requires a direct package dependency");
+			}
+			if (!consumers.has(consumer.name)) { FePackageFailure.fail(f"{context} requires a selected native source"); }
+			FePackageNode owner = packages.get(consumer.dependencies.get(alias));
+			bool isolated = !reached.has(owner.name) && owner.dependencies.length == 0 && owner.bindings.length == 0 && owner.exportedModules.length == 0;
+			string path = PathTools.join(owner.root, relative.replace("/", Platform.pathSeparator()));
+			int matches = 0;
+			for item in owner.nativeDeclarations {
+				if (item.kind != "header" || item.modules.length > 0) { isolated = false; }
+				if (item.value == path && item.selectedFor(self.target)) { matches++; }
+			}
+			if (!isolated) { FePackageFailure.fail(f"{context} requires a header-only dependency"); }
+			if (matches != 1 || FeCanonicalPath.absolute(path) != path) {
+				FePackageFailure.fail(f"{context} requires exactly one selected owner declaration");
+			}
+			string basename = PathTools.basename(path);
+			string name = consumer.name + "\x1f" + ((os == "windows" || os == "macos" || os == "ios") ? basename.toLower() : basename);
+			string directory = PathTools.dirname(path);
+			string parent = directory;
+			while (parent != owner.root) {
+				string ancestor = PathTools.dirname(parent);
+				if (ancestor == parent || FileSystem.exists(PathTools.join(parent, "btrc.toml"))) {
+					FePackageFailure.fail(f"{context} crosses a nested package boundary");
+				}
+				parent = ancestor;
+			}
+			if (names.has(name) || (published.has(directory) && published.get(directory) != owner.name)) {
+				FePackageFailure.fail(f"{context} has ambiguous ownership");
+			}
+			names.put(name, true);
+			published.put(directory, owner.name);
+			string key = consumer.name + "\x1f" + directory;
+			if (!directories.has(key)) {
+				Map<string, bool> entries = {};
+				directories.put(key, entries);
+				order.push(key);
+			}
+			directories.get(key).put(basename, true);
+			owners.put(owner.name, true);
+			edges.put(consumer.name + "\x1f" + alias, true);
+			selected.push(FeNativeDeclaration("header", owner.name, path, consumer.name, "", "", unrestricted, unrestricted, unrestricted));
+		}
+		/* A scoped include directory must not expose undeclared siblings. */
+		for key in order {
+			int separator = key.indexOf("\x1f");
+			string consumer = key.substring(0, separator);
+			string directory = key.substring(separator + 1, key.length - separator - 1);
+			Map<string, bool> allowed = directories.get(key);
+			Vector<string> children = FileSystem.listDir(directory);
+			bool exact = children.length == allowed.length;
+			for child in children {
+				if (!allowed.has(child)) { exact = false; break; }
+			}
+			if (!exact) { FePackageFailure.fail(f"native header directory '{directory}' is not isolated for '{consumer}'"); }
+		}
+	}
+
 	public void restrictToSources(Vector<string> sourcePaths) {
 		FeSourcePathPolicy sourcePolicy = FeSourcePathPolicy();
 		Map<string, bool> reached = FeNativeLinkPlan.reachedPackages(self.packages, sourcePaths);
@@ -3778,20 +4207,34 @@ class FeNativeLinkPlan {
 			sources.put(sourcePolicy.identity(sourcePaths.get(sourceIndex)), true);
 			sourceIndex++;
 		}
-		int packageIndex = 0;
-
+		Vector<FeNativeDeclaration> selectedDeclarations = [];
+		Vector<FeNativeDeclaration> requests = [];
+		for declaration in self.declarations {
+			if (!reached.has(declaration.packageName)) { continue; }
+			bool moduleReached = declaration.modules.length == 0;
+			for module in declaration.modules {
+				if (sources.has(sourcePolicy.identity(module))) { moduleReached = true; break; }
+			}
+			if (!moduleReached) { continue; }
+			if (declaration.kind == "header-import") {
+				if (declaration.selectedFor(self.target)) { requests.push(declaration); }
+			} else { selectedDeclarations.push(declaration); }
+		}
+		Map<string, bool> owners = {};
+		Map<string, bool> edges = {};
+		if (requests.length > 0) { self.projectHeaders(requests, selectedDeclarations, reached, owners, edges); }
 		Vector<FePackageNode> selectedPackages = [];
-		packageIndex = 0;
+		int packageIndex = 0;
 		while (packageIndex < self.packages.length) {
 			FePackageNode package = self.packages.get(packageIndex);
-			if (reached.has(package.name)) {
+			if (reached.has(package.name) || owners.has(package.name)) {
 				Map<string, string> dependencies = {};
 				Vector<string> aliases = package.dependencies.keys();
 				int aliasIndex = 0;
 				while (aliasIndex < aliases.length) {
 					string alias = aliases.get(aliasIndex);
 					string target = package.dependencies.get(alias);
-					if (reached.has(target)) {
+					if (reached.has(target) || edges.has(package.name + "\x1f" + alias)) {
 						dependencies.put(alias, target);
 					}
 					aliasIndex++;
@@ -3805,40 +4248,21 @@ class FeNativeLinkPlan {
 			packageIndex++;
 		}
 
-		Vector<FeNativeDeclaration> selectedDeclarations = [];
-		int declarationIndex = 0;
-		while (declarationIndex < self.declarations.length) {
-			FeNativeDeclaration declaration = self.declarations.get(declarationIndex);
-			bool moduleReached = declaration.modules.length == 0;
-			int moduleIndex = 0;
-			while (moduleIndex < declaration.modules.length) {
-				if (sources.has(sourcePolicy.identity(declaration.modules.get(moduleIndex)))) {
-					moduleReached = true;
-				}
-				moduleIndex++;
-			}
-			if (reached.has(declaration.packageName) && moduleReached) {
-				selectedDeclarations.push(declaration);
-			}
-			declarationIndex++;
-		}
 		self.packages = selectedPackages;
 		self.declarations = selectedDeclarations;
 	}
 
-	/* The stdlib root manifest names btrc_stdlib_runtime and depends only on path packages
-	 * inside the stdlib tree, one per group folder; every package in that graph carries a
-	 * reserved btrc_stdlib_ identity and keeps its native metadata beside its modules. */
 	public void includeStdlib(string stdlibDirectory, Vector<string> sources, FeSourceFileReader sourceFiles) {
 		string root = FeCanonicalPath.absolute(stdlibDirectory);
-		string path = PathTools.join(root, "btrc.toml");
-		if (!FileSystem.exists(path)) { return; }
+		if (!FileSystem.exists(PathTools.join(root, "btrc.toml"))) { return; }
 		Vector<FePackageNode> libraryPackages = [];
-		Map<string, string> namesByRoot = {};
-		Vector<string> loading = [];
-		Map<string, FeParsedPackageManifest> manifestsByName = {};
-		Map<string, string> sourcesByName = {};
-		self.loadStdlibPackage(root, path, "", sourceFiles, libraryPackages, namesByRoot, loading, manifestsByName, sourcesByName);
+		Map<string, FeStdlibPackage> byName = {};
+		FeStdlibComposition composition = FeStdlibComposition(root, sourceFiles);
+		for group in composition.load() {
+			libraryPackages.push(group.node(false));
+			byName.put(group.manifest.name, group);
+		}
+		composition.checkOwners(sources);
 		BtrccPhaseTimer.mark("stdlib-manifests");
 		/* Only a package whose root owns one of the program's sources can
 		 * contribute native metadata (restrictToSources drops the rest), so
@@ -3846,11 +4270,11 @@ class FeNativeLinkPlan {
 		Map<string, bool> reached = FeNativeLinkPlan.reachedPackages(libraryPackages, sources);
 		for package in libraryPackages {
 			if (!reached.has(package.name)) { continue; }
-			FeParsedPackageManifest manifest = manifestsByName.get(package.name);
+			FeParsedPackageManifest manifest = byName.get(package.name).manifest;
 			manifest.ensureFinished();
 			package.nativeDeclarations = manifest.nativeDeclarations;
 			package.bindings = manifest.bindings;
-			package.manifestHash = SHA256.digest(sourcesByName.get(package.name));
+			package.manifestHash = SHA256.digest(byName.get(package.name).source);
 		}
 		BtrccPhaseTimer.mark("stdlib-finish");
 		Vector<FeNativeDeclaration> declarations = [];
@@ -3864,7 +4288,7 @@ class FeNativeLinkPlan {
 			if (!existing.name.startsWith("btrc_stdlib_")) { continue; }
 			for package in libraryPackages {
 				if (package.name != existing.name) { continue; }
-				if (package.manifestHash.isEmpty()) { package.manifestHash = SHA256.digest(sourcesByName.get(package.name)); }
+				if (package.manifestHash.isEmpty()) { package.manifestHash = SHA256.digest(byName.get(package.name).source); }
 				if (FeSourcePathPolicy().identity(existing.root) == FeSourcePathPolicy().identity(package.root) && existing.manifestHash == package.manifestHash) { existingNames.put(existing.name, true); break; }
 			}
 			if (existingNames.has(existing.name)) { continue; }
@@ -3872,36 +4296,6 @@ class FeNativeLinkPlan {
 		}
 		for package in selected.packages { if (!existingNames.has(package.name)) { self.packages.push(package); } }
 		for declaration in selected.declarations { if (!existingNames.has(declaration.packageName)) { self.declarations.push(declaration); } }
-	}
-
-	private string loadStdlibPackage(string root, string path, string alias, FeSourceFileReader sourceFiles, Vector<FePackageNode> packages, Map<string, string> namesByRoot, Vector<string> loading, Map<string, FeParsedPackageManifest> manifestsByName, Map<string, string> sourcesByName) {
-		string packageRoot = PathTools.dirname(path);
-		if (loading.contains(packageRoot)) { FePackageFailure.fail(f"stdlib package dependency cycle through '{path}'"); }
-		loading.push(packageRoot);
-		string source = sourceFiles.readRequired(path);
-		FeParsedPackageManifest manifest = FePackageManifestParser(source, path, packageRoot).parse(true);
-		if (alias.isEmpty() && manifest.name != "btrc_stdlib_runtime") { FePackageFailure.fail("stdlib manifest must declare btrc_stdlib_runtime"); }
-		if (!alias.isEmpty() && !manifest.name.startsWith("btrc_stdlib_")) { FePackageFailure.fail(f"stdlib group '{alias}' must declare a btrc_stdlib_ package identity"); }
-		for package in packages { if (package.name == manifest.name) { FePackageFailure.fail(f"duplicate stdlib package identity '{manifest.name}'"); } }
-		Map<string, string> dependencies = {};
-		for dependency in manifest.dependencies {
-			if (dependency.path.isEmpty()) { FePackageFailure.fail(f"stdlib dependency '{dependency.alias}' must be a path package inside the stdlib"); }
-			string targetRoot = FeCanonicalPath.absolute(PathTools.join(packageRoot, dependency.path));
-			/* Compare path identities: they use one separator and one case on
-			 * every host, where the native spelling on Windows does not. */
-			FeSourcePathPolicy identities = FeSourcePathPolicy();
-			if (!identities.identity(targetRoot).startsWith(identities.identity(root) + "/")) { FePackageFailure.fail(f"stdlib dependency '{dependency.alias}' must stay inside the stdlib tree"); }
-			string targetName = namesByRoot.has(targetRoot) ? namesByRoot.get(targetRoot) : self.loadStdlibPackage(root, PathTools.join(targetRoot, "btrc.toml"), dependency.alias, sourceFiles, packages, namesByRoot, loading, manifestsByName, sourcesByName);
-			dependencies.put(dependency.alias, targetName);
-		}
-		Vector<FeNativeDeclaration> none = [];
-		var package = FePackageNode(manifest.name, packageRoot, dependencies, packageRoot, "", none);
-		packages.push(package);
-		manifestsByName.put(manifest.name, manifest);
-		sourcesByName.put(manifest.name, source);
-		namesByRoot.put(packageRoot, manifest.name);
-		loading.pop();
-		return manifest.name;
 	}
 
 	private Vector<FeNativeDeclaration> selected(string kind) {
@@ -3925,6 +4319,7 @@ class FeNativeLinkPlan {
 		while (index < values.length) {
 			FeNativeDeclaration declaration = values.get(index);
 			JSONValue record = JSONValue.makeObject();
+			if (kind == "header" && !declaration.detail.isEmpty()) { record.set("consumer", JSONValue.makeString(declaration.detail)); }
 			record.set("package", JSONValue.makeString(declaration.packageName));
 			record.set("path", JSONValue.makeString(declaration.value));
 			result.push(record);
@@ -4261,6 +4656,18 @@ class FeNativeLinkPlan {
 			root.set("exports", exported);
 		}
 		root.set("frameworks", self.nameRecords("framework"));
+		var headers = self.selected("abi-header");
+		if (headers.length > 0) {
+			var generated = JSONValue.makeArray();
+			for header in headers {
+				var record = JSONValue.makeObject();
+				record.set("name", JSONValue.makeString(header.value));
+				record.set("package", JSONValue.makeString(header.packageName));
+				record.set("source", JSONValue.makeString(header.abiSource));
+				generated.push(record);
+			}
+			root.set("generated-headers", generated);
+		}
 		if (self.generatedUnits.length > 0) {
 			Vector<FeNativeGeneratedUnit> ordered = [];
 			for unit in self.generatedUnits { ordered.push(unit); }
@@ -4308,8 +4715,8 @@ class FeNativeLinkPlan {
 class FePackageFileStore {
 	public StagedFile? stage(string path, string content, int mode = 0o644, bool durable = true) { return FileSystem.stageText(path, content, mode, durable); }
 
-	public bool writeAtomically(string path, string content) {
-		var candidate = self.stage(path, content);
+	public bool writeAtomically(string path, string content, int mode = 0o644) {
+		var candidate = self.stage(path, content, mode);
 		if (candidate == null) { return false; }
 		var published = candidate.publish();
 		bool discarded = candidate.discard();
@@ -4645,6 +5052,7 @@ class FeResolvedPackages {
 
 class FePackageGraphResolver {
 	private FeSourceFileReader sourceFiles;
+	private bool composedRoot = false;
 	private Map<string, FePackageNode> nodesByRoot;
 	private Map<string, string> rootsByName;
 	private Map<string, bool> visiting;
@@ -4726,6 +5134,7 @@ class FePackageGraphResolver {
 		}
 		string source = self.sourceFiles.readRequired(manifestPath);
 		FeParsedPackageManifest manifest = FePackageManifestParser(source, manifestPath, canonical).parse();
+		if (canonical == lockRoot && manifest.name == "btrc_stdlib_runtime") { self.composedRoot = manifest.hasChildren; }
 		if (self.rootsByName.has(manifest.name) && self.rootsByName.get(manifest.name) != canonical) {
 			FePackageFailure.fail(f"package name '{manifest.name}' resolves to both " + f"'{self.rootsByName.get(manifest.name)}' and '{canonical}'");
 		}
@@ -4781,9 +5190,9 @@ class FePackageGraphResolver {
 		return selected;
 	}
 
-	public FeResolvedPackages resolveFor(string sourcePath, string targetValue) {
+	public FeResolvedPackages resolveFor(string sourcePath, string targetValue, bool bootstrapRuntime = false) {
 		FePackageTarget target = self.planTarget(targetValue);
-		string manifestPath = self.findManifest(sourcePath);
+		string manifestPath = bootstrapRuntime ? "" : self.findManifest(sourcePath);
 		if (manifestPath.isEmpty()) {
 			Map<string, FePackageNode> emptyNodes = {};
 			Vector<FePackageNode> emptyPackages = [];
@@ -4825,7 +5234,13 @@ class FePackageGraphResolver {
 			index++;
 		}
 		FeNativeLinkPlan plan = FeNativeLinkPlan(target, packages, declarations);
-		string lockPayload = lock.payload(root, rootPackage, packages);
+		/* Inventory all owned packages without making them importable or linked. */
+		Vector<FePackageNode> lockPackages = packages;
+		if (self.composedRoot) {
+			lockPackages = [];
+			for group in FeStdlibComposition(root, self.sourceFiles).load() { lockPackages.push(group.node()); }
+		}
+		string lockPayload = lock.payload(root, rootPackage, lockPackages);
 		if (!FileSystem.exists(lockPath) && lock.coveredByEnclosing(root)) { return FeResolvedPackages(true, manifestPath, rootPackage, nodes, plan); }
 		if (existingLock != lockPayload && !FePackageFileStore().writeAtomically(lockPath, lockPayload)) {
 			FePackageFailure.fail(f"cannot atomically publish package lock '{lockPath}'");

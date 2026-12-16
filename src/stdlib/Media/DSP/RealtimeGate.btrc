@@ -2,6 +2,7 @@
 //! Prepare coefficients on the control thread. One audio thread owns each
 //! state. Split blocks at parameter edits and advance once per audio frame.
 
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
@@ -53,6 +54,23 @@ struct RealtimeGateState {
 /// The gate opens at the high threshold and closes only after the signal
 /// has stayed below the lower threshold for the entire hold interval.
 class RealtimeGate {
+	class EffectPreset studioPreset() {
+		Vector<EffectControl> controls = [];
+		for (int i = 0; i < 6; i++) { controls.push(RealtimeGate.studioControl(i)); }
+		return EffectPreset(EffectModels.studioGate(), controls);
+	}
+
+	class EffectPreset pedalPreset() { return EffectPreset(EffectModels.pedalGate(), [RealtimeGate.pedalControl(0), RealtimeGate.pedalControl(1), RealtimeGate.pedalControl(2)]); }
+
+	/// Pedal thresholds are linear. Studio thresholds and hysteresis are in dB.
+	class struct RealtimeGateParams fromPreset(int sampleRate, EffectPreset preset, bool fast = false) {
+		if (preset.model() == EffectModels.pedalGate()) {
+			return RealtimeGate.pedal(sampleRate, preset.integer("threshold_permille"), preset.integer("attack_ms"), preset.integer("release_ms"));
+		}
+		preset.requireModel(EffectModels.studioGate());
+		return RealtimeGate.studio(sampleRate, preset.getParameter("threshold_db"), preset.getParameter("hysteresis_db"), preset.getParameter("attack_ms"), preset.getParameter("hold_ms"), preset.getParameter("release_ms"), preset.getParameter("range_db"), fast);
+	}
+
 	/// Controls in studio preset order. The floor glides in linear gain.
 	class EffectControl studioControl(int index) {
 		if (index == 0) { return EffectControl("threshold_db", "Threshold", "dB", -80.0f, 0.0f, -40.0f, 12.0f); }
@@ -70,6 +88,12 @@ class RealtimeGate {
 		if (sampleRate <= 0 || sampleRate > 768000) { throw "Invalid gate sample rate"; }
 		if (!(thresholdDb >= -80.0f && thresholdDb <= 0.0f && hysteresisDb >= 0.0f && hysteresisDb <= 18.0f && rangeDb >= -80.0f && rangeDb <= 0.0f)) { throw "Invalid gate levels"; }
 		if (!(attackMs >= 0.1f && attackMs <= 50.0f && holdMs >= 0.0f && holdMs <= 500.0f && releaseMs >= 5.0f && releaseMs <= 1000.0f)) { throw "Invalid gate timing"; }
+		return RealtimeGate.studioRealtime(sampleRate, thresholdDb, hysteresisDb, attackMs, holdMs, releaseMs, rangeDb, fast);
+	}
+
+	/// Use a validated sample rate and controls in the studio preset ranges.
+	@realtime
+	class struct RealtimeGateParams studioRealtime(int sampleRate, float thresholdDb, float hysteresisDb, float attackMs, float holdMs, float releaseMs, float rangeDb, bool fast = false) {
 		struct RealtimeGateParams p = {};
 		p.scale = fast ? GATE_FAST_DB : GATE_DB;
 		p.openThreshold = thresholdDb;
@@ -83,17 +107,32 @@ class RealtimeGate {
 		return p;
 	}
 
+	/// A linear detector threshold and integer detector times. Zero selects
+	/// the minimum time of one millisecond.
+	class EffectControl pedalControl(int index) {
+		if (index == 0) { return EffectControl("threshold_permille", "Threshold", "‰", 0.0f, 1000.0f, 30.0f, 0.0f, false, 1.0f); }
+		if (index == 1) { return EffectControl("attack_ms", "Attack", "ms", 0.0f, 5000.0f, 2.0f, 0.0f, false, 1.0f); }
+		if (index == 2) { return EffectControl("release_ms", "Release", "ms", 0.0f, 5000.0f, 80.0f, 0.0f, false, 1.0f); }
+		throw "Invalid pedal gate control";
+	}
+
 	/// Linear peak gate. The lower threshold is half the upper threshold,
 	/// with a 60 ms hold and a 2 ms opening ramp. Detector times below
 	/// one millisecond use one millisecond.
 	class struct RealtimeGateParams pedal(int sampleRate, int thresholdPermille = 30, int attackMs = 2, int releaseMs = 80) {
 		if (sampleRate < 8000 || sampleRate > 768000 || thresholdPermille < 0 || thresholdPermille > 1000) { throw "Invalid pedal gate settings"; }
 		if (attackMs < 0 || attackMs > 5000 || releaseMs < 0 || releaseMs > 5000) { throw "Invalid pedal gate timing"; }
+		return RealtimeGate.pedalRealtime(sampleRate, thresholdPermille, attackMs, releaseMs);
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct RealtimeGateParams pedalRealtime(int sampleRate, int thresholdPermille, int attackMs, int releaseMs) {
 		struct RealtimeGateParams p = {};
 		p.scale = GATE_LINEAR;
 		p.openThreshold = (float)thresholdPermille / 1000.0f;
 		p.closeThreshold = p.openThreshold * 0.5f;
-		p.holdFrames = (60 * sampleRate + 999) / 1000;
+		p.holdFrames = (int)Math.ceilDouble(60.0 * (double)sampleRate / 1000.0);
 		p.detectorAttack = EffectControls.smoothingPole(sampleRate, (float)(attackMs < 1 ? 1 : attackMs));
 		p.detectorRelease = EffectControls.smoothingPole(sampleRate, (float)(releaseMs < 1 ? 1 : releaseMs));
 		p.gainAttack = EffectControls.smoothingPole(sampleRate, 2.0f);
@@ -129,17 +168,14 @@ class RealtimeGate {
 	@realtime
 	private class float follow(struct GateFollower* f, struct RealtimeGateParams* p, float level, float high, float low, float floorGain) {
 		float pole = level > f->envelope ? p->detectorAttack : p->detectorRelease;
-		f->envelope = pole * f->envelope + (1.0f - pole) * level;
-		if (f->envelope >= (f->open ? low : high)) {
-			f->open = true;
-			f->holdRemaining = p->holdFrames;
-		} else if (f->open) {
-			if (f->holdRemaining > 0) { f->holdRemaining--; }
-			else { f->open = false; }
-		}
+		f->envelope = dspPoleStep(f->envelope, level, pole);
+		struct DspGateLatch gate = {f->open ? 1 : 0, f->holdRemaining};
+		gate = dspGateStep(gate, f->envelope, high, low, p->holdFrames);
+		f->open = gate.isOpen != 0;
+		f->holdRemaining = gate.remaining;
 		float target = f->open ? 1.0f : floorGain;
 		pole = target > f->gain ? p->gainAttack : p->gainRelease;
-		float gain = pole * f->gain + (1.0f - pole) * target;
+		float gain = dspPoleStep(f->gain, target, pole);
 		if (p->scale != GATE_LINEAR) { gain = dspSanitizeSample(gain); }
 		f->gain = gain > 1.0f ? 1.0f : gain;
 		return f->gain;
@@ -147,11 +183,8 @@ class RealtimeGate {
 
 	@realtime
 	private class float clean(float x, GateLevelScale scale) {
-		if (x != x) { return 0.0f; }
-		if (scale == GATE_LINEAR) { return x < -4.0f ? -4.0f : (x > 4.0f ? 4.0f : x); }
-		if (scale == GATE_FAST_DB) { x = x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x); }
-		x = dspSanitizeSample(x);
-		return scale == GATE_DB ? (x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x)) : x;
+		if (scale == GATE_LINEAR) { return RealtimeEffectMath.pedalSample(x); }
+		return RealtimeEffectMath.studioSample(x, scale == GATE_FAST_DB);
 	}
 
 	// Keep decibel conversion out of the linear detector's sample loop.
@@ -229,13 +262,6 @@ class RealtimeGate {
 		if (s != null) { s->peakReductionDb = 0.0f; }
 	}
 
-	@realtime
-	private class float glide(float x, float target, struct RealtimeGateParams* p) {
-		float delta = target - x;
-		if (p->scale == GATE_DB && (delta == -1.0e-7f || delta == 1.0e-7f)) { return target; }
-		return EffectControls.smooth(x, target, p->smoothingPole);
-	}
-
 	/// Advance once for an external peak and apply the returned linear gain
 	/// to every linked channel. Supply zero after the key ends.
 	@realtime
@@ -252,9 +278,10 @@ class RealtimeGate {
 		}
 		struct RealtimeGateParams* p = &s->params;
 		s->primed = true;
-		s->openThreshold = RealtimeGate.glide(s->openThreshold, p->openThreshold, p);
-		s->closeThreshold = RealtimeGate.glide(s->closeThreshold, p->closeThreshold, p);
-		s->floorGain = RealtimeGate.glide(s->floorGain, p->floorGain, p);
+		bool inclusive = p->scale == GATE_DB;
+		s->openThreshold = EffectControls.smooth(s->openThreshold, p->openThreshold, p->smoothingPole, inclusive);
+		s->closeThreshold = EffectControls.smooth(s->closeThreshold, p->closeThreshold, p->smoothingPole, inclusive);
+		s->floorGain = EffectControls.smooth(s->floorGain, p->floorGain, p->smoothingPole, inclusive);
 		float key = RealtimeGate.clean(peak, p->scale);
 		float level = key < 0.0f ? -key : key;
 		if (p->scale != GATE_LINEAR) { level = RealtimeGate.levelDb(level, p->scale == GATE_FAST_DB); }

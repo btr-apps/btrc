@@ -201,9 +201,12 @@ class PortableEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImage
 				if (target != null) {
 					target.originalWidth = tiff.width;
 					target.originalHeight = tiff.height;
-					return EncodedImageSignature.decoded(tiff.decode(target.maxEdge).toRGBA8(true), encoded.length);
+					var display = target.storage(target.fitted(tiff.width, tiff.height), target.fitted(tiff.height, tiff.width));
+					if (display == null) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, encoded.length); }
+					tiff.decodeDisplayInto(display);
+					return EncodedImageSignature.decoded(display, encoded.length);
 				}
-				return EncodedImageSignature.decoded(tiff.decode().toRGBA8(true), encoded.length);
+				return EncodedImageSignature.decoded(tiff.decodeDisplay(), encoded.length);
 			} catch (string error) {
 				var status = error == "Unsupported TIFF layout" ? ENCODED_IMAGE_DECODE_UNSUPPORTED : self.failure(error);
 				return EncodedImageSignature.rejected(status, encoded.length);

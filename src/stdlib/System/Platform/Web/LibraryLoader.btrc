@@ -1,0 +1,6 @@
+//! The browser cannot load a host binary from a filesystem path.
+class LibraryLoader {
+	class void* load(string path) { return null; }
+	class void* lookup(void* handle, string name) { return null; }
+	class void unload(void* handle) {}
+}

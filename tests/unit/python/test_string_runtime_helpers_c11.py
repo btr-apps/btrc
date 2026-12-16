@@ -47,18 +47,23 @@ int main(void) {
 int main(void) { __btrc_string_shard_acquire(0); __btrc_string_shard_release(0); return 0; }
 """,
     "__btrc_string_registry_hash": """
-int main(void) { const char value = 0; return __btrc_string_hash(&value, 64) < 64 ? 0 : 1; }
+int main(void) { const char value = 0; return __btrc_string_registry_hash(&value, 64) < 64 ? 0 : 1; }
 """,
     "__btrc_string_registry_slot": """
 int main(void) { const char value = 0; return *__btrc_string_slot(&value) == NULL ? 0 : 1; }
 """,
-    "__btrc_string_registry_count": """
+    "__btrc_string_batch_state": """
 int main(void) { return 0; }
 """,
     "__btrc_string_registry_resize": """
 int main(void) {
+    __btrc_string_shard_resize(0, __BTRC_STRING_INLINE_BUCKETS);
+    if (__btrc_string_shards[0].buckets != NULL || __btrc_string_shards[0].bucket_count != 0) return 2;
+    __btrc_string_shard_resize(0, 97);
+    __btrc_string_entry** original = __btrc_string_shards[0].buckets;
     __btrc_string_shard_resize(0, 128);
-    bool valid = __btrc_string_shards[0].bucket_count == 128;
+    bool valid = __btrc_string_shards[0].bucket_count == 128
+        && original == __btrc_string_shards[0].buckets;
     free(__btrc_string_shards[0].buckets);
     return valid ? 0 : 1;
 }
@@ -108,8 +113,10 @@ def test_minimal_string_helper_root_is_warning_clean(tmp_path: Path, c_compiler:
     names = {helper.name for helper in helpers}
     if root == "__btrc_string_retain":
         assert "__btrc_string_registry" in names
-        assert "__btrc_string_registry_count" not in names
+        assert "__btrc_string_live_count" not in names
 
+    if root in {"__btrc_string_registry_slot", "__btrc_string_registry_resize"}:
+        assert "__btrc_string_registry_lock_state" not in names
     runtime = "\n\n".join(helper.c_source for helper in helpers)
     _compile_and_run(tmp_path, c_compiler, runtime, ROOT_PROGRAMS[root], root.removeprefix("__btrc_"))
 

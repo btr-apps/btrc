@@ -6,15 +6,18 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from src.compiler.python.application.modular import ModularSyntaxSnapshots, PrebuiltStdlib
 from src.compiler.python.application.modules import GroupLineNumbers
 from src.compiler.python.frontend.sources import CompilationGroups, ResolvedSource
 from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
 from src.compiler.python.syntax.ast.binary import AstBinaryWriter
 from src.compiler.python.syntax.ast.binary_schema import CONSTRUCTORS
+from src.compiler.python.syntax.ast.interface_file import VERSION as INTERFACE_VERSION
 from src.compiler.python.syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from src.compiler.python.syntax.ast.summary_file import MAGIC, VERSION, CallableSummary, SummaryFile
 
@@ -135,9 +138,12 @@ def _bad_indices():
 
     def pack(*rows, trailing=b""):
         names = bytes([len(rows)]) + b"".join(rows) + trailing
-        return InterfaceFile.container(b"BTRI", 1, (b"\x01\x01f", names, bytes(len(rows)), bytes(len(rows))))
+        return InterfaceFile.container(
+            b"BTRI", INTERFACE_VERSION, (b"\x01\x01f", names, bytes(len(rows)), bytes(len(rows)))
+        )
 
     return {
+        "prior-ast-version": b"BTRI\x02" + _interface()[5:],
         "truncated": _interface()[:-1],
         "null-kind": pack(row(kind=0)),
         "ordinal-gap": pack(row(ordinal=1)),
@@ -147,6 +153,42 @@ def _bad_indices():
         "positions": pack(row(position=2)),
         "trailing-index": pack(row(), trailing=b"\0"),
     }
+
+
+def test_complete_body_readers_reuse_verified_tables_and_reject_elided_snapshots():
+    program = Parser(Lexer("int answer() { return 42; }", "Answers.btrc").tokenize()).parse()
+    snapshots = ModularSyntaxSnapshots(pending={"full": InterfaceFile.write(program.declarations), "short": _interface()})
+    scan = SimpleNamespace(line_numbers=SimpleNamespace(merged=lambda group: lambda line: line + 5))
+
+    def read(key):
+        return PrebuiltStdlib.read_interface(None, scan, "Answers", key, PrebuiltStdlib.INTERFACE_KIND, None, snapshots)
+
+    assert read("short") is None
+    assert not snapshots.verified
+    first = read("full")
+    table = snapshots.verified["full"]
+    assert first[0].line == 6 and first[0].body.statements
+    first[0].body.statements.clear()
+    second = read("full")
+    assert snapshots.verified["full"] is table
+    assert second[0].line == 6 and second[0].body.statements
+    assert read("short") is None
+
+
+def test_reused_interface_index_keeps_fresh_nodes_markers_and_source_order():
+    index = InterfaceIndex(_interface(), line_map=lambda line: line + 3)
+    original_markers = {}
+    first = index.decode_all(original_markers)
+    first[1].members.clear()
+    first[2].name = "renamed"
+    assert index.lookup(*SECOND).name == "total"
+    next_markers = {}
+    second = index.decode_all(next_markers)
+    assert [(d.name, d.line) for d in second] == [("total", 4), ("Box", 5), ("total", 6)]
+    assert len(second[1].members) == 2
+    assert original_markers == {id(first[2].body): "defined"}
+    assert next_markers == {id(second[2].body): "defined"}
+    assert original_markers.keys().isdisjoint(next_markers)
 
 
 def test_interface_lookup_preserves_spans_templates_and_ordinals():
@@ -181,6 +223,26 @@ def _node_digest(index, key):
     writer.encode(node)
     parts = writer.string_table(), writer.nodes, writer.positions
     return " ".join(hashlib.sha256(data).hexdigest() for data in parts)
+
+
+def test_line_runs_resume_across_groups_and_unowned_input(tmp_path):
+    a, b, c = (str(tmp_path.resolve() / f"{name}.btrc") for name in "ABC")
+    groups = CompilationGroups(((a, b), (c,)))
+    paths = ("<prelude>", a, a, c, c, b, "<generated>", c, a, a, b)
+    rows = tuple((path, line) for line, path in enumerate(paths, 1))
+    numbers = GroupLineNumbers(ResolvedSource("", "", source_positions=rows), groups)
+    for owner in (a, c, ""):
+        inverse = numbers.merged(owner)
+        merged = [i for i, path in enumerate(paths, 1) if groups.group_of(path) == owner]
+        for ordinal, line in reversed(list(enumerate(merged, 1))):
+            assert numbers.relative(line) == ordinal
+            assert inverse(ordinal) == line
+        for invalid in (0, len(merged) + 1):
+            with pytest.raises(ValueError, match="outside group"):
+                inverse(invalid)
+    for invalid in (0, len(rows) + 1):
+        with pytest.raises(ValueError, match="outside resolved source"):
+            numbers.relative(invalid)
 
 
 def test_group_positions_distinguish_members_of_an_import_cycle(tmp_path):

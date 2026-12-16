@@ -63,7 +63,7 @@ from .native.models import (
 from .native.objc import ObjcNativeImporter
 from .native.state import NativeBindingState
 from .native.types import NativeTypeImporter
-from .packages import IncludeResolutionError, NativeLinkPlan
+from .packages import IncludeResolutionError, NativeBinding, NativeLinkPlan
 
 
 class NativeSysroot:
@@ -259,7 +259,7 @@ class NativeHeaderSession:
     def prepare(cls, requests, environment):
         if not requests or os.name != "posix":
             return {}
-        directory = environment.get("BTRC_CACHE_DIR") or os.path.join(environment.get("HOME", ""), ".cache", "btrc")
+        directory = NativeBinding.cache_root(environment)
         if not os.path.isabs(directory):
             return {}
         directory = os.path.join(directory, "native-headers-v1")
@@ -407,11 +407,13 @@ class NativeHeaderDescriptions:
         return cls.slashes(path).replace(cls.slashes(root).rstrip("/") + "/", "")
 
     @classmethod
-    def arguments(cls, arguments, root: str, sysroot: str) -> list[str]:
+    def arguments(cls, arguments, root: str, sysroot: str, binding=None) -> list[str]:
         """The reader's arguments after its own path, independent of the checkout and sysroot."""
         result = []
         for argument in arguments:
             text = cls.slashes(argument)
+            if binding and binding.sdk_projection and argument == binding.header:
+                text = "native-projections-v1/" + text.rsplit("/", 1)[1]
             if sysroot:
                 text = text.replace(cls.slashes(sysroot), cls.SYSROOT)
             result.append(cls.relative(text, root))
@@ -601,8 +603,18 @@ class NativeDeclarationImporter:
             missing = f"native imports for {row.label} require BTRC_NATIVE_TARGET {row.triple}" if reader else None
             reads = self._described_headers(plan, target, missing)
         fingerprint.update(f"sysroot\0{sysroot_identity}\0".encode())
-        module_prefix = hashlib.sha256(f"{sysroot_identity}\x1f".encode("utf-8", errors="surrogatepass"))
+        # Start each owner with the reader, environment and sysroot, then
+        # include only its own selected binding policies and checked replies.
+        module_prefix = fingerprint.copy()
         module_digest_builders = {}
+
+        def include_binding(binding, encoded):
+            if binding.module not in module_digest_builders:
+                module_digest_builders[binding.module] = module_prefix.copy()
+            for digest in (fingerprint, module_digest_builders[binding.module]):
+                digest.update(len(encoded).to_bytes(8, "big"))
+                digest.update(encoded)
+
         for binding, arguments, semantics in reads:
             self._state.borrows = set(binding.read_only_borrows)
             self._state.spans = {}
@@ -647,16 +659,15 @@ class NativeDeclarationImporter:
                 # Fresh extraction or validated SDK reuse supplies the exact
                 # semantic dependency closure consumed by this frontend.
                 # Binding ownership/callback facts are not in the linker plan.
+                binding_data = asdict(binding)
+                if not binding.record_properties:
+                    binding_data.pop("record_properties", None)
                 encoded = json.dumps(
-                    {"binding": asdict(binding), "arguments": arguments, "semantics": asdict(header)},
+                    {"binding": binding_data, "arguments": arguments, "semantics": asdict(header)},
                     sort_keys=True,
                     separators=(",", ":"),
                 ).encode("utf-8", errors="surrogatepass")
-                fingerprint.update(len(encoded).to_bytes(8, "big"))
-                fingerprint.update(encoded)
-                if binding.module not in module_digest_builders:
-                    module_digest_builders[binding.module] = module_prefix.copy()
-                module_digest_builders[binding.module].update(encoded)
+                include_binding(binding, encoded)
                 self._state.callback_exports = {declaration.name: declaration for declaration in header.exports}
                 self._state.binding_operations = set()
                 self._state.unmanaged_handles = {}
@@ -676,8 +687,13 @@ class NativeDeclarationImporter:
                     previous = self._state.layout_identities.setdefault(record.identity, identity)
                     if previous != identity:
                         raise NativeImportError(f"conflicting native layout {record.name!r}")
+                # The native record lives in the adapter. Never expose its
+                # unmanaged slots as a second spelling in the language.
+                private_records = {row.record for row in binding.record_properties}
                 for declaration in header.exports:
-                    self._c.import_declaration(declaration)
+                    if declaration.name not in private_records:
+                        self._c.import_declaration(declaration)
+                self._c.project_record_properties(binding)
                 self._c.project_enums(binding)
                 self._c.project_macro_wrappers(binding)
                 self._c.project_vtables(binding)
@@ -743,7 +759,7 @@ class NativeDeclarationImporter:
                 raise IncludeResolutionError(f"{binding.module}: {error}") from error
         java_bindings = tuple(binding for binding in plan.bindings if binding.language == "java")
         java_identity = (
-            self._import_java_bindings(plan, java_bindings, target, environment, fingerprint) if java_bindings else None
+            self._import_java_bindings(plan, java_bindings, target, environment, include_binding) if java_bindings else None
         )
         try:
             if any(name in self._state.resource_operations for _, name in self._state.declarations):
@@ -760,6 +776,7 @@ class NativeDeclarationImporter:
                 if name in self._state.unmanaged_owners and isinstance(declaration, ast.TypedefDecl):
                     declaration.source_file.unmanaged_release = self._state.unmanaged_owners[name][0]
             self._objc.validate_selector_storage()
+            self._objc.validate_resources()
         except NativeImportError as error:
             raise IncludeResolutionError(str(error)) from error
         identity = (
@@ -903,7 +920,7 @@ class NativeDeclarationImporter:
             root = roots[binding.package]
             try:
                 command = self._reader_arguments(binding, plan, "", target, NativeHeaderDescriptions.SYSROOT, flags)
-                arguments = NativeHeaderDescriptions.arguments(command[1:], root, "")
+                arguments = NativeHeaderDescriptions.arguments(command[1:], root, "", binding)
                 semantics = descriptions.semantics(binding, root, target, arguments)
             except (OSError, ValueError, NativeImportError) as error:
                 raise IncludeResolutionError(f"{binding.module}: {error}") from error
@@ -916,6 +933,7 @@ class NativeDeclarationImporter:
     def _reader_arguments(self, binding, plan, reader, target, sysroot, flags=None):
         if binding.language not in ("c", "objective-c", "c++"):
             raise IncludeResolutionError(f"{binding.module}: Objective-C++ call adapters are not implemented")
+        binding.prepare_header()
         if flags is None:
             flags = NativeReaderFlags(plan)
         scope = flags.scope(binding.package)
@@ -1008,7 +1026,7 @@ class NativeDeclarationImporter:
     # The Library.Interop.COM binding whose COM.h every generated COM adapter calls.
     COM_RUNTIME_PACKAGE: ClassVar[str] = "btrc_stdlib_interop_com"
 
-    def _import_java_bindings(self, plan, bindings, target, environment, fingerprint):
+    def _import_java_bindings(self, plan, bindings, target, environment, include_binding):
         """Read each Java binding's classes, then project them (native-interop-ownership.md 2.3).
 
         The Java class reader runs once per binding with the build target's
@@ -1063,8 +1081,7 @@ class NativeDeclarationImporter:
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode("utf-8", errors="surrogatepass")
-            fingerprint.update(len(encoded).to_bytes(8, "big"))
-            fingerprint.update(encoded)
+            include_binding(binding, encoded)
             documents.append((binding, header, runtime.header))
         classes = {}
         self._state.java_arrays = {}

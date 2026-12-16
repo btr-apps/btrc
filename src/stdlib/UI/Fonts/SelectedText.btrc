@@ -1,0 +1,234 @@
+//! Portable rasterization for a named family or packaged OpenType face.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.Image;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.UI.Fonts;
+import Library.UI.Fonts.Linux.Fonts.InstalledFontCatalog;
+import Library.UI.Fonts.Linux.Fonts.SystemTextFont;
+import Library.UI.Fonts.TextRun;
+
+import ./Linux/Fonts/DesktopFontSettings.btrc;
+import ./Linux/Fonts/InstalledFont.btrc;
+import ./OpenType/FontLoader.btrc;
+
+interface ISelectedTextState extends ITextFontState {
+	bool owns(TextFont source);
+	@blocking(io, compute) SystemTextFont face(int size, int weight);
+}
+
+/// Shapes a selected face using the bundled OpenType renderer. The owning
+/// text cache retains the resolved source and scaled faces across lines.
+/// No font is installed or activated for other applications or workers.
+class SelectedText implements ISelectedTextState {
+	private TextFont _source;
+	private Map<int, InstalledFont> _choices = {};
+	private InstalledFontCatalog? _catalog = null;
+	private Map<string, Bytes> _files = {};
+	private Map<int, SystemTextFont> _faces = {};
+	private int _size = 0;
+
+	private SelectedText(TextFont source) {
+		self._source = source;
+		if (source.data() != null) { return; }
+		string family = source.family();
+		if (family.isEmpty()) { throw "Select a font family or packaged face"; }
+		Vector<string> families = [family];
+		Vector<int> required = [];
+		var catalog = SelectedText.installed();
+		self._catalog = catalog;
+		// Prefer an exact family over the regular face of the same name.
+		// An explicit full or PostScript name pins one collection face.
+		var regular = catalog.match(families, 400, false, required);
+		if (regular == null) {
+			string name = family.toLower();
+			for face in catalog.faces {
+				for alias in face.faceNames {
+					if (alias.toLower() != name) { continue; }
+					for (int weight = 400; weight <= 700; weight += 100) { self._choices.set(weight, face); }
+					return;
+				}
+			}
+			throw "Font family or face is not installed: " + family;
+		}
+		self._choices.set(400, regular);
+		// Keep just the matches for TextRun's four weights. Read a file
+		// only when a line first uses it, even for a shared collection.
+		for (int weight = 500; weight <= 700; weight += 100) {
+			var face = catalog.match(families, weight, false, required);
+			if (face == null) { throw "Font family is not installed: " + family; }
+			self._choices.set(weight, face);
+		}
+	}
+
+	private class InstalledFontCatalog installed() {
+		if (Platform.isLinux()) {
+			var roots = DesktopFontSettings.system().roots;
+			return roots.isEmpty() ? InstalledFontCatalog.system() : InstalledFontCatalog(roots);
+		}
+		if (Platform.isWindows()) {
+			string windows = Environment.get("WINDIR", Environment.get("SystemRoot", "C:\\Windows"));
+			string local = Environment.get("LOCALAPPDATA", "");
+			Vector<string> roots = [PathTools.join(windows, "Fonts")];
+			if (!local.isEmpty()) { roots.push(PathTools.join(local, "Microsoft\\Windows\\Fonts")); }
+			return InstalledFontCatalog(roots);
+		}
+		if (Platform.isAndroid()) {
+			return InstalledFontCatalog(["/system/fonts", "/product/fonts", "/vendor/fonts"]);
+		}
+		throw "Installed fonts are unavailable on this platform. Supply packaged font bytes.";
+	}
+
+	public bool owns(TextFont source) { return self._source == source; }
+
+	public SystemTextFont face(int size, int weight) {
+		if (self._size != size) {
+			self._faces.clear();
+			self._size = size;
+		}
+		if (self._faces.has(weight)) { return self._faces.get(weight); }
+		int index = self._source.faceIndex();
+		string path = "";
+		var bytes = self._source.data();
+		if (bytes == null) {
+			var choice = self._choices.get(weight);
+			index = choice.faceIndex;
+			path = choice.path;
+			if (!self._files.has(choice.path)) {
+				self._files.set(choice.path, Fonts.unpack(FontLoader.readFontFile(choice.path)));
+			}
+			bytes = self._files.get(choice.path);
+		}
+		var face = SystemTextFont(path, (double)size, 1.0, false, weight >= 600, bytes, index, weight, self._catalog);
+		var next = self._source.fallback();
+		while (next != null) {
+			var data = next.data();
+			if (data == null) { throw "Missing packaged fallback data"; }
+			face.appendFallback(data, next.faceIndex());
+			next = next.fallback();
+		}
+		self._faces.set(weight, face);
+		return face;
+	}
+
+	/// Prepare on a worker or at resource load. The first use can read font files.
+	/// Returns owned white, straight-alpha pixels. Unknown families, invalid
+	/// font bytes and missing collection faces fail without changing the UI font.
+	class Image rasterized(TextRun run) {
+		var request = TextRasterization(run);
+		SelectedText.rasterize(request);
+		return request.image();
+	}
+
+	/// Shape the entire string before deciding how much coverage to retain.
+	/// Keep the resolved face, including for a run that spans many atlas rows.
+	class void rasterize(TextRasterization request) {
+		var run = request.run();
+		if (run.text().isEmpty()) { request.complete(Image.empty()); return; }
+		var state = (ISelectedTextState?)run.fontState;
+		if (state == null || !state.owns(run.font())) { state = SelectedText(run.font()); }
+		var face = state.face(run.fontSize(), run.weight());
+		Vector<SystemPaintedGlyph> glyphs = [];
+		var ink = face.position(run.text(), 0.0, 0, false, glyphs);
+		SelectedText.paint(request, ink, glyphs);
+		run.fontState = state;
+	}
+
+	// Include whitespace and overhangs. Do not scale the glyph positions
+	// independently: advances, combining marks and ligatures must stay aligned.
+	private class void paint(TextRasterization request, SystemInkRun ink, Vector<SystemPaintedGlyph> glyphs) {
+		int lineHeight = request.run().lineHeight();
+		int left = Math.min(0, ink.left);
+		int right = Math.max((int)Math.ceilDouble(ink.advance), ink.left + ink.width);
+		int baseline = (int)Math.floorDouble((ink.lineHeight + ink.ascent - ink.descent) * 0.5 + 0.5);
+		int top = Math.min(0, baseline + ink.top);
+		int bottom = Math.max((int)Math.ceilDouble(ink.lineHeight), baseline + ink.top + ink.height);
+		int width = Math.max(1, right - left);
+		int height = Math.max(lineHeight, bottom - top);
+		int w = request.coverageSize(width);
+		int h = request.coverageSize(height);
+		if (w > 4096 || h > 4096 || width <= 0 || height > 4096) { throw "Selected text exceeds raster limits"; }
+		int originY = (height - (bottom - top)) / 2 + baseline - top;
+		var image = Image(w, h);
+		image.fill(RGBA(255, 255, 255, 0));
+		if (width == w && height == h) {
+			for part in glyphs {
+				for (int y = 0; y < part.height; y++) {
+					int dst = ((originY + part.y + y) * w + part.x - left) * 4 + 3;
+					SelectedText.composite(part, y, 0, part.width, image.data + dst, 4);
+				}
+			}
+		} else {
+			SelectedText.reduce(glyphs, image, left, originY, width, height);
+		}
+		request.complete(image, width, height);
+	}
+
+	// Compose overlapping glyphs before filtering. For a tintable run the
+	// colour plane contributes its opacity, never the font's original RGB.
+	private class void composite(SystemPaintedGlyph part, int y, int start, int end, unsigned char* dest, int stride) {
+		var mask = part.glyph;
+		var color = part.color;
+		for (int x = start; x < end; x++) {
+			int alpha = 0;
+			if (mask != null) { alpha = mask.coverage(y, x); }
+			else if (color != null) { alpha = color.rgba.get((y * part.width + x) * 4 + 3); }
+			int at = (x - start) * stride;
+			dest[at] = (unsigned char)(alpha + ((255 - alpha) * (int)dest[at] + 127) / 255);
+		}
+	}
+
+	// Integrate the area of each source pixel in destination coordinates.
+	// One source strip and one destination scanline suffice, even when the
+	// shaped string is wider than the provider's largest permitted bitmap.
+	private class void reduce(Vector<SystemPaintedGlyph> glyphs, Image image, int left, int originY, int width, int height) {
+		int strip = Math.min(width, 4096);
+		int w = image.width;
+		int h = image.height;
+		var storage = new OwnedBuffer<unsigned char>((size_t)strip);
+		var totals = new OwnedBuffer<double>((size_t)w);
+		if (!storage.opened() || !totals.opened()) { throw "Cannot allocate text coverage row"; }
+		var row = storage.borrow();
+		var sums = totals.borrow();
+		double sx = (double)w / (double)width;
+		double sy = (double)h / (double)height;
+		for (int dy = 0; dy < h; dy++) {
+			int first = (int)(((long long)dy * height) / h);
+			int last = (int)(((long long)(dy + 1) * height + h - 1) / h);
+			for (int y = first; y < last; y++) {
+				double vertical = Math.minDouble((double)(dy + 1), (double)(y + 1) * sy) - Math.maxDouble((double)dy, (double)y * sy);
+				for (int base = 0; base < width; ) {
+					int span = Math.min(strip, width - base);
+					memset(row, 0, (size_t)span);
+					for part in glyphs {
+						int gy = y - originY - part.y;
+						if (gy < 0 || gy >= part.height) { continue; }
+						int offset = part.x - left - base;
+						int start = Math.max(0, -offset);
+						int end = Math.min(part.width, span - offset);
+						if (start < end) { SelectedText.composite(part, gy, start, end, row + (offset + start), 1); }
+					}
+					for (int i = 0; i < span; i++) {
+						if (row[i] == 0) { continue; }
+						double x = (double)(base + i) * sx;
+						int dx = Math.min(w - 1, (int)x);
+						double a = (double)row[i] * vertical;
+						double overlap = Math.minDouble(sx, (double)(dx + 1) - x);
+						sums[dx] += a * overlap;
+						if (overlap < sx && dx + 1 < w) { sums[dx + 1] += a * (sx - overlap); }
+					}
+					base += span;
+				}
+			}
+			for (int dx = 0; dx < w; dx++) {
+				image.data[(dy * w + dx) * 4 + 3] = (unsigned char)Math.min(255, (int)(sums[dx] + 0.5));
+				sums[dx] = 0.0;
+			}
+		}
+	}
+}

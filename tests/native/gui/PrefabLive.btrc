@@ -54,6 +54,7 @@ class Press implements IApplicationWork {
 	private Play _play;
 	public bool activated = false;
 	public int ran = 0;
+	public bool selected = false;
 	public string shown = "no toggle";
 	private bool _pressed = false;
 	private int _turns = 0;
@@ -82,6 +83,7 @@ class Press implements IApplicationWork {
 		}
 		self.ran = self._play.count;
 		self.shown = toggle.title();
+		self.selected = toggle.isSelected();
 		GUI.requestQuit();
 	}
 }
@@ -143,12 +145,12 @@ int main() {
 	// Last, as GUI.run closes the windows when it returns.
 	IButton? toggle = null;
 	for button in mounted.buttons() {
-		if (button.title() == "Play: Off") { toggle = button; }
+		if (button.title() == "Play" && !button.isSelected()) { toggle = button; }
 	}
 	var press = Press(toggle, play);
 	GUI.post(press);
 	GUI.run();
-	if (press.activated && press.ran == 1 && press.shown == "Play: On") {
+	if (press.activated && press.ran == 1 && press.shown == "Play" && press.selected) {
 		print("PASS: the toggle runs its command and shows it checked");
 	} else { print(f"FAIL: command: activated {press.activated}, ran {press.ran}, shows {press.shown}"); ok = false; }
 

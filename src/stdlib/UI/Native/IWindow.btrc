@@ -151,6 +151,25 @@ class DisplayFrameEvent {
 		self.sequence = sequence;
 	}
 
+	/// Prefer the current display interval over a screen's nominal maximum.
+	/// Missing target times can use a known rate. With neither, leave the
+	/// rate at zero and report the tick itself as the target.
+	public void reusePaced(unsigned long long start, unsigned long long target, int nominalMillihertz, double scale, unsigned long long sequence) {
+		int rate = nominalMillihertz > 0 ? nominalMillihertz : 0;
+		if (target > start) {
+			unsigned long long interval = target - start;
+			unsigned long long measured = (1000000000000ULL + interval / 2ULL) / interval;
+			if (measured > 0ULL && measured <= 2147483647ULL) {
+				rate = (int)measured;
+			}
+		} else {
+			unsigned long long period = rate > 0 ? 1000000000000ULL / (unsigned long long)rate : 0ULL;
+			target = start + period;
+			if (target < start) { target = start; }
+		}
+		self.reuse(start, target, rate, scale, sequence);
+	}
+
 	/// Sets every field, for a window that reuses this event for its next frame.
 	public void reuse(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale, unsigned long long sequence) {
 		self.timestampNs = timestampNs;
@@ -159,6 +178,13 @@ class DisplayFrameEvent {
 		self.displayScale = displayScale;
 		self.sequence = sequence;
 	}
+}
+
+/// A display subscription can request ticks independently of its window's
+/// animation switch. These handlers run after the window's own frame logic.
+interface IDisplayFrameDemand {
+	/// Opts this registration into independent frame delivery, starting or pausing it.
+	void setFrameDemand(bool active);
 }
 
 /// Receives demand-driven OS display-link frame ticks on the UI thread.
@@ -305,9 +331,9 @@ interface IWindow {
 	CallbackScope scope();
 	/// Registers a demand-driven OS display-link frame handler under `owner`.
 	ICallbackRegistration onDisplayFrame(IWindowDisplayFrameHandler handler, CallbackScope owner);
-	/// Enables or disables display-link frame delivery for this window; inactive windows idle at 0 Hz.
+	/// Enables ordinary frame handlers. Independently scheduled views retain their own demand.
 	void setDisplayFrameActive(bool active);
-	/// Reports whether display-link frame delivery is currently enabled for this window.
+	/// Reports whether the window has enabled its ordinary frame handlers.
 	bool isDisplayFrameActive();
 	/// Selects how active display frames are paced: by the display, or uncapped.
 	void setDisplayFramePacing(DisplayFramePacing pacing);

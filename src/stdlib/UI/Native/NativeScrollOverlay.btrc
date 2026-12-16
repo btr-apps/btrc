@@ -1,0 +1,303 @@
+//! A transparent native scroll view above a custom-drawn surface. The
+//! platform tracks the document, scroll bars, wheel steps and momentum.
+//! The underlying renderer needs only the visible region.
+
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.ControlEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.IView;
+
+/// Receives what the native scroll view sees over a custom-drawn surface.
+interface INativeScrollSurface {
+	/// Receives a pointer event over the surface, in surface-local logical points.
+	bool surfacePointer(AppPointerEvent event);
+	/// Receives the native scroll offset along the scroll axis, in logical points, after the user scrolls.
+	void surfaceScrolled(double offsetPt);
+}
+
+/// Tracks native thumb, page and accessibility input on a rendered axis.
+interface INativeScrollBarHandler {
+	/// Fraction of the scrollable distance, from the first position to the last.
+	@ui void scrollBarMoved(double fraction);
+}
+
+/// A native scroll view with just one exposed scroll bar. Use this for
+/// independently scaled axes on a canvas that renders its own viewport.
+/// The parent owns the view. Mount it beside the canvas so native tracking
+/// never starts a second pointer gesture beneath the bar.
+class NativeScrollBar implements IUserScrollHandler {
+	private IScrollView _view;
+	private INativeScrollBarHandler _handler;
+	private bool _vertical;
+	private double _thickness;
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _length = 0.0;
+	private double _viewport = 0.0;
+	private double _content = 0.0;
+	private double _travel = 0.0;
+	private double _position = -1.0;
+	private ScrollOffset _offset = ScrollOffset();
+
+	public NativeScrollBar(IContainer parent, bool vertical, string label, INativeScrollBarHandler handler, CallbackScope scope) {
+		self._view = GUI.createScrollView();
+		self._vertical = vertical;
+		self._handler = handler;
+		try {
+			self._view.setScrollBarsVisible(!vertical, vertical);
+			self._view.setAutoHideScrollBars(false);
+			self._view.setAccessibilityLabel(label);
+			var metrics = (IScrollBarMetrics?)self._view;
+			// Leave one point for the clip view even at the minimum width.
+			double size = metrics == null ? 0.0 : metrics.scrollBarThickness();
+			self._thickness = (size > 0.0 ? size : 16.0) + 1.0;
+			self._view.setVisible(false);
+			self._view.onOffsetChanged(self, scope);
+			parent.attach(self._view);
+		} catch (string error) {
+			self._view.close();
+			throw error;
+		}
+	}
+
+	/// Width for a vertical bar, height for a horizontal bar.
+	public double thickness { get { return self._thickness; } }
+	public bool visibleNow { get { return self._view.isOpen() && self._view.isVisible(); } }
+	public double trackLength { get { return self._length; } }
+	public double viewportSpan { get { return self._viewport; } }
+	public double contentSpan { get { return self._content; } }
+	public IScrollView view() { return self._view; }
+
+	/// Position and spans use the canvas's units. Only the frame uses points.
+	/// Mapping by viewport ratio preserves the platform's proportional thumb
+	/// and its distinction between grabbing the thumb and paging the track.
+	public void update(double position, double viewport, double content, double x, double y, double length) {
+		if (!self._view.isOpen()) { return; }
+		double document = viewport > 0.0 ? length * (content / viewport) : 0.0;
+		if (!Math.isFinite(document) || !Math.isFinite(position) || length <= self._thickness || document <= length) {
+			if (self._travel > 0.0) { self._view.setVisible(false); }
+			self._travel = 0.0;
+			self._viewport = viewport;
+			self._content = content;
+			return;
+		}
+		bool show = self._travel == 0.0;
+		bool resized = show || self._length != length;
+		if (resized || self._x != x || self._y != y) {
+			self._x = x;
+			self._y = y;
+			self._length = length;
+			self._view.arrange(x, y, self._vertical ? self._thickness : length, self._vertical ? length : self._thickness);
+		}
+		double travel = document - length;
+		if (resized || self._travel != travel) {
+			self._view.setContentSize(self._vertical ? 1.0 : document, self._vertical ? document : 1.0);
+			self._travel = travel;
+			self._position = -1.0;
+		}
+		self._viewport = viewport;
+		self._content = content;
+		double fraction = Math.clampDouble(position / (content - viewport), 0.0, 1.0);
+		if (fraction != self._position) {
+			self._position = fraction;
+			if (self._vertical) { self._offset.y = travel * fraction; }
+			else { self._offset.x = travel * fraction; }
+			self._view.scrollToOffset(self._offset);
+		}
+		if (show) { self._view.setVisible(true); }
+	}
+
+	public @ui void scrollEvent(ScrollControlEvent event) {
+		if (event.context.origin != CONTROL_ORIGIN_USER || self._travel <= 0.0 || !self.visibleNow) { return; }
+		// A programmatic reveal or resize can supersede queued user input.
+		// Compare with the current native position before mapping it to units.
+		var current = self._view.offset();
+		double offset = self._vertical ? event.offset.y : event.offset.x;
+		if (offset != (self._vertical ? current.y : current.x)) { return; }
+		double fraction = Math.clampDouble(offset / self._travel, 0.0, 1.0);
+		if (fraction == self._position) { return; }
+		self._position = fraction;
+		self._handler.scrollBarMoved(fraction);
+	}
+}
+
+/// Keeps a drawn surface's scroll position and the native offset in step without echo.
+/// Surface positions are in surface units (`scale` units per logical point).
+class ScrollMirror {
+	private double _lastFromNative = -1.0;
+
+	public ScrollMirror() {}
+
+	private class double units(double scale) { return scale > 0.0 && Math.isFinite(scale) ? scale : 1.0; }
+
+	/// Document length in points for a viewport of `viewportPt` points whose surface scrolls `maxScroll` units.
+	class double documentLength(double viewportPt, double maxScroll, double scale) {
+		double s = ScrollMirror.units(scale);
+		double range = Math.isFinite(maxScroll) && maxScroll > 0.0 ? maxScroll / s : 0.0;
+		return (Math.isFinite(viewportPt) && viewportPt > 0.0 ? viewportPt : 0.0) + range;
+	}
+
+	/// Records a user scroll to `offsetPt` and returns the surface position that matches it.
+	public double fromNative(double offsetPt, double scale) {
+		double s = ScrollMirror.units(scale);
+		self._lastFromNative = offsetPt * s;
+		return self._lastFromNative;
+	}
+
+	/// Reports whether the native offset must move to `surfacePos`. A surface that still sits where
+	/// native scrolling put it is left alone, so queued momentum never fights a stale position.
+	/// After the document length changes the native offset is corrected either way.
+	public bool needsPush(double surfacePos, double nativeOffsetPt, double scale, bool extentChanged) {
+		double s = ScrollMirror.units(scale);
+		if (Math.absDouble(nativeOffsetPt * s - surfacePos) <= 0.5) { return false; }
+		return extentChanged || Math.absDouble(surfacePos - self._lastFromNative) > 0.5;
+	}
+
+	/// Records that the native offset was moved to `surfacePos` by the app.
+	public void pushed(double surfacePos) { self._lastFromNative = surfacePos; }
+
+	/// Forgets the last native position, for example after the surface is replaced.
+	public void reset() { self._lastFromNative = -1.0; }
+}
+
+/// Place above a surface in the same parent. The parent owns the view,
+/// the supplied scope owns the registrations and the caller owns the surface.
+class NativeScrollOverlay implements IViewPointerHandler, IUserScrollHandler, IViewScrollHandler {
+	/// Width of the strip along the trailing edge that belongs to the native scroll bar.
+	public double scrollerStripPt = 15.0;
+	private IScrollView _scroll;
+	private weak INativeScrollSurface? _surface;
+	private bool _horizontal;
+	private double _wheelStep;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private double _extent = 0.0;
+	private double _appliedW = -1.0;
+	private double _appliedH = -1.0;
+
+	/// Inserts a transparent native scroll view into `parent` at `index` (just above the surface's view).
+	/// For a horizontal strip, pass its stride as wheelStep to support
+	/// mouse wheels without a horizontal axis.
+	public NativeScrollOverlay(IContainer parent, int index, bool horizontal, INativeScrollSurface surface, CallbackScope scope, double wheelStep = 0.0) {
+		self._surface = surface;
+		self._horizontal = horizontal;
+		self._wheelStep = horizontal ? wheelStep : 0.0;
+		self._scroll = GUI.createScrollView();
+		try {
+			self._scroll.setScrollBarsVisible(horizontal, !horizontal);
+			self._scroll.onPointer(self, scope);
+			self._scroll.onOffsetChanged(self, scope);
+			if (self._wheelStep > 0.0) { self._scroll.onScroll(self, scope); }
+			int at = index < 0 ? 0 : (index > parent.childCount() ? parent.childCount() : index);
+			parent.insert(self._scroll, at);
+		} catch (string error) { self._scroll.close(); throw error; }
+	}
+
+	/// The mounted native view for additional input or cursor bindings.
+	public IScrollView view() { return self._scroll; }
+
+	/// Forward system magnification and compositor pinch without taking
+	/// ownership of ordinary scrolling, including the inertial tail.
+	public void forwardPinch(IViewMagnifyHandler handler, CallbackScope scope) {
+		PinchGestureMagnify.bind(self._scroll, scope, handler);
+	}
+
+	/// Whether the overlay can receive input.
+	public bool isVisible() { return self._scroll.isOpen() && self._scroll.isVisible(); }
+
+	/// Hide the overlay while the surface is inactive.
+	public void setVisible(bool show) {
+		if (self._scroll.isOpen() && self._scroll.isVisible() != show) { self._scroll.setVisible(show); }
+	}
+
+	/// Match the visible frame of the surface in its parent's coordinates.
+	public void arrange(double x, double y, double width, double height) {
+		self._width = Math.isFinite(width) && width > 0.0 ? width : 0.0;
+		self._height = Math.isFinite(height) && height > 0.0 ? height : 0.0;
+		self._scroll.arrange(x, y, self._width, self._height);
+		self.applyExtent();
+	}
+
+	/// Viewport length along the scroll axis, in points.
+	public double viewportLength() { return self._horizontal ? self._width : self._height; }
+
+	/// Sets the scrollable content length along the scroll axis, in points, and reports whether it changed.
+	public bool setExtent(double lengthPt) {
+		double next = Math.isFinite(lengthPt) && lengthPt > 0.0 ? lengthPt : 0.0;
+		if (Math.absDouble(next - self._extent) < 0.25) { return false; }
+		self._extent = next;
+		self.applyExtent();
+		return true;
+	}
+
+	/// Requested document length in points.
+	public double extent() { return self._extent; }
+
+	/// Largest offset the native view allows along the scroll axis, in points.
+	public double maxOffset() {
+		double range = self._extent - self.viewportLength();
+		return range > 0.0 ? range : 0.0;
+	}
+
+	/// Whether the surface has room for native scrolling.
+	public bool overflows() { return self.maxOffset() > 0.5; }
+
+	private void applyExtent() {
+		double w = self._width;
+		double h = self._height;
+		if (self._horizontal) { w = self._extent > w ? self._extent : w; }
+		else { h = self._extent > h ? self._extent : h; }
+		if (w == self._appliedW && h == self._appliedH) { return; }
+		self._scroll.setContentSize(w, h);
+		self._appliedW = w;
+		self._appliedH = h;
+	}
+
+	/// Current native offset along the scroll axis, in points.
+	public double offset() {
+		var o = self._scroll.offset();
+		return self._horizontal ? o.x : o.y;
+	}
+
+	/// Moves the native offset programmatically (keyboard navigation, reveal-active-item).
+	public void scrollTo(double offsetPt) {
+		double clamped = !Math.isFinite(offsetPt) || offsetPt < 0.0 ? 0.0 : (offsetPt > self.maxOffset() ? self.maxOffset() : offsetPt);
+		var o = self._scroll.offset();
+		if (self._horizontal) { o.x = clamped; } else { o.y = clamped; }
+		self._scroll.scrollToOffset(o);
+	}
+
+	private bool inScrollerStrip(AppPointerEvent event) {
+		if (!self.overflows()) { return false; }
+		if (self._horizontal) { return event.logicalY >= self._height - self.scrollerStripPt; }
+		return event.logicalX >= self._width - self.scrollerStripPt;
+	}
+
+	/// Hands pointer input to the surface, except presses on the scroll bar strip, which AppKit tracks.
+	public bool pointer(AppPointerEvent event) {
+		if (event.action == APP_POINTER_PRESSED && self.inScrollerStrip(event)) { return false; }
+		var surface = self._surface;
+		return surface != null && self.isVisible() && surface.surfacePointer(event);
+	}
+
+	/// Follows user scrolling only. Programmatic changes are already reflected.
+	public void scrollEvent(ScrollControlEvent event) {
+		var surface = self._surface;
+		if (surface == null || event.context.origin != CONTROL_ORIGIN_USER || !self.isVisible()) { return; }
+		surface.surfaceScrolled(self._horizontal ? event.offset.x : event.offset.y);
+	}
+
+	/// A wheel step uses the native setter and therefore has model origin.
+	/// Publish it here once, without echoing the native change notification.
+	public bool scroll(AppScrollEvent event) {
+		var surface = self._surface;
+		if (surface == null || !ScrollWheel.horizontal(self._scroll, event, self._wheelStep, self.maxOffset())) { return false; }
+		surface.surfaceScrolled(self.offset());
+		return true;
+	}
+}

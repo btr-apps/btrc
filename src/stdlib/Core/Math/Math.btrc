@@ -96,12 +96,17 @@ class Math {
 	/// Whether a `double` is neither infinite nor NaN.
 	///
 	/// @returns false for both infinities and for NaN
-	class bool isFinite(double x) { return isfinite(x); }
+	@realtime
+	class bool isFinite(double x) { return fabs(x) < (double)INFINITY; }
 
 	/// Whether a `float` is neither infinite nor NaN.
 	///
 	/// @returns false for both infinities and for NaN
-	class bool isFiniteFloat(float x) { return isfinite(x); }
+	@realtime
+	class bool isFiniteFloat(float x) {
+		/* Only infinities and NaNs have all eight exponent bits set. */
+		return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u;
+	}
 
 	/// The larger of two `int` values.
 	///
@@ -486,42 +491,40 @@ class Math {
 	/// @returns the largest whole `double` not above `x`
 	class double floorDouble(double x) { return floor(x); }
 
-	/// Rounds a `float` to the nearest `int`, with halves going away from zero.
-	///
-	/// @returns the rounded value; 0 for NaN; the `int` limit nearest `x` when
-	/// it is outside the `int` range
-	class int round(float x) {
-		if (isnan(x)) { return 0; }
-		if (x >= (float)2147483647) { return 2147483647; }
-		if (x <= (float)(-2147483647 - 1)) { return -2147483647 - 1; }
-		return (int)roundf(x);
+	// Check the range before conversion so NaN and infinities never reach an
+	// out-of-range cast. A double keeps the float just below 0.5 below 1.0.
+	@realtime
+	private class int saturatedInt(double value) {
+		if (value != value) { return 0; }
+		if (value >= 2147483647.0) { return 2147483647; }
+		if (value <= -2147483648.0) { return -2147483647 - 1; }
+		return (int)value;
 	}
 
-	/// Drops the fraction of a `float`, rounding toward zero, as an `int`.
-	///
-	/// @returns the whole part; 0 for NaN; the `int` limit nearest `x` when it
-	/// is outside the `int` range
-	class int truncate(float x) {
-		if (isnan(x)) { return 0; }
-		if (x >= (float)2147483647) { return 2147483647; }
-		if (x <= (float)(-2147483647 - 1)) { return -2147483647 - 1; }
-		return (int)truncf(x);
-	}
+	/// Rounds halves away from zero. NaN becomes zero and overflow saturates.
+	@realtime
+	class int round(float x) { return Math.saturatedInt((double)x + (x < 0.0f ? -0.5 : 0.5)); }
+
+	/// Rounds toward zero. NaN becomes zero and overflow saturates.
+	@realtime
+	class int truncate(float x) { return Math.saturatedInt((double)x); }
 
 	/// Rounds a `double` to the nearest whole number, with halves going away
 	/// from zero.
 	///
 	/// @returns the rounded `double`; 0 for NaN; an infinity unchanged
+	@realtime
 	class double roundDouble(double x) {
-		if (isnan(x)) { return 0.0; }
+		if (x != x) { return 0.0; }
 		return round(x);
 	}
 
 	/// Drops the fraction of a `double`, rounding toward zero.
 	///
 	/// @returns the whole part as a `double`; 0 for NaN; an infinity unchanged
+	@realtime
 	class double truncateDouble(double x) {
-		if (isnan(x)) { return 0.0; }
+		if (x != x) { return 0.0; }
 		return trunc(x);
 	}
 

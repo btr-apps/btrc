@@ -346,6 +346,23 @@ def _macos_label() -> str:
     return "macos-aarch64" if platform.machine() == "arm64" else "macos-x86_64"
 
 
+@pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="requires a host MIDI link plan")
+def test_midi_input_timing_without_ports(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    label = _macos_label() if sys.platform == "darwin" else _linux_label()
+    reference = None
+    for frontend in ("python", "selfhost"):
+        generated, plan = _transpiled(tmp_path, frontend, request, label)
+        if reference is None:
+            reference = generated.read_bytes()
+        else:
+            assert generated.read_bytes() == reference
+        executable = tmp_path / f"midi-timing-{frontend}"
+        NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
+        run = subprocess.run([executable, "timing"], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert run.stdout == "PASS: MIDI timing and consumer handoff\n"
+
+
 @pytest.fixture(scope="session")
 def core_midi_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Keeps a CoreMIDI client open in a helper process while the CoreMIDI cases run.

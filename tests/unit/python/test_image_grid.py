@@ -948,12 +948,15 @@ int main() {
 	var opts = ImageGridOptions();
 	opts.targetTileSize = 180.0f;
 	opts.workerCount = 2;
+	// Isolate the shader pause below from the visible decode class.
+	var decodes = TaskScheduler(2, 0, 64, 1, true);
+	opts.decodeScheduler = decodes;
 	var gallery = ImageGallery(window, view, source, opts, true, false);
 	var host = SidebarDismissHost(view);
 	gallery.setSelectionHandler(host);
 	gallery.setDismissHandler(host);
 
-	// Hold the grid shader, but let the streamer's own decode workers run.
+	// Hold the grid shader while the borrowed decode scheduler runs.
 	var shared = TaskScheduler.shared();
 	shared.setClassLimit(TASK_VISIBLE, 0);
 	// 1. Frame 0 with itemCount() == 0: GPU initializes and MUST still create ImageTileStreamer (#352).
@@ -1113,6 +1116,10 @@ int main() {
 	expectNear((double)progTarget.height, (double)postProgRect.height, 0.5, "programmatic dismiss target H vs grid cell H");
 
 	gallery.close();
+
+	Expect.isTrue(!decodes.isClosed && decodes.freeTasks == 64, "gallery releases only its own client");
+	opts.decodeScheduler = null;
+	decodes.close();
 
 	// The replacement renderer must lay out and accept a resize before
 	// either pipeline is allowed to run. Its first draw needs no atlas shader.

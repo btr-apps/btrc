@@ -110,6 +110,19 @@ void callbackGateCloseAdmission(Atomic<uint>* state) {
 	state->fetchOr(1u, MemoryOrder.ACQ_REL);
 }
 
+/// Whether admission is closed, including while a last callback is running.
+/// A null gate cannot admit a callback.
+@realtime bool callbackGateIsClosed(Atomic<uint>* state) {
+	return state == null || (state->load(MemoryOrder.ACQUIRE) & 1u) != 0u;
+}
+
+/// Whether admission is closed and all admitted callbacks have returned.
+/// After closing admission, poll this on the owner thread before releasing
+/// the callback context. A null gate has no outstanding callbacks.
+@realtime bool callbackGateIsDrained(Atomic<uint>* state) {
+	return state == null || state->load(MemoryOrder.ACQUIRE) == 1u;
+}
+
 /// Closes a gate and blocks until every admitted callback has left it.
 ///
 /// Never times out. Calling it again is harmless.
@@ -119,7 +132,7 @@ void callbackGateDrain(Atomic<uint>* state) {
 	if (state == null) { return; }
 	callbackGateCloseAdmission(state);
 	uint attempt = 0u;
-	while (state->load(MemoryOrder.ACQUIRE) != 1u) { attempt = callbackBackoff(attempt); }
+	while (!callbackGateIsDrained(state)) { attempt = callbackBackoff(attempt); }
 }
 
 /// The context a `CallbackState` owns: how to stop the native side calling

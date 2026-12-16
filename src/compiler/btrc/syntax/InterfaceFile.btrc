@@ -1,5 +1,6 @@
 /* The interface file of one import group (docs/design/modular-compilation.md,
- * section 4). Version 1 holds the group's declarations as parsed, with
+ * section 4). Version 3 records export decorators on VarDeclStmt.
+ * The file holds the group's declarations as parsed, with
  * non-template callable bodies elided to the summary today's validation
  * interface renders. btrcpy writes the same bytes
  * (syntax/ast/interface_file.py).
@@ -50,7 +51,7 @@ class InterfaceFileEntry {
 }
 
 class InterfaceFile {
-	class int version() { return 1; }
+	class int version() { return 3; }
 
 	/// Writes complete syntax when `summary` is null, otherwise summarizes callable bodies.
 	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary? summary, IAstLineMap? lines = null, bool modularBodies = false) {
@@ -147,6 +148,7 @@ class InterfaceIndex {
 	private Bytes nodes;
 	private Bytes positions;
 	private Vector<InterfaceFileEntry> entries = [];
+	private Vector<InterfaceFileEntry> sourceOrder = [];
 
 	public InterfaceIndex(Bytes data, IAstLineMap? lines = null) {
 		var sections = InterfaceFile.sections(data, "BTRI", InterfaceFile.version(), 4);
@@ -157,7 +159,6 @@ class InterfaceIndex {
 		self.reader = AstBinaryReader(table, 0, table.length, names, 0, names.length, Bytes(), 0, 0, true);
 		self.reader.lines = lines;
 		int count = self.reader.count();
-		Vector<InterfaceFileEntry> stream = [];
 		for (int index = 0; index < count; index++) {
 			int kind = self.integer();
 			string name = self.reader.str();
@@ -175,14 +176,15 @@ class InterfaceIndex {
 			}
 			if (ordinal != expected) { throw "interface file: invalid ordinal"; }
 			self.entries.push(entry);
-			stream.push(entry);
+			self.sourceOrder.push(entry);
 		}
 		if (!self.reader.atEnd()) { throw "interface file: trailing index bytes"; }
 		/* Names are sorted by key. Node and position streams follow source order. */
-		stream.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.nodeOffset > right.nodeOffset);
+		self.sourceOrder.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.nodeOffset < right.nodeOffset);
 		int offset = self.nodes.length;
 		int position = self.positions.length;
-		for entry in stream {
+		for (int i = self.sourceOrder.length - 1; i >= 0; i--) {
+			var entry = self.sourceOrder.get(i);
 			if (entry.nodeLength == 0 || entry.nodeLength != offset - entry.nodeOffset || entry.positionOffset > position) {
 				throw "interface file: invalid entry bounds";
 			}
@@ -224,16 +226,18 @@ class InterfaceIndex {
 
 	/// Decodes every declaration in source order, recording elided blocks and their consumed parameters.
 	public Vector<Node> decodeAll(Map<Node, string>? elidedMarkers = null) {
-		Vector<InterfaceFileEntry> ordered = [];
-		for entry in self.entries { ordered.push(entry); }
-		ordered.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.nodeOffset < right.nodeOffset);
 		Map<Node, string>? previous = self.reader.elidedMarkers;
 		self.reader.elidedMarkers = elidedMarkers;
 		Vector<Node> result = [];
-		for entry in ordered {
-			Node node = self.decodeEntry(entry);
-			if (elidedMarkers != null) { InterfaceIndex.hydrateElidedTransfers(node, elidedMarkers); }
-			result.push(node);
+		try {
+			for entry in self.sourceOrder {
+				Node node = self.decodeEntry(entry);
+				if (elidedMarkers != null) { InterfaceIndex.hydrateElidedTransfers(node, elidedMarkers); }
+				result.push(node);
+			}
+		} catch (string error) {
+			self.reader.elidedMarkers = previous;
+			throw error;
 		}
 		self.reader.elidedMarkers = previous;
 		return result;

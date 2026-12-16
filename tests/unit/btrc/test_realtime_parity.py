@@ -299,6 +299,17 @@ def test_recursive_scc_has_the_same_closing_path(
         "for (;;) {}",
         "for (int index = 0; ready; index++) {}",
         "for (int index = 0; index <= count; index++) {}",
+        "for (int i = -1; i >= count; i--) {}",
+        "for (int i = 0; i <= 2147483647; ++i) {}",
+        "for (int i = 0; -2147483648 <= i; --i) {}",
+        "for (signed char i = 0; 127 >= i; ++i) {}",
+        "for (signed char i = 0; i >= -128; --i) {}",
+        "for (unsigned i = 1; i >= 0; --i) {}",
+        "for (unsigned i = 1; i <= -1; ++i) {}",
+        "for (int i = 1; i >= 0u; --i) {}",
+        "for (int i = -1; i > 1u; --i) {}",
+        "for (int i = -1u; i <= 1; ++i) {}",
+        "for (int i = -1; i <= 1; ++i) { i = -1; }",
         "for (int index = 0; index < count; index--) {}",
         "for (int index = 0; index < count; index = 0) {}",
         "for (int index = 0; index < count; index++) { index = 0; }",
@@ -319,6 +330,34 @@ def test_uncertified_c_for_has_reference_selfhost_parity(
     assert selfhost.returncode == 1
     assert expected in reference.stderr
     assert expected in selfhost.stderr
+
+
+def test_signed_inclusive_realtime_loops_emit_identical_c(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = tmp_path / "inclusive.btrc"
+    source.write_text(
+        """
+        const int FLOOR = -1;
+        @realtime int audio() {
+            int count = 0;
+            for (int i = -1; i <= 1; i++) {
+                for (int j = 1; j >= FLOOR; --j) { count++; }
+            }
+            for (int i = (int)-2; -1 >= i; ++i) { count++; }
+            for (int i = 0; -1 <= i; --i) { count++; }
+            for (signed char i = -127; i > -128; --i) { count++; }
+            for (unsigned i = 1; i >= 1u; --i) { count++; }
+            return count;
+        }
+        int main() { return audio() == 15 ? 0 : 1; }
+        """
+    )
+    output = tmp_path / "inclusive.c"
+    reference = run_reference(source, output)
+    selfhost = run_selfhost(semantic_btrcc, source)
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert selfhost.stdout == output.read_text()
+    assert compile_and_run(output, tmp_path / "inclusive").returncode == 0
 
 
 def test_realtime_named_array_bound_emits_identical_c(semantic_btrcc: Path, tmp_path: Path) -> None:

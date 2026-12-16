@@ -67,7 +67,7 @@ def test_stdlib_manifest_selects_only_loaded_provider_units():
     ]
     assert selected.bindings[0].read_only_borrows == ("CFStringCreateWithCString.cStr",)
     assert selected.bindings[1].read_only_borrows == ()
-    assert selected.bindings[2].read_only_borrows == ()
+    assert selected.bindings[2].read_only_borrows == ("CFStringCreateWithCString.cStr",)
     assert (
         selected.with_stdlib(
             str(library),
@@ -111,11 +111,11 @@ def _manifest(path: Path, name: str, dependencies: str = "", native: str = "") -
     )
 
 
-def _compile(source: Path):
+def _compile(source: Path, target: str = "linux-x86_64"):
     return Compiler().compile(
         source.read_text(encoding="utf-8"),
         str(source),
-        CompilerOptions(include_stdlib=False, use_cache=False, target="linux-x86_64"),
+        CompilerOptions(include_stdlib=False, use_cache=False, target=target),
     )
 
 
@@ -556,6 +556,49 @@ def test_native_binding_manifest_rejects_invalid_input(tmp_path: Path, before, a
         PackageUniverse().resolve_for(str(source), target="macos-aarch64")
 
 
+def test_sdk_header_projection_is_lazy_and_content_addressed(tmp_path, monkeypatch):
+    from src.compiler.python.frontend.native_imports import NativeHeaderDescriptions
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("BTRC_CACHE_DIR", str(cache))
+    spec = _BINDING.replace('header = "Native.h"', 'sdk-header = "lib/demo.h"')
+    spec += '\n[native.bindings.constants]\nzero = "status_t:OK"\ncopy = "release_t:COPY"\n'
+
+    def resolve(declaration):
+        source = _binding_package(tmp_path, declaration)
+        result = PackageUniverse().resolve_for(str(source), target="macos-aarch64")
+        [binding] = result.native_plan.for_sources([str(tmp_path / "src/Api.btrc")]).bindings
+        return binding
+
+    binding = resolve(spec)
+    header = Path(binding.header)
+    assert not header.exists()
+    assert binding.symbols == ("copy", "measure", "zero")
+    binding.prepare_header()
+    expected = "#pragma once\n#include <lib/demo.h>\nstatic const release_t copy = COPY;\nstatic const status_t zero = OK;\n"
+    assert header.read_text() == expected
+    keys = NativeHeaderDescriptions.arguments([binding.header], str(tmp_path), "", binding)
+    assert keys == ["native-projections-v1/" + header.name]
+    header.write_text("damaged")
+    binding.prepare_header()
+    assert header.read_text() == expected
+    assert resolve(spec.replace("status_t:OK", "status_t:OTHER")).header != binding.header
+
+
+@pytest.mark.parametrize("header", ["../a.h", "x//a.h", "/a.h", "a.h>", "a.h\\\\bad", ".", "x/"])
+def test_sdk_header_accepts_only_include_names(tmp_path, header):
+    source = _binding_package(tmp_path, _BINDING.replace('header = "Native.h"', f'sdk-header = "{header}"'))
+    with pytest.raises(IncludeResolutionError, match="relative SDK include name"):
+        PackageUniverse().resolve_for(str(source), target="macos-aarch64")
+
+
+@pytest.mark.parametrize("value", ["UNTYPED", "A()", "T:A:B", "T:", ":A", "T:a + b", "int*:A"])
+def test_sdk_constants_require_typed_names(tmp_path, value, compiler, request):
+    spec = _BINDING.replace('header = "Native.h"', 'sdk-header = "demo.h"')
+    source = _binding_package(tmp_path, spec + f'\n[native.bindings.constants]\nitem = "{value}"\n')
+    assert "must map identifiers to TYPE:NAME" in _definition_failure(source, False, compiler, request)
+
+
 def test_native_binding_header_cannot_escape_through_symlink(tmp_path: Path) -> None:
     root = tmp_path / "package"
     source = _binding_package(root, _BINDING.replace("Native.h", "Escape.h"))
@@ -639,6 +682,178 @@ def test_native_plan_is_a_loaded_module_projection(tmp_path: Path) -> None:
     assert transitive_plan["packages"][0]["dependencies"] == {"seams": "seams"}
     assert [Path(unit["path"]).name for unit in transitive_plan["units"]] == ["Primary.c", "Secondary.c"]
     assert transitive_plan["pkg-config"] == []
+
+
+def _header_graph(root: Path) -> tuple[Path, Path]:
+    protocol = root / "host/native/protocol"
+    header = protocol / "include/Wire.h"
+    header.parent.mkdir(parents=True)
+    header.write_text("#define WIRE_VERSION 5\n")
+    _manifest(protocol, "wire", "exports = []\n", '[[native.headers]]\npath = "include/Wire.h"\n')
+    for name, path in (("host", "native/protocol"), ("engine", "../host/native/protocol")):
+        package = root / name
+        (package / "src").mkdir(parents=True)
+        (package / "src/Provider.btrc").write_text(f"extern int {name}_version();\n")
+        (package / "src/Pure.btrc").write_text(f"int {name}_pure() {{ return 0; }}\n")
+        (package / "native").mkdir(exist_ok=True)
+        (package / "native/Provider.c").write_text(
+            f'#include "Wire.h"\nint {name}_version(void) {{ return WIRE_VERSION; }}\n'
+        )
+        _manifest(
+            package,
+            name,
+            f'[dependencies]\napi = {{ path = "{path}" }}\n',
+            '[[native.sources]]\npath = "native/Provider.c"\nlanguage = "c"\nstandard = "c11"\n'
+            'modules = ["Provider"]\n'
+            '[[native.headers]]\ndependency = "api"\npath = "include/Wire.h"\nmodules = ["Provider"]\n',
+        )
+    _manifest(root, "app", '[dependencies]\nhost = { path = "host" }\nengine = { path = "engine" }\n')
+    source = root / "Main.btrc"
+    source.write_text("import engine.Provider\nint main() { return engine_version(); }\n")
+    return source, header
+
+
+def _compile_header_graph(compiler, source, target="linux-x86_64"):
+    return subprocess.run(
+        [
+            str(compiler),
+            str(source),
+            "--no-stdlib",
+            "--no-cache",
+            "--target",
+            target,
+            "--emit-link-plan",
+            str(source.with_suffix(".json")),
+            "-o",
+            str(source.with_suffix(".c")),
+        ],
+        env={**os.environ, "BTRC_HOME": str(REPO / "src")},
+        capture_output=True,
+        text=True,
+        timeout=RUN_TIMEOUT,
+    )
+
+
+@pytest.mark.parametrize(
+    ("imports", "consumers"),
+    [
+        (["engine.Provider"], ["engine"]),
+        (["host.Provider"], ["host"]),
+        (["host.Provider", "engine.Provider"], ["engine", "host"]),
+        (["engine.Pure"], []),
+    ],
+)
+def test_header_only_dependency_is_scoped_in_both_frontends(tmp_path, imports, consumers, immutable_btrcc):
+    source, header = _header_graph(tmp_path)
+    source.write_text("".join(f"import {module}\n" for module in imports) + "int main() { return 0; }\n")
+    result = _compile(source)
+    assert result.successful, result.failure
+    plan = result.native_plan
+    data = plan.as_dict()
+    packages = {row["name"]: row["dependencies"] for row in data["packages"]}
+    imported = {module.split(".")[0] for module in imports}
+    assert packages.pop("app") == {name: name for name in imported}
+    if consumers:
+        assert packages.pop("wire") == {}
+    assert packages == {name: {"api": "wire"} if name in consumers else {} for name in imported}
+    assert data["headers"] == [
+        {"consumer": name, "package": "wire", "path": str(header.resolve())} for name in consumers
+    ]
+    assert data["include-directories"] == []
+    assert [unit["package"] for unit in data["units"]] == consumers
+    compiled = _compile_header_graph(immutable_btrcc, source)
+    assert compiled.returncode == 0, compiled.stderr
+    assert source.with_suffix(".json").read_text() == plan.canonical_json()
+    assert source.with_suffix(".c").read_text() == result.c_source
+    assert plan.with_cached_artifacts(plan.canonical_json(), 0) == plan
+    if consumers:
+        del data["headers"][0]["consumer"]
+        damaged = json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n"
+        assert plan.with_cached_artifacts(damaged, 0) is None
+
+
+def test_inactive_header_edge_does_not_reach_owner(tmp_path, immutable_btrcc):
+    source, _ = _header_graph(tmp_path)
+    consumer = tmp_path / "engine/btrc.toml"
+    consumer.write_text(consumer.read_text() + 'os = ["windows"]\n')
+    result = _compile(source)
+    assert result.successful, result.failure
+    data = result.native_plan.as_dict()
+    assert data["headers"] == []
+    assert [row["name"] for row in data["packages"]] == ["app", "engine"]
+    assert data["packages"][1]["dependencies"] == {}
+    compiled = _compile_header_graph(immutable_btrcc, source)
+    assert compiled.returncode == 0, compiled.stderr
+    assert source.with_suffix(".json").read_text() == result.native_plan.canonical_json()
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("undeclared", "requires a direct package dependency"),
+        ("traversal", "must name a portable dependency header"),
+        ("missing", "requires exactly one selected owner declaration"),
+        ("unsupported", "requires exactly one selected owner declaration"),
+        ("overlap", "requires exactly one selected owner declaration"),
+        ("implementation", "requires a header-only dependency"),
+        ("private", "is not isolated"),
+        ("nested", "crosses a nested package boundary"),
+        ("global", "has ambiguous ownership"),
+        ("collision", "has ambiguous ownership"),
+        ("unloaded", "requires a selected native source"),
+        ("resource", "requires a selected native source"),
+    ],
+)
+def test_bad_header_edges_fail_in_both_frontends(tmp_path, fault, diagnostic, immutable_btrcc):
+    source, header = _header_graph(tmp_path)
+    consumer = tmp_path / "engine/btrc.toml"
+    owner = header.parents[1] / "btrc.toml"
+    target = "linux-x86_64"
+    if fault == "undeclared":
+        consumer.write_text(consumer.read_text().replace('dependency = "api"', 'dependency = "other"'))
+    elif fault == "traversal":
+        consumer.write_text(consumer.read_text().replace("include/Wire.h", "../include/Wire.h"))
+    elif fault == "missing":
+        consumer.write_text(consumer.read_text().replace("Wire.h", "Private.h"))
+    elif fault == "unsupported":
+        owner.write_text(owner.read_text() + 'os = ["windows"]\n')
+    elif fault == "overlap":
+        owner.write_text(owner.read_text() + '[[native.headers]]\npath = "include/Wire.h"\nos = ["linux"]\n')
+    elif fault == "implementation":
+        (owner.parent / "Extra.c").write_text("int private_implementation;\n")
+        owner.write_text(owner.read_text() + '[[native.sources]]\npath = "Extra.c"\nlanguage = "c"\nstandard = "c11"\n')
+    elif fault == "private":
+        header.with_name("Private.h").write_text("#pragma once\n")
+    elif fault == "nested":
+        (owner.parent / "sub").mkdir()
+        _manifest(owner.parent / "sub", "sub")
+        header.parent.rename(owner.parent / "sub/include")
+        for manifest in (owner, consumer):
+            manifest.write_text(manifest.read_text().replace("include/Wire.h", "sub/include/Wire.h"))
+    elif fault == "global":
+        host = tmp_path / "host/btrc.toml"
+        host.write_text(host.read_text() + '[[native.include-directories]]\npath = "native/protocol/include"\n')
+        source.write_text("import engine.Provider\nimport host.Pure\nint main() { return 0; }\n")
+    elif fault == "collision":
+        (owner.parent / "extra").mkdir()
+        (owner.parent / "extra/Wire.h").write_text("#pragma once\n")
+        owner.write_text(owner.read_text() + '[[native.headers]]\npath = "extra/Wire.h"\n')
+        consumer.write_text(consumer.read_text() + '[[native.headers]]\ndependency = "api"\npath = "extra/Wire.h"\n')
+    elif fault == "unloaded":
+        consumer.write_text(consumer.read_text().replace('modules = ["Provider"]', 'modules = ["Pure"]', 1))
+    elif fault == "resource":
+        target = "windows-x86_64"
+        consumer.write_text(
+            consumer.read_text().replace(
+                'language = "c"\nstandard = "c11"', 'language = "rc"\nstandard = "win32"\nos = ["windows"]'
+            )
+        )
+    result = _compile(source, target)
+    assert not result.successful
+    assert diagnostic in result.failure.message
+    compiled = _compile_header_graph(immutable_btrcc, source, target)
+    assert compiled.returncode != 0
+    assert diagnostic in compiled.stderr
 
 
 def test_native_plan_names_a_definition_once_for_each_package(tmp_path: Path) -> None:

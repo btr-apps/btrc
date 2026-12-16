@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,8 @@ CYCLES_HELPER_ROOTS: frozenset[str] = frozenset(
         "__btrc_arc_release_stack",
         "__btrc_suspect_locked",
         "__btrc_forget_suspect",
+        "__btrc_cycle_lookup",
+        "__btrc_cycle_release_index",
     }
 )
 
@@ -187,58 +190,28 @@ def write_strings_bundle(include_dir: Path) -> Path:
     return bundle
 
 
-def write_cycles_bundle(include_dir: Path) -> Path:
-    """Materialize dependency-ordered ARC/cycle runtime helpers with bounded table dimensions."""
-    catalog = RuntimeHelperCatalog()
-    rows = catalog.definitions_for(CYCLES_HELPER_ROOTS)
-    parts = ["/* Auto-materialized from src/runtime/core/cycles.c for bounded CBMC verification. */\n"]
-    for row in rows:
-        src = row.c_source
-        src = src.replace("#define __BTRC_ARC_STRIPE_COUNT 64", "#define __BTRC_ARC_STRIPE_COUNT 2")
-        src = src.replace(
-            "#define __BTRC_ARC_SLOT_LOCK_STRIPES 512",
-            "#define __BTRC_ARC_SLOT_LOCK_STRIPES 4",
-        )
-        src = src.replace(
-            "return capacity ? capacity * 2 : 256;",
-            "return capacity ? capacity * 2 : 4;",
-        )
-        src = src.replace(
-            "return capacity ? capacity * 2 : 64;",
-            "return capacity ? capacity * 2 : 4;",
-        )
-        src = src.replace("int cap = 256;", "int cap = 4;")
+def _cycles_bundle(include_dir: Path, filename: str, roots: frozenset[str]) -> Path:
+    """Bound the actual collector helpers from both runtime providers."""
+    parts = ["/* Dependency-ordered ARC helpers for bounded verification. */\n"]
+    for row in RuntimeHelperCatalog().definitions_for(roots):
+        src = row.c_source.replace("#define __BTRC_ARC_STRIPE_COUNT 64", "#define __BTRC_ARC_STRIPE_COUNT 2")
+        src = src.replace("#define __BTRC_ARC_SLOT_LOCK_STRIPES 512", "#define __BTRC_ARC_SLOT_LOCK_STRIPES 4")
+        if row.name == "__btrc_cycle_next_capacity":
+            src, changed = re.subn(r"\b256\b", "4", src)
+            if changed != 1:
+                raise ValueError("Expected one initial cycle table capacity")
         parts.append(f"/* helper: {row.name} */\n{src}\n")
-    bundle = include_dir / "cycles_runtime_bundle.h"
+    bundle = include_dir / filename
     bundle.write_text("".join(parts), encoding="utf-8")
     return bundle
+
+
+def write_cycles_bundle(include_dir: Path) -> Path:
+    return _cycles_bundle(include_dir, "cycles_runtime_bundle.h", CYCLES_HELPER_ROOTS)
 
 
 def write_cycles_full_bundle(include_dir: Path) -> Path:
-    """Materialize full cycle-collector runtime helpers with bounded table dimensions."""
-    catalog = RuntimeHelperCatalog()
-    rows = catalog.definitions_for(CYCLES_FULL_HELPER_ROOTS)
-    parts = ["/* Auto-materialized from src/runtime/core/cycles.c + errors.c for cycle proofs. */\n"]
-    for row in rows:
-        src = row.c_source
-        src = src.replace("#define __BTRC_ARC_STRIPE_COUNT 64", "#define __BTRC_ARC_STRIPE_COUNT 2")
-        src = src.replace(
-            "#define __BTRC_ARC_SLOT_LOCK_STRIPES 512",
-            "#define __BTRC_ARC_SLOT_LOCK_STRIPES 4",
-        )
-        src = src.replace(
-            "return capacity ? capacity * 2 : 256;",
-            "return capacity ? capacity * 2 : 4;",
-        )
-        src = src.replace(
-            "return capacity ? capacity * 2 : 64;",
-            "return capacity ? capacity * 2 : 4;",
-        )
-        src = src.replace("int cap = 256;", "int cap = 4;")
-        parts.append(f"/* helper: {row.name} */\n{src}\n")
-    bundle = include_dir / "cycles_full_runtime_bundle.h"
-    bundle.write_text("".join(parts), encoding="utf-8")
-    return bundle
+    return _cycles_bundle(include_dir, "cycles_full_runtime_bundle.h", CYCLES_FULL_HELPER_ROOTS)
 
 
 def write_os_utf8_bundle(include_dir: Path) -> Path:

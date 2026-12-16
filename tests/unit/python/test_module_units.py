@@ -22,10 +22,11 @@ from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.modules import (
     ForkedFunctionMap,
     ForkedModuleUnitWorkers,
+    ModularHeaderIndex,
     ModuleUnitCompiler,
     ModuleUnitGraph,
     ModuleUnitRecord,
-    SharedDeclarations,
+    StdlibArchivePartition,
     _GroupState,
 )
 from src.compiler.python.application.results import CompilerOptions
@@ -110,6 +111,51 @@ def test_groups_merge_import_cycles_and_reciprocal_includes(tmp_path):
     assert groups.group_of(files["b"]) == groups.group_of(files["a"])
     assert groups.group_of(None) == CompilationGroups.PROGRAM
     assert groups.group_of("<stdlib>") == CompilationGroups.PROGRAM
+
+
+def test_graph_projections_follow_typed_edges_and_isolated_roots(tmp_path, monkeypatch):
+    main, leaf, other = (str(tmp_path / f"{name}.btrc") for name in ("Main", "Leaf", "Other"))
+    for path in (main, leaf, other):
+        Path(path).write_text("")
+    canonical = SourceDependencyGraph.canonical_file
+    root, child, isolated = map(canonical, (main, leaf, other))
+    requests = []
+
+    def identity(path):
+        requests.append(path)
+        return canonical(path)
+
+    monkeypatch.setattr(SourceDependencyGraph, "canonical_file", staticmethod(identity))
+    graph = SourceDependencyGraph()
+    graph.add_import(main, leaf)
+    assert graph.visibility_reachable(leaf) == {child}
+    groups = graph.compilation_groups(main)
+    rows = {}
+    direct = graph.group_imports(groups, edge_rows=rows)
+    assert direct == {root: {child}, child: set()}
+    assert rows == {root: [f"{root}\t{child}"]}
+    graph.ensure_source(main)
+    graph.add_import(main, leaf)
+    assert graph.compilation_groups(main) is groups
+    assert graph.group_imports(groups) is direct
+    assert graph.cache_records() == ((root, "import", child),)
+    assert sorted(requests) == sorted([main, leaf])
+
+    graph.add_include(main, leaf)
+    merged = graph.compilation_groups(main)
+    assert merged.groups == (tuple(sorted([root, child])),)
+    assert graph.visibility_reachable(leaf) == {root, child}
+    assert graph.cache_records() == ((root, "import", child), (root, "include", child))
+    owner = merged.group_of(main)
+    rows = {}
+    assert graph.group_imports(merged, edge_rows=rows) == {owner: {owner}}
+    assert rows == {owner: [f"{root}\t{child}", f"{root}\t{child}"]}
+
+    assert isolated in graph.compilation_groups(other).names()
+    assert graph.compilation_groups(main).groups == merged.groups
+    graph.ensure_source(other)
+    assert isolated in graph.compilation_groups(main).names()
+    assert isolated not in graph.visibility_reachable(main)
 
 
 def test_native_declarations_belong_to_the_program_unit(tmp_path):
@@ -2160,8 +2206,11 @@ if mode == "order":
         "processes": len({pid for _square, pid in answers}),
     }
 elif mode == "raise":
+    owner = os.getpid()
     def analyze(function):
         if function in (3, 4, 200):
+            if os.getpid() != owner:
+                raise CodegenError("worker failure requires serial replay")
             raise CodegenError(f"function {function} failed")
         return function
     try:
@@ -2218,8 +2267,8 @@ def test_function_map_stays_in_the_owner_for_few_functions():
 
 @pytest.mark.parametrize("jobs", [1, 2, 3])
 def test_function_map_raises_the_first_failure_in_function_order(jobs):
-    """Function 3 goes to the second worker and 4 to the first; whichever
-    reports first, the owner raises function 3's error, as one process does."""
+    """A worker without source context cannot choose the diagnostic.
+    The owner must replay from the start and raise function 3's error."""
     report = _function_map_probe("raise", jobs)
     assert report["raised"] == "function 3 failed"
     assert report["started"] == ([] if jobs == 1 else [jobs])
@@ -2730,6 +2779,11 @@ def _compile_and_run_module_frontends(source, tmp_path, immutable_btrcc, expecte
     [
         ("uint", "uint first = 1u; uint second = 7u;", "ATOMIC_INT_LOCK_FREE"),
         (
+            "long long",
+            "long long first = -4294967297LL; long long second = 4294967297LL;",
+            "ATOMIC_LLONG_LOCK_FREE",
+        ),
+        (
             "const int*",
             "int firstValue = 1; int secondValue = 7; const int* first = &firstValue; const int* second = &secondValue;",
             "ATOMIC_POINTER_LOCK_FREE",
@@ -2764,6 +2818,39 @@ def test_module_atomic_types_keep_their_lock_free_proofs(tmp_path, immutable_btr
         for text in atomic_units:
             assert text.count("__btrc_atomic_lock_free_") == 1, frontend
             assert f"{macro} == 2" in text, frontend
+
+
+def test_context_callback_thunk_stays_local_across_module_ownership(tmp_path, immutable_btrcc):
+    source = tmp_path.resolve() / "source"
+    source.mkdir()
+    (source / "Worker.btrc").write_text(
+        "struct View { int level; };\n"
+        "@realtime void render(struct View* view, Span<const float> samples) { view->level = (int)samples.length; }\n"
+    )
+    (source / "Program.btrc").write_text(
+        "typedef Span<const float> Samples;\n"
+        "typedef RealtimeFunction<void, void*, Samples> Process;\n"
+        "class Program {\n"
+        "    public Process callback;\n"
+        "    public void* context;\n"
+        "    public Program(Process callback, void* context) { self.callback = callback; self.context = context; }\n"
+        "    public void process(Samples samples) { self.callback(self.context, samples); }\n"
+        "}\n"
+    )
+    (source / "Main.btrc").write_text(
+        "import ./Program.btrc;\nimport ./Worker.btrc;\n"
+        "int main() {\n"
+        "    struct View view = {}; float block[2] = {};\n"
+        "    var program = Program(render, &view);\n"
+        "    program.process(Span(block));\n"
+        "    print(view.level); return 0;\n"
+        "}\n"
+    )
+    generated = _compile_and_run_module_frontends(source, tmp_path, immutable_btrcc, "2\n")
+    assert generated["reference"] == generated["selfhost"]
+    for filename, text in generated["reference"].items():
+        if filename.endswith(".h"):
+            assert "__btrc_realtime_context_" not in text
 
 
 @pytest.mark.parametrize("generic", [False, True])
@@ -4638,10 +4725,8 @@ class Cell<T> {
 
 @pytest.mark.parametrize("helper_kind", ["canonical", "opaque", "catalog-name-override"])
 @pytest.mark.parametrize("referenced", [False, True], ids=["unused", "referenced"])
-def test_shared_declarations_ignore_canonical_helper_locals(helper_kind, referenced):
-    shared = SharedDeclarations(
-        IRModule(global_decls=[IRGlobalDecl(CType("int"), "destroyed", is_static=False, is_extern=True)])
-    )
+def test_modular_headers_exclude_helper_locals_and_archive_pruning_keeps_opaque_reads(helper_kind, referenced):
+    counter = IRGlobalDecl(CType("int"), "destroyed", is_static=True, is_extern=False)
     helper = IRHelperDecl.from_runtime(RuntimeHelperCatalog().definition("__btrc_tls_state"))
     if helper_kind != "canonical":
         if helper_kind == "opaque":
@@ -4657,11 +4742,11 @@ def test_shared_declarations_ignore_canonical_helper_locals(helper_kind, referen
             )
         )
 
-    shared.merge_into(unit)
-
-    assert ("destroyed" in {declaration.name for declaration in unit.global_decls}) == (
-        referenced or helper_kind != "canonical"
-    )
+    # Helper bodies never contribute names to the public header. Private
+    # globals still have to survive references from functions or custom helpers.
+    assert not ({"destroyed", "error_pending"} & ModularHeaderIndex._header_referenced_tokens(unit))
+    kept = StdlibArchivePartition.prune_unused_static_globals(unit, [counter])
+    assert kept == ([counter] if referenced or helper_kind != "canonical" else [])
 
 
 @pytest.mark.parametrize("module_units", [False, True], ids=["whole", "modules"])

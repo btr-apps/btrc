@@ -86,7 +86,7 @@ void archive_release_managed_string(char* value) {
 }
 
 int archive_grow_shared_state(void) {
-    if (__btrc_tls.error_pending || __btrc_suspect_count != 0) return 1;
+    if (__btrc_tls.error_pending || __btrc_suspect_index.count != 0) return 1;
     __btrc_suspect(&suspect_node, no_children, noop_destroy);
     __btrc_error_raise("archive error");
     return 0;
@@ -94,10 +94,10 @@ int archive_grow_shared_state(void) {
 
 int archive_verify_program_growth_and_reset(void) {
     if (!__btrc_tls.error_pending || strcmp(__btrc_tls.error_msg, "program error") != 0) return 20;
-    if (__btrc_suspect_count != 1) return 21;
+    if (__btrc_suspect_index.count != 1) return 21;
     __btrc_error_caught();
     __btrc_cycle_state_cleanup();
-    if (__btrc_tls.error_pending || __btrc_suspect_count || __btrc_suspect_cap) return 22;
+    if (__btrc_tls.error_pending || __btrc_suspect_index.count || __btrc_suspect_cap) return 22;
     return 0;
 }
 """
@@ -128,7 +128,7 @@ def test_mutable_helper_groups_have_complete_ownership():
                 "__btrc_string_registry_lock",
                 "__btrc_string_registry_hash",
                 "__btrc_string_registry_slot",
-                "__btrc_string_registry_count",
+                "__btrc_string_batch_state",
                 "__btrc_string_registry_resize",
                 "__btrc_string_live_count",
             }
@@ -153,7 +153,7 @@ def test_mutable_helper_groups_have_complete_ownership():
             CYCLES["__btrc_suspect_state"].c_source + CYCLES["__btrc_suspect_capacity"].c_source,
             (
                 "__btrc_suspects",
-                "__btrc_suspect_count",
+                "__btrc_suspect_index",
                 "__btrc_suspect_cap",
                 "__btrc_visit_table",
                 "__btrc_destroy_table",
@@ -162,7 +162,7 @@ def test_mutable_helper_groups_have_complete_ownership():
         (
             STRING_OWNERSHIP["__btrc_string_registry"].c_source
             + STRING_OWNERSHIP["__btrc_string_registry_lock_state"].c_source
-            + STRING_OWNERSHIP["__btrc_string_registry_count"].c_source,
+            + STRING_OWNERSHIP["__btrc_string_batch_state"].c_source,
             (
                 "__btrc_string_shards",
                 "__btrc_string_shard_locks",

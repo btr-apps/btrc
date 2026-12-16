@@ -71,7 +71,7 @@ def _compile_pair(
         ),
         (
             "void inspect(Atomic<string>* value) {} int main() { return 0; }",
-            "Atomic<T> payload must be bool, int, uint, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
         ),
         (
             "int main() { Atomic<int> value = Atomic(0); value.load(MemoryOrder.RELEASE); return 0; }",
@@ -83,6 +83,12 @@ def _compile_pair(
             "MemoryOrder.ACQUIRE); return 0; }",
             "Atomic.compareExchangeStrong failure order MemoryOrder.ACQUIRE "
             "is not allowed with success order MemoryOrder.RELEASE",
+        ),
+        (
+            "int main() { Atomic<long long> position = Atomic(0LL); int expected = 0; "
+            "position.compareExchangeStrong(&expected, 1LL, MemoryOrder.ACQ_REL, "
+            "MemoryOrder.ACQUIRE); return 0; }",
+            "Argument 1 to 'Atomic.compareExchangeStrong()' expects 'long long*' but got 'int*'",
         ),
         (
             "int main() { int* values = null; Span<int> view = Span(values); return 0; }",
@@ -214,6 +220,7 @@ def _compile_pair(
         "atomic-pointer-payload",
         "load-order",
         "cas-order",
+        "cas-expected-width",
         "span-count",
         "span-invalid-backing",
         "span-class-backing",
@@ -264,6 +271,49 @@ def test_invalid_contract_diagnostics_are_exactly_equal(
     assert selfhost_identity == reference_identity
 
 
+def test_signed_frame_atomic_proves_the_alias_and_rejects_conditional_lock_freedom(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc,
+        tmp_path,
+        """
+        typedef long long Frame;
+        @realtime long long advance(Atomic<Frame>* cells) {
+            Frame expected = -4294967297LL;
+            if (!cells[0].compareExchangeStrong(
+                    &expected, 4294967297LL, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return -1LL; }
+            return cells[0].load(MemoryOrder.ACQUIRE);
+        }
+        int main() {
+            Atomic<Frame> position = Atomic(0LL);
+            position.store(-4294967297LL, MemoryOrder.RELEASE);
+            return advance(&position) == 4294967297LL ? 0 : 1;
+        }
+        """,
+    )
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost_c.read_bytes()
+    generated = reference_c.read_text()
+    assert "_Atomic(Frame)* cells" in generated
+    assert generated.count("ATOMIC_LLONG_LOCK_FREE == 2") == 1
+    assert "ATOMIC_INT_LOCK_FREE" not in generated
+    strict_c11_matrix(("frame", reference_c), tmp_path)
+
+    # Substitute the C11 value for a target where this type is only sometimes lock-free.
+    unsupported = tmp_path / "conditional.c"
+    unsupported.write_text(generated.replace("ATOMIC_LLONG_LOCK_FREE == 2", "1 == 2"))
+    for compiler in HOST_C_COMPILERS:
+        rejected = subprocess.run(
+            [compiler, "-std=c11", "-pedantic-errors", "-fsyntax-only", str(unsupported)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert rejected.returncode != 0, compiler
+
+
 @pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda compiler: Path(compiler).name)
 def test_valid_primitives_have_strict_c11_runtime_parity(
     semantic_btrcc: Path,
@@ -275,6 +325,9 @@ def test_valid_primitives_have_strict_c11_runtime_parity(
         tmp_path,
         """
         typedef CFunction<int, Span<const int>> BorrowingCallback;
+        long long unusedPosition(Atomic<long long>* position) {
+            return position->load(MemoryOrder.ACQUIRE);
+        }
         int sumSpan(Span<const int> values) {
             int first = 0;
             int second = 0;
@@ -313,6 +366,9 @@ def test_valid_primitives_have_strict_c11_runtime_parity(
     assert selfhost.returncode == 0, selfhost.stderr
 
     for frontend, generated in (("reference", reference_c), ("selfhost", selfhost_c)):
+        emitted = generated.read_text()
+        assert "ATOMIC_INT_LOCK_FREE == 2" in emitted
+        assert "ATOMIC_LLONG_LOCK_FREE" not in emitted
         executable = tmp_path / f"{frontend}-{Path(c_compiler).name}"
         built = subprocess.run(
             [
@@ -563,7 +619,7 @@ def test_bank_switch_rechecks_a_reopened_bank(semantic_btrcc: Path, tmp_path: Pa
         pytest.skip("needs a C compiler")
     source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(encoding="utf-8")
     # Supply only the remembered selector. The real pin, recheck, rollback and retry run unmodified.
-    selection = "int bank = (int)(banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u);"
+    selection = "int bank = (int)banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE);"
     assert source.count(selection) == 1
     source = source.replace(selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}")
     source += """

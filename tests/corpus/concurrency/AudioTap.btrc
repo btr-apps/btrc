@@ -64,8 +64,33 @@ void checkContract() {
 	Expect.throws(() => { AudioTap none = AudioTap(2u, 0u); }, "AudioTap construction failed");
 }
 
+void checkUnread() {
+	struct AudioTapStorage* tap = null;
+	Expect.isTrue(AudioTaps.tryOpen(1u, 4u, &tap) == AUDIO_TAP_OPENED);
+	const float stereo[8] = {1.0f, 11.0f, 2.0f, 12.0f, 3.0f, 13.0f, 4.0f, 14.0f};
+	float newest[3];
+	uint cursor = AudioTaps.framesWritten(tap);
+	bool gap = false;
+	AudioTaps.writeChannel(tap, Span(stereo), 2u, 2, 1);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 2u && !gap && newest[0] == 11.0f && newest[1] == 12.0f);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 0u && cursor == 2u && !gap);
+	AudioTaps.writeChannel(tap, Span(stereo), 4u, 2, 0);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 3u && gap && newest[0] == 2.0f && newest[2] == 4.0f);
+	AudioTaps.writeChannel(tap, Span(stereo), 3u, 2, 0);
+	AudioTaps.requestClear(tap);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 0u && cursor == 6u && !gap);
+	AudioTaps.requestClear(tap);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 0u && cursor == 6u && !gap);
+	AudioTaps.writeChannel(tap, Span(stereo), 1u, 2, 1);
+	Expect.isTrue(AudioTaps.snapshotSince(tap, Span(newest), &cursor, &gap) == 1u && gap && newest[0] == 11.0f);
+	AudioTaps.writeChannel(tap, Span(stereo), 4u, 2, 2);
+	Expect.isTrue(AudioTaps.framesWritten(tap) == cursor);
+	AudioTaps.close(&tap);
+}
+
 int main() {
 	checkContract();
+	checkUnread();
 
 	/* A writer thread laps a 64-frame tap about 6000 times with numbered
 	 * stereo frames while this thread takes snapshots. Every snapshot must

@@ -1,0 +1,79 @@
+import Library.Core.Collections.Array;
+import Library.Core.Collections.IntervalIndex;
+import Library.Core.Collections.RangeMaximum;
+
+bool exactRanges() {
+	long long bottom = -9223372036854775807LL - 1LL;
+	Array<long long> ends = Array(7);
+	ends.set(0, 9223372036854775807LL);
+	ends.set(1, bottom);
+	ends.set(2, 9007199254740992LL);
+	ends.set(3, 9007199254740993LL);
+	ends.set(4, -2LL);
+	ends.set(5, -7LL);
+	ends.set(6, -2LL);
+	var index = RangeMaximum(ends);
+	ends.set(0, bottom);
+	if (index.maximum(0, 1) != 9223372036854775807LL) { return false; }
+	if (index.maximum(1, 1) != bottom || index.maximum(4, 7) != -2LL) { return false; }
+	if (index.nextAtLeast(1, 3, 9007199254740993LL) != 3) { return false; }
+	if (index.nextAtLeast(1, 7, 9007199254740993LL) != 3) { return false; }
+	if (index.nextAtLeast(4, 7, -2LL) != 4 || index.nextAtLeast(5, 7, -2LL) != 6) { return false; }
+	if (index.nextAtLeast(1, 7, bottom) != 1) { return false; }
+	return index.nextAtLeast(7, 9, bottom) == 9 && index.nextAtLeast(4, 9, 0LL) == 9;
+}
+
+int main() {
+	if (!exactRanges()) { return 11; }
+	var spans = IntervalIndex();
+	spans.build();
+	if (spans.queryPoint(0.0) != 0 || spans.resultAt(0) != -1) { return 1; }
+	spans.reset(6);
+	spans.set(0, 1.0, 2.0);
+	spans.set(1, 0.0, 8.0);
+	spans.set(2, 1.0, 5.0);
+	spans.set(3, 2.0, 3.0);
+	spans.set(4, 3.0, 3.0);
+	spans.set(5, 9.0, 2.0);
+	spans.build();
+	if (spans.queryPoint(2.0) != 3 || spans.resultAt(0) != 1 || spans.resultAt(1) != 2 || spans.resultAt(2) != 3) { return 2; }
+	if (spans.query(1.0, 2.0) != 3 || spans.resultAt(0) != 0 || spans.resultAt(2) != 2) { return 3; }
+	if (spans.query(2.0, 2.0) != 0 || spans.resultAt(0) != -1 || spans.queryPoint(8.0) != 0) { return 4; }
+	spans.set(1, 2.0, -1.0);
+	if (spans.queryPoint(2.0) != 0) { return 5; }
+	spans.build();
+	if (spans.queryPoint(2.0) != 2 || spans.resultAt(0) != 2) { return 6; }
+
+	/* Compare source ordinals directly, including ties across radix bytes. */
+	int count = 283;
+	spans.reset(count);
+	for (int i = 0; i < count; i++) {
+		double left = (double)((73 * i) % 41 - 13);
+		spans.set(i, left, left + (double)(i % 15));
+	}
+	spans.build();
+	for (int tick = -16; tick <= 42; tick++) {
+		double low = (double)tick;
+		for (int width = 0; width <= 9; width += 3) {
+			double high = low + (double)width;
+			int hits = width == 0 ? spans.queryPoint(low) : spans.query(low, high);
+			int expected = 0;
+			for (int i = 0; i < count; i++) {
+				double left = (double)((73 * i) % 41 - 13);
+				double right = left + (double)(i % 15);
+				if (left >= right || right <= low || (width == 0 ? left > low : left >= high)) { continue; }
+				if (spans.resultAt(expected) != i) { return 7; }
+				expected++;
+			}
+			if (hits != expected || spans.resultAt(expected) != -1) { return 8; }
+		}
+	}
+	spans.reset(0);
+	spans.build();
+	if (spans.query(-1.0, 40.0) != 0) { return 9; }
+	spans.reset(4);
+	spans.set(3, 0.0, 1.0);
+	spans.build();
+	if (spans.queryPoint(0.0) != 1 || spans.resultAt(0) != 3) { return 10; }
+	return 0;
+}

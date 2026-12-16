@@ -1,0 +1,213 @@
+//! A pinned render graph lends one stereo slice per source lane. Each
+//! lane has a single producer. All workers use the same positive sequence
+//! for a slice, and all retire before the next sequence can overwrite it.
+//! A destination owns its alignment delay even when it shares a source.
+
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+struct SidechainBusView {
+	struct OwnedBufferStorage _samples;
+	struct RealtimeControlsView _stamps;
+	int _lanes;
+	int _stride;
+};
+
+/// Control-thread owner of the source slices. Assign dense indices only
+/// to lanes used as keys. Keep the owner alive through the worker barrier.
+class SidechainBus {
+	private OwnedBuffer<float> _samples;
+	private AtomicBuffer<int> _stamps;
+	private struct SidechainBusView _view;
+
+	public SidechainBus(int lanes, int blockFrames) {
+		if (lanes <= 0 || lanes > 2147483647 / 3 || blockFrames <= 0 || blockFrames > 2147483647 / 2) { throw "Invalid sidechain bus shape"; }
+		int stride = 2 * blockFrames;
+		if ((size_t)lanes > (size_t)(-1) / (size_t)stride) { throw "Sidechain storage exceeds the sample range"; }
+		self._samples = new OwnedBuffer<float>((size_t)lanes * (size_t)stride);
+		if (!self._samples.opened()) { throw "Cannot allocate sidechain samples"; }
+		self._samples.prefault();
+		self._stamps = new AtomicBuffer<int>((size_t)(3 * lanes));
+		struct SidechainBusView result = {};
+		result._stamps = RealtimeControls.view(self._stamps);
+		if (!RealtimeControls.initialize(result._stamps)) { throw "Cannot allocate sidechain sequence cells"; }
+		result._samples.values = (unsigned char*)self._samples.borrow();
+		result._samples.valueSize = sizeof(float);
+		result._samples.count = self._samples.length;
+		result._lanes = lanes;
+		result._stride = stride;
+		self._view = result;
+	}
+
+	public struct SidechainBusView view() { return self._view; }
+}
+
+struct SidechainDelayState {
+	struct SamplePlane ring;
+	int cursor;
+	int written;
+};
+
+struct SidechainDelayView {
+	struct OwnedBufferStorage _state;
+	struct SamplePlane _scratch;
+};
+
+/// One exact stereo delay per independent destination. Pass blockFrames
+/// to reserve the private detector scratch used by processSidechainBlock.
+/// Zero delay passes the current slice through without a ring.
+class SidechainDelay {
+	private RealtimeVoice<struct SidechainDelayState> _owner;
+	private struct SamplePlane _scratch;
+
+	public SidechainDelay(int frames, int blockFrames = 0) {
+		if (frames < 0 || blockFrames < 0 || frames > 2147483647 / 2 - blockFrames) { throw "Invalid sidechain delay"; }
+		int samples = 2 * (frames + blockFrames);
+		self._owner = new RealtimeVoice<struct SidechainDelayState>(1, samples, samples > 0 ? 1 : 0);
+		var state = self._owner.state();
+		state->ring = self._owner.planeView();
+		state->ring._storage.count = (size_t)(2 * frames);
+		if (blockFrames > 0) {
+			struct SamplePlane scratch = self._owner.planeView();
+			scratch._storage.values = (unsigned char*)(self._owner.plane() + 2 * frames);
+			scratch._storage.count = (size_t)(2 * blockFrames);
+			self._scratch = scratch;
+		}
+	}
+
+	public struct SidechainDelayView view() {
+		struct SidechainDelayView result = {};
+		result._state.values = (unsigned char*)self._owner.state();
+		result._state.count = (size_t)1;
+		result._state.valueSize = sizeof(struct SidechainDelayState);
+		result._scratch = self._scratch;
+		return result;
+	}
+}
+
+class Sidechains {
+	@realtime
+	private class struct SidechainDelayState* borrow(struct SidechainDelayView delay) {
+		return (struct SidechainDelayState*)OwnedBuffers.borrow(&delay._state, sizeof(struct SidechainDelayState));
+	}
+
+	/// Invalidate a delay on seek without clearing its ring.
+	@realtime
+	class void reset(struct SidechainDelayView delay) {
+		var state = Sidechains.borrow(delay);
+		if (state == null) { return; }
+		state->cursor = 0;
+		state->written = 0;
+	}
+
+	// A slice never reuses a sequence. At least one word differs from
+	// the previous publication. Both words are released after the PCM,
+	// so matching the current sequence acquires the changed word even
+	// across a low-word wrap. The graph barrier excludes earlier writers.
+	@realtime
+	private class long long published(struct SidechainBusView bus, int base) {
+		uint low = (uint)RealtimeControls.acquire(bus._stamps, base);
+		uint high = (uint)RealtimeControls.acquire(bus._stamps, base + 1);
+		return ((long long)high << 32) | (long long)low;
+	}
+
+	@realtime
+	private class float* samples(struct SidechainBusView bus, int lane) {
+		if (lane < 0 || lane >= bus._lanes) { return null; }
+		float* data = (float*)OwnedBuffers.borrow(&bus._samples, sizeof(float));
+		return data == null ? null : data + (size_t)lane * (size_t)bus._stride;
+	}
+
+	/// Publish a complete interleaved stereo slice. Duplicate or older
+	/// sequences are rejected before any sample can be overwritten.
+	@realtime
+	class bool publish(struct SidechainBusView bus, int lane, long long sequence, Span<float> stereo) {
+		if (sequence <= 0 || !stereo.isValid() || stereo.length == 0 || stereo.length > (size_t)bus._stride || (stereo.length & (size_t)1) != 0) { return false; }
+		float* target = Sidechains.samples(bus, lane);
+		if (target == null) { return false; }
+		int base = lane * 3;
+		if (sequence <= Sidechains.published(bus, base)) { return false; }
+		int count = (int)stereo.length;
+		for (int i = 0; i < count; i++) { target[i] = RealtimeSamples.at(stereo, i); }
+		RealtimeControls.store(bus._stamps, base + 2, count);
+		RealtimeControls.storeRelease(bus._stamps, base, (int)(uint)sequence);
+		RealtimeControls.storeRelease(bus._stamps, base + 1, (int)(sequence >> 32));
+		return true;
+	}
+
+	/// Read exactly this slice into a private detector buffer. Missing or
+	/// mismatched publications return false and clock silence into the delay.
+	/// Previously aligned samples still emerge at the correct frame.
+	@realtime
+	class bool read(struct SidechainBusView bus, int lane, long long sequence, struct SidechainDelayView delay, Span<float> stereo) {
+		return Sidechains.readSlice(bus, lane, sequence, delay, stereo, 0, true);
+	}
+
+	/// Read a contiguous part of a single publication. First is a stereo
+	/// frame offset, independent of the destination delay. Consume adjacent
+	/// parts in order with the same sequence and delay.
+	@realtime
+	class bool readRange(struct SidechainBusView bus, int lane, long long sequence, struct SidechainDelayView delay, Span<float> stereo, int first) {
+		if (first < 0) { return false; }
+		return Sidechains.readSlice(bus, lane, sequence, delay, stereo, first, false);
+	}
+
+	@realtime
+	private class bool readSlice(struct SidechainBusView bus, int lane, long long sequence, struct SidechainDelayView delay, Span<float> stereo, int first, bool exact) {
+		if (!stereo.isValid() || stereo.length == 0 || stereo.length > (size_t)2147483647 || (stereo.length & (size_t)1) != 0) { return false; }
+		var state = Sidechains.borrow(delay);
+		if (state == null) { return false; }
+		int count = (int)stereo.length;
+		float* source = null;
+		if (sequence > 0 && lane >= 0 && lane < bus._lanes && count <= bus._stride && first <= ((bus._stride - count) >> 1)) {
+			int base = lane * 3;
+			if (Sidechains.published(bus, base) == sequence) {
+				int available = RealtimeControls.load(bus._stamps, base + 2);
+				if (exact ? available == count : available >= 2 * first + count) {
+					source = Sidechains.samples(bus, lane);
+				}
+			}
+		}
+		if (source == null) {
+			Sidechains.delaySlice(state, stereo, stereo, true);
+			return false;
+		}
+		Sidechains.delaySlice(state, Span(source + first * 2, (size_t)count), stereo, false);
+		return true;
+	}
+
+	/// Align one mixer path by its exact prepared delay. Input and output
+	/// are equal-length interleaved stereo slices, disjoint or identical.
+	/// Invalid slices leave both the destination and delay history intact.
+	@realtime
+	class bool align(struct SidechainDelayView delay, Span<float> input, Span<float> output) {
+		if (!input.isValid() || !output.isValid() || input.length != output.length || input.length > (size_t)2147483647 || (input.length & (size_t)1) != 0) { return false; }
+		var state = Sidechains.borrow(delay);
+		if (state == null) { return false; }
+		Sidechains.delaySlice(state, input, output, false);
+		return true;
+	}
+
+	@realtime
+	private class void delaySlice(struct SidechainDelayState* state, Span<float> input, Span<float> stereo, bool silence) {
+		int count = (int)stereo.length;
+		int size = RealtimeSamples.frames(state->ring);
+		float* ring = (float*)state->ring._storage.values;
+		int cursor = state->cursor;
+		int written = state->written;
+		for (int i = 0; i < count; i++) {
+			float sample = silence ? 0.0f : RealtimeSamples.at(input, i);
+			float output = sample;
+			if (size > 0) {
+				output = written < size ? 0.0f : ring[cursor];
+				ring[cursor] = sample;
+				cursor++;
+				if (cursor == size) { cursor = 0; }
+				if (written < size) { written++; }
+			}
+			stereo.trySet((size_t)i, output);
+		}
+		state->cursor = cursor;
+		state->written = written;
+	}
+}

@@ -183,6 +183,35 @@ class BtrccOptions {
 	/* --batch-runtime: emit the single-threaded batch runtime, for a program
 	 * that starts no thread and exits when its work is done. */
 	public bool batchRuntime = false;
+	/* A provider supplies the runtime ABI. Its definitions are roots even
+	 * when the provider itself has no entry point or internal callers. */
+	public bool bootstrapRuntime = false;
+	public Vector<string> runtimeImports = [];
+	public bool abiHeader = false;
+	public Vector<string> abiAtomics = [];
+	public Vector<string> abiAliases = [];
+
+	public string isolatedProfile() {
+		if (self.abiHeader) { return "--emit-abi-header"; }
+		return self.bootstrapRuntime ? "--bootstrap-runtime" : "";
+	}
+
+	public string configureIsolated() {
+		if (!self.abiHeader && (self.abiAtomics.length > 0 || self.abiAliases.length > 0)) {
+			return "--abi-atomic and --abi-alias require --emit-abi-header";
+		}
+		if (self.abiHeader && self.bootstrapRuntime) { return "--emit-abi-header cannot be combined with --bootstrap-runtime"; }
+		if (!self.bootstrapRuntime && !self.runtimeImports.isEmpty()) { return "--runtime-import requires --bootstrap-runtime"; }
+		if (self.isolatedProfile().isEmpty()) { return ""; }
+		self.includeStdlib = false;
+		self.runDce = false;
+		self.useCache = false;
+		if (!self.strictImports || !self.irDump.isEmpty() || self.moduleUnits || !self.unitsPrefix.isEmpty() || self.batchRuntime || self.buildStdlibGiven || self.buildPackageGiven || self.stdlibArchiveGiven || self.packageArchives.length > 0 || (self.abiHeader && self.showStdlibDirectory)) {
+			return self.isolatedProfile() + " requires strict single-unit C output without archives or --batch-runtime";
+		}
+		return "";
+	}
+
 	public bool useCache = true;
 	/* --build-stdlib [DIR] (or -o DIR): compile the stdlib into a linkable archive. */
 	public bool buildStdlibGiven = false;

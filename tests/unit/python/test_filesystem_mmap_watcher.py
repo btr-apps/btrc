@@ -59,6 +59,7 @@ def test_mapped_file_reads(native_project, native_compile, tmp_path, sanitize):
     empty_path.write_bytes(b"")
 
     program = f"""import Library.Core.Collections.Array;
+import Library.Core.Bytes.CRC32;
 import Library.Core.Bytes;
 import Library.System.FileSystem;
 import Library.System.FileSystem.MappedFile;
@@ -100,6 +101,36 @@ int main() {{
 \tExpect.isTrue(mapped.readU32BE(12LL) == 0xCAFEBABEU, "readU32BE");
 \tExpect.isTrue(mapped.readU64LE(16LL) == 0x0102030405060708ULL, "readU64LE");
 
+\tCRC32 crc = CRC32();
+\tvar initial = mapped.crc32(0LL, 9LL, crc);
+\tExpect.isTrue(mapped.crc32(9LL, 37LL, crc, initial) == crc.crc(payload, 0, payload.length));
+\tExpect.isTrue(mapped.crc32(46LL, 0LL, crc, initial) == initial);
+\tArray<short> samples = Array(4);
+\tsamples.fill(77);
+\tmapped.readI16Into(8LL, samples, 1, 2, LITTLE_ENDIAN_ORDER);
+\tExpect.intEq(samples[0], 77);
+\tExpect.intEq(samples[1], -16657);
+\tExpect.intEq(samples[2], -8531);
+\tExpect.intEq(samples[3], 77);
+\tmapped.readI16Into(7LL, samples, 0, 1, BIG_ENDIAN_ORDER);
+\tExpect.intEq(samples[0], 0x78ef);
+\tint refused = 0;
+\ttry {{ mapped.readI16Into(45LL, samples, 0, 1, LITTLE_ENDIAN_ORDER); }}
+\tcatch (string error) {{ refused++; }}
+\ttry {{ mapped.readI16Into(4LL, samples, 3, 2, LITTLE_ENDIAN_ORDER); }}
+\tcatch (string error) {{ refused++; }}
+\tExpect.intEq(refused, 2);
+\tExpect.intEq(samples[0], 0x78ef);
+\tExpect.intEq(samples[3], 77);
+\tArray<long long> wide = Array(1);
+\tmapped.copyToLongArray(15LL, wide, 1);
+\tExpect.isTrue(wide[0] == mapped.readI64LE(15LL));
+\tArray<float> singles = Array(2);
+\tmapped.copyToFloatArray(3LL, singles, 2);
+\tExpect.isTrue(singles[0] == mapped.readF32LE(3LL) && singles[1] == mapped.readF32LE(7LL));
+\tExpect.intEq((int)mapped.findPair(-1LL, 41LL, 0xff, 0xd8), -1);
+\tExpect.intEq((int)mapped.findPair(40LL, 100LL, 0x1ff, 0x1d8), 40);
+\tExpect.strEq(mapped.readAscii(24LL, 8), "\\n");
 \tArray<int> ints = Array(4);
 \tmapped.copyToIntArray(24LL, ints, 4);
 \tExpect.intEq(ints.get(0), 10, "copyToIntArray[0]");

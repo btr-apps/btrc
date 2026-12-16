@@ -10,10 +10,14 @@ class WOFF2Table {
 	public unsigned int tag;
 	public int length;
 	public int encodedLength;
+	public int offset;
+	public int output = -1;
+	public unsigned int checksum = 0U;
 	public bool transformed;
 	public Bytes content;
 
-	public WOFF2Table(WOFF2Stream input) {
+	public WOFF2Table(WOFF2Stream input, int offset) {
+		self.offset = offset;
 		int flags = input.byte();
 		int index = flags & 63;
 		/* Fixed four-byte tags from the WOFF2 table directory, section 4.1. */
@@ -36,10 +40,26 @@ class WOFF2Table {
 	}
 }
 
-class WOFF2Font {
-	private Vector<WOFF2Table> tables;
+bool woff2TagBefore(WOFF2Table a, WOFF2Table b) { return a.tag < b.tag; }
 
-	public WOFF2Font() { self.tables = []; }
+/* Entries can belong to several faces. A face owns the ordering, while
+ * the physical table owns its decoded bytes and output offset. */
+class WOFF2Directory {
+	public unsigned int flavor;
+	public Vector<WOFF2Table> tables = [];
+
+	public WOFF2Directory(unsigned int flavor) { self.flavor = flavor; }
+
+	public void restore(Bytes decoded) {
+		self.tables.sortBy(woff2TagBefore);
+		for (int i = 0; i < self.tables.length; i++) {
+			var entry = self.tables.get(i);
+			if (i > 0 && self.tables.get(i - 1).tag == entry.tag) { throw "Duplicate WOFF2 font table"; }
+			if (entry.output < 0) { entry.content = decoded.slice(entry.offset, entry.offset + entry.encodedLength); }
+		}
+		self.outlineTables();
+		self.horizontalMetrics();
+	}
 
 	private WOFF2Table? table(unsigned int tag) {
 		for (int i = 0; i < self.tables.length; i++) {
@@ -68,6 +88,8 @@ class WOFF2Font {
 		}
 		glyf.content = outlines.glyf;
 		loca.content = outlines.loca;
+		glyf.transformed = false;
+		loca.transformed = false;
 	}
 
 	private void horizontalMetrics() {
@@ -94,72 +116,82 @@ class WOFF2Font {
 		}
 		if (stream.remaining() != 0 || result.length != hmtx.length) { throw "Invalid WOFF2 metrics length"; }
 		hmtx.content = result;
+		hmtx.transformed = false;
 	}
+}
 
-	private unsigned int checksum(Bytes data) {
-		unsigned int sum = 0U;
-		for (int offset = 0; offset < data.length; offset += 4) {
-			unsigned int word = 0U;
-			for (int i = 0; i < 4; i++) {
-				word <<= 8;
-				if (offset + i < data.length) { word |= (unsigned int)data.get(offset + i); }
-			}
-			sum += word;
+class WOFF2Font {
+	private Vector<WOFF2Directory> faces = [];
+
+	/* TTC directories address tables relative to the start of the file.
+	 * Store each shared table once, even across different font flavors. */
+	private Bytes sfnt(Bytes decoded) {
+		var result = Bytes();
+		bool collection = self.faces.length > 1;
+		int offset = 0;
+		if (collection) {
+			result.appendU32BE(0x74746366U);
+			result.appendU32BE(0x00010000U);
+			result.appendU32BE((unsigned int)self.faces.length);
+			offset = 12 + 4 * self.faces.length;
 		}
-		return sum;
-	}
+		for face in self.faces {
+			if (collection) { result.appendU32BE((unsigned int)offset); }
+			offset += 12 + face.tables.length * 16;
+		}
 
-	private Bytes sfnt(unsigned int flavor) {
-		int count = self.tables.length;
-		var result = SFNTHeader.create(flavor, count);
-		int offset = 12 + count * 16;
+		Vector<WOFF2Table> physical = [];
 		int adjustment = -1;
-		for (int i = 0; i < count; i++) {
-			var t = self.tables.get(i);
-			if (t.tag == 0x68656164U) {
-				if (t.content.length < 54) { throw "Invalid WOFF2 head table"; }
-				for (int j = 8; j < 12; j++) { t.content.set(j, 0); }
-				adjustment = offset + 8;
+		for face in self.faces {
+			face.restore(decoded);
+			result.appendBytes(SFNTHeader.create(face.flavor, face.tables.length));
+			for t in face.tables {
+				if (t.output < 0) {
+					if (t.tag == 0x68656164U) {
+						if (t.content.length < 54) { throw "Invalid WOFF2 head table"; }
+						for (int j = 8; j < 12; j++) { t.content.set(j, 0); }
+						if (!collection) { adjustment = offset + 8; }
+					}
+					if (t.content.length > 268435456 - offset) { throw "WOFF2 font exceeds decoded limit"; }
+					t.output = offset;
+					t.checksum = SFNTHeader.checksum(t.content);
+					offset += (t.content.length + 3) & ~3;
+					physical.push(t);
+				}
+				result.appendU32BE(t.tag);
+				result.appendU32BE(t.checksum);
+				result.appendU32BE((unsigned int)t.output);
+				result.appendU32BE((unsigned int)t.content.length);
 			}
-			result.appendU32BE(t.tag);
-			result.appendU32BE(self.checksum(t.content));
-			result.appendU32BE((unsigned int)offset);
-			result.appendU32BE((unsigned int)t.content.length);
-			offset += (t.content.length + 3) & ~3;
 		}
-		for (int i = 0; i < count; i++) {
-			result.appendBytes(self.tables.get(i).content);
+		result.reserve(offset);
+		for t in physical {
+			result.appendBytes(t.content);
 			while ((result.length & 3) != 0) { result.append(0); }
 		}
-		if (adjustment >= 0) {
-			unsigned int value = 0xb1b0afbaU - self.checksum(result);
-			for (int i = 0; i < 4; i++) { result.set(adjustment + i, (int)((value >> (24 - i * 8)) & 255U)); }
-		}
+		if (adjustment >= 0) { SFNTHeader.adjust(result, adjustment); }
 		return result;
 	}
 
-	private void select(WOFF2Table entry) {
-		int pos = 0;
-		while (pos < self.tables.length && self.tables.get(pos).tag < entry.tag) { pos++; }
-		if (pos < self.tables.length && self.tables.get(pos).tag == entry.tag) { throw "Duplicate WOFF2 font table"; }
-		self.tables.insert(pos, entry);
-	}
-
-	/* The face API opens index zero, just as it does for an ordinary TTC.
-	 * Collection indices refer to a single physical table stream. Validate
-	 * every font's indices and every associated glyf/loca pair before
-	 * selecting the first face's tables. */
-	private unsigned int collection(WOFF2Stream input, Vector<WOFF2Table> encoded) {
+	/* A negative index retains all directories. For a single requested
+	 * face check all table references, but retain just its directory. */
+	private void collection(WOFF2Stream input, Vector<WOFF2Table> encoded, int faceIndex) {
 		int version = input.length32();
 		if (version != 0x00010000 && version != 0x00020000) { throw "Unknown WOFF2 collection version"; }
 		int fonts = input.uint255();
-		if (fonts < 1) { throw "Empty WOFF2 font collection"; }
-		unsigned int firstFlavor = 0U;
+		if (fonts < 1 || faceIndex >= fonts) { throw "WOFF2 collection has no such face"; }
+		int directoryBytes = 0;
 		for (int font = 0; font < fonts; font++) {
 			int count = input.uint255();
 			if (count < 1 || count > 4095 || count > encoded.length) { throw "Invalid WOFF2 collection table count"; }
 			unsigned int flavor = (unsigned int)input.length32();
-			if (font == 0) { firstFlavor = flavor; }
+			WOFF2Directory? face = null;
+			if (faceIndex < 0 || font == faceIndex) {
+				directoryBytes += 12 + count * 16;
+				if (directoryBytes > 33554432) { throw "WOFF2 collection directory exceeds limit"; }
+				face = WOFF2Directory(flavor);
+				self.faces.push(face);
+			}
 			int glyf = -1;
 			int loca = -1;
 			for (int i = 0; i < count; i++) {
@@ -173,11 +205,10 @@ class WOFF2Font {
 					if (loca >= 0) { throw "Duplicate WOFF2 collection loca table"; }
 					loca = index;
 				}
-				if (font == 0) { self.select(entry); }
+				if (face != null) { face.tables.push(entry); }
 			}
 			if ((glyf >= 0 || loca >= 0) && (glyf < 0 || loca != glyf + 1)) { throw "Invalid WOFF2 collection glyf and loca pair"; }
 		}
-		return firstFlavor;
 	}
 
 	/* Validate the optional, aligned metadata and private blocks even though
@@ -192,23 +223,28 @@ class WOFF2Font {
 		return (int)(offset + length);
 	}
 
-	public Bytes unpack(Bytes file) {
+	public Bytes unpack(Bytes file, int faceIndex) {
 		if (file.length < 48 || file.readU32BE(0) != 0x774f4632U || file.readU32BE(8) != (unsigned int)file.length) { throw "Invalid WOFF2 header"; }
 		unsigned int flavor = file.readU32BE(4);
 		bool collection = flavor == 0x74746366U;
+		if (faceIndex < -1 || (!collection && faceIndex > 0)) { throw "Invalid WOFF2 face index"; }
 		int count = file.readU16BE(12);
 		if (count < 1 || (!collection && count > 4095)) { throw "Invalid WOFF2 table count"; }
 		var input = WOFF2Stream(file, 48, file.length);
 		Vector<WOFF2Table> encoded = [];
 		int total = 0;
 		for (int i = 0; i < count; i++) {
-			var entry = WOFF2Table(input);
+			var entry = WOFF2Table(input, total);
 			if (entry.encodedLength > 33554432 - total) { throw "WOFF2 font exceeds table data limit"; }
 			total += entry.encodedLength;
 			encoded.push(entry);
-			if (!collection) { self.select(entry); }
 		}
-		if (collection) { flavor = self.collection(input, encoded); }
+		if (collection) { self.collection(input, encoded, faceIndex); }
+		else {
+			var face = WOFF2Directory(flavor);
+			face.tables = encoded;
+			self.faces.push(face);
+		}
 		unsigned int size = file.readU32BE(20);
 		if (size > (unsigned int)input.remaining()) { throw "Truncated WOFF2 compressed data"; }
 		var compressed = input.bytes((int)size);
@@ -220,14 +256,6 @@ class WOFF2Font {
 		for (int i = end; i < file.length; i++) { if (file.get(i) != 0) { throw "Invalid WOFF2 final padding"; } }
 
 		var decoder = BrotliDecoder(compressed);
-		var bytes = decoder.decode(total);
-		var tables = WOFF2Stream(bytes, 0, total);
-		for (int i = 0; i < count; i++) {
-			var entry = encoded.get(i);
-			entry.content = tables.bytes(entry.encodedLength);
-		}
-		self.outlineTables();
-		self.horizontalMetrics();
-		return self.sfnt(flavor);
+		return self.sfnt(decoder.decode(total));
 	}
 }

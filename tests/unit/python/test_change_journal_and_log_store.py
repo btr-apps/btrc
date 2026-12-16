@@ -76,6 +76,9 @@ int main() {
     if (burstLast != 5000LL) { return 3; }
     journal.flush();
     if (journal.persistedSequence() != 5000LL || journal.pendingCount() != 0) { return 4; }
+    /* A v1 frame covers LE sequence 1, kind 10, length 7 and "delta-0".
+       Check bytes independently of the reader, which shares the CRC implementation. */
+    if (FileSystem.readBytes(journalPath).readU32LE(CHANGE_JOURNAL_HEADER_BYTES + 20) != 0x775E36C9U) { return 51; }
     var allRecs = journal.readAll();
     if (allRecs.length != 5000) { return 5; }
     if (allRecs.get(0).sequence != 1LL || allRecs.get(0).payloadText() != "delta-0") { return 6; }
@@ -106,7 +109,7 @@ int main() {
     if (removed != 3000 || journal.baseSequence() != 3000LL || sizeAfter >= sizeBefore) { return 9; }
     var afterCheckpoint = journal.readAll();
     if (afterCheckpoint.length != 2000 || afterCheckpoint.get(0).sequence != 3001LL || afterCheckpoint.get(1999).sequence != 5000LL) { return 10; }
-    long long nextSeq = journal.enqueueText(99, "post-checkpoint");
+    long long nextSeq = journal.enqueueFrozen(99, Bytes.fromString("post-checkpoint"));
     if (nextSeq != 5001LL) { return 11; }
     journal.close();
 

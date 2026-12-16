@@ -12,7 +12,7 @@
 
 import Library.Core.Collections.Array;
 import Library.Core.Memory.SlotPool;
-import Library.System.Concurrency;
+import Library.System.Concurrency.Cancellation;
 import Library.System.Concurrency.TaskScheduler;
 import Library.Core.Bytes;
 import Library.System.FileSystem;
@@ -49,7 +49,7 @@ interface IImageGridSource {
 	///
 	/// Runs on a worker thread and may perform file I/O, image decoding,
 	/// bounded waits, or GPU/subprocess work.
-	@blocking(io, gpuWait, threadWait, compute, spawn) Image decodeItem(int index, int maxEdge);
+	@blocking(io, gpuWait, threadWait, compute, spawn) Image decodeItem(int index, int maxEdge, ICancellationToken? cancel);
 	/// Receives the measured aspect ratio after image decoding.
 	void onAspectRatioResolved(int index, float aspectRatio);
 }
@@ -869,7 +869,12 @@ class ImageTileRequest {
 }
 
 /// Input and decoded images passed between a tile worker and the upload queue.
-class ImageTileWork extends BackgroundJobWork {
+class ImageTileWork implements ICancellationToken {
+	/// The source borrows this token for the duration of decodeItem.
+	public bool requested() { return self.retired.load(MemoryOrder.ACQUIRE); }
+
+	/// Set by the owner when the job leaves the wanted window.
+	public Atomic<bool> retired;
 	/// Identifies this submission even if a later job uses the same key.
 	public long long ticket = 0LL;
 	/// Index in the streamer's reusable slot table.
@@ -904,11 +909,10 @@ class ImageTileWork extends BackgroundJobWork {
 	public Image? decodedMicro;
 	/// Image width-to-height ratio discovered during decoding.
 	public float decodedAspect;
-	/// Whether the worker completed decoding successfully.
-	public bool succeeded;
 
 	/// Prepares a decode job for the requested source item and viewport generation.
 	public ImageTileWork(IImageGridSource source, int itemIndex, int lane, int targetSize, int microSize, unsigned long long generation) {
+		self.retired.init(false);
 		self.source = source;
 		self.itemIndex = itemIndex;
 		self.lane = lane;
@@ -918,7 +922,6 @@ class ImageTileWork extends BackgroundJobWork {
 		self.decoded = null;
 		self.decodedMicro = null;
 		self.decodedAspect = 0.0f;
-		self.succeeded = false;
 	}
 }
 
@@ -944,7 +947,7 @@ class ImageTileHandler implements ITaskHandler {
 	}
 
 	/// @returns the status of the decode
-	public int runTask(long long subject, int argument, int worker) { return (int)ImageTileStreamer.decodeWork(self.jobs[argument], null); }
+	public int runTask(long long subject, int argument, int worker) { return ImageTileStreamer.decodeWork(self.jobs[argument]) ? 0 : -1; }
 }
 
 /// 4-lane priority image streamer with scroll-generation cancellation and frame-budgeted GPU uploads.
@@ -1011,7 +1014,8 @@ class ImageTileStreamer {
 	public Vector<int> updatedAspectItems = [];
 
 	/// Connects background decode workers to the GPU atlases and preview cache with a bounded number of jobs in flight.
-	public ImageTileStreamer(IImageGridSource source, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache, int workerCount = 4, int maxInFlight = 24) {
+	/// The supplied or process scheduler runs up to workerCount decodes at a time.
+	public ImageTileStreamer(IImageGridSource source, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache, int workerCount = 4, int maxInFlight = 24, TaskScheduler? scheduler = null) {
 		self._source = source;
 		self._microAtlas = microAtlas;
 		self._thumbnailAtlas = thumbnailAtlas;
@@ -1052,8 +1056,8 @@ class ImageTileStreamer {
 		self._available = count;
 		self._readyPreviewUploads.reserve(count);
 		self._readyTileUploads.reserve(count);
-		self._scheduler = TaskScheduler(workers, 0, count, 1);
-		self._client = self._scheduler.addClient(self._handler);
+		self._scheduler = scheduler ?? TaskScheduler.shared();
+		self._client = self._scheduler.addClient(self._handler, workers);
 		self._closed = false;
 	}
 
@@ -1085,51 +1089,47 @@ class ImageTileStreamer {
 		return ((long long)itemIndex << 4) | (long long)tier;
 	}
 
-	/// Runs the source decode on a worker and records output for the upload stage.
-	class BackgroundJobCompletionKind workerDecode(BackgroundJobWork rawWork, BackgroundJobCancellation cancel) { return ImageTileStreamer.decodeWork((ImageTileWork)rawWork, cancel); }
-
-	/// Runs a scheduler slot or a standalone background job.
-	///
-	/// @returns completion status
-	class BackgroundJobCompletionKind decodeWork(ImageTileWork job, BackgroundJobCancellation? cancel) {
-		if (cancel != null && cancel.requested()) { return BACKGROUND_JOB_CANCELLED; }
+	/// Decode the borrowed slot. Only a current, complete image can publish.
+	class bool decodeWork(ImageTileWork job) {
+		job.decoded = null;
+		job.decodedMicro = null;
+		job.decodedAspect = 0.0f;
+		if (job.requested()) { return false; }
 		try {
+			int edge = job.lane != 0 && job.targetSize < 64 ? 64 : job.targetSize;
+			Image raw = job.source.decodeItem(job.itemIndex, edge, job);
+			if (job.requested()) { return false; }
+			if (raw.isEmpty()) { return false; }
+			if (raw.height > 0) { job.decodedAspect = (float)raw.width / (float)raw.height; }
 			if (job.lane == 0) {
-				Image img = job.source.decodeItem(job.itemIndex, job.targetSize);
-				if (img.isEmpty()) { return BACKGROUND_JOB_FAILED; }
-				job.decoded = ImagePreviewCache.fitPreview(img, job.pageEdge);
-				if (img.height > 0) { job.decodedAspect = (float)img.width / (float)img.height; }
+				job.decoded = ImagePreviewCache.fitPreview(raw, job.pageEdge);
 				if (job.makeTile) {
 					var tile = job.tileBuffer;
 					var micro = job.microBuffer;
-					if (tile != null && micro != null && img.resizeInto(tile) && tile.resizeInto(micro)) { job.decodedMicro = micro; }
+					if (tile != null && micro != null && raw.resizeInto(tile) && tile.resizeInto(micro)) { job.decodedMicro = micro; }
 				}
 			} else {
-				int decodeEdge = job.targetSize < 64 ? 64 : job.targetSize;
-				Image raw = job.source.decodeItem(job.itemIndex, decodeEdge);
-				if (raw.isEmpty()) { return BACKGROUND_JOB_FAILED; }
-				if (raw.height > 0) { job.decodedAspect = (float)raw.width / (float)raw.height; }
 				var tile = job.lane == 3 ? job.microBuffer : job.tileBuffer;
 				if (tile == null) { tile = Image(job.targetSize, job.targetSize); }
-				if (!raw.resizeInto(tile)) { return BACKGROUND_JOB_FAILED; }
+				if (!raw.resizeInto(tile)) { return false; }
 				job.decoded = tile;
 				if ((job.lane == 1 || job.lane == 2) && job.microSize > 0 && job.microSize < job.targetSize) {
 					var micro = job.microBuffer;
 					if (micro == null) { micro = Image(job.microSize, job.microSize); }
-					if (!tile.resizeInto(micro)) { return BACKGROUND_JOB_FAILED; }
+					if (!tile.resizeInto(micro)) { return false; }
 					job.decodedMicro = micro;
 				}
 			}
-			if (cancel != null && cancel.requested()) {
+			if (job.requested()) {
 				job.decoded = null;
 				job.decodedMicro = null;
-				return BACKGROUND_JOB_CANCELLED;
+				return false;
 			}
-			job.succeeded = true;
-			return BACKGROUND_JOB_COMPLETED;
+			return true;
 		} catch (string err) {
-			job.succeeded = false;
-			return BACKGROUND_JOB_FAILED;
+			job.decoded = null;
+			job.decodedMicro = null;
+			return false;
 		}
 	}
 
@@ -1146,7 +1146,7 @@ class ImageTileStreamer {
 		for work in self._handler.jobs {
 			if (work.itemIndex != itemIndex) { continue; }
 			work.publishTile = false;
-			if (work.task >= 0 && (includePreview || work.lane != 0)) { self._scheduler.cancelTask(work.task); }
+			if (work.task >= 0 && (includePreview || work.lane != 0)) { self.retireWork(work); }
 		}
 		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 1));
 		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 3));
@@ -1209,7 +1209,10 @@ class ImageTileStreamer {
 		long long key = ImageTileStreamer.requestKey(work.itemIndex, work.lane);
 		if (self._inFlightKeys.getOrDefault(key, 0LL) != work.ticket) { return; }
 		self._inFlightKeys.remove(key);
-		if (work.task >= 0) { self._scheduler.cancelTask(work.task); }
+		if (work.task >= 0) {
+			work.retired.store(true, MemoryOrder.RELEASE);
+			self._scheduler.cancelTask(work.task);
+		}
 	}
 
 	private void discardQueued(Vector<ImageTileRequest> queue, int index) {
@@ -1465,8 +1468,7 @@ class ImageTileStreamer {
 		work.pageEdge = req.lane == 0 ? self._previewCache.pageEdge : 0;
 		if (work.pageEdge > 0 && (work.targetSize <= 0 || work.targetSize > work.pageEdge)) { work.targetSize = work.pageEdge; }
 		work.generation = req.generation;
-		work.succeeded = false;
-		work.decodedAspect = 0.0f;
+		work.retired.store(false, MemoryOrder.RELEASE);
 		long long tileKey = ImageTileStreamer.requestKey(req.itemIndex, 1);
 		work.makeTile = req.lane == 0 && self._thumbnailAtlas.lookupSlot(req.itemIndex) < 0 && !self._queuedKeys.has(tileKey) && !self._inFlightKeys.has(tileKey);
 		work.publishTile = work.makeTile;
@@ -1596,12 +1598,12 @@ class ImageTileStreamer {
 			var done = self._handler.jobs[comp.argument];
 			done.task = -1;
 			long long key = ImageTileStreamer.requestKey(done.itemIndex, done.lane);
-			if (self._inFlightKeys.getOrDefault(key, 0LL) != done.ticket || (done.lane == 0 && self._previewCache.has(done.itemIndex))) {
+			if (comp.generation != self._scheduler.generation(self._client) || self._inFlightKeys.getOrDefault(key, 0LL) != done.ticket || (done.lane == 0 && self._previewCache.has(done.itemIndex))) {
 				self.totalDroppedStale++;
 				self.releaseWork(done);
 				continue;
 			}
-			if (!comp.ran || comp.result != (int)BACKGROUND_JOB_COMPLETED || !done.succeeded || done.decoded == null) {
+			if (!comp.ran || comp.result != 0 || done.decoded == null) {
 				if (!comp.ran) { self.totalDroppedStale++; }
 				self.releaseWork(done);
 				continue;
@@ -1716,17 +1718,20 @@ class ImageTileStreamer {
 		self._inFlightKeys.clear();
 		while (self._readyPreviewUploads.length > 0) { self.releaseWork(self._readyPreviewUploads.pop()); }
 		while (self._readyTileUploads.length > 0) { self.releaseWork(self._readyTileUploads.pop()); }
+		for work in self._handler.jobs {
+			if (work.task >= 0) { work.retired.store(true, MemoryOrder.RELEASE); }
+		}
 		self._scheduler.cancel(self._client);
 	}
 
 	/// Stops tile work and releases the streamer's resources.
-	/// On join failure keep the streamer and its dependencies for retry.
+	/// Retry any failed scheduler shutdown before releasing the streamer.
 	public void close() {
 		if (self._closed && !self._joinPending) { return; }
 		self.resetQueues();
 		self._closed = true;
 		self._joinPending = true;
-		self._scheduler.close();
+		self._scheduler.removeClient(self._client);
 		self._joinPending = false;
 		self._handler.jobs.clear();
 		self._spareRequests.clear();

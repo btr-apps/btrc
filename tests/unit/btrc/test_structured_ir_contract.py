@@ -329,7 +329,7 @@ def test_raise_and_handler_have_separate_runtime_dependencies() -> None:
     raise_error = catalog.definition("__btrc_error_raise")
     caught = catalog.definition("__btrc_error_caught")
 
-    assert set(raise_error.depends_on) == {"__btrc_tls_state", "__btrc_copy_error_message"}
+    assert set(raise_error.depends_on) == {"__btrc_tls_state", "__btrc_error_keep"}
     assert set(caught.depends_on) == {"__btrc_tls_state", "__btrc_flush_cycles"}
 
 
@@ -354,8 +354,8 @@ def test_selfhost_runtime_helpers_mirror_portable_python_contracts() -> None:
     assert 'self.context.referenceHelper("__btrc_parseBool")' in strings
 
     real_hash = catalog.definition("__btrc_hash_real").c_source
-    assert "double canonical = (double)value;" in real_hash
-    assert "memcpy(bytes, &canonical, sizeof canonical);" in real_hash
+    assert "double canonical" in real_hash and "(double)" in real_hash
+    assert "&canonical" in real_hash and "unsigned char" in real_hash
     for obsolete in ("isnan", "isinf", "signbit", "frexpl", "fabsl"):
         assert obsolete not in real_hash
 

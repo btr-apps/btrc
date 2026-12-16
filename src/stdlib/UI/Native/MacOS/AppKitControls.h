@@ -5,22 +5,20 @@
 - (void)btrcSyncIndicatorRunning:(BOOL)running;
 @end
 
-@interface NSTextField (BtrcBorderless)
-- (void)btrcSetBorderless:(BOOL)borderless height:(double)height;
-@end
-
-@interface NSSlider (BtrcColors)
-- (void)btrcSetAccentColorCustom:(BOOL)custom red:(double)red green:(double)green blue:(double)blue alpha:(double)alpha;
-- (void)btrcSetTrackColorCustom:(BOOL)custom red:(double)red green:(double)green blue:(double)blue alpha:(double)alpha;
-- (void)btrcReplaceStaleCell;
+@interface BtrcAccentSliderCell : NSSliderCell {
+	BOOL _hasAccent;
+	NSColor *_accentColor;
+	BOOL _hasTrack;
+	NSColor *_trackColor;
+}
+@property (nonatomic, assign) BOOL hasAccent;
+@property (nonatomic, retain) NSColor *accentColor;
+@property (nonatomic, assign) BOOL hasTrack;
+@property (nonatomic, retain) NSColor *trackColor;
 @end
 
 @interface NSButton (BtrcIdentity)
 - (long long)btrcObjectIdentity;
-@end
-
-@interface NSPopUpButton (BtrcSizing)
-- (double)btrcIntrinsicHeight;
 @end
 
 @interface NSImageView (BtrcSourceRect)

@@ -629,7 +629,7 @@ enum CoreAudioSettingState {
 // the process's providers, including calls for two sessions on the same device.
 Atomic<uint> coreAudioHogTransaction;
 
-class CoreAudioDeviceConfiguration {
+class CoreAudioDeviceConfiguration implements IAudioEndpointConfiguration {
 	private bool _hogOwned;
 	private CoreAudioHardwareDevice _device;
 	private string _uid;
@@ -675,6 +675,13 @@ class CoreAudioDeviceConfiguration {
 		if (self.read(&rate, &frames) != AUDIO_DEVICE_OK) { return false; }
 		self.observe(rate, frames);
 		return fabs(rate - (Float64)sampleRate) < 0.5 && frames == (UInt32)bufferFrames;
+	}
+
+	public AudioDeviceStatus checkStream(int sampleRate, int bufferFrames) {
+		var identity = self._device.matchesIdentity(self._uid);
+		if (identity == AUDIO_DEVICE_NOT_FOUND) { self.discard(); }
+		if (identity != AUDIO_DEVICE_OK) { return identity; }
+		return self.matches(sampleRate, bufferFrames) ? AUDIO_DEVICE_OK : AUDIO_DEVICE_BUSY;
 	}
 
 	private AudioDeviceStatus updateHog(bool acquire) {
@@ -1002,16 +1009,13 @@ class CoreAudioHardwareInventory {
 /* Owns setup before publication and resources after session close. A provider
  * retains failed setup until every native borrower and rollback is finished. */
 class CoreAudioSessionResources implements IAudioSessionBackend {
-	private CoreAudioDeviceConfiguration? _input;
-	private CoreAudioDeviceConfiguration? _output;
+	private AudioRouteSettings _settings = AudioRouteSettings();
 	private CoreAudioAggregateDevice? _aggregate;
 	private CoreAudioDeviceConfiguration? _aggregateConfiguration;
 	private CoreAudioUnit? _unit;
 	private bool _attempted;
 
 	public CoreAudioSessionResources() {
-		self._input = null;
-		self._output = null;
 		self._aggregate = null;
 		self._aggregateConfiguration = null;
 		self._unit = null;
@@ -1031,20 +1035,18 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 
 	public unsigned long long epoch() { return self.unit().epoch(); }
 
+	public AudioRouteSettings settings() { return self._settings; }
+
 	public AudioDeviceStatus prepare(CoreAudioHardwareDevice? input, CoreAudioHardwareDevice output, DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
 		if (self._attempted) { return AUDIO_DEVICE_WRONG_STATE; }
 		self._attempted = true;
 		var stream = request.stream();
 		bool separate = input != null && input.nativeId() != output.nativeId();
 		if (input != null && separate) {
-			var configuration = CoreAudioDeviceConfiguration(input, request.inputDeviceId());
-			self._input = configuration;
-			var configured = configuration.configure(stream.sampleRate(), stream.bufferFrames(), stream.exclusive());
+			var configured = self._settings.prepare(request, true, CoreAudioDeviceConfiguration(input, request.inputDeviceId()));
 			if (configured != AUDIO_DEVICE_OK) { return configured; }
 		}
-		var configuration = CoreAudioDeviceConfiguration(output, request.outputDeviceId());
-		self._output = configuration;
-		var configured = configuration.configure(stream.sampleRate(), stream.bufferFrames(), stream.exclusive());
+		var configured = self._settings.prepare(request, false, CoreAudioDeviceConfiguration(output, request.outputDeviceId()));
 		if (configured != AUDIO_DEVICE_OK) { return configured; }
 		var device = output;
 		keep device;
@@ -1061,7 +1063,7 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 			device = aggregate.device();
 			string uid = device.text(kAudioDevicePropertyDeviceUID);
 			if (uid.isEmpty()) { return AUDIO_DEVICE_UNAVAILABLE; }
-			configuration = CoreAudioDeviceConfiguration(device, uid);
+			var configuration = CoreAudioDeviceConfiguration(device, uid);
 			self._aggregateConfiguration = configuration;
 			configured = configuration.configure(stream.sampleRate(), stream.bufferFrames());
 			if (configured != AUDIO_DEVICE_OK) { return configured; }
@@ -1073,7 +1075,9 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 		self._unit = unit;
 		var status = unit.prepare(device.nativeId(), physicalInput, physicalOutput, outputOffset, request, program);
 		if (status != AUDIO_DEVICE_OK) { return status; }
-		return configuration.matches(stream.sampleRate(), stream.bufferFrames()) ? AUDIO_DEVICE_OK : AUDIO_DEVICE_UNSUPPORTED_FORMAT;
+		var aggregateSettings = self._aggregateConfiguration;
+		if (aggregateSettings != null && !aggregateSettings.matches(stream.sampleRate(), stream.bufferFrames())) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+		return self._settings.matches(stream) ? AUDIO_DEVICE_OK : AUDIO_DEVICE_UNSUPPORTED_FORMAT;
 	}
 
 	public AudioDeviceStatus close() {
@@ -1098,13 +1102,7 @@ class CoreAudioSessionResources implements IAudioSessionBackend {
 			if (closed != AUDIO_DEVICE_OK) { return closed; }
 			self._aggregateConfiguration = null;
 		}
-		var inputStatus = self._input == null ? AUDIO_DEVICE_OK : self._input.close();
-		var outputStatus = self._output == null ? AUDIO_DEVICE_OK : self._output.close();
-		if (inputStatus != AUDIO_DEVICE_OK) { return inputStatus; }
-		if (outputStatus != AUDIO_DEVICE_OK) { return outputStatus; }
-		self._input = null;
-		self._output = null;
-		return AUDIO_DEVICE_OK;
+		return self._settings.close();
 	}
 
 	public void __del__() {
@@ -1134,8 +1132,9 @@ class CoreAudioPlatform implements IAudioDevicePlatform {
 		if (!refreshed.succeeded()) { return AudioSessionSetup.failed(refreshed.status(), resources, refreshed.message()); }
 		int inputLatency = input != null ? input.hardwareLatencyFrames(kAudioDevicePropertyScopeInput) : 0;
 		int outputLatency = output.hardwareLatencyFrames(kAudioDevicePropertyScopeOutput);
-		int safetyOffset = (input != null ? input.safetyOffsetFrames(kAudioDevicePropertyScopeInput) : 0) + output.safetyOffsetFrames(kAudioDevicePropertyScopeOutput);
-		return AudioSessionSetup.prepared(resources, refreshed.inventory().generation(), inputLatency, outputLatency, safetyOffset, "CoreAudio");
+		int inputSafety = input != null ? input.safetyOffsetFrames(kAudioDevicePropertyScopeInput) : 0;
+		int safetyOffset = AudioLatency.compensatedFrames(inputSafety, output.safetyOffsetFrames(kAudioDevicePropertyScopeOutput));
+		return AudioSessionSetup.prepared(resources, refreshed.inventory().generation(), inputLatency, outputLatency, safetyOffset, "CoreAudio", resources.settings());
 	}
 }
 

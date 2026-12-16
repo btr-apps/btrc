@@ -164,8 +164,9 @@ void testVirtualThemedList() {
 	var props = PrefabProps(ListPrefab().schema()).setText("title", "Library").setList("rows", rows).setText("command", "item.open");
 	var list = ThemedList(props, bindings);
 	var stage = TestStage(list);
-	/* Second frame reads solved 260 pt viewport height. */
+	int firstFrame = list.builtRowCount;
 	stage.frame();
+	Expect.intEq(list.builtRowCount, firstFrame, "the first solve uses the actual viewport height");
 
 	Expect.isTrue(list.firstBuiltRow == 0, "starts at row 0");
 	Expect.isTrue(list.builtRowCount > 0 && list.builtRowCount <= 25, "100k themed list builds only visible window plus overscan");
@@ -189,12 +190,32 @@ void testVirtualThemedList() {
 	bool scrolled = list.scroll(AppScrollEvent(0.0f, -120.0f, 100.0f, 100.0f, true));
 	Expect.isTrue(scrolled && list.scrollOffset > before, "wheel scroll advances virtualized list");
 
+	// A recycled position may now describe another row. Replacing the
+	// source between press and release cannot activate its new occupant.
+	list.setScrollOffset(0.0f);
+	stage.frame();
+	var first = UIIds.child(stage.id, "row", 0);
+	Expect.isTrue(list.pointer(first, stage.pointerEvent(APP_POINTER_PRESSED, 8.0, 8.0)));
+	props.setList("rows", ["New", "New"]);
+	stage.frame();
+	list.pointer(first, stage.pointerEvent(APP_POINTER_RELEASED, 8.0, 8.0));
+	Expect.intEq(log.lines.length, 1, "the old press expired");
+	Expect.isTrue(list.scrollOffset == 0.0f && list.builtRowCount == 2, "contraction forgets the old window");
+	Expect.isTrue(list.choose(1) && props.integer("selected") == 1, "duplicate titles keep separate positions");
+	props.setList("rows", rows);
+	stage.frame();
+	Expect.intEq(list.builtRowCount, firstFrame, "growing the data does not increase residency at a fixed viewport");
+	stage.height *= 0.5f;
+	stage.frame();
+	Expect.isTrue(list.builtRowCount < firstFrame, "shrinking the viewport retires rows in that frame");
+
 	print("PASS: ThemedList virtualizes 100,000 rows in O(visible) layout and auto-scrolls selection");
 }
 
 void testUIForEachVirtualizationSelection() {
 	Vector<string> small = ["A", "B", "C"];
 	var smallCell = new StateCell<Vector<string>>(small);
+	Expect.isTrue(UI.rows(smallCell).isVirtualized(), "native rows keep a recycler even before the list grows");
 	var shortList = UI.forEach(smallCell, (item, idx) => UI.text(item));
 	Expect.isTrue(!shortList.isVirtualized(), "short UI.forEach stays direct stack");
 	var explicitVirtual = UI.virtualForEach(smallCell, (item, idx) => UI.text(item), 28.0);

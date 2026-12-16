@@ -44,8 +44,8 @@ from .ownership import (
 from .session import LoweringSession, ModuleLoweringFacts, ProgramLoweringFacts
 from .statements import StatementLowerer
 from .storage import StorageLowerer
-from .translation_unit import TranslationUnitLowerer
-from .types import CodegenError, CTypeLowerer
+from .translation_unit import TranslationUnitLowerer, TupleShapeSelector
+from .types import CodegenError, CTypeLowerer, TypedOperatorError
 
 
 class IRLowerer:
@@ -58,6 +58,7 @@ class IRLowerer:
         debug: bool = False,
         source_file: str = "",
         freestanding: bool = False,
+        bootstrap_runtime: bool = False,
         batch_runtime: bool = False,
         source_map: SourceMap | None = None,
         type_identity: TypeIdentity | None = None,
@@ -84,6 +85,7 @@ class IRLowerer:
         catalog = runtime_catalog or RuntimeHelperCatalog()
         module = IRModule(
             freestanding=freestanding,
+            bootstrap_runtime=bootstrap_runtime,
             batch_runtime=batch_runtime,
             debug=debug,
             gpu_targets=gpu_payloads[0],
@@ -109,6 +111,7 @@ class IRLowerer:
             fragment_kind=fragment_kind,
             fragment_symbol=fragment_symbol,
         )
+        self._session = session
         facts = program_facts if program_facts is not None else ProgramLoweringFacts()
 
         default_context = DefaultArgumentLoweringContext(identity)
@@ -118,7 +121,7 @@ class IRLowerer:
             type_identity=identity,
             default_type_state=default_context.type_state,
         )
-        signatures = CallableSignatureLowerer(analyzed, types)
+        signatures = CallableSignatureLowerer(analyzed, types, bootstrap_runtime=bootstrap_runtime)
         index_protocols = IndexedProtocolResolver(identity, analyzed.class_table)
         values = ManagedValueSemantics(analyzed, identity, types)
         cycles = CycleMetadata(analyzed, values, identity)
@@ -373,8 +376,23 @@ class IRLowerer:
         except TypeShapeError as error:
             raise CodegenError(str(error)) from error
 
-    def lower(self) -> IRModule:
+    def lower(self, *, shape_selector: TupleShapeSelector | None = None) -> IRModule:
         try:
-            return self._translation_unit.lower()
+            return self._translation_unit.lower(shape_selector)
+        except TypedOperatorError as error:
+            # Resolve the location once, before sending a worker diagnostic.
+            line = self._session.diagnostic_line
+            if not line:
+                raise
+            sources = self._session.source_map
+            if sources and line <= sources.stdlib_line_count:
+                filename = "<stdlib>"
+            elif sources and (mapped := sources.combined(line)):
+                filename, line = mapped
+            else:
+                filename = self._session.source_file
+            if not filename:
+                raise
+            raise TypedOperatorError(f"{error} at {filename}:{line}") from error
         except TypeShapeError as error:
             raise CodegenError(str(error)) from error

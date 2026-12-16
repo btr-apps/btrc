@@ -496,6 +496,28 @@ class LoopAnalysis(Protocol):
     def nodes_modify_field(self, nodes: list[IRNode], field_name: str) -> bool: ...
 
 
+@dataclass
+class _BufferOwnership:
+    """Negative evidence for every receiver, indexed by the original C types."""
+
+    escaped: set[str] = field(default_factory=set)
+    copied: set[str] = field(default_factory=set)
+    dereferenced: set[str] = field(default_factory=set)
+    shared: set[tuple[str, str]] = field(default_factory=set)
+
+    def exclusive(self, struct: str, member: str) -> bool:
+        pointer = f"{struct}*"
+        return not (
+            struct in self.escaped
+            or pointer in self.escaped
+            or struct in self.copied
+            or "" in self.dereferenced
+            or pointer in self.dereferenced
+            or ("", member) in self.shared
+            or (pointer, member) in self.shared
+        )
+
+
 class BoundsCheckVersioning:
     """Version counted innermost loops whose element accesses provably stay in range."""
 
@@ -515,7 +537,7 @@ class BoundsCheckVersioning:
         self._restrict_allowed = restrict_allowed
         self._struct_fields: dict[str, dict[str, str]] = {}
         self._defined: set[str] = set()
-        self._owned: dict[str, bool] = {}
+        self._ownership: _BufferOwnership | None = None
         self.versioned = 0
         self.restricted = 0
 
@@ -1161,28 +1183,18 @@ class BoundsCheckVersioning:
         return ""
 
     def _owns_buffer(self, struct: str, data_field: str) -> bool:
-        """Whether each object of ``struct`` owns its ``data_field`` buffer alone.
+        """Prove disjoint storage once per module, independent of accessor count."""
+        if not struct:
+            return False
+        if self._ownership is None:
+            self._ownership = self._index_ownership()
+        return self._ownership.exclusive(struct, data_field)
 
-        Every function whose first parameter is ``struct*`` is defined here,
-        and every store to that field through a ``struct*`` (or through a
-        pointer of unknown type) stores null or a fresh allocation, or
-        reallocates the same field. Nothing takes the field's address.
-        """
-
-        key = f"{struct}.{data_field}"
-        if key in self._owned:
-            return self._owned[key]
-        owned = bool(struct) and self._prove_owned(struct, data_field)
-        self._owned[key] = owned
-        return owned
-
-    def _prove_owned(self, struct: str, data_field: str) -> bool:
-        pointer = f"{struct}*"
+    def _index_ownership(self) -> _BufferOwnership:
+        evidence = _BufferOwnership()
         for declaration in self._module.function_decls:
-            if declaration.name not in self._defined and any(
-                param.c_type.text in (pointer, struct) for param in declaration.params
-            ):
-                return False
+            if declaration.name not in self._defined:
+                evidence.escaped.update(param.c_type.text for param in declaration.params)
         for function in self._module.function_defs:
             if function.body is None:
                 continue
@@ -1208,9 +1220,29 @@ class BoundsCheckVersioning:
             temps = {
                 name: value for name, value in copies.items() if name.startswith("__btrc_") and counts.get(name, 0) == 1
             }
-            if not self._no_object_copies(function, struct, types):
-                return False
             for node in IRNode.walk_value(function.body):
+                # A copied object can carry an alias to any of its fields.
+                if isinstance(node, IRDeref) or (isinstance(node, IRUnaryOp) and node.op == "*"):
+                    operand = node.expr if isinstance(node, IRDeref) else node.operand
+                    owner = self._expression_type(operand, types)
+                    evidence.dereferenced.add(owner)
+                    if not owner:
+                        return evidence  # An untyped load rules out every receiver.
+                elif isinstance(node, IRVarDecl):
+                    if node.init is not None and not isinstance(node.init, (IRCompoundLiteral, IRInitializerList)):
+                        evidence.copied.add(node.c_type.text)
+                elif isinstance(node, IRCall):
+                    callee = node.callee
+                    if isinstance(callee, str) and (
+                        callee in self._defined or callee.startswith("__btrc_") or callee == "free"
+                    ):
+                        continue
+                    evidence.escaped.update(self._expression_type(arg, types) for arg in node.args)
+                else:
+                    assigned = self._assigned_var(node)
+                    if assigned:
+                        evidence.copied.update(types.get(assigned, ()))
+
                 if isinstance(node, IRAssign):
                     target, value, op = node.target, node.value, "="
                 elif isinstance(node, IRBinOp) and node.op in _ASSIGNMENT_OPS:
@@ -1222,46 +1254,12 @@ class BoundsCheckVersioning:
                 else:
                     continue
                 target = self._unwrap(target)
-                if not (isinstance(target, IRFieldAccess) and target.arrow and target.field == data_field):
-                    continue
-                owner = self._expression_type(target.obj, types)
-                if owner and owner != pointer:
+                if not isinstance(target, IRFieldAccess) or not target.arrow:
                     continue
                 if op != "=" or not self._fresh_buffer(value, target, temps):
-                    return False
-        return True
-
-    def _no_object_copies(self, function: IRFunctionDef, struct: str, types: dict[str, set[str]]) -> bool:
-        """Whether ``function`` cannot give a second object the buffer of an existing one.
-
-        That would take copying an object's bytes: reading ``*p`` of the struct,
-        storing into a struct value, or handing the object to code this module
-        does not define (a runtime helper names ``__btrc_`` and copies no
-        object fields; ``free`` ends the object).
-        """
-
-        pointer = f"{struct}*"
-        for node in IRNode.walk_value(function.body):
-            if isinstance(node, IRDeref) or (isinstance(node, IRUnaryOp) and node.op == "*"):
-                operand = node.expr if isinstance(node, IRDeref) else node.operand
-                if self._expression_type(operand, types) in ("", pointer):
-                    return False
-            elif isinstance(node, IRVarDecl) and node.c_type.text == struct:
-                if node.init is not None and not isinstance(node.init, (IRCompoundLiteral, IRInitializerList)):
-                    return False
-            elif isinstance(node, IRCall):
-                callee = node.callee
-                if isinstance(callee, str) and (
-                    callee in self._defined or callee.startswith("__btrc_") or callee == "free"
-                ):
-                    continue
-                if any(self._expression_type(argument, types) in (pointer, struct) for argument in node.args):
-                    return False
-            else:
-                target = self._assigned_var(node)
-                if target and struct in types.get(target, set()):
-                    return False
-        return True
+                    # An unknown owner disqualifies this field on every type.
+                    evidence.shared.add((self._expression_type(target.obj, types), target.field))
+        return evidence
 
     def _fresh_buffer(self, value: IRNode | None, target: IRFieldAccess, temps: dict[str, IRNode]) -> bool:
         """Null, a fresh allocation, or a reallocation of the same object's field."""

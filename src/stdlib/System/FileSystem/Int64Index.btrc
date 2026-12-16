@@ -1,0 +1,116 @@
+//! Disposable, file-backed integer joins for streaming imports. Use on a
+//! worker and close after the last lookup. Each distinct key adds one row
+//! to a private mapped column table. No key or value bit pattern is reserved.
+
+import Library.System.FileSystem.ColumnTable;
+import Library.System.FileSystem.FileSystem;
+
+/// Linear hashing. Row i stores entry i and, independently, the head of
+/// bucket i. Adding a row splits just one existing bucket. The file can
+/// grow without a second in-memory copy of all keys or a heap directory.
+class Int64Index {
+	private ColumnTable? _table = null;
+	private string _directory = "";
+	private int _base = 1;
+
+	public Int64Index() {
+		self._directory = FileSystem.tempDir("int64-index-");
+		if (self._directory.isEmpty()) { throw "Cannot create a private join index"; }
+		try {
+			var schema = ColumnTableSchema().add("key", COLUMN_I64).add("value", COLUMN_I64).add("head", COLUMN_I32).add("next", COLUMN_I32);
+			self._table = ColumnTable.create(self._directory + "/entries", schema, 256, 0LL);
+		} catch (string failure) {
+			self.close();
+			throw failure;
+		}
+	}
+
+	private ColumnTable table() {
+		var table = self._table;
+		if (table == null) { throw "The join index is closed"; }
+		return table;
+	}
+
+	// Mix high and low bits before masking. A catalog may use the low
+	// half for an ordinal and the high half for a collection identity.
+	private class int hash(long long key) {
+		unsigned long long x = (unsigned long long)key;
+		x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+		x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+		return (int)((x ^ (x >> 31)) & 0x3fffffffULL);
+	}
+
+	private int bucket(int hash, int count) {
+		int lower = hash & (self._base - 1);
+		int higher = lower | (hash & self._base);
+		return higher < count ? higher : lower;
+	}
+
+	private int find(ColumnTable table, long long key, int hash) {
+		int count = table.rows();
+		if (count == 0) { return -1; }
+		int row = (int)table.getInteger(2, self.bucket(hash, count));
+		while (row >= 0) {
+			if (table.getInteger(0, row) == key) { return row; }
+			row = (int)table.getInteger(3, row);
+		}
+		return -1;
+	}
+
+	private class void link(ColumnTable table, int bucket, int row) {
+		table.setInteger(3, row, table.getInteger(2, bucket));
+		table.setInteger(2, bucket, (long long)row);
+	}
+
+	private void grow(ColumnTable table, int split) {
+		table.setInteger(2, split, -1LL);
+		if (split == 0) { return; }
+		int lower = split - self._base;
+		int row = (int)table.getInteger(2, lower);
+		table.setInteger(2, lower, -1LL);
+		while (row >= 0) {
+			int next = (int)table.getInteger(3, row);
+			int hash = Int64Index.hash(table.getInteger(0, row));
+			Int64Index.link(table, (hash & self._base) == 0 ? lower : split, row);
+			row = next;
+		}
+		if (split + 1 == self._base * 2) { self._base = split + 1; }
+	}
+
+	/// Insert or replace a value. Replacements never append a row.
+	public void put(long long key, long long value) {
+		var table = self.table();
+		int hash = Int64Index.hash(key);
+		int row = self.find(table, key, hash);
+		if (row < 0) {
+			row = table.appendRow();
+			self.grow(table, row);
+			table.setInteger(0, row, key);
+			Int64Index.link(table, self.bucket(hash, row + 1), row);
+		}
+		table.setInteger(1, row, value);
+	}
+
+	/// Return the last stored value or the caller's fallback on a miss.
+	public long long getOrDefault(long long key, long long fallback) {
+		var table = self.table();
+		int row = self.find(table, key, Int64Index.hash(key));
+		return row < 0 ? fallback : table.getInteger(1, row);
+	}
+
+	public int count() { return self.table().rows(); }
+
+	/// Release the mapping before removing the private scratch directory.
+	public void close() {
+		var table = self._table;
+		self._table = null;
+		if (table != null) { table.close(); }
+		if (self._directory.isEmpty()) { return; }
+		if (FileSystem.removeRecursive(self._directory) != 0) { throw "Cannot remove the temporary join index"; }
+		self._directory = "";
+	}
+
+	public void __del__() {
+		try { self.close(); } catch (string ignored) {}
+	}
+}

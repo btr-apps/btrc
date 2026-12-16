@@ -18,14 +18,13 @@ typedef struct {
     unsigned int arc_bias_tag;
     unsigned int arc_bias_tick;
     void* arc_bias_ctx;
-    void* arc_deferred_head;
-    void* arc_deferred_tail;
+    BtrcCycleQueue arc_deferred;
+    BtrcCycleQueue arc_retired;
+    void (*arc_retire_cleanup)(int, int, int);
     void* arc_incoming_free;
     int arc_incoming_free_count;
     void (*abandon_drain_callback)(void);
-    void** abandon_queue;
-    int abandon_count;
-    int abandon_cap;
+    BtrcCycleBatch abandon;
 } __btrc_tls_record;
 #ifdef BTRC_SINGLE_THREADED
 static __btrc_tls_record __btrc_tls;
@@ -33,20 +32,6 @@ static __btrc_tls_record __btrc_tls;
 static _Thread_local __btrc_tls_record __btrc_tls;
 #endif
 /* btrc-runtime-helper:end __btrc_tls_state */
-/* btrc-runtime-helper:begin __btrc_copy_error_message */
-static inline void __btrc_copy_error_message(
-        char* destination, size_t capacity, const char* source) {
-    if (!destination || capacity == 0) return;
-    if (!source) {
-        destination[0] = '\0';
-        return;
-    }
-    size_t length = 0;
-    while (length < capacity - 1 && source[length] != '\0') length++;
-    memmove(destination, source, length);
-    destination[length] = '\0';
-}
-/* btrc-runtime-helper:end __btrc_copy_error_message */
 /* btrc-runtime-helper:begin __btrc_error_raise */
 /* Error-return exceptions (docs/design/error-return-exceptions.md). A throw
  * sets the calling thread's pending flag and its message, both fields of the
@@ -62,11 +47,8 @@ static inline void __btrc_copy_error_message(
 #endif
 #endif
 static __BTRC_COLD_NOINLINE void __btrc_error_raise(const char* message) {
-    if (__btrc_tls.error_pending) return;
-    __btrc_copy_error_message(
-        __btrc_tls.error_msg, sizeof __btrc_tls.error_msg,
-        message ? message : "Unknown exception");
-    __btrc_tls.error_pending = 1;
+    __btrc_error_keep(&__btrc_tls.error_pending, __btrc_tls.error_msg,
+        sizeof __btrc_tls.error_msg, message);
 }
 /* btrc-runtime-helper:end __btrc_error_raise */
 /* btrc-runtime-helper:begin __btrc_error_caught */
@@ -88,7 +70,7 @@ static inline void __btrc_error_caught(void) {
 #endif
 static __BTRC_COLD_NOINLINE _Noreturn void __btrc_error_unhandled(void) {
     char message[sizeof __btrc_tls.error_msg];
-    memcpy(message, __btrc_tls.error_msg, sizeof message);
+    __btrc_copy_error_message(message, sizeof message, __btrc_tls.error_msg);
     __btrc_tls.error_pending = 0;
     (void)__btrc_flush_cycles();
     fprintf(stderr, "Unhandled exception: %s\n", message);
@@ -106,22 +88,14 @@ static inline int __btrc_error_guard(
         __btrc_hook_fn hook, void* object,
         char* error, size_t error_capacity) {
     char ambient[sizeof __btrc_tls.error_msg];
-    int has_ambient = __btrc_tls.error_pending;
-    ambient[0] = '\0';
-    if (has_ambient) {
-        memcpy(ambient, __btrc_tls.error_msg, sizeof ambient);
-        __btrc_tls.error_pending = 0;
-    }
+    int has_ambient = __btrc_error_take(&__btrc_tls.error_pending,
+        __btrc_tls.error_msg, ambient, sizeof ambient);
     if (error && error_capacity) error[0] = '\0';
     __btrc_tls.foreign_wait++;
     hook(object);
     __btrc_tls.foreign_wait--;
-    int failed = __btrc_tls.error_pending;
-    if (failed) {
-        __btrc_copy_error_message(
-            error, error_capacity, __btrc_tls.error_msg);
-        __btrc_tls.error_pending = 0;
-    }
+    int failed = __btrc_error_take(&__btrc_tls.error_pending,
+        __btrc_tls.error_msg, error, error_capacity);
     if (has_ambient) __btrc_error_raise(ambient);
     return failed;
 }

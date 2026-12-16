@@ -239,6 +239,7 @@ class GpuCatalog {
 		for name in orderedNames {
 			if (!hosted.contains(name)) { self.builtinTypes.put(name, true); }
 		}
+		self.builtinTypes.put("Float8", true);
 		for name in self.contexts.keys() { self.builtinTypes.put(name, true); }
 		for name in self.resources.keys() { self.builtinTypes.put(name, true); }
 		for name in self.callTypes.keys() { self.builtinTypes.put(name, true); }
@@ -280,6 +281,7 @@ class GpuCatalog {
 
 	/* A type as source code writes it, for diagnostics. */
 	public string typeName(GpuType gpuType) {
+		if (gpuType.rows == 8) { return "Float8"; }
 		if (gpuType.kind == "void") { return "void"; }
 		if (gpuType.kind == "array") { return f"{self.typeName(gpuType.elementType())}[{gpuType.length}]"; }
 		if (gpuType.kind == "struct") { return gpuType.structName; }
@@ -386,6 +388,10 @@ class GpuCatalog {
 	 * `xyzw` or all from `rgba`, are a read-only swizzle. */
 	public GpuSwizzle? swizzle(GpuType gpuType, string name) {
 		if (gpuType.kind != "vector" || name.length < 1 || name.length > 4) { return null; }
+		if (gpuType.rows == 8) {
+			if (name != "low" && name != "high") { return null; }
+			return GpuSwizzle(name, GpuType.vectorOf("f32", 4));
+		}
 		Vector<string> sets = ["xyzw", "rgba"];
 		for letters in sets {
 			string usable = letters.substring(0, gpuType.rows);
@@ -594,10 +600,17 @@ class GpuCatalog {
 	class bool isStorageName(string name) { return name == "Float16" || name == "BFloat16"; }
 
 	/* A built-in vector, matrix or 16-bit storage type: a C struct of the runtime. */
-	public bool isCpuValueName(string name) { return self.valueRows.has(name) || GpuCatalog.isStorageName(name); }
+	public bool isCpuValueName(string name) { return name == "Float8" || self.valueRows.has(name) || GpuCatalog.isStorageName(name); }
+
+	/* Keep Float8 out of the shader value and overload tables. */
+	public GpuType? cpuValueType(string name) {
+		if (name == "Float8") { return GpuType.vectorOf("f32", 8); }
+		if (!self.valueRows.has(name)) { return null; }
+		return self.valueTypes.get(name);
+	}
 
 	/* The C twin of a built-in value type name (`btrc_Float3`). */
-	public string cpuCType(string name) { return self.cType(self.valueTypes.get(name)); }
+	public string cpuCType(string name) { return name == "Float8" ? "btrc_Float8" : self.cType(self.valueTypes.get(name)); }
 
 	/* A type as a helper name spells it: `float`, `int`, `uint` or the value type's name. */
 	public string cpuTypeName(GpuType gpuType) {
@@ -612,7 +625,10 @@ class GpuCatalog {
 	}
 
 	/* The runtime helper `__btrc_gpu_<operation>_<type>`. */
-	public string cpuHelper(string operation, GpuType gpuType) { return "__btrc_gpu_" + operation + "_" + self.cpuTypeName(gpuType); }
+	public string cpuHelper(string operation, GpuType gpuType) {
+		if (gpuType.rows == 8) { return "__btrc_simd8_" + operation; }
+		return "__btrc_gpu_" + operation + "_" + self.cpuTypeName(gpuType);
+	}
 
 	private bool cpuSigned(string base) {
 		Vector<string> names = ["int", "signed", "signed int", "int32_t", "short", "short int", "signed short", "signed short int", "unsigned short", "unsigned short int", "char", "signed char", "unsigned char", "byte", "int8_t", "int16_t", "uint8_t", "uint16_t"];
@@ -629,7 +645,8 @@ class GpuCatalog {
 	 * (operators, whose scalar must have the component type). */
 	public GpuType? cpuOperand(string base, bool converting, bool floatLiteral = false, string callName = "") {
 		if (!callName.isEmpty() && self.functions.has(callName) && self.functions.get(callName).op == "bitcast" && base != "float" && !self.cpuUnsigned(base)) { return null; }
-		if (self.valueRows.has(base)) { return self.valueTypes.get(base); }
+		GpuType? value = self.cpuValueType(base);
+		if (value != null) { return value; }
 		if (GpuCatalog.isStorageName(base) || base == "float" || floatLiteral) { return GpuType.floatType(); }
 		if (converting && (base == "double" || base == "long double")) { return GpuType.floatType(); }
 		if (self.cpuSigned(base)) { return GpuType.intType(); }
@@ -721,8 +738,8 @@ class GpuCatalog {
 			if (arguments.length != 1 || !arguments.get(0).isNumericScalar()) { return null; }
 			return self.repeated(self.cpuHelper("from_float", storage), GpuType.floatType(), 1, storage);
 		}
-		if (!self.valueRows.has(name)) { return null; }
-		GpuType target = self.valueTypes.get(name);
+		GpuType? target = self.cpuValueType(name);
+		if (target == null) { return null; }
 		if (target.isVector()) { return self.cpuVectorConstruct(target, arguments); }
 		GpuType column = target.column();
 		if (arguments.length == 1 && arguments.get(0).isNumericScalar()) { return self.repeated(self.cpuHelper("splat", target), GpuType.floatType(), 1, target); }
@@ -758,7 +775,7 @@ class GpuCatalog {
 			pieces = pieces + f"{width}";
 			total = total + width;
 		}
-		if (total != target.rows || (pieces != "21" && pieces != "31" && pieces != "22" && pieces != "211")) { return null; }
+		if (total != target.rows || (pieces != "21" && pieces != "31" && pieces != "22" && pieces != "211" && pieces != "44")) { return null; }
 		Vector<GpuCpuArgument> converted = [];
 		for argument in arguments { converted.push(GpuCpuArgument(argument.isVector() ? argument : component)); }
 		return GpuCpuOperation(self.cpuHelper("concat" + pieces, target), converted, target);
@@ -769,6 +786,12 @@ class GpuCatalog {
 	 * binds (or its first parameter's type); a scalar blend factor of `mix`
 	 * is splatted. */
 	public GpuCpuOperation? cpuBuiltin(string name, Vector<GpuType> arguments) {
+		for operand in arguments {
+			if (operand.rows != 8) { continue; }
+			if (name != "fma" || arguments.length != 3) { return null; }
+			for argument in arguments { if (argument != operand) { return null; } }
+			return self.repeated(self.cpuHelper(name, operand), operand, 3, operand);
+		}
 		GpuFunctionMatch? match = self.resolve(name, arguments);
 		if (match == null || (match.row.op != "builtin" && match.row.op != "bitcast")) { return null; }
 		GeneratedGpuSignatureRow signature = match.row.signatures.get(match.signature);

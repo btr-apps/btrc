@@ -1,0 +1,291 @@
+//! Transfer one MIDI input between a control loop and an audio callback.
+//! Pin the route's view for the lifetime of the audio engine. Replacing a
+//! port never changes the view or waits for a reader. A callback scope keeps
+//! each old port until its last read finishes, then closes it on a worker.
+
+import Library.Interop.Callback;
+import Library.Media.MIDI;
+import Library.Media.MIDI.MidiDevice;
+import Library.Media.MIDI.MidiMessage;
+import Library.Media.Realtime.AudioPositions;
+import Library.Media.Realtime.BankSwitch;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+import Library.Media.Realtime.SPSC;
+import Library.System.Concurrency.TaskScheduler;
+
+// One published bank, one potentially pinned old bank and one writable
+// bank. The independent software queue has its own lookahead across swaps.
+const int MIDI_INPUT_BANKS = 3;
+const int MIDI_INPUT_CUTOFF = 0;
+const int MIDI_PLAYED_DROPS = 1;
+
+struct MidiInputSlot {
+	struct MidiRealtimeQueue queue;
+	unsigned long long generation;
+	struct MidiMessage next;
+	bool held;
+};
+
+/// Borrow only while the route owner lives. A zeroed view is silent.
+struct MidiInputView {
+	struct BankSwitchStorage* _banks;
+	struct MidiInputSlot* _slots;
+	struct SPSCQueueStorage* _injected;
+	struct SPSCQueueStorage* _played;
+	Atomic<uint>* _reader;
+	struct AudioPositionView _counters;
+};
+
+/// The message retains its timestamp, channel and overflow flags.
+/// A positive word is a packed channel event. A negative word consumes
+/// one input budget entry for a system message or a discarded old event.
+/// Zero ends this drain. In that case frameOffset is the next event's
+/// position if known, or -1 when no event is waiting.
+struct MidiDelivery {
+	struct MidiMessage message;
+	int frameOffset;
+	int word;
+};
+
+/// A delivered channel event at its actual musical position. The host
+/// assigns each take an epoch so stopping and starting need no ring reset.
+/// The pass disambiguates the same tick on successive trips around a loop.
+struct MidiPlayed {
+	int track;
+	int word;
+	int tick;
+	int epoch;
+	int passIndex;
+};
+
+class MidiInputs {
+	@realtime
+	class bool audioEnabled(struct MidiInputView view) {
+		return view._reader != null && AudioPositions.load(view._counters, MIDI_INPUT_CUTOFF) >= 0LL;
+	}
+
+	/// Record the positive word from a delivery after routing it. Only
+	/// one audio producer may write. On overflow keep the earlier events
+	/// and count the rejected one. An unconfigured queue is inert. Stamp
+	/// the pass at delivery, after any wrap on that sample. Pass zero
+	/// covers a non-looping take as well as the first trip through a loop.
+	@realtime
+	class bool capture(struct MidiInputView view, int track, int word, int tick, int epoch = 0, int passIndex = 0) {
+		if (view._played == null || track < 0 || word <= 0 || tick < 0 || epoch < 0 || passIndex < 0) { return false; }
+		struct MidiPlayed played = {track, word, tick, epoch, passIndex};
+		if (SPSCQueues.tryPushBorrowed(view._played, &played)) { return true; }
+		long long drops = AudioPositions.load(view._counters, MIDI_PLAYED_DROPS);
+		if (drops < 9223372036854775807LL) { AudioPositions.store(view._counters, MIDI_PLAYED_DROPS, drops + 1LL); }
+		return false;
+	}
+
+	/// Use the host timestamp at frame zero of the device callback. Pass
+	/// an exclusive frame end to render shorter slices within that callback.
+	/// Each call takes at most one message per source, retaining future
+	/// events and preserving order within each source.
+	@realtime
+	class struct MidiDelivery receiveAudio(struct MidiInputView view, unsigned long long blockHostNanoseconds, int sampleRate, int frames) {
+		return MidiInputs.receive(view, true, blockHostNanoseconds, sampleRate, frames);
+	}
+
+	/// Receives hardware input only while audio ownership is disabled.
+	@realtime
+	class struct MidiMessage receiveControl(struct MidiInputView view) {
+		return MidiInputs.receive(view, false, 0ULL, 1, 1).message;
+	}
+
+	@realtime
+	private class struct MidiDelivery receive(struct MidiInputView view, bool audio, unsigned long long host, int rate, int endFrame) {
+		struct MidiDelivery result = {};
+		result.frameOffset = -1;
+		if (view._reader == null || rate <= 0 || endFrame <= 0) { return result; }
+		// A reader admitted before an ownership change may finish one event.
+		// The other consumer skips this turn instead of racing that read.
+		uint expected = 0u;
+		if (!view._reader->compareExchangeStrong(&expected, 1u, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) { return result; }
+		int bank = BankSwitches.enter(view._banks);
+		if (bank >= 0) {
+			long long since = AudioPositions.load(view._counters, MIDI_INPUT_CUTOFF);
+			if ((since >= 0LL) == audio) {
+				struct MidiInputSlot* port = &view._slots[bank];
+				if (!port->held && port->queue.storage != null) { port->held = Midi.tryReceive(port->queue, &port->next); }
+				if (audio && view._injected != null) {
+					struct MidiInputSlot* software = &view._slots[MIDI_INPUT_BANKS];
+					if (!software->held) { software->held = SPSCQueues.tryPopBorrowed(view._injected, &software->next); }
+					if (software->held && (!port->held || software->next.timestampNanoseconds <= port->next.timestampNanoseconds)) { port = software; }
+				}
+				if (port->held) {
+					var message = port->next;
+					int frame = MidiMessages.frameOffset(message, host, rate);
+					result.frameOffset = frame;
+					if (since > 0LL && message.timestampNanoseconds != 0ULL && message.timestampNanoseconds < (unsigned long long)since) {
+						result.word = -1;
+						port->held = false;
+					} else if (frame < endFrame) {
+						result.message = message;
+						result.word = MidiMessages.voiceWord(message);
+						port->held = false;
+					}
+				}
+			}
+			BankSwitches.leave(view._banks, bank);
+		}
+		view._reader->store(0u, MemoryOrder.RELEASE);
+		return result;
+	}
+}
+
+/// One control owner per input. Disconnect with replace(null, ...) before
+/// cancelling the scope. Keep the route until the last callback has left
+/// and the played queue is drained. Keep advancing scope and scheduler
+/// until retirement completes, then close the scheduler.
+class MidiInputRoute {
+	private BankSwitch _banks;
+	private RealtimeVoice<struct MidiInputSlot> _slots;
+	private AudioPositions _counters;
+	private AtomicBuffer<uint> _reader;
+	private SPSCQueue<struct MidiMessage>? _injected = null;
+	private SPSCQueue<struct MidiPlayed>? _played = null;
+	private IMidiInput? _input = null;
+	private int _active = 0;
+
+	/// Reserve independent queues for software input and played events.
+	/// A zero capacity disables that direction. Neither queue belongs to
+	/// a specific hardware port, so replacing a port preserves both.
+	public MidiInputRoute(uint injectedCapacity = 0u, uint playedCapacity = 0u) {
+		self._banks = BankSwitch(MIDI_INPUT_BANKS);
+		self._slots = new RealtimeVoice<struct MidiInputSlot>(MIDI_INPUT_BANKS + 1);
+		self._counters = AudioPositions(2);
+		self._reader = new AtomicBuffer<uint>((size_t)1);
+		if (!self._reader.opened()) { throw "Cannot allocate MIDI input route"; }
+		self._reader.borrow()->init(0u);
+		if (injectedCapacity > 0u) {
+			var injected = new SPSCQueue<struct MidiMessage>(injectedCapacity);
+			injected.prefault();
+			self._injected = injected;
+		}
+		if (playedCapacity > 0u) {
+			var played = new SPSCQueue<struct MidiPlayed>(playedCapacity);
+			played.prefault();
+			self._played = played;
+		}
+		self.setAudioEnabled(false);
+		self._banks.publish(self._active);
+	}
+
+	/// Whether this route owns a hardware input, regardless of reader mode.
+	public bool connected() { return self._input != null; }
+
+	/// Inspect the selected port without retaining a separate queue owner.
+	public MidiDeviceInfo? device() {
+		var port = self._input;
+		return port == null ? null : port.device();
+	}
+
+	public struct MidiInputView view() {
+		struct MidiInputView result = {};
+		result._banks = self._banks.storage();
+		result._slots = self._slots.state();
+		result._reader = self._reader.borrow();
+		result._counters = self._counters.view();
+		var queue = self._injected;
+		if (queue != null) { result._injected = queue.storage(); }
+		var played = self._played;
+		if (played != null) { result._played = played.storage(); }
+		return result;
+	}
+
+	/// Restart with a host-clock cutoff, independent of the queue depth.
+	/// Untimed messages remain immediate. Pass false for discardPending
+	/// when continuing an existing take or rendering an arbitrary clock.
+	public void setAudioEnabled(bool enabled, bool discardPending = true) {
+		long long start = enabled ? 0LL : -1LL;
+		if (enabled && discardPending) { start = (long long)(Midi.hostNanoseconds() & 0x7fffffffffffffffULL); }
+		AudioPositions.store(self._counters.view(), MIDI_INPUT_CUTOFF, start);
+	}
+
+	public struct MidiMessage receiveControl() { return MidiInputs.receiveControl(self.view()); }
+
+	/// Read in callback order. Zero word means empty. The control owner
+	/// can keep draining after disabling input or disconnecting a port.
+	public struct MidiPlayed takePlayed() {
+		struct MidiPlayed played = {};
+		var queue = self._played;
+		if (queue != null) { queue.tryPop(&played); }
+		return played;
+	}
+
+	/// Cumulative overflow count across takes. Only the audio thread writes.
+	public long long playedDrops() { return AudioPositions.load(self._counters.view(), MIDI_PLAYED_DROPS); }
+
+	/// One producer, in timestamp order. Refuse empty, oversized or
+	/// unqueueable messages. The caller chooses how to report overflow.
+	public bool inject(struct MidiMessage message) {
+		var queue = self._injected;
+		if (queue == null || !MidiInputs.audioEnabled(self.view()) || message.length > 16u || MidiMessages.kind(message) == MIDI_MESSAGE_NONE) { return false; }
+		if (message.timestampNanoseconds == 0ULL) { message.timestampNanoseconds = Midi.hostNanoseconds(); }
+		return queue.tryPush(message);
+	}
+
+	/// Transfer the new port exclusively. After the call, never read or
+	/// close either port yourself. A rejected input or scope leaves the old
+	/// route in place. Completion concerns the removed port, and may run
+	/// inline if there was none. Handler errors occur after transfer.
+	/// Advance scope and scheduler on their owner.
+	public TaskRetirement replace(IMidiInput? input, CallbackScope scope, TaskScheduler scheduler, ITaskRetired? handler = null) {
+		if (scope == null || scheduler == null || !scope.isOpen()) { throw "MIDI input replacement needs an open callback scope and scheduler"; }
+		struct MidiInputSlot next = {};
+		if (input != null) {
+			if (!input.isOpen() || input == self._input) { throw "Expected a new open MIDI input"; }
+			next.queue = input.realtimeQueue();
+			if (next.queue.storage == null) { throw "MIDI input has no realtime queue"; }
+		}
+		int staging = self._banks.tryStage();
+		if (staging < 0) { throw "MIDI input publication has no free bank"; }
+		var slots = self._slots.state();
+		next.generation = slots[staging].generation + 1ULL;
+		var prior = self._input;
+		ITaskRetirementWork? work = null;
+		if (prior != null) { work = BtrcMidiInputClose(prior, self._banks, self._slots, self._active); }
+		var retirement = TaskRetirement(scope, scheduler, work, handler);
+		// Arm the ticket while the old bank is still published. No worker
+		// can claim it before the owner scope's next completion sweep.
+		if (prior != null) { retirement.cancel(); }
+		slots[staging] = next;
+		self._input = input;
+		self._active = staging;
+		self._banks.publish(staging);
+		if (prior == null) { retirement.cancel(); }
+		return retirement;
+	}
+
+	public void __del__() {
+		if (self._input != null) { throw "MIDI input route destroyed before disconnect"; }
+	}
+}
+
+/// Internal. A retired port owns its bank until the reader leaves. A new
+/// generation in the same slot proves the prior one was already idle.
+class BtrcMidiInputClose implements ITaskRetirementWork {
+	private IMidiInput _input;
+	private BankSwitch _banks;
+	private RealtimeVoice<struct MidiInputSlot> _slots;
+	private int _bank;
+	private unsigned long long _generation;
+
+	public BtrcMidiInputClose(IMidiInput input, BankSwitch banks, RealtimeVoice<struct MidiInputSlot> slots, int bank) {
+		self._input = input;
+		self._banks = banks;
+		self._slots = slots;
+		self._bank = bank;
+		self._generation = slots.state(bank)->generation;
+	}
+
+	public bool readyToRetire() { return self._slots.state(self._bank)->generation != self._generation || self._banks.isIdle(self._bank); }
+
+	@blocking(io, threadWait)
+	public void retireOnWorker() {
+		if (self._input.close() != MIDI_OK) { throw "MIDI input close failed"; }
+	}
+}

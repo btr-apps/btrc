@@ -55,6 +55,54 @@ class FeRenameSite {
 	}
 }
 
+/// Name to ordered (group, file) pairs. A batch obtains the owners outside
+/// its own closure, where the declarations in the syntax tree take priority.
+class FeGroupedOwners {
+	private Map<string, Vector<string>> rows = {};
+
+	public void replace(string group, Vector<string> names, Vector<string> files, Vector<string>? previous = null) {
+		if (previous != null) {
+			for name in previous {
+				if (!self.rows.has(name)) { continue; }
+				Vector<string> old = self.rows.get(name);
+				if (old.length == 2 && old.get(0) == group) { self.rows.remove(name); continue; }
+				Vector<string> kept = [];
+				for (int i = 0; i < old.length; i += 2) {
+					if (old.get(i) != group) { kept.push(old.get(i)); kept.push(old.get(i + 1)); }
+				}
+				if (kept.length == 0) { self.rows.remove(name); }
+				else { self.rows.put(name, kept); }
+			}
+		}
+		for (int i = 0; i < names.length; i++) {
+			string name = names.get(i);
+			if (!self.rows.has(name)) { Vector<string> empty = []; self.rows.put(name, empty); }
+			Vector<string> entries = self.rows.get(name);
+			entries.push(group);
+			entries.push(files.get(i));
+		}
+	}
+
+	public bool hasOutside(string name, Map<string, bool> reached) {
+		if (!self.rows.has(name)) { return false; }
+		Vector<string> entries = self.rows.get(name);
+		for (int i = 0; i < entries.length; i += 2) {
+			if (!reached.has(entries.get(i))) { return true; }
+		}
+		return false;
+	}
+
+	public Vector<string>? outside(string name, Map<string, bool> reached) {
+		if (!self.rows.has(name)) { return null; }
+		Vector<string> entries = self.rows.get(name);
+		Vector<string> files = [];
+		for (int i = 0; i < entries.length; i += 2) {
+			if (!reached.has(entries.get(i))) { files.push(entries.get(i + 1)); }
+		}
+		return files;
+	}
+}
+
 class FeImportReferenceCollector {
 	public Vector<FeImportReference> references;
 	/* Filled only when `recordSites` is set: every reference a rename can
@@ -64,6 +112,8 @@ class FeImportReferenceCollector {
 	public Map<string, bool> genericParameters;
 	private Map<string, bool> knownTypes;
 	private Map<string, bool> topLevelValues;
+	private FeGroupedOwners? extraTypes;
+	private Map<string, bool> reached;
 	private Map<string, int> boundCounts;
 	private Vector<string> scopeKeys;
 	private Vector<int> scopeMarks;
@@ -79,11 +129,13 @@ class FeImportReferenceCollector {
 		return tag;
 	}
 
-	public FeImportReferenceCollector(Vector<string> genericParameters, Map<string, bool>? knownTypes = null, Map<string, bool>? topLevelValues = null) {
+	public FeImportReferenceCollector(Vector<string> genericParameters, Map<string, bool>? knownTypes = null, Map<string, bool>? topLevelValues = null, FeGroupedOwners? extraTypes = null, Map<string, bool>? reached = null) {
 		self.references = [];
 		self.genericParameters = {};
 		self.knownTypes = knownTypes != null ? knownTypes : {};
 		self.topLevelValues = topLevelValues != null ? topLevelValues : {};
+		self.extraTypes = extraTypes;
+		self.reached = reached != null ? reached : {};
 		int index = 0;
 		while (index < genericParameters.length) {
 			self.genericParameters.put(genericParameters.get(index), true);
@@ -96,7 +148,9 @@ class FeImportReferenceCollector {
 
 	private bool isKnownTypeName(string name) {
 		if (name.isEmpty() || self.isBound(name) || self.topLevelValues.has(name)) { return false; }
-		return self.genericParameters.has(name) || self.knownTypes.has(name) || name.endsWith("_t");
+		if (self.genericParameters.has(name) || self.knownTypes.has(name) || name.endsWith("_t")) { return true; }
+		FeGroupedOwners? grouped = self.extraTypes;
+		return grouped != null && grouped.hasOutside(name, self.reached);
 	}
 
 	class bool hasNamedCallArgs(Node call) {
@@ -633,13 +687,18 @@ class FeImportVisibilityChecker {
 	 * that has the shape of a qualified type name. */
 	private bool qualifiedSpellingSeen = false;
 	/* Optional program-wide symbol/type owners and active file filter for modular analysis (M2). */
-	private Map<string, Vector<string>>? extraSymbols = null;
-	private Map<string, Vector<string>>? extraTypes = null;
+	private FeGroupedOwners? extraSymbols = null;
+	private FeGroupedOwners? extraTypes = null;
+	private Map<string, bool> reached = {};
+	private Map<string, bool> loadedSymbols = {};
+	private Map<string, bool> loadedTypes = {};
+	private Map<Node, FeNativeImportedDeclaration> nativeByNode = {};
 	private Map<string, bool>? activeFiles = null;
 
-	public void configureModularScope(Map<string, Vector<string>>? extraSymbols, Map<string, Vector<string>>? extraTypes, Map<string, bool>? activeFiles) {
+	public void configureModularScope(FeGroupedOwners? extraSymbols, FeGroupedOwners? extraTypes, Map<string, bool> reached, Map<string, bool> activeFiles) {
 		self.extraSymbols = extraSymbols;
 		self.extraTypes = extraTypes;
+		self.reached = reached;
 		self.activeFiles = activeFiles;
 	}
 
@@ -702,6 +761,26 @@ class FeImportVisibilityChecker {
 		}
 	}
 
+	/* Do not mutate shared SDK/inventory rows when the diagnostic sorts
+	 * owners. Resolve each spelling once per check, separately for C tags. */
+	private void project(Map<string, Vector<string>> local, string name, bool tag) {
+		Map<string, bool> loaded = tag ? self.loadedTypes : self.loadedSymbols;
+		if (loaded.has(name)) { return; }
+		loaded.put(name, true);
+		if (!tag) {
+			Vector<string>? sdk = self.stdlibSymbols.owners(name);
+			if (sdk != null) {
+				Vector<string> owners = local.has(name) ? local.get(name) : [];
+				for path in sdk { if (!self.containsPath(owners, path)) { owners.push(path); } }
+				local.put(name, owners);
+			}
+		}
+		FeGroupedOwners? grouped = tag ? self.extraTypes : self.extraSymbols;
+		if (grouped == null) { return; }
+		Vector<string>? files = grouped.outside(name, self.reached);
+		if (files != null) { for path in files { self.addSymbolOwner(local, name, path); } }
+	}
+
 	/* The name a declaration gives a type that can own a C tag, or "" when it
 	 * declares none. A generic class or interface owns no C tag: its C names
 	 * are mangled per instance. */
@@ -733,6 +812,7 @@ class FeImportVisibilityChecker {
 	private Map<string, Vector<string>> localSymbolFiles() {
 		Map<string, Vector<string>> symbols = {};
 		for imported in self.resolved.nativeDeclarations {
+			if (!self.nativeByNode.has(imported.declaration)) { self.nativeByNode.put(imported.declaration, imported); }
 			/* SDK typedefs refine an existing hosted type without making it
 			 * private to this module. New aliases and source declarations stay scoped. */
 			if (imported.declaration.kind == NK_TYPEDEF_DECL && self.compilerImplicitSymbols.has(imported.declaration.alias)) { continue; }
@@ -862,6 +942,9 @@ class FeImportVisibilityChecker {
 	}
 
 	public FeVisibilityCheckResult check() {
+		self.loadedSymbols.clear();
+		self.loadedTypes.clear();
+		self.nativeByNode.clear();
 		Map<string, Vector<string>> symbols = self.localSymbolFiles();
 		FeStdlibSymbolIndexResult indexed = self.ensureStdlibIndex();
 		BtrccPhaseTimer.mark("visibility-index");
@@ -869,21 +952,8 @@ class FeImportVisibilityChecker {
 			Vector<FeVisibilityDiagnostic> emptyDiagnostics = [];
 			return FeVisibilityCheckResult(false, indexed.diagnostic, emptyDiagnostics);
 		}
-		self.stdlibSymbols.mergeInto(symbols);
-		Map<string, Vector<string>>? externalSyms = self.extraSymbols;
-		if (externalSyms != null) {
-			for symName in externalSyms.keys() {
-				for owner in externalSyms.get(symName) { self.addSymbolOwner(symbols, symName, owner); }
-			}
-		}
 		Vector<FeVisibilityDiagnostic> diagnostics = [];
 		Map<string, Vector<string>> types = self.localTypeFiles();
-		Map<string, Vector<string>>? externalTyps = self.extraTypes;
-		if (externalTyps != null) {
-			for typName in externalTyps.keys() {
-				for owner in externalTyps.get(typName) { self.addSymbolOwner(types, typName, owner); }
-			}
-		}
 		Map<string, bool> knownTypes = {};
 		for typeKey in types.keys() { knownTypes.put(typeKey, true); }
 		GeneratedHostedAbiData hostedTables = GeneratedHostedAbiData();
@@ -906,30 +976,17 @@ class FeImportVisibilityChecker {
 		while (declarationIndex < self.program.declarations().length) {
 			Node declaration = self.program.declarations().get(declarationIndex);
 			declarationIndex++;
-			bool native = false;
-			string generatedModule = "";
-			for imported in self.resolved.nativeDeclarations {
-				if (imported.declaration != declaration) { continue; }
-				if (imported.generatedInput) { generatedModule = imported.module; }
-				else { native = true; }
-				break;
-			}
-			if (native) { continue; }
 			if (!self.symbolExtractor.isNamedDeclaration(declaration) && declaration.kind != NK_PREPROCESSOR_DIRECTIVE) {
 				continue;
 			}
-			FeLine? declarationLine = self.resolved.userLineForCombined(declaration.line);
-			string sourceFile = generatedModule;
-			if (sourceFile.isEmpty()) {
-				if (declarationLine == null) { continue; }
-				sourceFile = declarationLine.sourceFile;
-			}
-			Map<string, bool> reachable = self.visibilityReachable(sourceFile);
+			string sourceFile = self.declarationSource(declaration);
+			if (sourceFile.isEmpty()) { continue; }
 			string sourceIdentity = self.sourcePaths.identity(sourceFile);
-			self.recordVisibleTypeParameters(declaration, symbols, sourceIdentity, reachable, visibleTypeParameters);
+			self.recordVisibleTypeParameters(declaration, symbols, sourceIdentity, visibleTypeParameters);
 			Map<string, bool>? filterFiles = self.activeFiles;
 			if (filterFiles != null && !filterFiles.has(sourceIdentity)) { continue; }
-			FeImportReferenceCollector collector = FeImportReferenceCollector(declaration.genericParams(), knownTypes, topLevelValues);
+			Map<string, bool> reachable = self.visibilityReachable(sourceFile);
+			FeImportReferenceCollector collector = FeImportReferenceCollector(declaration.genericParams(), knownTypes, topLevelValues, self.extraTypes, self.reached);
 			collector.visit(declaration);
 			Map<string, bool> seen = {};
 			int referenceIndex = 0;
@@ -941,6 +998,7 @@ class FeImportVisibilityChecker {
 				seen.put(key, true);
 				Map<string, Vector<string>> declaring = symbols;
 				if (reference.tag) { declaring = types; }
+				self.project(declaring, reference.name, reference.tag);
 				if (!declaring.has(reference.name)) {
 					/* A name nothing declares that reads like a qualified type
 					 * (`audio__Thing`): the naming pass resolves it afterwards. */
@@ -987,8 +1045,8 @@ class FeImportVisibilityChecker {
 
 	/* The file a declaration was written in, or "" for one read from an SDK header. */
 	public string declarationSource(Node declaration) {
-		for imported in self.resolved.nativeDeclarations {
-			if (imported.declaration != declaration) { continue; }
+		if (self.nativeByNode.has(declaration)) {
+			var imported = self.nativeByNode.get(declaration);
 			return imported.generatedInput ? imported.module : "";
 		}
 		FeLine? line = self.resolved.userLineForCombined(declaration.line);
@@ -1006,7 +1064,7 @@ class FeImportVisibilityChecker {
 
 	/* A collector for one declaration that also records where each name is written. */
 	public FeImportReferenceCollector siteCollector(Node declaration) {
-		FeImportReferenceCollector collector = FeImportReferenceCollector(declaration.genericParams(), self.checkedKnownTypes, self.checkedTopLevelValues);
+		FeImportReferenceCollector collector = FeImportReferenceCollector(declaration.genericParams(), self.checkedKnownTypes, self.checkedTopLevelValues, self.extraTypes, self.reached);
 		collector.recordSites = true;
 		return collector;
 	}
@@ -1022,18 +1080,19 @@ class FeImportVisibilityChecker {
 	 * parameter, so the analyzer refuses one that would hide a struct the
 	 * generic could otherwise reach (r13); a symbol the file cannot see is
 	 * never hidden. */
-	private void recordVisibleTypeParameters(Node declaration, Map<string, Vector<string>> symbols, string sourceIdentity, Map<string, bool> reachable, Map<string, bool> out) {
+	private void recordVisibleTypeParameters(Node declaration, Map<string, Vector<string>> symbols, string sourceIdentity, Map<string, bool> out) {
 		if (declaration.kind != NK_CLASS_DECL && declaration.kind != NK_INTERFACE_DECL) { return; }
-		self.recordVisibleNames(declaration, symbols, sourceIdentity, reachable, out);
+		self.recordVisibleNames(declaration, symbols, sourceIdentity, out);
 		if (declaration.kind != NK_CLASS_DECL) { return; }
 		for member in declaration.members() {
-			if (member.kind == NK_METHOD_DECL) { self.recordVisibleNames(member, symbols, sourceIdentity, reachable, out); }
+			if (member.kind == NK_METHOD_DECL) { self.recordVisibleNames(member, symbols, sourceIdentity, out); }
 		}
 	}
 
-	private void recordVisibleNames(Node owner, Map<string, Vector<string>> symbols, string sourceIdentity, Map<string, bool> reachable, Map<string, bool> out) {
+	private void recordVisibleNames(Node owner, Map<string, Vector<string>> symbols, string sourceIdentity, Map<string, bool> out) {
 		for name in owner.genericParams() {
-			if (symbols.has(name) && self.anyOwnerVisible(sourceIdentity, symbols.get(name), reachable)) {
+			self.project(symbols, name, false);
+			if (symbols.has(name) && self.anyOwnerVisible(sourceIdentity, symbols.get(name), self.visibilityReachable(sourceIdentity))) {
 				out.put(AstIdentity.key(owner) + "\t" + name, true);
 			}
 		}

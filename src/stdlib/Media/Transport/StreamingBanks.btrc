@@ -1,0 +1,327 @@
+//! The editor fills a private bank, then publishes one state transition.
+//! The coordinator adopts the complete bank or keeps the old arrangement.
+
+import Library.Core.Bytes.BitPattern;
+import Library.Core.Math;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Transport.StreamState;
+
+const long long SPANS_IDLE = 0LL;
+const long long SPANS_WRITING = 1LL;
+const long long SPANS_READY = 2LL;
+const long long SPANS_CANCELLED = 3LL;
+const long long SPANS_RESIZING = 4LL;
+
+class StreamBanks {
+	private class bool closed(struct StreamGroup* group) {
+		return group == null || group->state[STREAM_CLOSED].load(MemoryOrder.ACQUIRE) != 0LL;
+	}
+
+	class int window(struct StreamGroup* group, double ahead, double behind) {
+		if (StreamBanks.closed(group) || !Math.isFinite(ahead) || !Math.isFinite(behind) || ahead < 0.0 || behind < 0.0) { return 0; }
+		group->window.ahead = ahead;
+		group->window.behind = behind;
+		return 1;
+	}
+
+	private class bool grow(struct OwnedBufferStorage** owner, int* capacity, int count, size_t width) {
+		if (count < *capacity) { return true; }
+		if (*capacity > 1073741823) { return false; }
+		int next = *capacity == 0 ? 16 : *capacity * 2;
+		struct OwnedBufferStorage* larger = null;
+		if (OwnedBuffers.tryOpen((size_t)next, width, &larger) != OWNED_BUFFER_OPENED) { return false; }
+		if (count > 0 && !OwnedBuffers.tryCopyBetween(larger, width, (size_t)0, *owner, (size_t)0, (size_t)count)) {
+			OwnedBuffers.close(&larger);
+			return false;
+		}
+		OwnedBuffers.close(owner);
+		*owner = larger;
+		*capacity = next;
+		return true;
+	}
+
+	private class int resize(struct StreamGroup* group, int capacity) {
+		if (capacity <= group->capacity) { return 1; }
+		struct OwnedBufferStorage* active = null;
+		struct OwnedBufferStorage* pending = null;
+		size_t width = sizeof(struct StreamSpan);
+		if (OwnedBuffers.tryOpen((size_t)capacity, width, &active) != OWNED_BUFFER_OPENED) { return 0; }
+		if (OwnedBuffers.tryOpen((size_t)capacity, width, &pending) != OWNED_BUFFER_OPENED ||
+			(group->window.count > 0 && !OwnedBuffers.tryCopyBetween(active, width, (size_t)0, group->activeBank, (size_t)0, (size_t)group->window.count))) {
+			OwnedBuffers.close(&active);
+			OwnedBuffers.close(&pending);
+			return 0;
+		}
+		OwnedBuffers.prefault(active, width);
+		OwnedBuffers.prefault(pending, width);
+		OwnedBuffers.close(&group->activeBank);
+		OwnedBuffers.close(&group->pendingBank);
+		group->activeBank = active;
+		group->pendingBank = pending;
+		group->window.spans = (struct StreamSpan*)OwnedBuffers.borrow(active, width);
+		group->pending = (struct StreamSpan*)OwnedBuffers.borrow(pending, width);
+		group->capacity = capacity;
+		group->pendingCapacity = capacity;
+		group->prepared = true;
+		return 1;
+	}
+
+	class int prepareSpans(struct StreamGroup* group, int capacity) {
+		if (StreamBanks.closed(group) || capacity <= 0) { return 0; }
+		if (!group->prepared && (group->activeBank != null || group->pendingBank != null)) { return 0; }
+		if (!StreamBanks.adopt(group)) { return 0; }
+		long long idle = SPANS_IDLE;
+		if (!group->state[STREAM_EDIT].compareExchangeStrong(&idle, SPANS_RESIZING, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) { return 0; }
+		int result = StreamBanks.resize(group, capacity);
+		group->state[STREAM_EDIT].store(SPANS_IDLE, MemoryOrder.RELEASE);
+		return result;
+	}
+
+	class int beginSpans(struct StreamGroup* group) {
+		if (StreamBanks.closed(group)) { return 0; }
+		long long idle = SPANS_IDLE;
+		if (group->prepared && !group->state[STREAM_EDIT].compareExchangeStrong(&idle, SPANS_WRITING, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) { return 0; }
+		group->pendingCount = 0;
+		group->failed = false;
+		return 1;
+	}
+
+	class void cancelSpans(struct StreamGroup* group) {
+		if (group == null) { return; }
+		if (!group->prepared) { group->failed = true; return; }
+		if (group->state[STREAM_EDIT].load(MemoryOrder.RELAXED) == SPANS_WRITING) {
+			group->state[STREAM_EDIT].store(SPANS_CANCELLED, MemoryOrder.RELEASE);
+		}
+	}
+
+	class int addSpan(struct StreamGroup* group, struct StreamSource* source, long long start, long long offset, long long frames, double ratio, long long sourceEnd = 0LL) {
+		if (StreamBanks.closed(group) || (group->prepared && group->state[STREAM_EDIT].load(MemoryOrder.RELAXED) != SPANS_WRITING) || group->failed) { return 0; }
+		if (source == null || source->cache != group->cache || source->state[STREAM_IDENTITY].load(MemoryOrder.ACQUIRE) == 0LL ||
+			start < 0LL || frames <= 0LL || frames > 9223372036854775807LL - start ||
+			offset < 0LL || offset >= source->frames || (sourceEnd != 0LL && offset >= sourceEnd) || !Math.isFinite(ratio) || ratio <= 0.0) {
+			group->failed = true;
+			return 0;
+		}
+		if (group->prepared) {
+			if (group->pendingCount >= group->pendingCapacity) { group->failed = true; return 0; }
+			source->state[STREAM_STAGED].fetchAdd(1LL, MemoryOrder.RELAXED);
+		} else {
+			if (!StreamBanks.grow(&group->pendingBank, &group->pendingCapacity, group->pendingCount, sizeof(struct StreamSpan))) {
+				group->failed = true;
+				return 0;
+			}
+			group->pending = (struct StreamSpan*)OwnedBuffers.borrow(group->pendingBank, sizeof(struct StreamSpan));
+		}
+		long long limit = sourceEnd > 0LL && sourceEnd < source->frames ? sourceEnd : source->frames;
+		struct StreamSpan span = {source, start, start + frames, 0LL, offset, ratio, limit};
+		group->pending[group->pendingCount++] = span;
+		return 1;
+	}
+
+	// Skip sorting for ordered edits. Otherwise use an in-place heap so
+	// even an adversarial order needs no scratch or recursion.
+	private class bool earlier(struct StreamSpan* a, struct StreamSpan* b) {
+		return a->start < b->start || (a->start == b->start && a->end < b->end);
+	}
+
+	private class void sift(struct StreamSpan* spans, int root, int count) {
+		struct StreamSpan item = spans[root];
+		while (root < count / 2) {
+			int child = root * 2 + 1;
+			if (child + 1 < count && StreamBanks.earlier(&spans[child], &spans[child + 1])) { child++; }
+			if (!StreamBanks.earlier(&item, &spans[child])) { break; }
+			spans[root] = spans[child];
+			root = child;
+		}
+		spans[root] = item;
+	}
+
+	private class void sort(struct StreamSpan* spans, int count) {
+		int i = 1;
+		while (i < count && !StreamBanks.earlier(&spans[i], &spans[i - 1])) { i++; }
+		if (i >= count) { return; }
+		for (int root = count / 2 - 1; root >= 0; root--) { StreamBanks.sift(spans, root, count); }
+		for (int end = count - 1; end > 0; end--) {
+			struct StreamSpan temp = spans[0];
+			spans[0] = spans[end];
+			spans[end] = temp;
+			StreamBanks.sift(spans, 0, end);
+		}
+	}
+
+	// A null exclusion builds the same prefix index for an entire bank.
+	class int indexSpans(struct StreamSpan* spans, int count, struct StreamSource* exclude) {
+		int kept = 0;
+		long long furthest = 0LL;
+		for (int i = 0; i < count; i++) {
+			if (spans[i].source == exclude) { continue; }
+			if (spans[i].end > furthest) { furthest = spans[i].end; }
+			if (i != kept) { spans[kept] = spans[i]; }
+			spans[kept++].furthestEnd = furthest;
+		}
+		return kept;
+	}
+
+	private class void install(struct StreamGroup* group) {
+		StreamBanks.sort(group->pending, group->pendingCount);
+		struct OwnedBufferStorage* old = group->activeBank;
+		struct StreamSpan* spans = group->window.spans;
+		int capacity = group->capacity;
+		group->activeBank = group->pendingBank;
+		group->window.spans = group->pending;
+		group->window.count = StreamBanks.indexSpans(group->pending, group->pendingCount, null);
+		group->capacity = group->pendingCapacity;
+		group->pendingBank = old;
+		group->pending = spans;
+		group->pendingCapacity = capacity;
+		group->pendingCount = 0;
+	}
+
+	class int commitSpans(struct StreamGroup* group) {
+		if (group == null) { return 0; }
+		if (group->prepared) {
+			if (group->state[STREAM_EDIT].load(MemoryOrder.RELAXED) != SPANS_WRITING) { return 0; }
+			bool valid = !group->failed && !StreamBanks.closed(group);
+			group->state[STREAM_EDIT].store(valid ? SPANS_READY : SPANS_CANCELLED, MemoryOrder.RELEASE);
+			return valid ? 1 : 0;
+		}
+		if (StreamBanks.closed(group) || group->failed) { return 0; }
+		StreamBanks.install(group);
+		return 1;
+	}
+
+	class bool adopt(struct StreamGroup* group) {
+		if (!group->prepared) { return true; }
+		long long state = group->state[STREAM_EDIT].load(MemoryOrder.ACQUIRE);
+		if (state == SPANS_WRITING || state == SPANS_RESIZING) { return false; }
+		if (state == SPANS_IDLE) { return true; }
+		bool valid = state == SPANS_READY && !StreamBanks.closed(group);
+		for (int i = 0; i < group->pendingCount; i++) {
+			struct StreamSource* source = group->pending[i].source;
+			if (source->references == 0) { valid = false; }
+			source->state[STREAM_STAGED].fetchSub(1LL, MemoryOrder.RELAXED);
+		}
+		if (valid) { StreamBanks.install(group); }
+		group->pendingCount = 0;
+		group->state[STREAM_EDIT].store(SPANS_IDLE, MemoryOrder.RELEASE);
+		return true;
+	}
+
+	class int cue(struct StreamGroup* group, long long frame) {
+		if (StreamBanks.closed(group) || frame < 0LL || frame == 9223372036854775807LL) { return 0; }
+		if (!StreamBanks.grow(&group->cueStorage, &group->cueCapacity, group->window.cueCount, sizeof(long long))) { return 0; }
+		group->window.cues = (long long*)OwnedBuffers.borrow(group->cueStorage, sizeof(long long));
+		group->window.cues[group->window.cueCount++] = frame;
+		return 1;
+	}
+
+	// Each range has its own sequence. A publisher takes one attempt and
+	// a conflicting reader keeps the last complete snapshot.
+	private class int publish(struct StreamGroup* group, int cell, long long from, long long to) {
+		if (StreamBanks.closed(group) || from < 0LL || to < from) { return 0; }
+		Atomic<long long>* state = group->state;
+		long long revision = state[cell].load(MemoryOrder.RELAXED);
+		if ((revision & 1LL) != 0LL || revision >= 9223372036854775806LL ||
+			!state[cell].compareExchangeStrong(&revision, revision + 1LL, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) { return 0; }
+		state[cell + 1].store(from, MemoryOrder.RELEASE);
+		state[cell + 2].store(to, MemoryOrder.RELEASE);
+		if (cell == STREAM_HINT_PUBLICATION) {
+			state[STREAM_HINT_POSITION].store(state[STREAM_PLAYHEAD].load(MemoryOrder.ACQUIRE), MemoryOrder.RELEASE);
+		}
+		state[cell].store(revision + 2LL, MemoryOrder.RELEASE);
+		return 1;
+	}
+
+	class int pin(struct StreamGroup* group, long long from, long long to) {
+		return StreamBanks.publish(group, STREAM_LOOP_PUBLICATION, from, to);
+	}
+
+	class int requestPrefetch(struct StreamGroup* group, long long from, long long to) {
+		return StreamBanks.publish(group, STREAM_HINT_PUBLICATION, from, to);
+	}
+
+	@realtime
+	class void setPlayhead(struct StreamGroup* group, long long frame, double velocity, long long first = 0LL, long long end = 0LL, long long wrap = 0LL, long long wrapEnd = 0LL) {
+		if (group == null) { return; }
+		Atomic<long long>* state = group->state;
+		long long bits = BitPattern64.signedInteger(BitPattern64.fromFloatingPoint(Math.isFinite(velocity) ? velocity : 0.0));
+		state[STREAM_PUBLICATION].fetchAdd(1LL, MemoryOrder.RELAXED);
+		state[STREAM_PLAYHEAD].store(frame < 0LL ? 0LL : frame, MemoryOrder.RELEASE);
+		state[STREAM_VELOCITY].store(bits, MemoryOrder.RELEASE);
+		state[STREAM_PERIOD_FIRST].store(first, MemoryOrder.RELEASE);
+		state[STREAM_PERIOD_END].store(end, MemoryOrder.RELEASE);
+		state[STREAM_PERIOD_WRAP].store(wrap, MemoryOrder.RELEASE);
+		state[STREAM_PERIOD_WRAP_END].store(wrapEnd, MemoryOrder.RELEASE);
+		state[STREAM_PUBLICATION].fetchAdd(1LL, MemoryOrder.RELEASE);
+		state[STREAM_EPOCH].fetchAdd(1LL, MemoryOrder.RELEASE);
+	}
+
+	private class void snapshotRange(struct StreamGroup* group, int cell) {
+		Atomic<long long>* state = group->state;
+		long long revision = state[cell].load(MemoryOrder.ACQUIRE);
+		if ((revision & 1LL) != 0LL || (cell == STREAM_HINT_PUBLICATION && revision == group->observedRequest)) { return; }
+		long long from = state[cell + 1].load(MemoryOrder.ACQUIRE);
+		long long to = state[cell + 2].load(MemoryOrder.ACQUIRE);
+		long long position = cell == STREAM_HINT_PUBLICATION ? state[STREAM_HINT_POSITION].load(MemoryOrder.ACQUIRE) : 0LL;
+		if (state[cell].load(MemoryOrder.ACQUIRE) != revision) { return; }
+		if (cell == STREAM_HINT_PUBLICATION) {
+			group->observedRequest = revision;
+			group->window.hintStart = from;
+			group->window.hintEnd = to;
+			group->window.hintPosition = position;
+		} else {
+			group->window.pinnedStart = from;
+			group->window.pinnedEnd = to;
+		}
+	}
+
+	class void snapshot(struct StreamGroup* group) {
+		StreamBanks.adopt(group);
+		StreamBanks.snapshotRange(group, STREAM_HINT_PUBLICATION);
+		StreamBanks.snapshotRange(group, STREAM_LOOP_PUBLICATION);
+		Atomic<long long>* state = group->state;
+		long long revision = state[STREAM_PUBLICATION].load(MemoryOrder.ACQUIRE);
+		if ((revision & 1LL) != 0LL) { return; }
+		long long frame = state[STREAM_PLAYHEAD].load(MemoryOrder.ACQUIRE);
+		long long bits = state[STREAM_VELOCITY].load(MemoryOrder.ACQUIRE);
+		long long first = state[STREAM_PERIOD_FIRST].load(MemoryOrder.ACQUIRE);
+		long long end = state[STREAM_PERIOD_END].load(MemoryOrder.ACQUIRE);
+		long long wrap = state[STREAM_PERIOD_WRAP].load(MemoryOrder.ACQUIRE);
+		long long wrapEnd = state[STREAM_PERIOD_WRAP_END].load(MemoryOrder.ACQUIRE);
+		if (revision != state[STREAM_PUBLICATION].load(MemoryOrder.ACQUIRE)) { return; }
+		group->window.position = frame == 9223372036854775807LL ? frame - 1LL : frame;
+		group->window.speed = BitPattern64.floatingPoint(BitPattern64.fromSignedInteger(bits));
+		group->window.periodFirst = first;
+		group->window.periodEnd = end;
+		group->window.periodWrap = wrap;
+		group->window.periodWrapEnd = wrapEnd;
+	}
+
+	class struct StreamWindow* prefetchWindow(struct StreamGroup* group, long long from, long long to) {
+		if (StreamBanks.closed(group) || from < 0LL || to < from) { return null; }
+		StreamBanks.adopt(group);
+		group->window.prefetchStart = from;
+		group->window.prefetchEnd = to;
+		return &group->window;
+	}
+
+	class void publishMetrics(struct StreamWindow* window, int resident, int pinned, long long lead) {
+		Atomic<long long>* state = window->group->state;
+		state[BTRC_STREAM_RESIDENT].store((long long)resident, MemoryOrder.RELAXED);
+		state[BTRC_STREAM_PINNED].store((long long)pinned, MemoryOrder.RELAXED);
+		state[BTRC_STREAM_LEAD].store(lead, MemoryOrder.RELAXED);
+		state[BTRC_STREAM_SEEK_STARTS].store((long long)window->seekCount, MemoryOrder.RELAXED);
+	}
+
+	@realtime
+	class long long metric(struct StreamGroup* group, int index) {
+		if (group == null) { return 0LL; }
+		if (index == BTRC_STREAM_BUDGET) { return (long long)group->cache->counters[STREAM_BUDGET].load(MemoryOrder.RELAXED); }
+		if (index == BTRC_STREAM_TOTAL) { return (long long)group->cache->counters[STREAM_CURRENT].load(MemoryOrder.RELAXED); }
+		if (index == BTRC_STREAM_CAN_EDIT) {
+			return group->prepared && group->state[STREAM_CLOSED].load(MemoryOrder.ACQUIRE) == 0LL &&
+				group->state[STREAM_EDIT].load(MemoryOrder.ACQUIRE) == SPANS_IDLE ? 1LL : 0LL;
+		}
+		return index >= 0 && index < BTRC_STREAM_CAN_EDIT ? group->state[index].load(MemoryOrder.RELAXED) : 0LL;
+	}
+}

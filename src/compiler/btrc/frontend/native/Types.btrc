@@ -528,24 +528,27 @@ class NativeTypeImporter {
 		return projected;
 	}
 
-	public FeNativeImportedDeclaration objectiveCClass(string name) {
+	/* One managed declaration for a class or a qualified id<P> handle. */
+	public FeNativeImportedDeclaration objectiveCClass(string name, bool protocol = false) {
 		string key = self.state.module + "\x1f" + name;
-		if (!self.state.typeIdentities.has(key)) {
+		bool created = !self.state.typeIdentities.has(key);
+		if (created) {
 			var owner = self.node(NK_CLASS_DECL);
 			owner.name = name;
 			owner.isAbstract = true;
-			self.add(name, owner, "objective-c-class:" + name);
+			self.add(name, owner, (protocol ? "objective-c-protocol:" : "objective-c-class:") + name);
 		}
 		for imported in self.state.declarations {
 			if (imported.module != self.state.module || imported.declaration.name != name) { continue; }
-			if (imported.declaration.kind != NK_CLASS_DECL || imported.language != "objective-c" || imported.objectiveCProtocol) { self.state.fail(f"conflicting native declaration '{name}'"); }
+			if (created) { imported.objectiveCProtocol = protocol; }
+			if (imported.declaration.kind != NK_CLASS_DECL || imported.language != "objective-c" || imported.objectiveCProtocol != protocol) { self.state.fail(f"conflicting native declaration '{name}'"); }
 			return imported;
 		}
 		self.state.fail(f"missing native class '{name}'");
 		return (FeNativeImportedDeclaration)null;
 	}
 
-	public Node objectiveCType(NativeNode native, bool parameter = false, string relatedOwner = "", bool readOnlySlot = false, bool cancellationToken = false) {
+	public Node objectiveCType(NativeNode native, bool parameter = false, string relatedOwner = "", bool readOnlySlot = false, bool cancellationToken = false, bool direct = false) {
 		NativeNode original = native;
 		string nullability = "unannotated";
 		bool qualified = false;
@@ -571,8 +574,27 @@ class NativeTypeImporter {
 		}
 		if (parameter && native.kind == NNK_NATIVE_POINTER) {
 			if (qualified || (nullability != "unannotated" && nullability != "nullable" && nullability != "nonnull")) { self.state.fail("unsupported Objective-C pointer qualifiers"); }
-			Node projected = self.abiScalar(native.pointee);
-			projected.pointerDepth = 1;
+			// Nullable scalar output slots keep their pointer depth. A nested
+			// non-null contract still needs a directional adapter, as in C.
+			int depth = 1;
+			NativeNode element = native.pointee;
+			if (direct && self.unqualifiedNative(element).kind == NNK_NATIVE_POINTER) {
+				element = self.withoutNestedNullable(element);
+				while (self.unqualifiedNative(element).kind == NNK_NATIVE_POINTER) {
+					while (true) {
+						NativeNode slot = element.qualifiers;
+						if (slot.isConst || slot.isRestrict || slot.isVolatile) { self.state.fail("unsupported Objective-C pointer qualifiers"); }
+						if (element.kind == NNK_NATIVE_POINTER) {
+							element = element.pointee;
+							break;
+						}
+						element = element.underlying;
+					}
+					depth++;
+				}
+			}
+			Node projected = self.abiScalar(element);
+			projected.pointerDepth = depth;
 			projected.isNullable = nullability != "nonnull";
 			return projected;
 		}
@@ -585,11 +607,13 @@ class NativeTypeImporter {
 		for value in native.typeArguments {
 			if (self.unqualifiedNative(value).kind != NNK_NATIVE_OBJECTIVE_C_OBJECT) { self.state.fail("Objective-C protocol/generic/dynamic objects require managed native lowering"); }
 		}
-		if (native.classObject || (native.protocols.length > 0 && !opaqueToken) || name == "Class") { self.state.fail("Objective-C protocol/generic/dynamic objects require managed native lowering"); }
+		bool protocol = native.protocols.length > 0 && !opaqueToken;
+		if (native.classObject || name == "Class" || (protocol && (!direct || (!name.isEmpty() && name != "id") || native.protocols.length != 1 || native.typeArguments.length > 0))) { self.state.fail("Objective-C protocol/generic/dynamic objects require managed native lowering"); }
 		if (name.isEmpty()) { name = "id"; }
 		if ((nullability != "unannotated" && nullability != "nullable" && nullability != "nonnull") || qualified) { self.state.fail("unsupported Objective-C object qualifiers"); }
 		if (relatedOwner.isEmpty() && self.state.nativeInterfaces.has(name) && self.state.nativeInterfaces.get(name).identity != native.identity) { self.state.fail(f"conflicting Objective-C object identity '{name}'"); }
-		self.objectiveCClass(name);
+		if (protocol) { name = native.protocols.get(0); }
+		self.objectiveCClass(name, protocol);
 		var projected = self.node(NK_TYPE_EXPR);
 		projected.base = name;
 		projected.isNullable = nullability != "nonnull";
@@ -662,6 +686,12 @@ class NativeTypeImporter {
 			FeNativeSizedResourceOutput? secondSized = right.ownedOutput.sizedResource;
 			if (firstSized == null || secondSized == null) { if (firstSized != secondSized) { return false; } }
 			else if (firstSized.sizeIndex != secondSized.sizeIndex || firstSized.nativeFunction != secondSized.nativeFunction || firstSized.sizeType.base != secondSized.sizeType.base || firstSized.sizeType.isConst != secondSized.sizeType.isConst) { return false; }
+			if (firstSized != null && secondSized != null) {
+				var a = firstSized.recordProperty;
+				var b = secondSized.recordProperty;
+				if (a == null || b == null) { if (a != b) { return false; } }
+				else if (a.identity() != b.identity()) { return false; }
+			}
 			FeNativeOutputOffset? first = left.ownedOutput.offset;
 			FeNativeOutputOffset? second = right.ownedOutput.offset;
 			if (first == null || second == null) { if (first != second) { return false; } }
@@ -772,7 +802,7 @@ class NativeTypeImporter {
 		for imported in self.state.declarations {
 			Node declaration = imported.declaration;
 			string name = declaration.kind == NK_TYPEDEF_DECL ? declaration.alias : declaration.name;
-			if (declaration.kind == NK_CLASS_DECL && imported.language == "objective-c" && self.state.nativeInterfaces.has(name)) {
+			if (declaration.kind == NK_CLASS_DECL && imported.language == "objective-c" && !imported.objectiveCProtocol && self.state.nativeInterfaces.has(name)) {
 				NativeNode current = self.state.nativeInterfaces.get(name);
 				while (!current.superclass.isEmpty()) {
 					current = self.state.nativeInterfaces.get(self.state.interfaceNames.get(current.superclass));

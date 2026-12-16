@@ -2,6 +2,8 @@ import Library.Media.Image;
 import Library.Testing;
 import Library.Testing.ResponsiveMatrix;
 import Library.UI.Fonts.TextRun;
+import Library.UI.Fonts.TextRunCache;
+import Library.UI.Fonts.TextRunIndex;
 import Library.UI.Native.TextCache;
 import Library.UI.Native.ViewportMetrics;
 
@@ -77,6 +79,70 @@ void verifyTextCacheStructKeyAndCoverageReuse() {
 	Expect.isTrue(k1 != k2 && cache.length() == 2, "distinct strings never collide");
 }
 
+class TallTextRasterizer {
+	class void render(TextRasterization request) {
+		var run = request.run();
+		if (run.text() == "error") { throw "Failed line"; }
+		if (run.text() == "incomplete") { return; }
+		if (run.text() == "blank") { request.complete(Image.empty()); return; }
+		var image = Image(run.fontSize(), run.lineHeight() + 4);
+		image.fill(RGBA(255, 255, 255, 255));
+		image.setPixel(0, 2, RGBA(255, 255, 255, run.weight() / 10));
+		request.complete(image);
+	}
+}
+
+void verifyExactTextRuns() {
+	var cache = TextRunCache(2, TallTextRasterizer.render);
+	var a = cache.mask("9", 16, 21, 500);
+	Expect.intEq(a.height, 21, "crop the middle of the provider line");
+	Expect.intEq(a.pixel(0, 0).alpha, 50, "keep the exact medium weight");
+	var red = RGBA(255, 0, 0, 255);
+	var b = cache.raster("9", 16, 21, 500, red);
+	Expect.isTrue(b == cache.raster("9", 16, 21, 500, red), "reuse identical tint");
+	Expect.intEq(b.pixel(0, 0).green, 0, "tint the new image");
+	Expect.intEq(a.pixel(0, 0).green, 255, "leave the source coverage unchanged");
+	Expect.intEq(cache.rasterizations(), 1, "mask and tint share one rasterization");
+	Expect.intEq(cache.mask("9", 16, 21, 600).pixel(0, 0).alpha, 60, "weight separates entries");
+	Expect.isTrue(cache.mask("9", 16, 21, 500) == a, "promote the earlier mask");
+	Expect.intEq(cache.mask("9", 16, 22, 500).height, 22, "height separates entries");
+	Expect.intEq(cache.maskCount(), 2, "reuse mask slots");
+	bool threw = false;
+	try { cache.mask("error", 16, 21, 500); } catch (string error) { threw = true; }
+	Expect.isTrue(threw, "surface provider failures");
+	threw = false;
+	try { cache.mask("incomplete", 16, 21, 500); } catch (string error) { threw = true; }
+	Expect.isTrue(threw, "reject incomplete lines");
+	Expect.isTrue(cache.mask("9", 16, 21, 500) == a, "failed preparation keeps old entries");
+	Expect.isTrue(cache.mask("blank", 16, 21, 500).isEmpty(), "accept completed empty glyphs");
+	cache.mask("blank", 16, 21, 500);
+	Expect.intEq(cache.rasterizations(), 4, "cache a completed empty result");
+	cache.setRasterizer(CountingTextRasterizer.render);
+	Expect.isTrue(cache.maskCount() == 0 && cache.length() == 0, "provider replacement drops both pools");
+	Expect.intEq(cache.mask("9", 16, 21, 500).pixel(0, 0).alpha, 120, "use new provider");
+	var nativeCache = TextCache(1);
+	nativeCache.setRasterizer(TallTextRasterizer.render);
+	var nativeEntry = nativeCache.get("9", 16.0, red);
+	Expect.intEq(nativeEntry.height, 24, "native cache retains natural line height");
+	Expect.isTrue(nativeEntry == nativeCache.get("9", 8.0, red, false, 2.0), "share identical pixel metrics");
+	nativeCache.setRasterizer(CountingTextRasterizer.render);
+	Expect.isTrue(nativeCache.get("9", 16.0, red) != nativeEntry, "drop stale native entry");
+}
+
+void verifyTextSlotCollisions() {
+	var index = TextRunIndex(2);
+	var key = TextRunIndex.key("same hash", 14, 18, 400);
+	int first = index.insert("one", key);
+	int second = index.insert("two", key);
+	Expect.intEq(index.lookup("one", key), first, "resolve exact text in a bucket chain");
+	Expect.intEq(index.insert("three", key), second, "replace the oldest matching bucket entry");
+	Expect.intEq(index.lookup("two", key), -1, "evicted entry is gone");
+	Expect.intEq(index.insert("four", key), first, "unlink a tail from a collision chain");
+	Expect.intEq(index.lookup("three", key), second, "preserve neighbouring slot");
+	index.clear();
+	Expect.intEq(index.lookup("three", key), -1, "clear returns all slots");
+}
+
 void verifyResponsiveHitTargetParity() {
 	var sweep = ResponsiveLayoutMatrix.sweep((ResponsiveViewportProfile p) => {
 			var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
@@ -88,6 +154,8 @@ void verifyResponsiveHitTargetParity() {
 
 int main() {
 	verifyTextCacheStructKeyAndCoverageReuse();
+	verifyExactTextRuns();
+	verifyTextSlotCollisions();
 	verifyResponsiveHitTargetParity();
 	print("PASS: UIRenderAndCacheBatch2");
 	return 0;

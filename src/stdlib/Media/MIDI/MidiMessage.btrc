@@ -24,6 +24,8 @@
 //!     if (MidiMessages.pitchBendValue(bend) != -8192 || bend.bytes[1] != 0 || bend.bytes[2] != 0) { return 1; }
 //!     if (!MidiMessages.isRealtime(MidiMessages.clock()) || MidiMessages.isChannelVoice(MidiMessages.clock())) { return 1; }
 
+import Library.Core.Math;
+
 /// What a `MidiMessage` is.
 ///
 /// @see MidiMessages.kind
@@ -121,6 +123,30 @@ struct MidiRealtimeQueue {
 /// Channels count from 0 to 15, as they do on the wire. A builder masks each
 /// argument to the bits the message has room for.
 class MidiMessages {
+	/// Nearest audio frame relative to the first frame of this callback.
+	/// Late or untimed input belongs at the start. Keep future offsets so a
+	/// short block never consumes an event that belongs to a later block.
+	@realtime
+	class int frameOffset(struct MidiMessage message, unsigned long long hostNanoseconds, int sampleRate) {
+		if (sampleRate <= 0 || hostNanoseconds == 0ULL || message.timestampNanoseconds <= hostNanoseconds) { return 0; }
+		unsigned long long elapsed = message.timestampNanoseconds - hostNanoseconds;
+		double frame = (double)elapsed * (double)sampleRate / 1000000000.0 + 0.5;
+		return frame >= 2147483647.0 ? 2147483647 : (int)frame;
+	}
+
+	/// Pack a complete channel message into status, data1, data2, most
+	/// significant byte first. Two-byte messages use zero for data2. An
+	/// empty queue returns zero. Non-voice or malformed events return -1.
+	@realtime
+	class int voiceWord(struct MidiMessage message) {
+		if (message.length == 0u && !MidiMessages.isSystemExclusive(message)) { return 0; }
+		if (!MidiMessages.isChannelVoice(message)) { return -1; }
+		int status = (int)message.bytes[0];
+		bool shortForm = (status & 0xe0) == 0xc0;
+		if (message.length != (shortForm ? 2u : 3u) || message.bytes[1] >= 0x80 || (!shortForm && message.bytes[2] >= 0x80)) { return -1; }
+		return (status << 16) | ((int)message.bytes[1] << 8) | (shortForm ? 0 : (int)message.bytes[2]);
+	}
+
 	/// What `message` is.
 	///
 	/// @returns the kind, or `MIDI_MESSAGE_NONE` for an empty value or an
@@ -225,11 +251,34 @@ class MidiMessages {
 	@realtime
 	class int pressure(struct MidiMessage message) { return ((int)message.bytes[0] & 0xF0) == 0xD0 ? (int)message.bytes[1] & 0x7F : (int)message.bytes[2] & 0x7F; }
 
+	@realtime
+	private class int signedBend(int low, int high) { return (((high & 127) << 7) | (low & 127)) - 8192; }
+
 	/// The bend of a Pitch Bend message.
 	///
 	/// @returns -8192 to 8191, where 0 is no bend
 	@realtime
-	class int pitchBendValue(struct MidiMessage message) { return ((((int)message.bytes[2] & 0x7F) << 7) | ((int)message.bytes[1] & 0x7F)) - 8192; }
+	class int pitchBendValue(struct MidiMessage message) { return MidiMessages.signedBend((int)message.bytes[1], (int)message.bytes[2]); }
+
+	/// Decode the two MIDI data bytes using the receiving instrument's
+	/// range. The center is zero and both wheel stops reach the full range.
+	@realtime
+	class float bendSemitones(int low, int high, float range = 2.0f) {
+		if (!(range > 0.0f) || !Math.isFiniteFloat(range)) { return 0.0f; }
+		int value = MidiMessages.signedBend(low, high);
+		float position = value < 0 ? (float)value / 8192.0f : (float)value / 8191.0f;
+		return position * range;
+	}
+
+	/// Frequency or sample-step multiplier. Recompute on a bend or range
+	/// change and retain it until the next event.
+	@realtime
+	class float bendRatio(int low, int high, float range = 2.0f) {
+		float semitones = MidiMessages.bendSemitones(low, high, range);
+		if (semitones == 0.0f) { return 1.0f; }
+		float ratio = Math.pow(2.0f, semitones / 12.0f);
+		return ratio > 0.0f && Math.isFiniteFloat(ratio) ? ratio : 1.0f;
+	}
 
 	/// The position of a Song Position Pointer, in MIDI beats (sixteenth notes).
 	///
@@ -303,9 +352,7 @@ class MidiMessages {
 	/// @param value -8192 to 8191, where 0 is no bend; clamped to that range
 	@realtime
 	class struct MidiMessage pitchBend(int channel, int value) {
-		int bend = value + 8192;
-		if (bend < 0) { bend = 0; }
-		if (bend > 16383) { bend = 16383; }
+		int bend = value < -8192 ? 0 : (value > 8191 ? 16383 : value + 8192);
 		return MidiMessages.make(3, 0xE0 | (channel & 0x0F), bend & 0x7F, bend >> 7);
 	}
 

@@ -15,8 +15,22 @@
 //! `IEncodedImageDecoder` from `Library.Media.Image.EncodedImage` instead.
 
 import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import ./LinearResample.btrc;
+import Library.System.Concurrency.Cancellation;
 import Library.Core.Math;
 import Library.System.FileSystem.IO;
+
+/// Encode full-width bands from top to bottom. A band is borrowed only
+/// during appendRows. The caller can refill the same raster immediately.
+interface IImageRowEncoder {
+	/// Append count consecutive rows starting at first in the supplied band.
+	@blocking(compute) void appendRows(Image rows, int first, int count);
+	/// Return the complete file once all declared rows have been supplied.
+	@blocking(compute) Bytes finish();
+	/// Discard an incomplete file and release scratch storage. Idempotent.
+	void close();
+}
 
 /// One colour with 8-bit channels and straight alpha.
 ///
@@ -220,6 +234,11 @@ class Image {
 		}
 	}
 
+	/// Packed RGBA backing retained by this image, excluding presentation copies.
+	public long long storageBytes() {
+		return self.data == null ? 0LL : (long long)self.width * (long long)self.height * 4LL;
+	}
+
 	/// The empty image: 0 x 0, with no pixels.
 	///
 	/// @returns a new empty image
@@ -268,6 +287,33 @@ class Image {
 	///
 	/// @returns true when it has no pixels
 	public bool isEmpty() { return self.width == 0 && self.height == 0; }
+
+	/// Whether any pixel has less than full opacity.
+	public bool hasTransparency() { return self.rowsHaveTransparency(0, self.height); }
+
+	/// Whether any submitted row contains a non-opaque pixel.
+	public bool rowsHaveTransparency(int first, int count) {
+		if (first < 0 || count < 0 || first > self.height - count) { throw "Invalid image rows"; }
+		int end = (first + count) * self.width * 4;
+		for (int i = first * self.width * 4 + 3; i < end; i += 4) {
+			if (self.data[i] != 255) { return true; }
+		}
+		return false;
+	}
+
+	/// Copies one row of straight RGBA8 or RGB8 pixels into existing storage.
+	/// @throws "Invalid image row" if y is outside the image
+	/// @throws "Image row buffer too small" if the row does not fit
+	public void copyPackedRow(int y, Bytes destination, bool includeAlpha = true) {
+		if (y < 0 || y >= self.height) { throw "Invalid image row"; }
+		var channels = includeAlpha ? 4 : 3;
+		if (destination.length < self.width * channels) { throw "Image row buffer too small"; }
+		var target = destination.asSpan();
+		var start = y * self.width * 4;
+		for (int x = 0; x < self.width; x++) {
+			for (int k = 0; k < channels; k++) { target[x * channels + k] = self.data[start + x * 4 + k]; }
+		}
+	}
 
 	/// Starts or stops recording which pixels typed writes change, and clears
 	/// the record.
@@ -461,12 +507,30 @@ class Image {
 	/// @returns false, changing nothing, when `source` is null or another size or
 	/// the rectangle is empty or not inside the image
 	public bool copyRegionFrom(Image source, int x, int y, int width, int height) {
-		if (source == null || source.width != self.width || source.height != self.height || !self.containsRegion(x, y, width, height)) { return false; }
-		for (int row = y; row < y + height; row++) {
-			int offset = (row * self.width + x) * 4;
-			memcpy(self.data + offset, source.data + offset, (size_t)(width * 4));
+		if (source == null || source.width != self.width || source.height != self.height) { return false; }
+		return self.copyRectFrom(source, x, y, width, height, x, y);
+	}
+
+	/// Copy straight RGBA bytes between rectangles without blending or
+	/// changing transparent colours. Overlapping moves within one image
+	/// preserve the original source. Only the destination becomes dirty.
+	/// Returns false without writing when either rectangle is invalid.
+	public bool copyRectFrom(Image source, int sourceX, int sourceY, int width, int height, int destX, int destY) {
+		if (source == null || source.data == null || self.data == null ||
+			!source.containsRegion(sourceX, sourceY, width, height) || !self.containsRegion(destX, destY, width, height)) { return false; }
+		size_t bytes = (size_t)width * (size_t)4;
+		bool reverse = source.data == self.data && destY > sourceY && destY - sourceY < height;
+		if (width == self.width && width == source.width) {
+			memmove(self.data + (size_t)destY * bytes, source.data + (size_t)sourceY * bytes, (size_t)height * bytes);
+		} else {
+			for (int i = 0; i < height; i++) {
+				int row = reverse ? height - 1 - i : i;
+				size_t from = ((size_t)(sourceY + row) * (size_t)source.width + (size_t)sourceX) * (size_t)4;
+				size_t to = ((size_t)(destY + row) * (size_t)self.width + (size_t)destX) * (size_t)4;
+				memmove(self.data + to, source.data + from, bytes);
+			}
 		}
-		self.markDirty(x, y, width, height);
+		self.markDirty(destX, destY, width, height);
 		return true;
 	}
 
@@ -1538,11 +1602,7 @@ class Image {
 	public Image crop(int x, int y, int width, int height) {
 		if (!self.containsRegion(x, y, width, height)) { return Image.empty(); }
 		Image result = Image(width, height);
-		for (int row = 0; row < height; row++) {
-			int sourceOffset = ((y + row) * self.width + x) * 4;
-			int targetOffset = row * width * 4;
-			memcpy(result.data + targetOffset, self.data + sourceOffset, (size_t)(width * 4));
-		}
+		result.copyRectFrom(self, x, y, width, height, 0, 0);
 		return result;
 	}
 
@@ -1655,6 +1715,31 @@ class Image {
 		var fitted = Image(width > 0 ? width : 1, height > 0 ? height : 1);
 		if (!self.resizeInto(fitted)) { throw "Could not reduce image"; }
 		return fitted;
+	}
+
+	/// Convert to sRGB and optionally reduce in linear light. Downsampling
+	/// weights each source pixel by area and alpha. Equal-size conversion
+	/// preserves hidden color and accepts this image as its destination.
+	///
+	/// @param destination output raster no larger than this image on either axis
+	/// @param red 256 linear samples per channel, or omit all three for sRGB
+	/// @param green green channel samples
+	/// @param blue blue channel samples
+	/// @param matrix optional row-major 3 by 3 linear RGB to linear sRGB transform
+	/// @param transform nonlinear device conversion instead of curves and a matrix
+	/// @param cancel stop between rows. Discard unfinished pixels on cancellation.
+	/// @returns false for invalid dimensions or tables, without modifying the output
+	public bool resizeLinearInto(Image destination, Array<float>? red = null, Array<float>? green = null,
+			Array<float>? blue = null, Array<float>? matrix = null, ILinearRGBTransform? transform = null,
+			ICancellationToken? cancel = null) {
+		if (self.isEmpty() || destination == null || destination.isEmpty() ||
+			destination.width > self.width || destination.height > self.height) { return false; }
+		if (self.width == destination.width && self.height == destination.height &&
+			transform == null && red == null && green == null && blue == null && matrix == null) { return self.resizeInto(destination); }
+		if (!LinearResample.apply(self.data, self.width, self.height, destination.data, destination.width, destination.height,
+			red, green, blue, matrix, transform, cancel)) { return false; }
+		destination.markDirty(0, 0, destination.width, destination.height);
+		return true;
 	}
 
 	/// Writes the entire image into an existing raster, stretching it to fit.
@@ -2490,7 +2575,7 @@ class Image {
 		result.fillRect(0, top + self.height, result.width, bottom, color);
 		result.fillRect(0, top, left, self.height, color);
 		result.fillRect(left + self.width, top, right, self.height, color);
-		for (int row = 0; row < self.height; row++) { memcpy(result.data + ((row + top) * result.width + left) * 4, self.data + row * self.width * 4, (size_t)(self.width * 4)); }
+		result.copyRectFrom(self, 0, 0, self.width, self.height, left, top);
 		return result;
 	}
 

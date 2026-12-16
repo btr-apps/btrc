@@ -1,0 +1,161 @@
+//! Numeric control layouts for realtime studio automation. Resolve names
+//! and clamp ranges before rendering. Each supplied value array must have
+//! one entry per field, including unautomated controls from the preset.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeCompressor;
+import Library.Media.DSP.RealtimeDeEsser;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeGate;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeNeuralAmp;
+import Library.Media.DSP.RealtimeReverb;
+import Library.Media.DSP.Signal;
+
+// Retain the two source values whose preparation needs exponentials.
+// The plan holds the prepared damping pole and per-line gains.
+struct StudioReverbPreset {
+	struct RealtimeReverbPlan plan;
+	float decaySeconds;
+	float damping;
+};
+
+class StudioAutomation {
+	/// The order consumed by the numeric constructors. These keys bind
+	/// against EffectCatalog controls independently of their display order.
+	class Vector<string> fields(string model) {
+		if (model == EffectModels.studioCompressor()) { return ["threshold_db", "ratio", "attack_ms", "release_ms", "makeup_db", "knee_db", "mix", "mode", "sc_hpf_hz"]; }
+		if (model == EffectModels.studioGate()) { return ["threshold_db", "hysteresis_db", "attack_ms", "hold_ms", "release_ms", "range_db"]; }
+		if (model == EffectModels.studioDeEsser()) { return ["freq_hz", "threshold_db", "range_db", "split_band"]; }
+		if (model == EffectModels.studioLimiter()) { return ["ceiling_db", "release_ms", "input_gain_db"]; }
+		if (model == EffectModels.studioDrive()) { return ["model", "drive", "tone", "cab_select", "output_db", "mix"]; }
+		if (model == EffectModels.studioGainPan()) { return ["gain_db", "pan", "invert_polarity"]; }
+		if (model == EffectModels.studioNeuralAmp()) { return ["drive", "tone", "sag", "cab_mix", "output_db"]; }
+		if (model == EffectModels.studioTape()) { return ["saturation", "output_db"]; }
+		if (model == EffectModels.studioModulation()) { return ["mode", "rate_hz", "depth", "feedback", "mix"]; }
+		if (model == EffectModels.studioReverb()) { return ["mode", "decay_s", "pre_delay_ms", "damping", "mix", "ir_preset"]; }
+		if (model == EffectModels.studioDelay()) { return ["delay_ms", "sync_division", "mode", "feedback", "high_cut_hz", "low_cut_hz", "ducking", "mix"]; }
+		if (model == EffectModels.studioEq()) {
+			return ["hpf_freq", "hpf_enabled", "low_freq", "low_gain_db", "low_enabled",
+				"bell1_freq", "bell1_q", "bell1_gain_db", "bell1_enabled", "mid_freq", "mid_q", "mid_gain_db", "mid_enabled",
+				"bell3_freq", "bell3_q", "bell3_gain_db", "bell3_enabled", "bell4_freq", "bell4_q", "bell4_gain_db", "bell4_enabled",
+				"high_freq", "high_gain_db", "high_enabled", "lpf_freq", "lpf_enabled"];
+		}
+		throw f"Unknown studio effect {model}";
+	}
+
+	@realtime
+	class struct RealtimeCompressorParams compressor(int rate, float* v) {
+		return RealtimeCompressor.studioRealtime(rate, v[0], v[1], v[2], v[3], v[4], v[5], v[6], Math.round(v[7]), v[8], true);
+	}
+
+	@realtime
+	class struct RealtimeGateParams gate(int rate, float* v) {
+		return RealtimeGate.studioRealtime(rate, v[0], v[1], v[2], v[3], v[4], v[5], true);
+	}
+
+	@realtime
+	class struct RealtimeDeEsserParams deEsser(int rate, float* v, struct RealtimeDeEsserParams* previous = null) {
+		return RealtimeDeEsser.params(rate, v[0], v[1], v[2], v[3], previous);
+	}
+
+	@realtime
+	class struct RealtimeLimiterParams limiter(int rate, float* v) {
+		return RealtimeLimiter.studioRealtime(rate, v[0], v[1], v[2], true);
+	}
+
+	@realtime
+	class struct RealtimeGainPanParams gainPan(int rate, float* v) {
+		return RealtimeGainPan.params(rate, v[0], v[1], v[2]);
+	}
+
+	@realtime
+	class struct RealtimeNeuralAmpParams neuralAmp(int rate, float* v, struct RealtimeNeuralAmpParams* previous = null) {
+		return RealtimeNeuralAmp.params(rate, v[0], v[1], v[2], v[3], v[4], previous);
+	}
+
+	@realtime
+	class struct RealtimeTapeParams tape(int rate, float* v) {
+		return RealtimeTape.params(rate, v[0], v[1]);
+	}
+
+	@realtime
+	class struct RealtimeDriveParams drive(int rate, float* v) {
+		return RealtimeDrive.ampParams(rate, Math.round(v[0]), v[1], v[2], Math.round(v[3]), v[4], v[5], true);
+	}
+
+	@realtime
+	class struct RealtimeModulationParams modulation(int rate, float* v, int maxDelayFrames) {
+		return RealtimeModulation.studioRealtime(rate, Math.round(v[0]), v[1], v[2], v[3], v[4], true, maxDelayFrames);
+	}
+
+	/// Built-in impulses are selected by index. The voice prepares their taps
+	/// once and owns the convolution history independently of the host block size.
+	@realtime
+	class struct RealtimeReverbPlan reverb(int rate, float* v, int maxDiffuser, int maxDelay, int maxPreDelay) {
+		return StudioAutomation.prepareReverb(rate, v, maxDiffuser, maxDelay, maxPreDelay, null).plan;
+	}
+
+	/// Reuse a prepared plan only within the same voice. Its ring limits
+	/// cannot change. A new rate or room model requires fresh tap positions.
+	@realtime
+	class struct StudioReverbPreset prepareReverb(int rate, float* v, int maxDiffuser, int maxDelay, int maxPreDelay, struct StudioReverbPreset* prior) {
+		int mode = Math.round(v[0]);
+		struct StudioReverbPreset next;
+		next.decaySeconds = v[1];
+		next.damping = v[3];
+		if (mode == 3) {
+			next.plan = RealtimeReverb.impulse(rate, Math.round(v[5]), v[2], v[4], maxPreDelay);
+			return next;
+		}
+		RealtimeReverbModel model = mode == 2 ? REVERB_ROOM : (mode == 1 ? REVERB_PLATE : REVERB_HALL);
+		if (prior != null && prior->plan.model == model && prior->plan.sampleRate == rate) {
+			next.plan = prior->plan;
+			RealtimeReverb.retuneStudio(&next.plan, v[1], v[2], v[3], v[4], maxPreDelay, prior->decaySeconds != v[1], prior->damping != v[3]);
+		} else {
+			next.plan = RealtimeReverb.studioRealtime(rate, model, v[1], v[2], v[3], v[4], maxDiffuser, maxDelay, maxPreDelay);
+		}
+		return next;
+	}
+
+	/// maxDelayFrames is the largest tap after the host reserves space for
+	/// interpolation. The beat duration is in milliseconds.
+	@realtime
+	class struct StudioDelayParams delay(int rate, float* v, float beatMs, int maxDelayFrames) {
+		int division = Math.round(v[1]);
+		float frames = StudioDelay.resolvedFrames(rate, v[0], division, beatMs, maxDelayFrames);
+		var params = StudioDelay.prepareRealtime(rate, frames, Math.round(v[2]) == 1, v[3], v[4], v[5], v[6], v[7]);
+		params.syncDivision = division;
+		return params;
+	}
+
+	/// Fill STUDIO_EQ_BANDS consecutive plans in processing order. With a
+	/// same-rate copy of the previous plans, pass a bit per changed field
+	/// in fields() order. A new rate or a cold start needs all eight bands.
+	@realtime
+	class void eq(int rate, float* v, struct RealtimeEqParams* dest, int changes = -1) {
+		if ((changes & 3) != 0) {
+			dest[0] = RealtimeEq.studioRealtime(rate, DSP_SVF_HIGHPASS, v[0], 0.70710678f, 0.0f, v[1] >= 0.5f, true);
+		}
+		if ((changes & (7 << 2)) != 0) {
+			dest[1] = RealtimeEq.studioRealtime(rate, DSP_SVF_LOW_SHELF, v[2], 0.70710678f, v[3], v[4] >= 0.5f, true);
+		}
+		for (int band = 0; band < 4; band++) {
+			int pos = 5 + band * 4;
+			if ((changes & (15 << pos)) == 0) { continue; }
+			dest[2 + band] = RealtimeEq.studioRealtime(rate, DSP_SVF_PEAK, v[pos], v[pos + 1], v[pos + 2], v[pos + 3] >= 0.5f, true);
+		}
+		if ((changes & (7 << 21)) != 0) {
+			dest[6] = RealtimeEq.studioRealtime(rate, DSP_SVF_HIGH_SHELF, v[21], 0.70710678f, v[22], v[23] >= 0.5f, true);
+		}
+		if ((changes & (3 << 24)) != 0) {
+			dest[7] = RealtimeEq.studioRealtime(rate, DSP_SVF_LOWPASS, v[24], 0.70710678f, 0.0f, v[25] >= 0.5f, true);
+		}
+	}
+}

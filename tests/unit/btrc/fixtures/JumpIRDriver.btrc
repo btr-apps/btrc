@@ -14,18 +14,50 @@ int main(int argc, char** argv) {
 	Expect.isTrue(IRStatementSequence([IRNode.gotoStatement("done"), IRNode.labelStatement("done", false)]).mayFallThrough());
 	if (mode == "missing") { statements = [IRNode.gotoStatement("missing")]; }
 	if (mode == "unused") { statements = [IRNode.labelStatement("unused", false)]; }
+	if (mode == "first-unused") { statements = [IRNode.labelStatement("z_first", false), IRNode.labelStatement("a_second", false)]; }
+	if (mode == "orphan-unwind") {
+		IRNode invoke = IRNode.call("callee", []);
+		((IRCallPayload)invoke.payload).unwind = "missing";
+		statements = [IRNode.expressionStatement(invoke)];
+	}
+	if (mode == "statement-expression") {
+		statements = [IRNode.expressionStatement(IRNode.statementExpression([IRNode.gotoStatement("done")], IRNode.literal("0")))];
+	}
 	if (mode == "duplicate") { statements.push(IRNode.labelStatement("done", false)); }
 	if (mode == "nested") { statements = [IRNode.gotoStatement("done"), IRNode.block([IRNode.labelStatement("done", false)])]; }
 	if (mode == "sibling") { statements = [IRNode.block([IRNode.gotoStatement("done")]), IRNode.block([IRNode.labelStatement("done", false)])]; }
 	if (mode == "autorelease") { statements = [IRNode.objectiveCAutoreleasePool(IRNode.block([IRNode.gotoStatement("done")])), IRNode.labelStatement("done", false)]; }
+	if (mode == "nested-boundary" || mode == "restored") {
+		Vector<IRNode> inner = [];
+		if (mode == "nested-boundary") { inner.push(IRNode.gotoStatement("done")); }
+		IRNode pool = IRNode.objectiveCAutoreleasePool(IRNode.block(inner));
+		IRNode arm = IRNode.block([pool, IRNode.block([IRNode.gotoStatement("done")]), IRNode.labelStatement("done", false)]);
+		statements = [IRNode.objectiveCExceptionBoundary(arm, IRNode.block([]))];
+	}
+	if (mode == "nested-block" || mode == "block-unwind") {
+		IRNode literal = IRNode(IRK_OBJECTIVE_C_BLOCK);
+		var nat = (IRNativePayload)literal.payload;
+		nat.targetType = "void";
+		nat.params = [];
+		nat.body = IRNode.block([IRNode.gotoStatement("done"), IRNode.labelStatement("done", false)]);
+		if (mode == "block-unwind") {
+			IRNode invoke = IRNode.call("callee", []);
+			((IRCallPayload)invoke.payload).unwind = "done";
+			nat.body = IRNode.block([IRNode.expressionStatement(invoke)]);
+		}
+		statements.push(IRNode.expressionStatement(literal));
+	}
+	if (mode == "cxx-order") {
+		statements = [IRNode.cxxExceptionBoundary(IRNode.block([IRNode.gotoStatement("body_first")]), IRNode.block([IRNode.gotoStatement("failure")]), IRNode.block([IRNode.gotoStatement("allocation")]))];
+	}
 	if (mode == "realtime") { statements = [IRNode.labelStatement("again", false), IRNode.gotoStatement("again")]; }
 	IRFunction definition = IRFunction();
 	definition.name = "main";
 	definition.returnType = "int";
 	definition.body = IRNode.block(statements);
 	IRModule module = IRModule();
-	/* An autorelease pool is Objective-C IR, emitted only into an Objective-C unit. */
-	if (mode == "autorelease") { module.language = "objective-c"; }
+	if (mode == "autorelease" || mode == "nested-boundary" || mode == "restored" || mode == "nested-block" || mode == "block-unwind") { module.language = "objective-c"; }
+	if (mode == "cxx-order") { module.language = "c++"; }
 	module.functions.push(definition);
 	if (mode == "realtime") {
 		definition.isRealtime = true;

@@ -36,6 +36,7 @@
 //!     	return row.uses().join(",") == "Label" && row.schema.find("level") != null ? 0 : 1;
 //!     }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.StringBuilder;
@@ -1030,9 +1031,5 @@ class PrefabDefinition {
 	///
 	/// @param text the text
 	/// @returns a 64-bit hash
-	class uint64_t hashText(string text) {
-		uint64_t hash = 14695981039346656037ULL;
-		for (int position = 0; position < text.length; position++) { hash = (hash ^ (uint64_t)((int)text[position] & 0xFF)) * 1099511628211ULL; }
-		return hash;
-	}
+	class uint64_t hashText(string text) { return Fnv1a64.text(text); }
 }

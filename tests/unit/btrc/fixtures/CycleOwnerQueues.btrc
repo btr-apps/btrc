@@ -1,0 +1,63 @@
+import ../../../../src/runtime/core/CycleOwners.btrc;
+
+// Interleave three owners and try every removal order. The independent
+// reference keeps original insertion IDs in physical row order.
+bool preservesOrder(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* groups, int* ids, int count) {
+	struct BtrcCycleOwner* previous = null;
+	struct BtrcCycleOwner* active = owners->first;
+	int found = 0;
+	for (int group = 0; group < 3; group++) {
+		struct BtrcCycleOwner* owner = &groups[group];
+		int last = 0;
+		int current = owner->first;
+		for (int id = group; id < 6; id += 3) {
+			for (int row = 0; row < count; row++) {
+				if (ids[row] != id) { continue; }
+				if (current != row + 1) { return false; }
+				struct BtrcCycleLink* link = &owners->links[row];
+				if (link->owner != owner || link->previous != last) { return false; }
+				last = current;
+				current = link->next;
+				found++;
+			}
+		}
+		if (current != 0 || owner->last != last) { return false; }
+		if (last != 0) {
+			if (owner != active || owner->previous != previous) { return false; }
+			previous = owner;
+			active = owner->next;
+		} else if (owner->previous != null || owner->next != null) { return false; }
+	}
+	return found == count && active == null && owners->last == previous;
+}
+
+int main() {
+	struct BtrcCycleLink links[6];
+	struct BtrcCycleOwner groups[3] = {{0}, {0}, {0}};
+	struct BtrcCycleOwners owners = {null, null, links};
+	int ids[6];
+	int permutations = 1;
+	for (int size = 2; size <= 6; size++) { permutations *= size; }
+	for (int order = 0; order < permutations; order++) {
+		for (int row = 0; row < 6; row++) {
+			cycle_owner_push(&owners, &groups[row % 3], row);
+			ids[row] = row;
+		}
+		if (!preservesOrder(&owners, groups, ids, 6)) { return 1; }
+		int choice = order;
+		for (int count = 6; count > 0; count--) {
+			int row = choice % count;
+			choice /= count;
+			cycle_owner_remove(&owners, row, count - 1);
+			ids[row] = ids[count - 1];
+			if (!preservesOrder(&owners, groups, ids, count - 1)) { return 2; }
+		}
+	}
+	for (int pass = 0; pass < 2; pass++) {
+		cycle_owner_push(&owners, &groups[2], 0);
+		cycle_owner_push(&owners, &groups[0], 1);
+		cycle_owner_reset(&owners);
+		if (!preservesOrder(&owners, groups, ids, 0)) { return 3; }
+	}
+	return 0;
+}

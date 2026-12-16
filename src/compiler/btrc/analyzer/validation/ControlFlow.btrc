@@ -1,5 +1,6 @@
 /* Statement, loop, switch, return, and termination contracts. */
 
+import Library.Core.Text.StringBuilder;
 import Library.Core.Text.Strings;
 
 import ../../generated/ast/Node.btrc;
@@ -1613,7 +1614,10 @@ class NullableFlow {
 	private bool journalBody = false;
 	private Vector<Node> divergenceCallables = [];
 	private Vector<string> divergenceOwners = [];
-	private Vector<Map<string, bool>> divergenceLocals = [];
+	private Map<Node, Map<string, bool>> divergenceLocals = {};
+	private Map<string, bool> unshadowed = {};
+	private Map<Node, int> divergenceIndices = {};
+	private Vector<int> divergenceReads = [];
 	private Map<string, Node> functionDefinitions = {};
 	/* Top-level functions declared @noreturn, with a body or without. */
 	private Map<string, bool> noreturnFunctions = {};
@@ -2423,7 +2427,7 @@ class NullableFlow {
 	 * the field's declared class) resolves, which diverges only when it is
 	 * declared @noreturn, so an override a later module adds cannot change
 	 * the answer. */
-	public void computeNonreturning(Node program) {
+	public void computeNonreturning(Node program, IParallelBodyRunner? runner = null) {
 		self.functionDefinitions = {};
 		self.noreturnFunctions = {};
 		self.externalDiverging = {};
@@ -2455,18 +2459,75 @@ class NullableFlow {
 				}
 			}
 		}
-		self.divergenceLocals = [];
-		for callable in self.divergenceCallables { self.divergenceLocals.push(NullableFlow.localNames(callable)); }
+		self.divergenceLocals = {};
 		self.potentialNonreturning = null;
-		self.nonreturning = self.solveDivergence(false);
+		self.nonreturning = self.solveDivergence(false, runner);
 		self.diverging = self.nonreturning;
+	}
+
+	/* Only a negative answer that read an unresolved callee can change. */
+	private char divergenceStatus(int index, bool remember) {
+		Node callable = self.divergenceCallables.get(index);
+		Map<string, bool> names;
+		if (self.divergenceLocals.has(callable)) {
+			names = self.divergenceLocals.get(callable);
+		} else {
+			/* Local bindings can only suppress a syntactic callee. Skip
+			 * collecting them unless unshadowed calls could prove divergence. */
+			self.divergenceReads.clear();
+			if (!self.statementsDiverge(callable.bodyNode.statements(), self.divergenceOwners.get(index), self.unshadowed)) {
+				return self.divergenceReads.length > 0 ? '?' : '-';
+			}
+			names = NullableFlow.localNames(callable);
+		}
+		self.divergenceReads.clear();
+		if (self.statementsDiverge(callable.bodyNode.statements(), self.divergenceOwners.get(index), names)) { return '+'; }
+		if (self.divergenceReads.length == 0) { return '-'; }
+		if (remember) { self.divergenceLocals.put(callable, names); }
+		return '?';
+	}
+
+	/* One byte for a settled answer. Only unresolved calls carry edges,
+	 * by stable declaration ordinal, never a process-local AST identity. */
+	public string divergenceSlice(Vector<int> pending, int start, int end) {
+		StringBuilder results = StringBuilder();
+		for (int cursor = start; cursor < end; cursor++) {
+			char status = self.divergenceStatus(pending.get(cursor), false);
+			results.appendChar(status);
+			if (status != '?') { continue; }
+			for (int i = 0; i < self.divergenceReads.length; i++) {
+				if (i != 0) { results.appendChar(','); }
+				results.append(Strings.fromInt(self.divergenceReads.get(i)));
+			}
+			results.appendChar(';');
+		}
+		return results.toString();
+	}
+
+	private DivergenceWave? parallelDivergence(IParallelBodyRunner runner, Vector<int> pending, string phase) {
+		int count = pending.length;
+		int slices = count / 64;
+		int jobs = runner.capacity();
+		if (jobs < 2 || slices < 2) { return null; }
+		if (jobs <= slices / 2) { slices = 2 * jobs; }
+		int width = (count - 1) / slices + 1;
+		int ranges = (count - 1) / width + 1;
+		Vector<string> answers = [];
+		if (!runner.runChecks(ranges, DivergenceCheckTask(self, pending, width), phase, answers) || answers.length != ranges) { return null; }
+		var wave = DivergenceWave();
+		for (int i = 0; i < ranges; i++) {
+			int start = i * width;
+			int end = count - start < width ? count : start + width;
+			if (!wave.decode(answers.get(i), pending, start, end, self.divergenceCallables.length)) { return null; }
+		}
+		return wave;
 	}
 
 	/// Whether no call to `callable`, a function or method with a body, returns.
 	public bool neverReturns(Node callable) { return self.nonreturning.has(callable); }
 
 	/* The least fixed point of the bodies that diverge, reading `diverging` as it grows. */
-	private Map<Node, bool> solveDivergence(bool potential) {
+	private Map<Node, bool> solveDivergence(bool potential, IParallelBodyRunner? runner = null) {
 		Map<Node, bool> previous = self.diverging;
 		bool previousPotential = self.potential;
 		bool previousJournal = self.journalBody;
@@ -2475,18 +2536,49 @@ class NullableFlow {
 		self.diverging = solved;
 		self.potential = potential;
 		self.journalBody = false;
-		bool changed = true;
-		while (changed) {
-			changed = false;
-			for (int index = 0; index < self.divergenceCallables.length; index++) {
-				Node callable = self.divergenceCallables.get(index);
-				if (solved.has(callable)) { continue; }
-				if (self.statementsDiverge(callable.bodyNode.statements(), self.divergenceOwners.get(index), self.divergenceLocals.get(index))) {
-					solved.put(callable, true);
-					changed = true;
+		Map<int, Map<int, bool>> waiting = {};
+		Vector<int> pending = [];
+		for (int i = 0; i < self.divergenceCallables.length; i++) {
+			pending.push(i);
+			self.divergenceIndices.put(self.divergenceCallables.get(i), i);
+		}
+		string phase = "divergence";
+		while (pending.length > 0) {
+			DivergenceWave? wave = runner == null ? null : self.parallelDivergence(runner, pending, phase);
+			if (wave == null) {
+				wave = DivergenceWave();
+				for index in pending {
+					char status = self.divergenceStatus(index, true);
+					if (status == '+') { wave.proved.push(index); }
+					else if (status == '?') {
+						for callee in self.divergenceReads { wave.read(callee, index); }
+					}
 				}
 			}
+			if (wave.proved.length == 0) { break; }
+			/* Install the entire wave's reads before waking any callers.
+			 * A callee can appear later than its caller in source order. */
+			for i in range(wave.callees.length) {
+				int callee = wave.callees.get(i);
+				if (!waiting.has(callee)) { waiting.put(callee, {}); }
+				waiting.get(callee).put(wave.callers.get(i), true);
+			}
+			Map<int, bool> ready = {};
+			for callee in wave.proved {
+				solved.put(self.divergenceCallables.get(callee), true);
+				if (waiting.has(callee)) {
+					ready.merge(waiting.get(callee));
+					waiting.remove(callee);
+				}
+			}
+			pending.clear();
+			for index in ready.keys() {
+				if (!solved.has(self.divergenceCallables.get(index))) { pending.push(index); }
+			}
+			phase = "divergence-ready";
 		}
+		self.divergenceIndices.clear();
+		self.divergenceReads.clear();
 		self.diverging = previous;
 		self.potential = previousPotential;
 		self.journalBody = previousJournal;
@@ -2568,12 +2660,18 @@ class NullableFlow {
 	public bool divergenceAnswer(string kind, string owner, string name) {
 		if (kind == "function") {
 			if (self.hostedAbi.noreturnFunction(name) || self.noreturnFunctions.has(name)) { return true; }
-			return self.functionDefinitions.has(name) && self.diverging.has(self.functionDefinitions.get(name));
+			return self.functionDefinitions.has(name) && self.bodyDiverges(self.functionDefinitions.get(name));
 		}
 		if (kind == "dispatch") { return self.dispatchNeverReturns(owner, name); }
 		Node? method = self.method(owner, name);
 		if (kind == "potential") { return method != null && self.potentialSet().has(method); }
-		return method != null && method.access == "class" && (method.isNoreturn || self.diverging.has(method));
+		return method != null && method.access == "class" && (method.isNoreturn || self.bodyDiverges(method));
+	}
+
+	private bool bodyDiverges(Node callable) {
+		if (self.diverging.has(callable)) { return true; }
+		if (self.divergenceIndices.has(callable)) { self.divergenceReads.push(self.divergenceIndices.get(callable)); }
+		return false;
 	}
 
 	/* The class `self.field` is declared as in non-generic class `owner`, or "". */
@@ -2607,7 +2705,7 @@ class NullableFlow {
 		Node? method = self.method(owner, name);
 		if (method == null) { return false; }
 		if (method.isNoreturn) { return true; }
-		if (self.potential) { return self.diverging.has(method); }
+		if (self.potential) { return self.bodyDiverges(method); }
 		Node? call = self.hintCall;
 		if (call != null) {
 			string declaring = self.state.analyzed.methodOwner(owner, name);
@@ -2692,5 +2790,65 @@ class NullableFlow {
 		}
 		if (statement.kind == NK_TRY_CATCH_STMT) { return NullableFlow.containsReturnOrJump(statement.tryBlock) || NullableFlow.containsReturnOrJump(statement.catchBlock) || NullableFlow.containsReturnOrJump(statement.finallyBlock); }
 		return false;
+	}
+}
+
+/* Decode into a private batch. A failed or truncated response cannot
+ * publish a proof or strand a caller on the wrong dependency. */
+class DivergenceWave {
+	public Vector<int> proved = [];
+	public Vector<int> callees = [];
+	public Vector<int> callers = [];
+
+	public void read(int callee, int caller) {
+		self.callees.push(callee);
+		self.callers.push(caller);
+	}
+
+	public bool decode(string row, Vector<int> pending, int start, int end, int bodies) {
+		int offset = 0;
+		for (int cursor = start; cursor < end; cursor++) {
+			if (offset >= row.length) { return false; }
+			char status = row[offset];
+			offset++;
+			if (status == '-') { continue; }
+			int caller = pending.get(cursor);
+			if (status == '+') { self.proved.push(caller); continue; }
+			if (status != '?') { return false; }
+			while (true) {
+				int first = offset;
+				long long value = 0LL;
+				while (offset < row.length && row[offset] >= '0' && row[offset] <= '9') {
+					value = value * 10LL + (int)row[offset] - (int)'0';
+					if (value >= (long long)bodies || offset - first >= 10) { return false; }
+					offset++;
+				}
+				if (offset == first || offset >= row.length) { return false; }
+				self.read((int)value, caller);
+				char separator = row[offset];
+				offset++;
+				if (separator == ';') { break; }
+				if (separator != ',') { return false; }
+			}
+		}
+		return offset == row.length;
+	}
+}
+
+class DivergenceCheckTask implements IParallelCheckTask {
+	private NullableFlow flow;
+	private Vector<int> pending;
+	private int width;
+
+	public DivergenceCheckTask(NullableFlow flow, Vector<int> pending, int width) {
+		self.flow = flow;
+		self.pending = pending;
+		self.width = width;
+	}
+
+	public string runCheck(int index) {
+		int start = index * self.width;
+		int count = self.pending.length;
+		return self.flow.divergenceSlice(self.pending, start, count - start < self.width ? count : start + self.width);
 	}
 }

@@ -7,6 +7,7 @@ import Library.Testing.Expect;
 import Library.UI.Declarative;
 import Library.UI.Declarative.UIPrefab;
 import Library.UI.Native;
+import Library.UI.Native.ISelect;
 import Library.UI.Native.ViewportMetrics;
 import Library.UI.Prefabs;
 
@@ -94,6 +95,25 @@ int main() {
 		win.attachRoot(root);
 		root.attach(seg);
 		seg.arrange(20.0, 20.0, seg.fittingWidth(), seg.fittingHeight());
+
+		var choices = SegmentRecorder();
+		var channel = NativeChoice("Channel", ["Red", "Green", "Blue"], 1, choices, scope);
+		root.attach(channel.root());
+		var segments = (ISegmentedControl?)channel.root().childAt(0);
+		var menu = (ISelect?)channel.root().childAt(1);
+		if (segments == null || menu == null) { throw "Expected native segments and a pop-up"; }
+		double span = segments.fittingWidth();
+		double rowHeight = channel.fit(span);
+		channel.root().arrange(20.0, 66.0, span, rowHeight);
+		Expect.isTrue(segments.isVisible() && !menu.isVisible(), "exact fit shows all choices");
+		Expect.isTrue(segments.selectSegment(2) && choices.calls == 1 && choices.last == 2, "one user selection");
+		Expect.isTrue(channel.fit(span - 1.0) == rowHeight, "compact choice keeps its row height");
+		Expect.isTrue(!segments.isVisible() && menu.isVisible() && menu.selectedIndex() == 2, "pop-up keeps the selected channel");
+		channel.setItems("Canal", ["Rouge", "Vert", "Bleu"], channel.selectedIndex());
+		channel.setSelectedIndex(0);
+		channel.fit(segments.fittingWidth());
+		Expect.isTrue(segments.isVisible() && !menu.isVisible() && segments.segmentLabel(0) == "Rouge", "expansion uses translated labels");
+		Expect.isTrue(channel.selectedIndex() == 0 && choices.calls == 1, "sizing and model changes never fire a command");
 
 		// Empty segment list normalizes selection to -1
 		seg.setSegments([], 0);

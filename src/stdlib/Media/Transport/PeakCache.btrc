@@ -5,8 +5,8 @@
 //! Reopening maps the sidecar and reads only the requested tiles.
 
 import Library.Core.Bytes;
+import Library.Core.Bytes.CRC32;
 import Library.Core.Collections.Array;
-import Library.Crypto.Hash.CRC32;
 import Library.Crypto.Hash.SHA256;
 import Library.Media.DSP.PeakPyramid;
 import Library.Media.Transport.StreamingCache;
@@ -142,6 +142,7 @@ class PeakCacheBuild {
 	private IWaveformSource _source;
 	private PeakCacheWriter _writer;
 	private PeakPyramid _pyramid;
+	private Bytes _scratch;
 	private long long _next = 0LL;
 	private bool _closed = false;
 
@@ -150,6 +151,7 @@ class PeakCacheBuild {
 		self._source = source;
 		self._writer = PeakCacheWriter(PeakCacheLayout(source), staging, preview);
 		self._pyramid = PeakPyramid(self._writer);
+		self._scratch = PcmFileRegion.makeScratch();
 	}
 
 	/// Number of source frames reduced so far.
@@ -164,7 +166,7 @@ class PeakCacheBuild {
 		if (remaining == 0LL) { return true; }
 		size_t want = remaining < (long long)left.length ? (size_t)remaining : left.length;
 		try {
-			int got = self._source.decodeInto(self._next, left.slice((size_t)0, want), right.slice((size_t)0, want));
+			int got = self._source.decodeInto(self._next, left.slice((size_t)0, want), right.slice((size_t)0, want), self._scratch);
 			if (got <= 0 || (size_t)got > want) { throw "Cannot decode waveform block"; }
 			self._pyramid.pushStereo(left.slice((size_t)0, (size_t)got), right.slice((size_t)0, (size_t)got));
 			self._next += (long long)got;
@@ -198,16 +200,11 @@ class PeakCache {
 	private PeakCacheLayout _layout;
 	private MappedFile _file;
 	private CRC32 _crc;
-	private Array<int> _words;
-	private Bytes _bytes;
 
 	private PeakCache(PeakCacheLayout layout, MappedFile file) {
 		self._layout = layout;
 		self._file = file;
 		self._crc = CRC32();
-		self._words = Array(2048);
-		self._bytes = Bytes();
-		self._bytes.reserve(8192);
 	}
 
 	/// Returns null for a missing, stale or incomplete sidecar. No tile is
@@ -231,14 +228,9 @@ class PeakCache {
 		int count = self._layout.bucketCount(level, tile);
 		if (count == 0 || !self._file.isOpen() || destination.length < count * 4) { return 0; }
 		long long offset = self._layout.offset(level, tile);
-		self._file.copyToIntArray(offset, self._words, count * 2);
-		self._bytes.clear();
-		for (int i = 0; i < count * 2; i++) { self._bytes.appendU32LE((uint)self._words[i]); }
-		if (self._file.readU32LE(offset + (long long)self._bytes.length) != self._crc.crc(self._bytes, 0, self._bytes.length)) { return 0; }
-		for (int i = 0; i < count * 4; i++) {
-			int value = self._bytes.readU16LE(i * 2);
-			destination[i] = (short)(value < 32768 ? value : value - 65536);
-		}
+		long long payload = (long long)count * 8LL;
+		if (self._file.readU32LE(offset + payload) != self._file.crc32(offset, payload, self._crc)) { return 0; }
+		self._file.readI16Into(offset, destination, 0, count * 4, LITTLE_ENDIAN_ORDER);
 		return count;
 	}
 

@@ -11,6 +11,8 @@
 //!     if (!UIIds.same(row, UIIds.of("row", 3))) { return 1; }
 //!     if (UIIds.same(row, UIIds.of("row", 4)) || UIIds.isNone(row)) { return 1; }
 
+import Library.Core.Bytes.Fnv1a64;
+
 /// The identity of one element across frames: a hash of a name, an index
 /// and, for a child identity, its parent's identity. Zero means no identity.
 struct UIId {
@@ -21,18 +23,6 @@ struct UIId {
 /// Builds and compares `UIId` values. Every member is static and allocates
 /// nothing.
 class UIIds {
-	/// The FNV-1a 64-bit offset basis.
-	private class uint64_t basis() { return 14695981039346656037ULL; }
-
-	private class uint64_t mixByte(uint64_t hash, int value) { return (hash ^ (uint64_t)(value & 0xFF)) * 1099511628211ULL; }
-
-	private class uint64_t mixInt(uint64_t hash, long long value) {
-		uint64_t mixed = hash;
-		uint64_t bits = (uint64_t)value;
-		for (int shift = 0; shift < 64; shift += 8) { mixed = UIIds.mixByte(mixed, (int)((bits >> (uint64_t)shift) & 0xFFULL)); }
-		return mixed;
-	}
-
 	private class UIId wrap(uint64_t hash) {
 		UIId id;
 		id.value = hash == 0ULL ? 1ULL : hash;
@@ -46,10 +36,7 @@ class UIIds {
 	/// @returns a non-zero identity that depends only on `name` and `index`
 	@alloc(none)
 	class UIId of(string name, int index = 0) {
-		uint64_t hash = UIIds.basis();
-		int length = name.length;
-		for (int position = 0; position < length; position++) { hash = UIIds.mixByte(hash, (int)name[position]); }
-		return UIIds.wrap(UIIds.mixInt(hash, (long long)index));
+		return UIIds.wrap(Fnv1a64.appendU64(Fnv1a64.text(name), (unsigned long long)(long long)index));
 	}
 
 	/// The identity of a child of `parent` called `name`, so two parents can
@@ -61,10 +48,9 @@ class UIIds {
 	/// @returns a non-zero identity that depends on all three arguments
 	@alloc(none)
 	class UIId child(UIId parent, string name, int index = 0) {
-		uint64_t hash = UIIds.mixInt(UIIds.basis(), (long long)parent.value);
-		int length = name.length;
-		for (int position = 0; position < length; position++) { hash = UIIds.mixByte(hash, (int)name[position]); }
-		return UIIds.wrap(UIIds.mixInt(hash, (long long)index));
+		var hash = Fnv1a64.appendU64(Fnv1a64.basis(), parent.value);
+		hash = Fnv1a64.appendText(hash, name);
+		return UIIds.wrap(Fnv1a64.appendU64(hash, (unsigned long long)(long long)index));
 	}
 
 	/// The identity of the `ordinal`th child of `parent` when the child has
@@ -75,9 +61,9 @@ class UIIds {
 	/// @returns a non-zero identity derived from the parent and the position
 	@alloc(none)
 	class UIId ordinal(UIId parent, int ordinal) {
-		uint64_t hash = UIIds.mixInt(UIIds.basis(), (long long)parent.value);
-		hash = UIIds.mixByte(hash, 0x23);
-		return UIIds.wrap(UIIds.mixInt(hash, (long long)ordinal));
+		var hash = Fnv1a64.appendU64(Fnv1a64.basis(), parent.value);
+		hash = Fnv1a64.mix(hash, 0x23ULL);
+		return UIIds.wrap(Fnv1a64.appendU64(hash, (unsigned long long)(long long)ordinal));
 	}
 
 	/// The empty identity: an element opened with it gets one from its parent

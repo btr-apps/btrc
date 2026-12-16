@@ -582,6 +582,8 @@ class AstBinaryCodec {
 				w.varint((unsigned long long)node.args().length);
 				for item in node.args() { AstBinaryCodec.encode(w, item); }
 				w.strList(node.argNames());
+				w.varint((unsigned long long)node.genericArgs().length);
+				for item in node.genericArgs() { AstBinaryCodec.encode(w, item); }
 				w.line(node.line);
 				w.column(node.col);
 				break;
@@ -1658,6 +1660,13 @@ class AstBinaryCodec {
 					if (count > 0) {
 						Vector<string> items = node.argNamesMut();
 						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.genericArgsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}
 				node.line = r.line();

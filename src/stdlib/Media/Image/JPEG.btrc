@@ -15,7 +15,8 @@
 //!
 //! `JPEG.encode` writes a baseline JFIF file in full-resolution (4:4:4) YCbCr
 //! with the example tables of ITU-T T.81 Annex K, scaled by quality, and
-//! restart markers when asked.
+//! restart markers when asked. `JPEG.encodeGrayscale` writes one channel
+//! for an intensity image, such as a gain map.
 //! `JPEGHeader.inspect` reads the dimensions, EXIF orientation and ICC profile
 //! without decoding pixels, and `JPEGPhoto` decodes once to make several
 //! upright thumbnails. `JPEG.decodeLossless16` and `JPEG.encodeLossless16`
@@ -23,6 +24,8 @@
 
 import Library.Core.Memory.Arena;
 import Library.Core.Memory.BufferPool;
+import Library.System.Concurrency.Cancellation;
+import ./DecodeWindow.btrc;
 
 import ./JPEG/Component.btrc;
 import ./JPEG/Reader.btrc;
@@ -196,6 +199,19 @@ class JPEG {
 		return reader.decode();
 	}
 
+	/// Read an exact native-resolution rectangle. Coordinates refer to the
+	/// image after applying the supplied EXIF orientation. The pixel limit
+	/// still covers the entire stored frame. Cancellation is checked per row.
+	@blocking(compute)
+	class Image decodeRegion(Bytes bytes, int x, int y, int width, int height, int maxPixels = 64000000,
+			int orientation = 1, ICancellationToken? cancel = null) {
+		var window = DecodeWindow(x, y, width, height, orientation, cancel);
+		var reader = JPEGReader(bytes, maxPixels);
+		var result = reader.decode(window);
+		window.check();
+		return result.oriented(orientation);
+	}
+
 	/// Decodes at full, half, quarter or eighth resolution, keeping the long
 	/// edge at least maxEdge when possible. The reduced sizes come from the
 	/// DCT coefficients directly: each output pixel is the mean of the 2x2,
@@ -206,12 +222,14 @@ class JPEG {
 	/// @param pool optional owner-thread `BufferPool` for reusing temporary quantization buffers
 	/// @param scratch optional owner-thread `Arena` for reusing coefficient and sample planes
 	/// @param threaded decode on the shared thread pool, as `decode` does
+	/// @param cancel stop at scanline and reconstruction boundaries on the calling worker
 	/// @returns the image
 	@blocking(compute)
-	class Image decodeScaled(Bytes bytes, int maxEdge, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null, bool threaded = false) {
+	class Image decodeScaled(Bytes bytes, int maxEdge, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null, bool threaded = false,
+			ICancellationToken? cancel = null) {
 		var reader = JPEGReader(bytes, maxPixels, pool, scratch);
-		reader.threaded = threaded;
-		return reader.decodeScaled(maxEdge);
+		reader.threaded = threaded && cancel == null;
+		return reader.decodeScaled(maxEdge, null, 0LL, cancel);
 	}
 
 	/// Decodes into a reusable destination. Exact DCT sizes are rasterized
@@ -224,7 +242,7 @@ class JPEG {
 	/// @param pool optional quantization buffer pool for this worker
 	/// @param scratch optional worker arena for coefficient and sample planes
 	/// @param preferEmbedded whether a matching EXIF JPEG preview may substitute for the original
-	/// @param maxPlaneBytes optional limit on the sum of the padded coefficients,
+	/// @param maxPlaneBytes optional limit on the sum of the retained coefficients, refinement masks,
 	/// reconstructed samples and any intermediate RGBA8 raster. Zero leaves
 	/// the pixel limit in force. Excludes destination, metadata and input.
 	/// @throws a decode error, or an invalid or empty destination
@@ -341,9 +359,21 @@ class JPEG {
 	/// `restartInterval` is out of range
 	@blocking(compute)
 	class Bytes encode(Image image, int quality = 82, int restartInterval = 0) {
-		var writer = JPEGWriter(quality);
-		writer.restartInterval = restartInterval;
-		return writer.encode(image);
+		return JPEGWriter.whole(image, quality, restartInterval);
+	}
+
+	/// Start a 4:4:4 JPEG. Bands need not align to the 8-row DCT grid.
+	/// Restart markers count MCUs continuously across submitted bands.
+	class IImageRowEncoder beginEncode(int width, int height, int quality = 82, int restartInterval = 0) {
+		return ImageRowEncoder(width, height, JPEGWriter(width, height, quality, restartInterval));
+	}
+
+	/// Encodes the red channel as a single 8-bit intensity plane. Useful for
+	/// masks and gain maps. Ignores green, blue and alpha.
+	/// @param quality 1 through 100, as for encode
+	/// @param restartInterval blocks between restart markers, or zero for none
+	class Bytes encodeGrayscale(Image image, int quality = 82, int restartInterval = 0) {
+		return JPEGWriter.whole(image, quality, restartInterval, [], true);
 	}
 }
 
@@ -608,6 +638,6 @@ class JPEGPhoto {
 		for (int y = 0; y < h; y++) {
 			for (int x = 0; x < w; x++) { self.average(output, x, y, w, h); }
 		}
-		return JPEGWriter(quality).encode(output, self.header.colorProfile);
+		return JPEGWriter.whole(output, quality, 0, self.header.colorProfile);
 	}
 }

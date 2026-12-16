@@ -58,6 +58,16 @@ int checkCache(IWaveformSource source, IWaveformSource swapped) {
 	if (damaged == null || damaged.copyTile(0, 0LL, tile) != 1024) { return 15; }
 	if (damaged.copyTile(6, 0LL, tile) != 0 || tile[0] != -32767) { return 16; }
 	damaged.close();
+	// Check a corrupted payload as well as a corrupted trailing CRC.
+	var layout = PeakCacheLayout(source);
+	int start = (int)layout.offset(0, 0LL);
+	saved.set(start + 3, saved.get(start + 3) ^ 1);
+	if (!FileSystem.writeBytes("bad-payload.cache", saved)) { return 18; }
+	var payload = PeakCache.open("bad-payload.cache", source);
+	tile.fill(123);
+	if (payload == null || payload.copyTile(0, 0LL, tile) != 0) { return 19; }
+	payload.close();
+	for (int i = 0; i < tile.length; i++) { if (tile[i] != 123) { return 20; } }
 	saved.resize(saved.length - 1);
 	if (!FileSystem.writeBytes("truncated.cache", saved) || PeakCache.open("truncated.cache", source) != null) { return 17; }
 	return 0;

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import fields, is_dataclass, replace
+from heapq import merge
 from typing import TYPE_CHECKING
 
+from src.compiler.python.analyzer.exports import ExportAnalyzer
 from src.compiler.python.analyzer.reachability import StdlibReachability
 from src.compiler.python.analyzer.types import TypeIdentity, TypeSystem
 from src.compiler.python.frontend.native.models import NativeHeaderSource
@@ -26,6 +28,7 @@ from src.compiler.python.ir.nodes import (
     IRMacroDef,
     IRMacroUndef,
     IRModule,
+    IRNode,
     IRParam,
     IRStructDef,
     IRStructField,
@@ -54,7 +57,7 @@ from src.compiler.python.syntax.ast.generated import (
 )
 
 from .calls import CallableProvenance, CallableSignatureLowerer
-from .session import ProgramLoweringFacts
+from .session import ProgramLoweringFacts, ProgramSourceIndex
 from .types import CodegenError, CTypeLowerer
 
 if TYPE_CHECKING:
@@ -95,6 +98,13 @@ _IDENTIFIER = re.compile("^[A-Za-z_][A-Za-z0-9_]*$")
 _INCLUDE = re.compile('^\\s*(?:<([^>\\r\\n]+)>|"([^"\\r\\n]+)")\\s*$')
 _C11_TRIGRAPH = re.compile("\\?\\?[=/'()!<>-]")
 _UNDEF = re.compile("[ \\t]+([A-Za-z_][A-Za-z0-9_]*)[ \\t]*")
+
+
+type TupleShapeSelector = Callable[[int, Callable[[int], bool]], Sequence[int] | None]
+
+
+class _LayoutRequired(Exception):
+    """Stop discovery at the first structural type. Registration needs the original nodes."""
 
 
 class TranslationUnitLowerer:
@@ -151,7 +161,6 @@ class TranslationUnitLowerer:
         self._slot_adapters = slot_adapters
         self._preprocessor_prefix_end = 0
         self._span_types: dict[str, TypeExpr] = {}
-        self._cached_gpu_types: frozenset[str] | None = None
 
     def prepare_program_facts(self) -> ProgramLoweringFacts:
         """Populate ProgramLoweringFacts (views, stdlib reachability, error definitions) without lowering declarations."""
@@ -183,7 +192,68 @@ class TranslationUnitLowerer:
         self._session.stdlib_reachability = self._facts.stdlib_reachability
         if not self._facts.error_definitions:
             self._facts.error_definitions = self._collect_program_error_definitions(class_views, method_views)
+        self._source_index()
+        self._configure_pack_alignments()
+        if self._session.modular_headers and self._session.stdlib_reachability is not None:
+            self._gpu_referenced_type_names()
         return self._facts
+
+    def _source_index(self) -> ProgramSourceIndex:
+        """Build before shard dispatch. Keep the original program order in each list."""
+        if self._facts.source_index is not None:
+            return self._facts.source_index
+        index = ProgramSourceIndex()
+        for ordinal, decl in enumerate(self._analyzed.program.declarations):
+            if isinstance(decl, PreprocessorDirective):
+                index.directives.append(ordinal)
+                continue
+            if self._groups is not None:
+                index.by_group.setdefault(self._group_of_declaration(decl), []).append(ordinal)
+            if isinstance(decl, VarDeclStmt):
+                index.globals_by_name.setdefault(decl.name, []).append(decl)
+            source = getattr(decl, "source_file", None)
+            if isinstance(source, NativeHeaderSource):
+                index.native_declarations.append(ordinal)
+                if isinstance(decl, InterfaceDecl):
+                    index.native_interfaces.add(decl.name)
+                if source.language in ("c", "java"):
+                    index.native_headers[source.header] = None
+        if self._groups is not None or self._session.declarations_elsewhere or self._session.owned_group is not None:
+            # Linkage covers all interface prototypes. Only reachable concrete
+            # interfaces have dispatch bodies, published in registration order.
+            reachability = self._session.stdlib_reachability
+            for name, info in self._analyzed.interface_table.items():
+                emits = not info.generic_params and (reachability is None or reachability.reaches_name(name))
+                if emits and info.methods:
+                    index.active_interfaces[name] = None
+                for method in info.methods:
+                    symbol = f"{name}_{method}"
+                    index.dispatcher_symbols.add(symbol)
+                    if emits:
+                        index.dispatcher_owners.setdefault(symbol, []).append(name)
+        if self._groups is not None:
+            for ordinal, view in enumerate(self._facts.class_views or ()):
+                index.class_indices.setdefault(self._group_of_declaration(view.declaration), []).append(ordinal)
+            for ordinal, view in enumerate(self._facts.method_views or ()):
+                index.method_indices.setdefault(self._group_of_declaration(view.declaration), []).append(ordinal)
+        self._facts.source_index = index
+        return index
+
+    def _declarations_for_unit(self, grouped: bool, *, directives: bool = False) -> Iterator:
+        declarations = self._analyzed.program.declarations
+        if not grouped or self._groups is None or self._session.owned_group is None:
+            yield from declarations
+            return
+        index = self._source_index()
+        owned = index.by_group.get(self._session.owned_group, ())
+        # Directives belong to every group, interleaved at their original positions.
+        for ordinal in merge(owned, index.directives) if directives and index.directives else owned:
+            yield declarations[ordinal]
+
+    def _configure_pack_alignments(self) -> None:
+        if self._facts.pack_alignments is None:
+            self._facts.pack_alignments = self.declaration_pack_alignments(self._analyzed.program)
+        self._classes.configure_pack_alignments(self._facts.pack_alignments)
 
     def collect_visitor_names(self) -> set[str]:
         """Compute the set of `__btrc_arc_visit_<Class>` symbols without a declarations session."""
@@ -199,19 +269,15 @@ class TranslationUnitLowerer:
     def lower_native_sidecars(self) -> tuple[dict[str, IRModule], dict[str, IRFunctionDef]]:
         """Lower only native-binding declarations to collect ObjC/C++ sidecar units and native error definitions."""
         reachability = self._session.stdlib_reachability
-        has_natives = any(
-            isinstance(getattr(decl, "source_file", None), NativeHeaderSource)
-            for decl in self._analyzed.program.declarations
-        )
-        if not has_natives:
+        natives = self._source_index().native_declarations
+        if not natives:
             return {}, {}
-        self._classes.configure_pack_alignments(self.declaration_pack_alignments(self._analyzed.program))
+        self._configure_pack_alignments()
         emitted_globals: set[str] = set()
         native_adapters: set[str] = set()
-        for decl in self._analyzed.program.declarations:
-            source = getattr(decl, "source_file", None)
-            if not isinstance(source, NativeHeaderSource):
-                continue
+        for ordinal in natives:
+            decl = self._analyzed.program.declarations[ordinal]
+            source = decl.source_file
             if (
                 reachability is not None
                 and isinstance(decl, (ClassDecl, FunctionDecl, StructDecl, RichEnumDecl, TypedefDecl, VarDeclStmt))
@@ -350,7 +416,7 @@ class TranslationUnitLowerer:
 
         return defs
 
-    def lower(self):
+    def lower(self, shape_selector: TupleShapeSelector | None = None):
         """Run the ordered translation-unit phase cascade."""
         # With dead-code elimination on, stdlib callables no program name reaches
         # never enter the lowerer; the IR-level elimination stays the check.
@@ -380,7 +446,7 @@ class TranslationUnitLowerer:
                     raise CodegenError("Stdlib lowering selected a body that semantic analysis did not check")
             self._facts.stdlib_reachability_computed = True
         self._session.stdlib_reachability = self._facts.stdlib_reachability
-        self._classes.configure_pack_alignments(self.declaration_pack_alignments(self._analyzed.program))
+        self._configure_pack_alignments()
         # A module unit whose declarations come from the shared program
         # declarations lowers only what its own group defines, plus every
         # group's directives.
@@ -401,8 +467,11 @@ class TranslationUnitLowerer:
                 class_views = ()
                 method_views = (view,) if view is not None and not self._foreign(view.declaration) else ()
             else:
-                class_views = tuple(view for view in class_views if not self._foreign(view.declaration))
-                method_views = tuple(view for view in method_views if not self._foreign(view.declaration))
+                owner = self._session.owned_group
+                if self._groups is not None and owner is not None:
+                    index = self._source_index()
+                    class_views = tuple(class_views[i] for i in index.class_indices.get(owner, ()))
+                    method_views = tuple(method_views[i] for i in index.method_indices.get(owner, ()))
                 if self._session.shard_count > 1:
                     shard_idx = self._session.shard_index
                     shard_cnt = self._session.shard_count
@@ -415,7 +484,7 @@ class TranslationUnitLowerer:
         self._emit_includes()
         if not shared:
             self._emit_forward_decls()
-            self._emit_tuple_structs(class_views, method_views)
+            self._emit_tuple_structs(class_views, method_views, shape_selector)
         elif modular:
             if frag_kind not in ("class", "method") and self._session.shard_index == 0:
                 self._emit_forward_decls()
@@ -511,7 +580,7 @@ class TranslationUnitLowerer:
                 and self._session.shard_index == 0
                 and self._session.fragment_kind not in ("class", "method")
                 and not declaration.name.startswith(("__btrc_",))
-                and not self._is_interface_dispatcher(declaration.name)
+                and declaration.name not in self._source_index().dispatcher_symbols
             ):
                 declaration.is_static = False
         module.function_decls.extend(declaration for declaration in foreign if declaration.name not in declared)
@@ -523,6 +592,7 @@ class TranslationUnitLowerer:
             declaration.is_static = False
             if owner != owned:
                 declaration.is_extern = True
+                declaration.c_export = False
                 declaration.init = None
 
     def require_runtime_include(self, header: str) -> IRInclude | None:
@@ -561,24 +631,11 @@ class TranslationUnitLowerer:
         if not self._session.freestanding:
             self._session.module.preprocessor_decls.extend(IRInclude(header=header) for header in _STANDARD_INCLUDES)
         self._preprocessor_prefix_end = len(self._session.module.preprocessor_decls)
-        headers = dict.fromkeys(
-            declaration.source_file.header
-            for declaration in self._analyzed.program.declarations
-            if isinstance(getattr(declaration, "source_file", None), NativeHeaderSource)
-            # A Java class's adapters call JNI through Library.Java's JNI.h.
-            and declaration.source_file.language in ("c", "java")
-        )
+        headers = self._source_index().native_headers
         self._session.module.preprocessor_decls.extend(IRInclude(header=header, is_system=False) for header in headers)
 
-    def _is_interface_dispatcher(self, name: str) -> bool:
-        for iface_name, info in self._analyzed.interface_table.items():
-            prefix = f"{iface_name}_"
-            if name.startswith(prefix) and name[len(prefix) :] in info.methods:
-                return True
-        return False
-
     def _gpu_referenced_type_names(self) -> frozenset[str]:
-        cached = self._cached_gpu_types
+        cached = self._facts.gpu_types
         if cached is not None:
             return cached
         names: set[str] = set()
@@ -608,7 +665,7 @@ class TranslationUnitLowerer:
             if td is not None:
                 _visit_type(td)
         result = frozenset(names)
-        self._cached_gpu_types = result
+        self._facts.gpu_types = result
         return result
 
     def _emit_forward_decls(self):
@@ -619,12 +676,11 @@ class TranslationUnitLowerer:
             return
         modular = self._session.modular_headers
         gpu_types = self._gpu_referenced_type_names() if (modular and reachability is not None) else frozenset()
-        for decl in self._analyzed.program.declarations:
+        forwarded = {(record.name, record.is_union) for record in self._session.module.struct_forwards}
+        for decl in self._declarations_for_unit(modular):
             if isinstance(getattr(decl, "source_file", None), NativeHeaderSource) and not isinstance(
                 decl, InterfaceDecl
             ):
-                continue
-            if modular and self._foreign(decl):
                 continue
             if (
                 reachability is not None
@@ -639,9 +695,10 @@ class TranslationUnitLowerer:
             elif (isinstance(decl, ClassDecl) and (not decl.generic_params) and (not decl.is_aspect)) or isinstance(
                 decl, StructDecl
             ):
-                forward = IRStructForward(name=decl.name, is_union=isinstance(decl, StructDecl) and decl.is_union)
-                if forward not in self._session.module.struct_forwards:
-                    self._session.module.struct_forwards.append(forward)
+                is_union = isinstance(decl, StructDecl) and decl.is_union
+                if (decl.name, is_union) not in forwarded:
+                    forwarded.add((decl.name, is_union))
+                    self._session.module.struct_forwards.append(IRStructForward(name=decl.name, is_union=is_union))
                 if isinstance(decl, ClassDecl) and (not decl.generic_params):
                     class_info = self._analyzed.class_table[decl.name]
                     function_decls.append(
@@ -659,8 +716,10 @@ class TranslationUnitLowerer:
                     )
             elif isinstance(decl, InterfaceDecl) and not decl.generic_params:
                 self._session.module.struct_forwards.append(IRStructForward(name=decl.name))
+                forwarded.add((decl.name, False))
             elif isinstance(decl, RichEnumDecl):
                 self._session.module.struct_forwards.append(IRStructForward(name=decl.name))
+                forwarded.add((decl.name, False))
                 for variant in decl.variants:
                     function_decls.append(
                         IRFunctionDecl(
@@ -699,10 +758,8 @@ class TranslationUnitLowerer:
         modular = self._session.modular_headers
         reachability = self._session.stdlib_reachability
         gpu_types = self._gpu_referenced_type_names() if (modular and reachability is not None) else frozenset()
-        for decl in self._analyzed.program.declarations:
+        for decl in self._declarations_for_unit(modular):
             if isinstance(decl, StructDecl) and not isinstance(decl.source_file, NativeHeaderSource):
-                if modular and self._foreign(decl):
-                    continue
                 if (
                     modular
                     and reachability is not None
@@ -725,15 +782,13 @@ class TranslationUnitLowerer:
             return
         modular = self._session.modular_headers
         gpu_types = self._gpu_referenced_type_names() if (modular and reachability is not None) else frozenset()
-        for decl in self._analyzed.program.declarations:
+        for decl in self._declarations_for_unit(self._session.declarations_elsewhere):
             if isinstance(decl, EnumDecl | RichEnumDecl):
                 if (
                     reachability is not None
                     and not reachability.reaches(decl)
                     and not (modular and isinstance(decl, EnumDecl) and decl.name in gpu_types)
                 ):
-                    continue
-                if self._session.declarations_elsewhere and self._foreign(decl):
                     continue
                 with self._owning(decl):
                     self._declarations.emit_enum_decl(decl)
@@ -802,56 +857,56 @@ class TranslationUnitLowerer:
 
     def _emit_referenced_interfaces(self) -> None:
         """Emit the dispatchers of every interface this module unit calls."""
-        module = self._session.module
-        callees = set()
-        for root in (
-            *module.function_defs,
-            *module.global_decls,
-            *module.objective_c_classes,
-            *self._exceptions.pending_native_handler_bodies(),
-        ):
-            for node in root.walk():
+        index = self._source_index()
+        if not index.active_interfaces:
+            return
+        selected: set[str] = set()
+        # Adapters defer their guarded bodies until after this phase. Their
+        # native interfaces must already have error frames in the program unit.
+        if self._session.owned_group == CompilationGroups.PROGRAM and self._session.shard_index == 0:
+            selected.update(index.native_interfaces.intersection(index.active_interfaces))
+        if len(selected) < len(index.active_interfaces):
+            module = self._session.module
+            roots = (
+                module.function_defs,
+                module.global_decls,
+                module.objective_c_classes,
+                self._exceptions.pending_native_handler_bodies(),
+            )
+            for node in IRNode.walk_value(roots):
                 if isinstance(node, IRCall) and isinstance(node.callee, str):
-                    callees.add(node.callee)
+                    symbol = node.callee
                 elif isinstance(node, IRFunctionRef):
-                    callees.add(node.name)
-        # Native callback adapters defer their guarded bodies into
-        # `self._exceptions` until `finish_error_frames`; emit native-declared
-        # interfaces in the program unit before `finish_error_frames` so their
-        # dispatchers receive error frames too. Stage 5 DCE prunes unused ones.
-        native_interfaces = (
-            {
-                decl.name
-                for decl in self._analyzed.program.declarations
-                if isinstance(decl, InterfaceDecl)
-                and isinstance(getattr(decl, "source_file", None), NativeHeaderSource)
-            }
-            if self._session.owned_group == CompilationGroups.PROGRAM and self._session.shard_index == 0
-            else set()
-        )
-        reachability = self._session.stdlib_reachability
-        for name, info in self._analyzed.interface_table.items():
-            if reachability is not None and not reachability.reaches_name(name):
-                continue
-            if name in native_interfaces or any(f"{name}_{method}" in callees for method in info.methods):
-                if self._session.modular_headers:
-                    self._classes.emit_interface_dispatchers(name)
+                    symbol = node.name
                 else:
-                    self._classes.emit_interface(name)
+                    continue
+                if owners := index.dispatcher_owners.get(symbol):
+                    selected.update(owners)
+                    if len(selected) == len(index.active_interfaces):
+                        break
+        if not selected:
+            return
+        for name in index.active_interfaces:
+            if name not in selected:
+                continue
+            if self._session.modular_headers:
+                self._classes.emit_interface_dispatchers(name)
+            else:
+                self._classes.emit_interface(name)
 
     def _emit_declarations(self):
         """Emit executable and non-executable top-level declarations."""
-        self._classes.reset_shard_loads()
+        self._classes.reset_shard_loads(self._facts.method_shards)
         emitted_globals = set()
         native_adapters = set()
         declarations = self._analyzed.program.declarations
         reachability = self._session.stdlib_reachability
         shared = self._session.declarations_elsewhere
         if self._session.fragment_kind in ("class", "method"):
-            for decl in declarations:
-                if isinstance(decl, PreprocessorDirective):
-                    with self._stamping_sources(decl):
-                        self.lower_preprocessor(decl)
+            for ordinal in self._source_index().directives:
+                decl = declarations[ordinal]
+                with self._stamping_sources(decl):
+                    self.lower_preprocessor(decl)
             return
         owned_func_ordinal = 0
         # A module unit emits the dispatchers its own IR calls once its bodies
@@ -862,14 +917,24 @@ class TranslationUnitLowerer:
                 if reachability is None or reachability.reaches_name(name):
                     self._classes.emit_interface(name)
         elif self._session.modular_headers and self._session.shard_index == 0:
-            for decl in declarations:
-                if isinstance(decl, InterfaceDecl) and not decl.generic_params and not self._foreign(decl):
+            for decl in self._declarations_for_unit(shared):
+                if isinstance(decl, InterfaceDecl) and not decl.generic_params:
                     if reachability is None or reachability.reaches_name(decl.name):
                         self._classes.emit_interface_table(decl.name)
-        for decl in declarations:
-            # Every unit lowers the whole directive list in source order; an
-            # imported C source is still included only by its own group.
-            if shared and self._foreign(decl) and not isinstance(decl, PreprocessorDirective):
+        for decl in self._declarations_for_unit(shared, directives=True):
+            # Only reachable function bodies consume shard ordinals. This is
+            # the same declaration stream as btrcc's per-group lowering index.
+            if (
+                reachability is not None
+                and (
+                    isinstance(decl, (ClassDecl, FunctionDecl, StructDecl, RichEnumDecl, TypedefDecl))
+                    or (
+                        isinstance(decl, VarDeclStmt)
+                        and isinstance(getattr(decl, "source_file", None), NativeHeaderSource)
+                    )
+                )
+                and not reachability.reaches(decl)
+            ):
                 continue
             if (
                 shared
@@ -887,9 +952,8 @@ class TranslationUnitLowerer:
                     owned_func_ordinal += 1
                     if not emit_fn:
                         if self._session.modular_headers and self._session.shard_index == 0:
-                            if reachability is None or reachability.reaches(decl):
-                                with self._stamping_sources(decl):
-                                    self._functions.emit_function_decl(replace(decl, body=None))
+                            with self._stamping_sources(decl):
+                                self._functions.emit_function_decl(replace(decl, body=None))
                         continue
                 elif self._session.shard_index != 0:
                     continue
@@ -900,18 +964,6 @@ class TranslationUnitLowerer:
             ):
                 continue
             with self._stamping_sources(decl):
-                if (
-                    reachability is not None
-                    and (
-                        isinstance(decl, (ClassDecl, FunctionDecl, StructDecl, RichEnumDecl, TypedefDecl))
-                        or (
-                            isinstance(decl, VarDeclStmt)
-                            and isinstance(getattr(decl, "source_file", None), NativeHeaderSource)
-                        )
-                    )
-                    and not reachability.reaches(decl)
-                ):
-                    continue
                 if isinstance(getattr(decl, "source_file", None), NativeHeaderSource):
                     before = len(self._session.module.function_defs)
                     if (
@@ -984,11 +1036,7 @@ class TranslationUnitLowerer:
                     if decl.name in emitted_globals:
                         continue
                     emitted_globals.add(decl.name)
-                    group = [
-                        candidate
-                        for candidate in declarations
-                        if isinstance(candidate, VarDeclStmt) and candidate.name == decl.name
-                    ]
+                    group = self._source_index().globals_by_name[decl.name]
                     definition = next(
                         (
                             candidate
@@ -1023,6 +1071,7 @@ class TranslationUnitLowerer:
         self,
         class_views: Sequence[SpecializedDeclarationView[ClassDecl]],
         method_views: Sequence[SpecializedDeclarationView[MethodDecl]],
+        shape_selector: TupleShapeSelector | None = None,
     ) -> None:
         """Declare every concrete tuple shape before specialized bodies lower."""
         if self._session.modular_headers:
@@ -1030,7 +1079,12 @@ class TranslationUnitLowerer:
         else:
             seen = self._facts.tuple_types
             if seen is None:
-                seen = self._facts.tuple_types = self._collect_program_tuple_types(class_views, method_views)
+                seen = self._facts.tuple_types = self._collect_program_tuple_types(
+                    class_views, method_views, shape_selector
+                )
+        if not seen:
+            return
+        forwarded = {record.name for record in self._session.module.struct_forwards if not record.is_union}
         for mangled, arguments in seen.items():
             self._session.module.struct_defs.append(
                 IRStructDef(
@@ -1047,9 +1101,8 @@ class TranslationUnitLowerer:
                     is_structural=True,
                 )
             )
-            forward = IRStructForward(name=mangled)
-            if forward not in self._session.module.struct_forwards:
-                self._session.module.struct_forwards.append(forward)
+            if mangled not in forwarded:
+                self._session.module.struct_forwards.append(IRStructForward(name=mangled))
 
     def _collect_unit_tuple_types(
         self,
@@ -1060,9 +1113,7 @@ class TranslationUnitLowerer:
         seen: dict[str, list[TypeExpr]] = {}
         reachability = self._session.stdlib_reachability
         if self._session.fragment_kind not in ("class", "method"):
-            for declaration in self._analyzed.program.declarations:
-                if self._foreign(declaration):
-                    continue
+            for declaration in self._declarations_for_unit(True):
                 if isinstance(declaration, ClassDecl) and declaration.generic_params:
                     continue
                 if reachability is not None and not reachability.reaches(declaration):
@@ -1095,34 +1146,42 @@ class TranslationUnitLowerer:
         self,
         class_views: Sequence[SpecializedDeclarationView[ClassDecl]],
         method_views: Sequence[SpecializedDeclarationView[MethodDecl]],
+        shape_selector: TupleShapeSelector | None = None,
     ) -> dict[str, list[TypeExpr]]:
-        """Walk every declaration and specialization for its tuple shapes."""
+        """Discover layout owners in parallel. Register shapes in declaration and specialization order."""
         seen: dict[str, list[TypeExpr]] = {}
         reachability = self._session.stdlib_reachability
-        for declaration in self._analyzed.program.declarations:
-            if isinstance(declaration, ClassDecl) and declaration.generic_params:
-                continue
-            if reachability is not None and not reachability.reaches(declaration):
-                continue
-            self._collect_declaration_tuple_types(
-                declaration,
-                seen,
-                skip_generic_methods=isinstance(declaration, ClassDecl),
-            )
-        for view in class_views:
-            with self._session.specialization(view):
+        declarations = self._analyzed.program.declarations
+        count = len(declarations) + len(class_views) + len(method_views)
+
+        def collect(index: int, shapes: dict[str, list[TypeExpr]] | None) -> None:
+            if index < len(declarations):
+                declaration = declarations[index]
+                if isinstance(declaration, ClassDecl) and declaration.generic_params:
+                    return
+                if reachability is not None and not reachability.reaches(declaration):
+                    return
                 self._collect_declaration_tuple_types(
-                    view.declaration,
-                    seen,
-                    skip_generic_methods=True,
+                    declaration, shapes, skip_generic_methods=isinstance(declaration, ClassDecl)
                 )
-        for view in method_views:
+                return
+            instance = index - len(declarations)
+            is_class = instance < len(class_views)
+            view = class_views[instance] if is_class else method_views[instance - len(class_views)]
             with self._session.specialization(view):
-                self._collect_declaration_tuple_types(
-                    view.declaration,
-                    seen,
-                    skip_generic_methods=False,
-                )
+                self._collect_declaration_tuple_types(view.declaration, shapes, skip_generic_methods=is_class)
+
+        def needs_layout(index: int) -> bool:
+            try:
+                collect(index, None)
+            except _LayoutRequired:
+                return True
+            return False
+
+        selected = shape_selector(count, needs_layout) if shape_selector is not None and count > 1 else None
+        owners = range(count) if selected is None else selected
+        for index in owners:
+            collect(index, seen)
         ordered: dict[str, list[TypeExpr]] = {}
         for symbol in sorted(seen):
             self._order_tuple_shape(symbol, seen, ordered)
@@ -1154,7 +1213,7 @@ class TranslationUnitLowerer:
     def _collect_declaration_tuple_types(
         self,
         declaration,
-        seen: dict[str, list[TypeExpr]],
+        seen: dict[str, list[TypeExpr]] | None,
         *,
         skip_generic_methods: bool,
     ) -> None:
@@ -1178,7 +1237,7 @@ class TranslationUnitLowerer:
     def _collect_ast_tuple_types(
         self,
         value,
-        seen: dict[str, list[TypeExpr]],
+        seen: dict[str, list[TypeExpr]] | None,
         visited: set[int],
         *,
         skip_generic_methods: bool,
@@ -1243,6 +1302,7 @@ class TranslationUnitLowerer:
             return
         type_expr = declaration.type
         is_extern = bool(type_expr and type_expr.is_extern and (not force_external))
+        exported = bool(ExportAnalyzer.symbol(declaration))
         self._session.module.global_decls.append(
             IRGlobalDecl(
                 c_type=CType(text=self._types.render(type_expr) if type_expr else "int"),
@@ -1253,7 +1313,8 @@ class TranslationUnitLowerer:
                 )
                 if declaration.initializer and (not is_extern)
                 else None,
-                is_static=not (is_extern or force_external),
+                is_static=not (is_extern or force_external or exported),
+                c_export=exported,
                 is_extern=is_extern,
                 is_volatile=self._types.volatile_qualifies_object(type_expr),
                 effective_is_volatile=self._types.effective_outer_volatile(type_expr),
@@ -1474,7 +1535,7 @@ class TranslationUnitLowerer:
     def _collect_tuple_types(
         self,
         type_expr,
-        seen: dict[str, list[TypeExpr]],
+        seen: dict[str, list[TypeExpr]] | None,
         unbound: frozenset[str] = frozenset(),
     ) -> None:
         if type_expr is None:
@@ -1482,13 +1543,16 @@ class TranslationUnitLowerer:
         type_expr = self._types.resolve_active_type(type_expr)
         if type_expr is None:
             return
+        if seen is None and type_expr.base in ("Tuple", "Span"):
+            raise _LayoutRequired
         for argument in type_expr.generic_args:
             self._collect_tuple_types(argument, seen, unbound)
         if type_expr.base == "Span" and len(type_expr.generic_args) == 1:
             symbol = self._type_identity.generic_symbol("Span", type_expr.generic_args)
             self._span_types.setdefault(symbol, type_expr.generic_args[0])
         if (
-            type_expr.base == "Tuple"
+            seen is not None
+            and type_expr.base == "Tuple"
             and type_expr.generic_args
             and not (unbound and TranslationUnitLowerer._names_type_parameter(type_expr, unbound))
         ):

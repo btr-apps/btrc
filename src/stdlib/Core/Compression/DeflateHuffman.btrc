@@ -13,17 +13,29 @@ class DeflateHuffman {
 		self.counts = Array(16);
 		self.symbols = Array(count);
 		self.fast = Array(512);
+		self.populate(lengths, start, count, forLengths);
+	}
+
+	// Dynamic alphabets can change size between adjacent blocks.
+	public void rebuild(Bytes lengths, int start, int count, bool forLengths) {
+		self.counts.fill(0);
+		self.fast.fill(0);
+		if (self.symbols.length < count) { self.symbols = Array(count); }
+		self.populate(lengths, start, count, forLengths);
+	}
+
+	private void populate(Bytes lengths, int start, int count, bool forLengths) {
 		for (int i = 0; i < count; i++) {
 			var length = lengths.get(start + i);
 			self.counts.set(length, self.counts.get(length) + 1);
 		}
 		self.counts.set(0, 0);
-		Array<int> next = Array(16);
+		int next[16];
 		int unused = 1;
 		int longest = 0;
 		int total = 0;
 		for (int length = 1; length < 16; length++) {
-			next.set(length, total);
+			next[length] = total;
 			total += self.counts.get(length);
 			unused = unused * 2 - self.counts.get(length);
 			if (unused < 0) { throw "Oversubscribed DEFLATE Huffman code"; }
@@ -35,8 +47,8 @@ class DeflateHuffman {
 		for (int i = 0; i < count; i++) {
 			var length = lengths.get(start + i);
 			if (length == 0) { continue; }
-			self.symbols.set(next.get(length), i);
-			next.set(length, next.get(length) + 1);
+			self.symbols.set(next[length], i);
+			next[length]++;
 		}
 		int code = 0;
 		int index = 0;

@@ -5,7 +5,7 @@ Verifies:
 2. `ProviderMatrix` resolves `group:Media_DSP` with zero foreign/missing/refused records across
    all 6 platform families (`macos`, `linux`, `windows`, `ios`, `android`, `web`), pure
    `Signal` + `IDSP` + `SignalGraph` compiles across all 6 targets with zero native dependencies,
-   and all 57 `@gpu(compute)` DSP shaders compile and validate across MSL, SPIR-V (`spirv-val`),
+   and all 58 `@gpu(compute)` DSP shaders compile and validate across MSL, SPIR-V (`spirv-val`),
    PTX, and WGSL (`naga`).
 3. Live side-by-side execution of `CPUDSP(1)` (1-thread), `CPUDSP(0)` (multi-core), and hardware
    `GPUDSP` on EVERY Wave 1 + Wave 2 `IDSP` operation proves bit-exact multi-core determinism and
@@ -39,7 +39,7 @@ from tests.unit.python.provider_matrix_fixtures import MatrixClassifier, Provide
 
 REPO = Path(__file__).resolve().parents[3]
 DSP_DIR = REPO / "src/stdlib/Media/DSP"
-EXPECTED_KERNEL_COUNT = 57
+EXPECTED_KERNEL_COUNT = 58
 SIX_TARGETS = ("macos-arm64", "linux-x86_64", "windows-x86_64", "ios-arm64", "android-arm64", "web-wasm32")
 MATRIX_TARGETS = ("macos-aarch64", "linux-x86_64", "windows-x86_64", "ios-aarch64", "android-aarch64", "web-wasm32")
 
@@ -122,7 +122,7 @@ int main() {
 	var sig = dsp.createSignal(SignalSpec(2, 2, 128, 48000));
 	dsp.sanitize(sig);
 	dsp.close();
-	return kernels == 57 ? 0 : 1;
+	return kernels == 58 ? 0 : 1;
 }
 """
 
@@ -218,7 +218,7 @@ int main() {
 
 
 def test_media_dsp_compiles_for_web_wasm32(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Full Library.Media.DSP compiles for web-wasm32 and embeds WGSL for all 57 kernels.
+    """Full Library.Media.DSP compiles for web-wasm32 and embeds WGSL for all 58 kernels.
 
     GPUDSP runs on the WebGPU backend there, whose driver binding is read
     from Emscripten's headers, so the compile needs Emscripten's sysroot.
@@ -248,11 +248,13 @@ import Library.Core.Math.Float;
 import Library.Core.Math.Math;
 import Library.Media.DSP;
 import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.GPUDSP;
 import Library.Media.DSP.HybridDspScheduler;
 import Library.Media.DSP.IDSP;
 import Library.Media.DSP.Signal;
 import Library.Media.DSP.SignalGraph;
+import Library.Media.DSP.StudioBatch;
 
 float maxDiffSignals(SignalBuffer a, SignalBuffer b) {
 	a.ensureCpuResident();
@@ -369,6 +371,52 @@ int main() {
 	print(f"BACKEND cpu1={cpu1.backendName()} cpuN={cpu.backendName()} gpu={gpu.backendName()} hw={gpu.isHardwareAccelerated()}");
 
 	float tol = 1.0e-5f;
+
+	// Cross two queued GPU/host boundaries in one nested batch. The first
+	// gain is stationary. Its polarity edit must continue from that bank's
+	// exact last gain, even though the host has not rendered any frames yet.
+	var studioSpec = SignalSpec(4, 3, 387, 48000);
+	var studioInput = buildMultiToneSignal(studioSpec, 0.31f);
+	studioInput.set(0, 0, 0, 150.0f);
+	studioInput.set(2, 2, 1, -1.0e-24f);
+	var gainHost = StudioBatch(EffectModels.studioGainPan(), studioSpec);
+	var gainDevice = StudioBatch(EffectModels.studioGainPan(), studioSpec);
+	var ampHost = StudioBatch(EffectModels.studioNeuralAmp(), studioSpec);
+	var ampDevice = StudioBatch(EffectModels.studioNeuralAmp(), studioSpec);
+	gainHost.prepareBank(0, [-6.0f, -0.4f, 0.0f]);
+	gainDevice.prepareBank(0, [-6.0f, -0.4f, 0.0f]);
+	gainHost.prepareBank(1, [3.0f, 0.8f, 1.0f]);
+	gainDevice.prepareBank(1, [3.0f, 0.8f, 1.0f]);
+	ampHost.prepareBank(0, [3.2f, 0.55f, 0.25f, 0.85f, -3.0f]);
+	ampDevice.prepareBank(0, [3.2f, 0.55f, 0.25f, 0.85f, -3.0f]);
+	var hostGain = SignalBuffer(studioSpec);
+	var deviceGain = SignalBuffer(studioSpec);
+	var hostResult = SignalBuffer(studioSpec);
+	var deviceResult = SignalBuffer(studioSpec);
+	var priorStudio = gpu.stats();
+	gpu.beginBatch();
+	gpu.beginBatch();
+	gpu.processStudioBatch(studioInput, deviceGain, gainDevice);
+	if (!deviceGain.gpuDirty) { throw "Stationary studio gain did not dispatch"; }
+	gpu.processStudioBatch(deviceGain, deviceResult, ampDevice);
+	gpu.endBatch();
+	cpu1.processStudioBatch(studioInput, hostGain, gainHost);
+	cpu1.processStudioBatch(hostGain, hostResult, ampHost);
+	reportCheck("studio_gain_planes", maxDiffSignals(hostGain, deviceGain), 0.0f);
+	reportCheck("studio_amp_after_gain", maxDiffSignals(hostResult, deviceResult), 0.0f);
+	gpu.processStudioBatch(deviceResult, deviceGain, gainDevice, null, 1);
+	cpu1.processStudioBatch(hostResult, hostGain, gainHost, null, 1);
+	reportCheck("studio_signed_gain_edit", maxDiffSignals(hostGain, deviceGain), 0.0f);
+	gainDevice.reset();
+	gainHost.reset();
+	gpu.processStudioBatch(deviceGain, deviceResult, gainDevice, null, 1);
+	gpu.endBatch();
+	cpu1.processStudioBatch(hostGain, hostResult, gainHost, null, 1);
+	reportCheck("studio_return_to_gpu", maxDiffSignals(hostResult, deviceResult), 0.0f);
+	var postStudio = gpu.stats();
+	if (postStudio.gpuDispatches - priorStudio.gpuDispatches != 2L || postStudio.cpuDispatches - priorStudio.cpuDispatches != 2L) { throw "Studio dispatch attribution"; }
+	gainHost.close(); gainDevice.close(); ampHost.close(); ampDevice.close();
+	hostGain.close(); deviceGain.close(); hostResult.close(); deviceResult.close(); studioInput.close();
 
 	// ---- WAVE 1 PARITY CHECKS ----
 	var aggSpec = SignalSpec(4, 2, 1024, 48000);
@@ -609,6 +657,37 @@ int main() {
 	var gateGrGpu = gpu.dynamicsProcessBatch(dynIn.clone(), gateGpuOut, gateParams);
 	if (gateGrGpu[0] > -20.0f) { throw f"Gate did not attenuate quiet floor: {gateGrGpu[0]}"; }
 	reportCheck("dynamics_gate_hysteresis", maxDiffSignals(gateCpuOut, gateGpuOut), tol, f"gr_t0={gateGrGpu[0]}dB");
+
+	// Only the right channel opens the gate. The 1 ms hold at 48 kHz
+	// crosses the next block and expires between frames 15 and 16 of
+	// the third block. Check the actual release frame on the quiet side.
+	var holdSpec = SignalSpec(1, 2, 32, 48000);
+	var holdDynamics = DspDynamicsParams.gate(-12.0f, 14.0f, 4.0f, 0.05f, 1.0f, 1.0f);
+	Vector<DspSvfBandParams> noBands = [];
+	var holdStrip = DspChannelStripParams(noBands, holdDynamics, enableEq=false, enableDrive=false);
+	var holdCpu = DspChannelStripState(1, 2, 48000);
+	var holdGpu = DspChannelStripState(1, 2, 48000);
+	var heldCpu = cpu.createSignal(holdSpec);
+	var heldGpu = gpu.createSignal(holdSpec);
+	float holdDiff = 0.0f;
+	for (int part = 0; part < 3; part++) {
+		var source = SignalBuffer(holdSpec);
+		for (int frame = 0; frame < holdSpec.frames; frame++) {
+			source.set(0, 0, frame, 0.03125f);
+			source.set(0, 1, frame, part == 0 ? -0.5f : 0.0f);
+		}
+		cpu.processChannelStripBatch(source, heldCpu, holdStrip, holdCpu);
+		gpu.processChannelStripBatch(source, heldGpu, holdStrip, holdGpu);
+		holdDiff = Math.fmax(holdDiff, maxDiffSignals(heldCpu, heldGpu));
+		source.close();
+	}
+	if (!(heldCpu.at(0, 0, 15) > 0.030f && heldCpu.at(0, 0, 16) < 0.028f)) { throw "CPU gate released on the wrong sample"; }
+	if (!(heldGpu.at(0, 0, 15) > 0.030f && heldGpu.at(0, 0, 16) < 0.028f)) { throw "GPU gate released on the wrong sample"; }
+	reportCheck("dynamics_gate_hold_across_blocks", holdDiff, tol);
+	heldCpu.close();
+	heldGpu.close();
+	holdCpu.close();
+	holdGpu.close();
 
 	// 2. Modulated Fractional Delay: Ping-Pong Stereo Delay + 3-Voice Chorus + Flanger
 	var mdSpec = SignalSpec(8, 2, 4096, 48000);
@@ -1340,6 +1419,10 @@ def test_media_dsp_cpu_gpu_live_parity_and_signal_graph(tmp_path: Path) -> None:
     print("\n" + stdout)
     assert "BACKEND " in stdout and "hw=true" in stdout
     expected_checks = (
+        "PASS studio_gain_planes",
+        "PASS studio_amp_after_gain",
+        "PASS studio_signed_gain_edit",
+        "PASS studio_return_to_gpu",
         "PASS aggregate_SUM",
         "PASS aggregate_AVERAGE",
         "PASS aggregate_SUM_SOFT_CLIP",

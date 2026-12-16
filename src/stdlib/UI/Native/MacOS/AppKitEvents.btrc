@@ -1,3 +1,14 @@
 /* Typed AppKit event access. The SDK owns event identity, geometry and key
  * constants; a host decides which events to consume before native dispatch. */
 import Library.Interop.Callback;
+
+/// The window shortcut monitor and the native control monitors can be
+/// installed in either order. Only plain input and reverse Tab belong
+/// to a focused control before the application's keyboard shortcuts.
+class AppKitControlKeys {
+	class bool plain(unsigned short code, unsigned long flags) {
+		unsigned long shortcuts = (unsigned long)NSEventModifierFlagCommand | (unsigned long)NSEventModifierFlagControl | (unsigned long)NSEventModifierFlagOption;
+		if ((flags & shortcuts) != 0UL) { return false; }
+		return code == kVK_Tab || (flags & NSEventModifierFlagShift) == 0UL;
+	}
+}

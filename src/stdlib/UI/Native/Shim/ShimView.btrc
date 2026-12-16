@@ -660,6 +660,12 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 		self.invalidate();
 	}
 
+	public bool containsFocus(int target) {
+		if (self.id == target) { return true; }
+		for child in self.children { if (child.node().containsFocus(target)) { return true; } }
+		return false;
+	}
+
 	public void requestFocus() { var host = self.host; if (host != null) { host.requestFocus(self.id); } }
 
 	/* Validate before a replacement releases its previous subtree. */

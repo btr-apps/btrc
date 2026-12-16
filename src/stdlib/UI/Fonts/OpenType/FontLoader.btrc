@@ -1,5 +1,4 @@
 import Library.Core.Bytes;
-import Library.Core.Compression.Gzip;
 import Library.UI.Fonts.Font;
 import Library.System.FileSystem.IO;
 
@@ -7,11 +6,10 @@ import ../Bitmap/BDFFace.btrc;
 import ../Bitmap/PCFFace.btrc;
 import ./CFFMeasuredFace.btrc;
 import ./ColorBitmapFace.btrc;
+import ./FontContainer.btrc;
 import ./HintedTrueTypeFace.btrc;
 import ./OpenTypeData.btrc;
 import ./SFNTDirectory.btrc;
-import ./WOFF2Font.btrc;
-import ./WOFFFont.btrc;
 
 /* Package-private font loader detecting PCF, PCF.GZ, BDF, WOFF, WOFF2,
  * SFNT and TTC/OTC collections by file header magic bytes. */
@@ -41,30 +39,7 @@ class FontLoader {
 
 	class Font load(string path, int pixelSize) {
 		if (path == null || path.isEmpty() || pixelSize < 1) { throw "Fonts requires a font path and positive pixel size"; }
-		return FontLoader.loadBytes(FontLoader.unpack(FontLoader.readFontFile(path)), pixelSize);
-	}
-
-	/* Undoes gzip compression and the WOFF and WOFF2 containers. */
-	class Bytes unpack(Bytes file) {
-		var bytes = file;
-		if (bytes.length < 4) { throw "Cannot load font face"; }
-
-		// Gzip-compressed PCF (.pcf.gz or arbitrary extension)
-		if (bytes.length >= 2 && bytes.get(0) == 0x1f && bytes.get(1) == 0x8b) {
-			bytes = Gzip.decode(bytes, 268435456);
-			if (bytes.length < 4) { throw "Cannot load font face"; }
-		}
-
-		// Unpack WOFF / WOFF2 containers to SFNT
-		unsigned int magic = bytes.readU32BE(0);
-		if (magic == 0x774f4646U) {
-			bytes = WOFFFont().unpack(bytes);
-			if (bytes.length < 12) { throw "Cannot load font face"; }
-		} else if (magic == 0x774f4632U) {
-			bytes = WOFF2Font().unpack(bytes);
-			if (bytes.length < 12) { throw "Cannot load font face"; }
-		}
-		return bytes;
+		return FontLoader.loadBytes(FontContainer(FontLoader.readFontFile(path), 0).bytes, pixelSize);
 	}
 
 	class Font loadBytes(Bytes bytes, int pixelSize) {
@@ -85,7 +60,7 @@ class FontLoader {
 		// SFNT / TrueType Collection (.ttf, .otf, .ttc, .otc)
 		if (magic == 0x00010000U || magic == 0x74727565U || magic == 0x4f54544fU || magic == 0x74746366U || magic == 0x74797031U) {
 			var data = OpenTypeData(bytes);
-			int faceOffset = SFNTDirectory.firstFaceOffset(data);
+			int faceOffset = SFNTDirectory.faceOffset(data);
 			var dir = SFNTDirectory(data, faceOffset, true);
 			bool hasGlyf = dir.find(0x676c7966LL, 0) != null && dir.find(0x6c6f6361LL, 0) != null;
 			bool hasCff = dir.find(0x43464620LL, 4) != null || dir.find(0x43464632LL, 5) != null;

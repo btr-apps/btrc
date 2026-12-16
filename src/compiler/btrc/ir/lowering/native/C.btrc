@@ -181,7 +181,7 @@ class CNativeLowerer {
 		} else if (contract.copiedResult != null) {
 			self.nativeCopiedResult(declaration, contract, contract.copiedResult, arguments, parameterNames, statements, releases, cleanup);
 		} else if (contract.ownedOutput != null) {
-			self.nativeOwnedOutput(declaration, contract.ownedOutput, arguments, parameterNames, statements, releases, cleanup);
+			self.nativeOwnedOutput(declaration, calleeName, contract.ownedOutput, arguments, parameterNames, statements, releases, cleanup);
 		} else if (self.boundary.uniqueResource(contract.resourceResult)) {
 			self.nativeUniqueResult(declaration, IRNode.call(calleeName, arguments), parameterNames, statements, releases, cleanup);
 		} else if (contract.recordOutput != null) {
@@ -800,9 +800,12 @@ class CNativeLowerer {
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(result));
 	}
 
-	private void nativeOwnedOutput(Node declaration, FeNativeOwnedOutput output, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
-		if (output.initializer != null) { self.nativeInitializer(declaration, output, output.initializer, arguments, parameterNames, statements, releases, cleanup); return; }
-		if (output.sizedResource != null) { self.nativeResourceOutput(declaration, output, output.sizedResource, arguments, parameterNames, statements, releases, cleanup); return; }
+	private void nativeOwnedOutput(Node declaration, string callee, FeNativeOwnedOutput output, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+		if (output.initializer != null) { self.nativeInitializer(declaration, callee, output, output.initializer, arguments, parameterNames, statements, releases, cleanup); return; }
+		if (!self.boundary.uniqueResource(output.resource) && !self.boundary.comResource(output.resource)) {
+			self.nativeResourceOutput(declaration, callee, output, arguments, parameterNames, statements, releases, cleanup);
+			return;
+		}
 		Vector<IRNode> callArguments = arguments;
 		string name = "__btrc_native_owned_output";
 		while (parameterNames.has(name)) { name = name + "_"; }
@@ -816,7 +819,7 @@ class CNativeLowerer {
 			IRNode interfaceSlot = IRNode.variable(name + "_interface");
 			statements.extend([slot, self.boundary.protectSlot(slot, self.managedValues.runtimeType(declaration.returnType)), IRNode.variableDeclaration(self.boundary.nativeSpellings.get(output.resource), name + "_interface", IRNode.literal("NULL"))]);
 			callArguments.insert(output.parameterIndex, IRNode.addressOf(interfaceSlot));
-			statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(declaration.name, callArguments), self.cTypes.lower(output.statusType))));
+			statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(callee, callArguments), self.cTypes.lower(output.statusType))));
 			statements.push(IRNode.assignment(child, IRNode.cast("struct __btrc_native_" + output.resource + "*", IRNode.call("__btrc_com_" + output.resource + "_adopt", [interfaceSlot]))));
 			for (int index = releases.length - 1; index >= 0; index--) { statements.extend(releases.get(index)); }
 			statements.extend(cleanup); statements.push(IRNode.returnStatement(owner));
@@ -851,7 +854,7 @@ class CNativeLowerer {
 			IRNode guard = self.boundary.nativeNullGuard(IRNode.literal("NULL"), f"Native call {declaration.name}: negative bounded input length");
 			((IRControlPayload)guard.payload).condition = IRNode.binary(length, "<", IRNode.literal("0")); statements.push(guard);
 		} else { callArguments.insert(output.parameterIndex, IRNode.addressOf(native)); }
-		statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(declaration.name, callArguments), self.cTypes.lower(output.statusType))));
+		statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(callee, callArguments), self.cTypes.lower(output.statusType))));
 		if (offset != null) {
 			IRNode base = IRNode.variable(offsetNames.get(1)); IRNode address = IRNode.variable(offsetNames.get(2));
 			IRNode difference = IRNode.binary(address, "-", base);
@@ -892,7 +895,7 @@ class CNativeLowerer {
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(called));
 	}
 
-	private void nativeInitializer(Node declaration, FeNativeOwnedOutput output, FeNativeInitializer shape, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+	private void nativeInitializer(Node declaration, string callee, FeNativeOwnedOutput output, FeNativeInitializer shape, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
 		string name = "__btrc_native_initializer";
 		while (parameterNames.has(name)) { name = name + "_"; }
 		Vector<IRNode> noArguments = [];
@@ -929,7 +932,7 @@ class CNativeLowerer {
 			nativeArguments.set(shape.copiedInput, IRNode.ternary(source, backing, IRNode.literal("NULL")));
 		}
 		statements.push(IRNode.ifStatement(ready, IRNode.block([
-			IRNode.assignment(status, self.boundary.nativeValue(IRNode.call(declaration.name, nativeArguments), self.cTypes.lower(output.statusType))),
+			IRNode.assignment(status, self.boundary.nativeValue(IRNode.call(callee, nativeArguments), self.cTypes.lower(output.statusType))),
 			IRNode.assignment(called, IRNode.literal("true")),
 			IRNode.ifStatement(IRNode.binary(status, shape.success.isEmpty() ? "!=" : "==", shape.success.isEmpty() ? IRNode.literal("0") : IRNode.variable(shape.success)), IRNode.block([IRNode.assignment(native, storage)]), null)
 		]), null));
@@ -940,37 +943,95 @@ class CNativeLowerer {
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(owner));
 	}
 
-	private void nativeResourceOutput(Node declaration, FeNativeOwnedOutput output, FeNativeSizedResourceOutput sized, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+	/* A successful, exact-size output initializes the record. Copy its
+	 * valid claims before any allocated text and before releasing leases. */
+	private IRNode nativePropertyFields(FeNativeRecordProperty record, IRNode owner, IRNode value, Map<string, bool> names) {
+		Vector<IRNode> copied = [];
+		Vector<IRNode> strings = [];
+		var borrowed = IRNode.binary(IRNode.binary(IRNode.fieldAccess(value, record.ownerField, false), "&", IRNode.variable(record.ownerFlag)), "==", IRNode.literal("0"));
+		for field in record.fields {
+			var native = IRNode.fieldAccess(value, field.name, false);
+			var target = IRNode.fieldAccess(owner, field.name, true);
+			if (!field.guard.isEmpty()) {
+				var guard = IRNode.fieldAccess(value, field.guard, false);
+				var constant = IRNode.variable(field.constant);
+				var present = field.masked ? IRNode.binary(IRNode.binary(guard, "&", constant), "!=", IRNode.literal("0")) : IRNode.binary(guard, "==", constant);
+				var managed = IRNode.cast(self.cTypes.lower(field.valueType), native);
+				var retained = IRNode.expressionStatement(self.managedLifetime.retainValue(managed, field.valueType));
+				copied.push(IRNode.ifStatement(present, IRNode.block([
+					IRNode.ifStatement(borrowed, IRNode.block([retained]), null),
+					IRNode.assignment(target, managed)
+				]), null));
+			} else if (field.text) {
+				string name = "__btrc_native_length_" + field.name;
+				while (names.has(name)) { name = name + "_"; }
+				names.put(name, true);
+				var length = IRNode.variable(name);
+				strings.push(IRNode.variableDeclaration("size_t", name, IRNode.literal("0")));
+				var bounded = IRNode.binary(length, "<", IRNode.sizeofExpression(native));
+				var more = IRNode.binary(IRNode.dereference(IRNode.binary(native, "+", length)), "!=", IRNode.literal("0"));
+				strings.push(IRNode.whileStatement(IRNode.binary(bounded, "&&", more), IRNode.block([IRNode.assignment(length, IRNode.binary(length, "+", IRNode.literal("1")))])));
+				strings.push(IRNode.assignment(target, IRNode.call("__btrc_string_alloc", [IRNode.cast("int", length)])));
+				strings.push(IRNode.expressionStatement(IRNode.call("memcpy", [target, native, length])));
+			} else {
+				copied.push(IRNode.assignment(target, native));
+			}
+		}
+		copied.extend(strings);
+		var success = IRNode.binary(IRNode.fieldAccess(owner, "status", true), "==", IRNode.literal("0"));
+		return IRNode.ifStatement(IRNode.binary(success, "&&", IRNode.fieldAccess(owner, "sizeValid", true)), IRNode.block(copied), null);
+	}
+
+	private void nativeResourceOutput(Node declaration, string calleeName, FeNativeOwnedOutput output, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
 		Vector<string> names = [];
 		for stem in ["owner", "value", "size"] {
 			string name = "__btrc_native_output_" + stem;
 			while (parameterNames.has(name) || names.contains(name)) { name = name + "_"; }
 			names.push(name);
 		}
+		FeNativeSizedResourceOutput? sized = output.sizedResource;
+		FeNativeRecordProperty? record = sized == null ? null : sized.recordProperty;
+		string storage = record == null ? output.resource : record.record;
 		var valueType = Node(); valueType.kind = NK_TYPE_EXPR; valueType.base = output.resource; valueType.isNullable = true; valueType.pointerDepth = 1;
 		Vector<IRNode> noArguments = [];
 		IRNode ownerSlot = IRNode.variableDeclaration(self.cTypes.lower(declaration.returnType), names.get(0), IRNode.call(output.resultName + "_new", noArguments));
-		IRNode valueSlot = IRNode.variableDeclaration(output.resource, names.get(1), IRNode.literal("NULL"));
-		IRNode sizeSlot = IRNode.variableDeclaration(self.cTypes.lower(sized.sizeType), names.get(2), IRNode.sizeofType(output.resource));
+		var initial = record == null ? IRNode.literal("NULL") : IRNode.initializerList([IRNode.literal("0")]);
+		IRNode valueSlot = IRNode.variableDeclaration(storage, names.get(1), initial);
 		IRNode owner = IRNode.variable(names.get(0)); IRNode value = IRNode.variable(names.get(1)); IRNode size = IRNode.variable(names.get(2));
-		statements.extend([
-			ownerSlot, self.boundary.protectSlot(ownerSlot, self.managedValues.runtimeType(declaration.returnType)),
-			valueSlot, self.boundary.protectSlot(valueSlot, self.managedValues.runtimeType(valueType)), sizeSlot
-		]);
+		statements.extend([ownerSlot, self.boundary.protectSlot(ownerSlot, self.managedValues.runtimeType(declaration.returnType)), valueSlot]);
+		if (record == null) { statements.push(self.boundary.protectSlot(valueSlot, self.managedValues.runtimeType(valueType))); }
+		/* A typed slot uses the SDK typedef directly. Only an erased
+		 * storage contract carries a separate size parameter. */
+		string callee = calleeName;
 		Vector<IRNode> nativeArguments = [];
-		int visible = 0;
-		for index in range(arguments.length + 2) {
-			if (index == output.parameterIndex) { nativeArguments.push(IRNode.cast("void*", IRNode.addressOf(value))); }
-			else if (index == sized.sizeIndex) { nativeArguments.push(IRNode.cast(self.cTypes.lower(sized.sizeType) + "*", IRNode.addressOf(size))); }
-			else { nativeArguments.push(arguments.get(visible)); visible++; }
+		if (sized == null) {
+			nativeArguments.extend(arguments);
+			nativeArguments.insert(output.parameterIndex, IRNode.addressOf(value));
+		} else {
+			callee = sized.nativeFunction;
+			string sizeType = self.cTypes.lower(sized.sizeType);
+			statements.push(IRNode.variableDeclaration(sizeType, names.get(2), IRNode.sizeofType(storage)));
+			int visible = 0;
+			for index in range(arguments.length + (record == null ? 2 : 3)) {
+				if (index == output.parameterIndex) { nativeArguments.push(IRNode.cast("void*", IRNode.addressOf(value))); }
+				else if (index == sized.sizeIndex) { nativeArguments.push(IRNode.cast(sizeType + "*", IRNode.addressOf(size))); }
+				else if (record != null && index == record.selectorIndex) { nativeArguments.push(IRNode.variable(record.selector)); }
+				else { nativeArguments.push(arguments.get(visible)); visible++; }
+			}
 		}
-		statements.extend([
-			IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(sized.nativeFunction, nativeArguments), self.cTypes.lower(output.statusType))),
-			IRNode.assignment(IRNode.fieldAccess(owner, "size", true), size),
-			IRNode.assignment(IRNode.fieldAccess(owner, "sizeValid", true), IRNode.binary(size, "==", IRNode.sizeofType(output.resource))),
-			IRNode.assignment(IRNode.fieldAccess(owner, "value", true), IRNode.cast(self.cTypes.lower(valueType), value)),
-			IRNode.assignment(value, IRNode.literal("NULL"))
-		]);
+		statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "status", true), self.boundary.nativeValue(IRNode.call(callee, nativeArguments), self.cTypes.lower(output.statusType))));
+		if (sized != null) {
+			statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "size", true), size));
+			statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "sizeValid", true), IRNode.binary(size, "==", IRNode.sizeofType(storage))));
+		}
+		if (record != null) {
+			statements.push(self.nativePropertyFields(record, owner, value, parameterNames));
+		} else {
+			/* Adopt a non-null claim on every status. Until this transfer the
+			 * protected slot owns any claim written before a reentrant throw. */
+			statements.push(IRNode.assignment(IRNode.fieldAccess(owner, "value", true), IRNode.cast(self.cTypes.lower(valueType), value)));
+			statements.push(IRNode.assignment(value, IRNode.literal("NULL")));
+		}
 		for (int index = releases.length - 1; index >= 0; index--) { statements.extend(releases.get(index)); }
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(owner));
 	}

@@ -2,11 +2,9 @@
 //! `selected` prop and runs the `command`, if any, with the row's `index`
 //! and `row` text.
 //!
-//! Short native lists mount borderless platform buttons; long native lists
-//! (`> 64` rows) automatically mount through `RecycledViewList` (`NSTableView`
-//! on macOS, `UICollectionView` on iOS, first-party ring elsewhere) so native
-//! control count stays O(visible). Themed mode virtualizes long lists to the
-//! visible row window plus overscan so 100,000 rows build only the rows in view.
+//! Native lists use the platform recycler when available and a native
+//! scroll view with pooled controls otherwise. A list mounted before its
+//! data arrives keeps the same viewport and controls as it grows.
 //!
 //! @example
 //!     import Library.UI.Declarative.UIPrefab;
@@ -18,26 +16,42 @@
 //!     	return props.integer("selected") == 1 ? 0 : 1;
 //!     }
 
+import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Data.JSON;
+import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.UI.Declarative.PrefabCollection;
+import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
 import Library.UI.Declarative.UIBindings;
-import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.PrefabWindow;
 import Library.UI.Declarative.UIPrefab;
 import Library.UI.Interaction.AccessibleElements;
 import Library.UI.Layout;
 import Library.UI.Native;
 import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.App;
 import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IMaterialView;
 import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.IView;
+import Library.UI.Native.MaterialView;
+import Library.UI.Native.Menu;
+import Library.UI.Native.Popover;
 import Library.UI.Native.RecycledViewList;
+import Library.UI.Native.ViewportMetrics;
 import Library.UI.Prefabs.PrefabSupport;
 import Library.UI.Render.UIRenderCommandBuffer;
 import Library.UI.Theme.ThemeTokens;
-
-/// Row count above which `ListPrefab` and `ThemedList` switch to virtualized windowing.
-const int LIST_VIRTUALIZE_THRESHOLD = 64;
 
 /// The `List` prefab.
 class ListPrefab implements IUIPrefab {
@@ -57,22 +71,18 @@ class ListPrefab implements IUIPrefab {
 		return schema;
 	}
 
-	/// Mounts platform row controls, routing long lists (`> 64` rows) through `RecycledViewList`.
+	/// Mounts one recycled list, even when the rows arrive after the first frame.
 	///
 	/// @param props the use's props
 	/// @param bindings its commands
 	/// @param context the mount's lifetime
 	/// @returns the list view
 	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
-		if (props.list("rows").length > LIST_VIRTUALIZE_THRESHOLD) {
-			var adapter = ListRecycledRows(props, bindings, context.scope());
-			var list = RecycledViewList(adapter);
-			var observer = ListRecycledObserver(list, props);
-			context.track(observer);
-			context.stats().recordNativeControl();
-			return list.root();
-		}
-		return UIForEach(props.prop("rows").lists(), ListRowBuilder(props, bindings), 2.0).mount(context);
+		var rows = ListRecycledRows(props, bindings, context.scope());
+		var list = rows.mount();
+		context.track(rows);
+		context.stats().recordNativeControl();
+		return list.root();
 	}
 
 	/// The drawn list.
@@ -93,147 +103,602 @@ class ListPrefab implements IUIPrefab {
 	}
 }
 
-/// Reusable button activation handler for one recycled native row slot.
-class ListRecycledSlotAction implements IButtonAction {
-	private PrefabProps _props;
-	private PrefabBindings _bindings;
-	/// Currently bound logical row index, or -1 when unbound.
-	public int boundIndex = -1;
-	/// Button owned by this slot.
-	public IButton button;
+/// Prepared native actions. Each id belongs to a command, not its title.
+interface IListButtonItems {
+	/// Number of visible choices after filtering.
+	int count();
+	/// Stable identifier, including when titles match.
+	string itemId(int index);
+	/// Visible title and full accessible name, respectively.
+	string title(int index);
+	string accessibleName(int index);
+	/// Executed only for the same visible entry that accepted the press.
+	@ui void choose(int index);
+}
 
-	/// Binds a recycled slot button to `props` and `bindings`.
-	public ListRecycledSlotAction(IButton button, PrefabProps props, PrefabBindings bindings) {
-		self.button = button;
-		self._props = props;
-		self._bindings = bindings;
+/// Typed source for a single-selection list of native actions.
+interface IListActions extends IListButtonItems {
+	/// Position of this identifier after filtering or sorting, or -1 if
+	/// absent. Return RECYCLED_ROW_UNINDEXED to use local lookup instead.
+	int indexOfId(string id);
+	/// Current selection, or -1 when hidden or absent.
+	int selection();
+}
+
+/// A section can contain multiple independent groups of choices.
+interface IListButtonSection extends IListButtonItems {
+	/// Current checked state of this action.
+	bool selected(int index);
+	/// Optional hint for secondary gestures.
+	string toolTip(int index);
+}
+
+/// Receives native actions after the provider's event queue.
+interface IListSlotOwner {
+	@ui void choose(ListRecycledSlotAction action);
+}
+
+/// A slot owns one native action for its lifetime.
+class ListRecycledSlotAction implements IButtonAction {
+	private weak IListSlotOwner? _owner;
+	private weak IButton? _button;
+
+	/// The list owns the control. Its action never retains its sender.
+	public IButton button {
+		get {
+			var button = self._button;
+			if (button == null) { throw "The row button is closed"; }
+			return button;
+		}
+	}
+	/// Current row or -1 when the slot is free.
+	public int index = -1;
+	/// Original identity, retained until this control leaves the viewport.
+	public string id = "";
+
+	/// Creates a permanent target for one pooled control.
+	public ListRecycledSlotAction(IButton button, IListSlotOwner owner) {
+		self._button = button;
+		self._owner = owner;
 	}
 
-	/// Selects the currently bound row index when clicked.
+	/// A retained key may change ordinal without losing an admitted press.
+	public void bind(IListButtonItems items, int row, bool selected, string hint = "") {
+		string id = items.itemId(row);
+		var button = self.button;
+		if (self.index >= 0 && self.id != id) { button.cancelPendingActions(); }
+		self.index = row;
+		self.id = id;
+		button.setTitle(items.title(row));
+		string label = items.accessibleName(row);
+		button.setAccessibilityLabel(label);
+		button.setToolTip(hint.isEmpty() ? label : hint);
+		button.setSelected(selected);
+	}
+
+	/// Discard queued presses before another item inherits this view.
+	public void retire() {
+		self.index = -1;
+		self.id = "";
+		var button = self.button;
+		if (button.isOpen()) { button.cancelPendingActions(); }
+	}
+
+	/// Chooses the row only while it belongs to this slot.
 	@ui
 	public void invoke() {
-		if (self.boundIndex >= 0) { ListChoice.choose(self._props, self._bindings, self.boundIndex); }
+		var owner = self._owner;
+		if (owner != null) { owner.choose(self); }
 	}
 }
 
-/// `IRecycledRows` adapter backing long native `ListPrefab` lists with O(visible) recycled buttons.
-class ListRecycledRows implements IRecycledRows {
-	private PrefabProps _props;
-	private PrefabBindings _bindings;
+/// Native list shared by the declarative prefab and typed command sources.
+/// Keep the returned list for its host lifetime. Reload on order changes,
+/// and call syncSelection for an independent change of selection.
+class ListButtons implements IUniformRecycledRows, IRecycledRowIndex, IRecycledRowRefresh, IListSlotOwner {
+	private IListActions _source;
 	private CallbackScope _scope;
-	private Vector<ListRecycledSlotAction> _slots = [];
+	private weak RecycledViewList? _list;
+	private Map<IView, ListRecycledSlotAction> _slots = {};
 
-	/// Creates a recycled row adapter over `props` and `bindings`.
-	public ListRecycledRows(PrefabProps props, PrefabBindings bindings, CallbackScope scope) {
-		self._props = props;
-		self._bindings = bindings;
+	/// Each mounted button registers once in the owner's scope.
+	public ListButtons(IListActions source, CallbackScope scope) {
+		self._source = source;
 		self._scope = scope;
 	}
 
-	/// Total rows currently in the `rows` prop.
-	public int count() { return self._props.list("rows").length; }
+	/// Supply a scroll viewport to opt into indexed reordering and explicit
+	/// keyboard navigation. Otherwise use the provider's native table.
+	public RecycledViewList mount(IRecycledViewport? viewport = null) {
+		if (self._list != null) { throw "List rows already have a viewport"; }
+		var list = RecycledViewList(self, viewport);
+		self._list = list;
+		return list;
+	}
 
-	/// Single homogeneous row pool kind (`0`).
+	/// Number of logical rows.
+	public int count() { return self._source.count(); }
+
+	/// All rows share one pool and a single stride, including an empty list.
 	public int kind(int index) { return 0; }
+	public double height(int index) { return self.uniformHeight(); }
+	public double uniformHeight() { return ControlMetrics.minimumHitTarget(); }
 
-	/// Fixed row height in points (`28.0`).
-	public double height(int index) { return 28.0; }
+	/// Follow the logical action, even if its title changes.
+	public long long key(int index) { return (long long)Fnv1a64.text(self._source.itemId(index)); }
 
-	/// Stable row key.
-	public long long key(int index) { return (long long)index; }
+	/// Search by the previous binding before the control is retargeted.
+	public int locateRow(IView slot, long long key) { return self._source.indexOfId(self._slots.get(slot).id); }
 
-	/// Allocates one reusable borderless row button for the pool.
+	/// Creates a button and its binding once.
 	public IView create(int kind) {
 		var button = GUI.createButton("");
 		button.setBordered(false);
-		var action = ListRecycledSlotAction(button, self._props, self._bindings);
+		button.setCentered(false);
+		var action = ListRecycledSlotAction(button, self);
 		button.onAction(action, self._scope);
-		self._slots.push(action);
+		self._slots.put(button, action);
 		return button;
 	}
 
-	private ListRecycledSlotAction? slotFor(IView view) {
-		for (int i = 0; i < self._slots.length; i++) {
-			var s = self._slots.get(i);
-			if (s.button == view) { return s; }
-		}
-		return null;
-	}
-
-	/// Binds recycled button `slot` to row `index` in place with zero view allocations.
+	/// A native title can truncate without losing the full command name.
 	@ui
 	public void bind(IView slot, int kind, int index) {
-		var rows = self._props.list("rows");
-		if (index < 0 || index >= rows.length) { return; }
-		var action = self.slotFor(slot);
-		if (action == null) { return; }
-		string row = rows.get(index);
-		bool selected = self._props.integer("selected") == index;
-		action.boundIndex = index;
-		action.button.setTitle(selected ? f"✓ {row}" : row);
+		self._slots.get(slot).bind(self._source, index, index == self._source.selection());
 	}
 
-	/// Releases row binding for recycled button `slot`.
+	/// Follow an unchanged key to its new ordinal even on a structure-only
+	/// reload. An admitted button press still belongs to that same action.
+	@ui
+	public void refreshRow(IView slot, int kind, int index) { self.bind(slot, kind, index); }
+
+	/// Retire events before returning the slot to the free pool.
 	@ui
 	public void unbind(IView slot, int kind, int index) {
-		var action = self.slotFor(slot);
-		if (action != null) { action.boundIndex = -1; }
+		self._slots.get(slot).retire();
+	}
+
+	/// Keep model selection authoritative while a native button toggles.
+	@ui
+	public void choose(ListRecycledSlotAction action) {
+		var list = self._list;
+		int index = action.index;
+		if (list == null || !list.isOpen() || index < 0 || index >= self.count() || action.id != self._source.itemId(index)) { return; }
+		action.button.setSelected(index == self._source.selection());
+		self._source.choose(index);
+	}
+
+	/// Update only resident buttons whose state changed. No scrolling.
+	public void syncSelection() {
+		int index = self._source.selection();
+		for slot, action in self._slots {
+			if (action.index < 0) { continue; }
+			bool selected = action.index == index;
+			var button = action.button;
+			if (button.isOpen() && button.isSelected() != selected) { button.setSelected(selected); }
+		}
+	}
+
+	/// Return the mounted control for a logical index, or null offscreen.
+	public IButton? buttonAt(int index) {
+		var list = self._list;
+		return list == null ? null : list.buttonAt(index);
+	}
+
+	/// Move the cursor to the current search result, without selecting it.
+	public bool focusSelection() { return self.focus(Math.max(0, self._source.selection())); }
+
+	/// Reveal and focus one logical action.
+	public bool focus(int index) {
+		var list = self._list;
+		return list != null && list.focusButton(index);
+	}
+
+	/// Native list navigation and activation share the mounted row identity.
+	public bool handleKey(AppKeyboardEvent event) {
+		var list = self._list;
+		return list != null && list.handleButtonKey(event);
 	}
 }
 
-/// Reloads a `RecycledViewList` whenever `ListPrefab`'s `rows` or `selected` prop changes.
-class ListRecycledObserver implements IReactiveObserver, IUIDisposable {
-	private RecycledViewList? _list;
-	private StateCell<Vector<string>> _rowsCell;
-	private StateCell<int> _selectedCell;
-	private int _rowsSub = 0;
-	private int _selectedSub = 0;
+/// Physical controls for one section inside a larger native scroll view.
+/// The collection owns this host. The host never retains the collection.
+class ListSectionSlots implements IPrefabSource, IPrefabPlacement, IListSlotOwner {
+	private IListButtonSection _items;
+	private IContainer _parent;
+	private CallbackScope _scope;
+	private IRecycledSlotFocus? _focus;
+	private Vector<ListRecycledSlotAction> _actions = [];
+	public double left = 0.0;
+	public double top = 0.0;
+	public double pitch;
+	public long long generation = 0LL;
 
-	/// Subscribes `list` to `props`'s `rows` and `selected` cells.
-	public ListRecycledObserver(RecycledViewList list, PrefabProps props) {
-		self._list = list;
-		self._rowsCell = props.prop("rows").lists();
-		self._selectedCell = props.prop("selected").integers();
-		self._rowsSub = self._rowsCell.subscribe(self);
-		self._selectedSub = self._selectedCell.subscribe(self);
+	public ListSectionSlots(IListButtonSection items, IContainer parent, IScrollView scroll, CallbackScope scope, double pitch) {
+		self._items = items;
+		self._parent = parent;
+		self._focus = (IRecycledSlotFocus?)scroll;
+		self._scope = scope;
+		self.pitch = pitch;
 	}
 
-	/// Refreshes bound slots when the row list or selected index changes.
-	public void onStateChanged() {
-		var list = self._list;
-		if (list != null) { list.reload(true); }
+	/// Allocate once during layout, before scrolling into a partial row.
+	public void reserve(int capacity) {
+		self._actions.reserve(capacity);
+		while (self._actions.length < capacity) {
+			var button = GUI.createButton("");
+			var action = ListRecycledSlotAction(button, self);
+			button.onAction(action, self._scope);
+			button.setVisible(false);
+			self._parent.attach(button);
+			self._actions.push(action);
+		}
 	}
 
-	/// Unsubscribes reactive observers, closes the recycled list, and releases its reference.
-	public void dispose() {
-		if (self._rowsSub > 0) { self._rowsCell.unsubscribe(self._rowsSub); self._rowsSub = 0; }
-		if (self._selectedSub > 0) { self._selectedCell.unsubscribe(self._selectedSub); self._selectedSub = 0; }
-		var list = self._list;
-		self._list = null;
-		if (list != null) { (void)list.close(); }
+	public int count() { return self._items.count(); }
+	public long long key(int index) { return (long long)Fnv1a64.text(self._items.itemId(index)); }
+	public long long structure(long long previous, ChangeRanges out) {
+		if (previous != self.generation) { out.invalidate(); }
+		return self.generation;
+	}
+
+	/// Do not let keyboard focus follow a physical slot to a new item.
+	private bool releaseAction(ListRecycledSlotAction action) {
+		action.retire();
+		var focus = self._focus;
+		if (focus == null || !focus.hasSlotFocus(action.button) || focus.resignSlotFocus(action.button)) { return true; }
+		// Validation can defer focus transfer. A later layout retries it.
+		self.generation++;
+		return false;
+	}
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		var action = self._actions.get(slot);
+		if (action.index < 0 || action.id != self._items.itemId(index)) {
+			if (!self.releaseAction(action)) { return; }
+		}
+		action.bind(self._items, index, self._items.selected(index), self._items.toolTip(index));
+		var button = action.button;
+		button.arrange(self.left + x, self.top + y + 1.0, (double)geometry.width, self.pitch - 2.0);
+		button.setVisible(true);
+	}
+
+	public void hide(int slot) {
+		var action = self._actions.get(slot);
+		(void)self.releaseAction(action);
+		action.button.setVisible(false);
+	}
+
+	public IButton button(int slot) { return self._actions.get(slot).button; }
+
+	@ui
+	public void choose(ListRecycledSlotAction action) {
+		int index = action.index;
+		if (index < 0 || index >= self.count() || action.id != self._items.itemId(index)) { return; }
+		action.button.setSelected(self._items.selected(index));
+		self._items.choose(index);
 	}
 }
 
-/// Chooses a list row: sets the selection and runs the command.
-class ListChoice implements IUIAction {
+/// A compiled list of native actions that shares its parent's scroller.
+/// The parent owns clipping, scroll physics and control lifetime. No child
+/// scroll view intercepts a gesture crossing the section boundary.
+class ListButtonSection {
+	private PrefabTemplate _template;
+	private ListSectionSlots _slots;
+	private PrefabCollection? _rows = null;
+	private string _owner = "";
+	private long long _revision = -1LL;
+
+	/// Share this template among all sections with the same row pitch.
+	class PrefabTemplate compile(double pitch) {
+		if (pitch <= 2.0 || !Math.isFinite(pitch)) { throw "Invalid button row pitch"; }
+		return PrefabCompiler.compile(PrefabDefinition("ListButtonRow").height(pitch).slot("button", true).body(Parts.slot("button")));
+	}
+
+	/// Attach a section to an existing container in the scroll document.
+	public ListButtonSection(PrefabTemplate template, IListButtonSection items, IContainer parent, IScrollView scroll, CallbackScope scope) {
+		self._template = template;
+		self._slots = ListSectionSlots(items, parent, scroll, scope, template.definition.rowHeight);
+	}
+
+	/// Retire pending actions when a parent slot changes identity. Keep
+	/// the controls for reuse by the next document.
+	public void clear() {
+		var rows = self._rows;
+		if (rows != null && rows.window.first < rows.window.end) { rows.updateEmbedded(1.0, 0.0, 0.0, 0.0); }
+		self._owner = "";
+		self._revision = -1LL;
+	}
+
+	/// @param owner stable parent id, independent of list position
+	/// @param revision advance when identities, titles or selection change
+	/// @param x left edge in the containing view
+	/// @param y top in the containing view
+	/// @param width available width for each button
+	/// @param offset parent scroll offset relative to the containing view
+	/// @param height parent viewport height
+	public void update(string owner, long long revision, double x, double y, double width, double offset, double height) {
+		var slots = self._slots;
+		if (self._owner != owner) { self.clear(); }
+		int count = slots.count();
+		if (count == 0 || width <= 0.0 || height <= 0.0 || offset + height <= y || offset >= y + (double)count * slots.pitch) {
+			self.clear();
+			return;
+		}
+		if (self._revision != revision || slots.left != x || slots.top != y || self._owner != owner) {
+			self._owner = owner;
+			self._revision = revision;
+			slots.left = x;
+			slots.top = y;
+			slots.generation++;
+		}
+		var rows = self._rows;
+		int capacity = (int)Math.minDouble((double)count, Math.ceilDouble(height / slots.pitch) + 3.0);
+		if (rows == null || rows.capacity < capacity) {
+			slots.reserve(capacity);
+			var next = PrefabCollection(self._template, slots, capacity).positionWith(slots);
+			if (rows != null) { next.inheritSlots(rows); }
+			rows = next;
+			self._rows = next;
+		}
+		rows.updateEmbedded(width, height, offset, y);
+	}
+
+	/// Currently mounted button or null for a row outside the resident range.
+	public IButton? buttonAt(int index) {
+		var rows = self._rows;
+		if (rows == null) { return null; }
+		int slot = rows.slot(index);
+		return slot < 0 ? null : self._slots.button(slot);
+	}
+}
+
+/// Keep a single pool of native actions across independent presentations.
+/// Release the old model and retire its buttons before running its command.
+class ListPickerRows implements IListActions {
+	private weak Popover? _popover;
+	public IListActions? source = null;
+
+	public ListPickerRows(Popover popover) { self._popover = popover; }
+	public int count() { var data = self.source; return data == null ? 0 : data.count(); }
+	public string itemId(int index) { var data = self.source; return data == null ? "" : data.itemId(index); }
+	public int indexOfId(string id) { var data = self.source; return data == null ? -1 : data.indexOfId(id); }
+	public string title(int index) { var data = self.source; return data == null ? "" : data.title(index); }
+	public string accessibleName(int index) { var data = self.source; return data == null ? "" : data.accessibleName(index); }
+	public int selection() { var data = self.source; return data == null ? -1 : data.selection(); }
+
+	@ui
+	public void choose(int index) {
+		var popover = self._popover;
+		var data = self.source;
+		if (popover == null || data == null || !popover.isVisible()) { return; }
+		popover.dismiss();
+		data.choose(index);
+	}
+}
+
+/// A window-local alternative to an oversized menu. Attach once above the
+/// content and forward host resizes and keyboard events while it is visible.
+/// The owner closes the controls with the parent after detaching its root.
+class ListPicker implements IButtonAction, IPopoverHandler {
+	private Popover _popover;
+	private ListPickerRows _rows;
+	private ILabel _heading;
+	private IButton _cancel;
+	private IMaterialView? _material = null;
+	private ScrollViewViewport _viewport;
+	private RecycledViewList _list;
+	private weak IPopoverHandler? _loading;
+	private double _width = 0.0;
+	private double _height = 0.0;
+
+	/// A short list can share a native menu with its surrounding commands.
+	class bool fitsMenu(int count, double hostHeight) {
+		return count * ControlMetrics.minimumHitTarget() <= hostHeight * 0.5;
+	}
+
+	/// Populate the reserved interval [firstId, endId) or offer one command
+	/// that opens this source in a picker. Nothing is silently truncated.
+	class void addChoices(Menu parent, string heading, IListActions choices, double hostHeight,
+		int firstId, int endId, int pickerId, bool nested = true) {
+		int count = choices.count();
+		if (count <= 0) { parent.add(pickerId, heading, false); return; }
+		if (count > endId - firstId || !ListPicker.fitsMenu(count, hostHeight)) {
+			parent.add(pickerId, f"{heading}…");
+			return;
+		}
+		var menu = nested ? Menu(heading) : parent;
+		int selected = choices.selection();
+		for (int i = 0; i < count; i++) { menu.add(firstId + i, choices.title(i), true, selected == i); }
+		if (nested) { parent.addSubmenu(menu); }
+	}
+
+	/// The parent owns the overlay, the scope owns all input registrations.
+	public ListPicker(IContainer parent, CallbackScope owner, string cancelTitle) {
+		var pop = Popover(owner);
+		parent.attach(pop.overlay());
+		self._popover = pop;
+		var card = pop.card();
+		var material = MaterialView.tryCreate(MATERIAL_VIEW_POPOVER);
+		if (material != null) {
+			card.attach(material);
+			self._material = material;
+			pop.setStyle(RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 0));
+		}
+		self._heading = GUI.createLabel("");
+		card.attach(self._heading);
+		self._cancel = GUI.createButton(cancelTitle);
+		card.attach(self._cancel);
+		self._rows = ListPickerRows(pop);
+		self._viewport = ScrollViewViewport();
+		self._list = ListButtons(self._rows, owner).mount(self._viewport);
+		owner.track(self._list);
+		card.attach(self._list.root());
+		self._cancel.onAction(self, owner);
+		pop.onDismissed(self, owner);
+	}
+
+	/// Reveal the selected item without visiting preceding items.
+	public void show(string heading, IListActions choices, double width, double height) {
+		self.dismiss();
+		if (choices.count() == 0 || !self._list.isOpen()) { return; }
+		self.present(heading, choices, width, height);
+	}
+
+	/// Display a cancellable status immediately, before choices are ready.
+	/// Dismissal or replacement reports cancellation to the pending owner.
+	public void showPending(string message, IPopoverHandler owner, double width, double height) {
+		self.dismiss();
+		if (!self._list.isOpen()) { return; }
+		self._loading = owner;
+		self.present(message, null, width, height);
+	}
+
+	/// Resolve the active presentation in place. Pass no choices to show an
+	/// empty state or an error. The owner guards its own request generation.
+	public void finishPending(IPopoverHandler owner, string heading, IListActions? choices = null) {
+		if (self._loading != owner || !self.isVisible() || !self._list.isOpen()) { return; }
+		self._loading = null;
+		self.present(heading, choices, self._width, self._height);
+	}
+
+	private void present(string heading, IListActions? choices, double width, double height) {
+		self._heading.setText(heading);
+		int count = choices == null ? 0 : choices.count();
+		self._list.root().setVisible(count > 0);
+		self.place(width, height, count);
+		if (choices == null || count == 0) { return; }
+		self._rows.source = choices;
+		int index = Math.clamp(choices.selection(), 0, count - 1);
+		self._viewport.replaceRows(0.0, index);
+		(void)self._list.focusButton(index);
+	}
+
+	/// Resizing keeps the current list, focused action and scroll position.
+	public void resize(double width, double height) {
+		if (self.isVisible()) { self.place(width, height, self._rows.count()); }
+	}
+
+	private void place(double width, double height, int count) {
+		self._width = width;
+		self._height = height;
+		double row = ControlMetrics.minimumHitTarget();
+		double pad = 10.0;
+		double header = Math.maxDouble(row, self._cancel.fittingHeight()) + pad;
+		double w = Math.clampDouble(width - 4.0 * pad, 4.0 * pad, 400.0);
+		double h = count == 0 ? header + pad : header + 2.0 * pad + Math.maxDouble(row, Math.minDouble(count * row, height * 0.6));
+		self._popover.setHostSize(width, height);
+		self._popover.setSize(w, h);
+		self._popover.showAt(width * 0.5, (height - h) * 0.5, 0.0, 0.0, POPOVER_BOTTOM, 0.0);
+		var material = self._material;
+		if (material != null) { material.arrange(0.0, 0.0, w, h); }
+		double inner = w - 2.0 * pad;
+		double button = Math.minDouble(inner, Math.maxDouble(row, self._cancel.fittingWidth()));
+		self._cancel.arrange(w - button - pad, pad, button, header - pad);
+		self._heading.arrange(pad, pad, Math.maxDouble(0.0, inner - button - pad), header - pad);
+		if (count > 0) { self._list.arrange(pad, pad + header, inner, h - header - 2.0 * pad); }
+	}
+
+	/// Dismiss on Escape. Native actions own navigation and activation.
+	public bool handleKey(AppKeyboardEvent event) {
+		return self.isVisible() && (self._popover.handleKey(event) || self._list.handleButtonKey(event));
+	}
+
+	/// The model is live only while the overlay is visible.
+	public bool isVisible() { return self._popover.isVisible(); }
+	public void dismiss() { self._popover.dismiss(); }
+	@ui
+	public void invoke() { self.dismiss(); }
+	@ui
+	public void popoverDismissed() {
+		var loading = self._loading;
+		self._loading = null;
+		if (self._cancel.isOpen()) { self._cancel.cancelPendingActions(); }
+		self._rows.source = null;
+		self._viewport.replaceRows();
+		if (loading != null) { loading.popoverDismissed(); }
+	}
+}
+
+/// Subscribe once to the declarative title and selection cells. The same
+/// native bindings serve lists backed directly by application models.
+class ListRecycledRows implements IListActions, IReactiveObserver, IUIDisposable {
 	private PrefabProps _props;
 	private PrefabBindings _bindings;
-	private int _index;
+	private StateCell<Vector<string>> _rows;
+	private StateCell<int> _selected;
+	private int _rowsSub = 0;
+	private int _selectedSub = 0;
+	private long long _generation;
+	private RecycledViewList? _list;
+	private CallbackScope _scope;
+	private weak ListButtons? _buttons;
 
-	/// The choice of row `index`.
-	///
-	/// @param props the use's props
-	/// @param bindings its commands
-	/// @param index the row
-	public ListChoice(PrefabProps props, PrefabBindings bindings, int index) {
+	/// Reads the two cells directly during recycling.
+	public ListRecycledRows(PrefabProps props, PrefabBindings bindings, CallbackScope scope) {
 		self._props = props;
 		self._bindings = bindings;
-		self._index = index;
+		self._rows = props.prop("rows").lists();
+		self._selected = props.prop("selected").integers();
+		self._generation = self._rows.generation();
+		self._scope = scope;
 	}
 
-	/// Chooses the row.
-	public void invoke() { ListChoice.choose(self._props, self._bindings, self._index); }
+	/// Opens the viewport and subscribes once.
+	public RecycledViewList mount() {
+		if (self._list != null) { throw "List rows already have a viewport"; }
+		var buttons = ListButtons(self, self._scope);
+		self._buttons = buttons;
+		var list = buttons.mount();
+		self._list = list;
+		self._rowsSub = self._rows.subscribe(self);
+		self._selectedSub = self._selected.subscribe(self);
+		return list;
+	}
 
+	/// Text-only props follow their titles. Identical titles can still
+	/// be chosen independently by their current row position.
+	public int count() { return self._rows.peek().length; }
+	public string title(int index) { return self._rows.peek().get(index); }
+	public string itemId(int index) { return self.title(index); }
+	public string accessibleName(int index) { return self.title(index); }
+	public int indexOfId(string id) { return RECYCLED_ROW_UNINDEXED; }
+	public int selection() { return self._selected.peek(); }
+
+	/// Only the displayed revision may publish a choice.
+	@ui
+	public void choose(int index) {
+		if (self._list != null && self._generation == self._rows.generation()) { ListChoice.choose(self._props, self._bindings, index); }
+	}
+
+	/// A selection change never reloads the table or moves the scroll anchor.
+	public void onStateChanged() {
+		var list = self._list;
+		if (list == null) { return; }
+		if (self._generation != self._rows.generation()) {
+			self._generation = self._rows.generation();
+			list.reload(true);
+		} else {
+			var buttons = self._buttons;
+			if (buttons != null) { buttons.syncSelection(); }
+		}
+	}
+
+	/// Stops both subscriptions and releases the native list and its targets.
+	public void dispose() {
+		var list = self._list;
+		if (list == null) { return; }
+		self._list = null;
+		self._buttons = null;
+		self._rows.unsubscribe(self._rowsSub);
+		self._selected.unsubscribe(self._selectedSub);
+		(void)list.close();
+	}
+}
+
+/// Shared native and themed row command.
+class ListChoice {
 	/// Selects row `index` and runs the command with its `index` and `row`.
 	///
 	/// @param props the use's props
@@ -243,73 +708,31 @@ class ListChoice implements IUIAction {
 	class bool choose(PrefabProps props, PrefabBindings bindings, int index) {
 		Vector<string> rows = props.list("rows");
 		if (index < 0 || index >= rows.length) { return false; }
+		string row = rows.get(index);
 		props.setInt("selected", index);
+		string command = props.text("command");
+		if (command.isEmpty()) { return true; }
 		var args = JSONValue.makeObject();
 		args.set("index", JSONValue.makeInt(index));
-		args.set("row", JSONValue.makeString(rows.get(index)));
-		bindings.run(props.text("command"), args);
+		args.set("row", JSONValue.makeString(row));
+		bindings.run(command, args);
 		return true;
 	}
 }
 
-/// A row's title with a check mark while it is selected.
-class ListRowTitle implements IStringProvider {
-	private PrefabProps _props;
-	private string _row;
-	private int _index;
-
-	/// The title of row `index`.
-	///
-	/// @param props the use's props
-	/// @param row the row's text
-	/// @param index the row
-	public ListRowTitle(PrefabProps props, string row, int index) {
-		self._props = props;
-		self._row = row;
-		self._index = index;
-	}
-
-	/// The row, after a check mark when selected.
-	///
-	/// @returns the title
-	public string get() { return self._props.integer("selected") == self._index ? f"✓ {self._row}" : self._row; }
-}
-
-/// Builds a native list's rows.
-class ListRowBuilder implements IUIStringItemBuilder {
-	private PrefabProps _props;
-	private PrefabBindings _bindings;
-
-	/// The builder for one use.
-	///
-	/// @param props the use's props
-	/// @param bindings its commands
-	public ListRowBuilder(PrefabProps props, PrefabBindings bindings) {
-		self._props = props;
-		self._bindings = bindings;
-	}
-
-	/// A borderless button choosing the row.
-	///
-	/// @param item the row
-	/// @param index its index
-	/// @returns the button
-	public IUINode build(string item, int index) { return UIButton(item, ListChoice(self._props, self._bindings, index)).bordered(false).titleFn(ListRowTitle(self._props, item, index)); }
-}
-
-/// A list drawn from theme tokens, virtualizing long row lists (`> 64` rows)
-/// to the visible window plus overscan.
+/// A themed list measured over the visible rows and a small margin.
 class ThemedList implements IThemedPrefab {
 	private PrefabProps _props;
 	private PrefabBindings _bindings;
 	private UIId _id = UIIds.none();
 	private ThemedPress _press = ThemedPress();
-	private int _rows = 0;
-	private int _firstRow = 0;
-	private int _endRow = 0;
+	private StateCell<Vector<string>> _items;
+	private PrefabWindow _window = PrefabWindow();
+	private long long _generation = -1LL;
 	private int _selected = -1;
 	private float _scrollOffset = 0.0f;
-	private float _viewportHeight = 400.0f;
+	private float _viewportHeight = 0.0f;
+	private float _frameHeight = 0.0f;
 	private float _rowStride = 26.0f;
 
 	/// A list for one use.
@@ -319,19 +742,20 @@ class ThemedList implements IThemedPrefab {
 	public ThemedList(PrefabProps props, PrefabBindings bindings) {
 		self._props = props;
 		self._bindings = bindings;
+		self._items = props.prop("rows").lists();
 	}
 
 	private UIId row(int index) { return UIIds.child(self._id, "row", index); }
 
 	/// First row index built in the latest `measure` frame.
-	public int firstBuiltRow { get { return self._firstRow; } }
+	public int firstBuiltRow { get { return self._window.first; } }
 
 	/// Number of rows built in the latest `measure` frame.
-	public int builtRowCount { get { return self._endRow - self._firstRow; } }
+	public int builtRowCount { get { return self._window.end - self._window.first; } }
 
 	/// Scrolls a long themed list vertically to `offset` logical points.
 	public void setScrollOffset(float offset) {
-		float contentH = (float)self._rows * self._rowStride;
+		float contentH = (float)self._items.peek().length * self._rowStride;
 		float maxOff = contentH - self._viewportHeight;
 		if (maxOff < 0.0f) { maxOff = 0.0f; }
 		float clamped = offset < 0.0f ? 0.0f : (offset > maxOff ? maxOff : offset);
@@ -343,50 +767,44 @@ class ThemedList implements IThemedPrefab {
 
 	/// Handles wheel/trackpad scrolling for long themed lists.
 	public bool scroll(AppScrollEvent event) {
-		if (self._rows <= LIST_VIRTUALIZE_THRESHOLD) { return false; }
 		float delta = event.precise ? (float)(-event.deltaY) : (float)(-event.deltaY * 40.0);
 		float before = self._scrollOffset;
 		self.setScrollOffset(self._scrollOffset + delta);
 		return self._scrollOffset != before;
 	}
 
-	/// A column of rows at least 24 points tall and 180 wide. Lists longer than
-	/// 64 rows build only the rows intersecting the viewport plus overscan.
-	///
-	/// @param layout the frame's arena
-	/// @param id the list's element
+	/// Build the visible rows and a margin. The first frame, a resize or
+	/// replacement data can use the whole viewport until the parent solves.
 	public void measure(UILayoutArena layout, UIId id) {
 		self._id = id;
 		self._press.layout = layout;
-		Vector<string> rows = self._props.list("rows");
-		self._rows = rows.length;
-		self._selected = self._props.integer("selected");
-		bool virtualize = rows.length > LIST_VIRTUALIZE_THRESHOLD;
-		if (virtualize) {
-			int prev = layout.find(id);
-			if (prev >= 0) {
-				float h = layout.box(prev).height;
-				if (h > 1.0f) { self._viewportHeight = h; }
-			}
-			self.setScrollOffset(self._scrollOffset);
-			int first = (int)(self._scrollOffset / self._rowStride) - 2;
-			if (first < 0) { first = 0; }
-			int visible = (int)(self._viewportHeight / self._rowStride) + 5;
-			int end = first + visible;
-			if (end > rows.length) { end = rows.length; }
-			self._firstRow = first;
-			self._endRow = end;
-			layout.open(id, UILayoutStyle.column().withPadding(4.0f).withGap(2.0f).withSize(UISizing.grow(180.0f), UISizing.grow()).withClip(true, true));
-			float shift = self._scrollOffset - (float)first * self._rowStride;
-			if (shift > 0.0f) { layout.scroll(0.0f, shift); }
-		} else {
-			self._firstRow = 0;
-			self._endRow = rows.length;
-			layout.open(id, UILayoutStyle.column().withPadding(4.0f).withGap(2.0f).withWidth(UISizing.grow(180.0f)));
+		var rows = self._items.get();
+		bool replaced = self._generation != self._items.generation();
+		if (replaced) {
+			self._press.held = UIIds.none();
+			self._generation = self._items.generation();
 		}
-		for (int index = self._firstRow; index < self._endRow; index++) {
+		self._selected = self._props.integer("selected");
+		float height = layout.viewportHeight;
+		if (!replaced && height == self._frameHeight) {
+			int previous = layout.find(id);
+			if (previous >= 0) { height = layout.box(previous).height; }
+		}
+		self._frameHeight = layout.viewportHeight;
+		// The last row ends one gap before the end of its stride.
+		float padding = 4.0f;
+		float gap = 2.0f;
+		float inset = 2.0f * padding - gap;
+		self._viewportHeight = height > inset ? height - inset : 0.0f;
+		self._window.select(rows.length, 1, self._rowStride, self._scrollOffset, self._viewportHeight, 2);
+		self._scrollOffset = (float)self._window.offset;
+		float full = (float)self._window.contentHeight + inset;
+		layout.open(id, UILayoutStyle.column().withPadding(padding).withGap(gap).withSize(UISizing.grow(180.0f), UISizing.grow(0.0f, full)).withClip(true, true));
+		float shift = self._scrollOffset - (float)self._window.first * self._rowStride;
+		if (shift > 0.0f) { layout.scroll(0.0f, shift); }
+		for (int index = self._window.first; index < self._window.end; index++) {
 			UIId row = self.row(index);
-			layout.open(row, UILayoutStyle.row().withPaddingSides(8.0f, 3.0f, 8.0f, 3.0f).withSize(UISizing.grow(), UISizing.fit(24.0f)).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+			layout.open(row, UILayoutStyle.row().withPaddingSides(8.0f, 3.0f, 8.0f, 3.0f).withSize(UISizing.grow(), UISizing.fixed(self._rowStride - gap)).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
 			layout.text(UIIds.child(row, "text"), rows.get(index), ThemedPaint.body());
 			layout.close();
 		}
@@ -402,16 +820,15 @@ class ThemedList implements IThemedPrefab {
 	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
 		BoundingBox box = layout.boxOf(self._id);
 		commands.rectangle(box, ThemedPaint.color(tokens, "surface.content"), ThemedPaint.radius(tokens), 0);
-		bool virtualize = self._rows > LIST_VIRTUALIZE_THRESHOLD;
-		if (virtualize) { commands.clipBegin(box); }
+		commands.clipBegin(box);
 		int selected = self._selected;
-		for (int index = self._firstRow; index < self._endRow; index++) {
+		for (int index = self._window.first; index < self._window.end; index++) {
 			UIId row = self.row(index);
 			if (index == selected) { commands.rectangle(layout.boxOf(row), ThemedPaint.color(tokens, "selection"), ThemedPaint.radius(tokens, "radius.small"), 1); }
 			else if (self._press.holds(row)) { commands.rectangle(layout.boxOf(row), ThemedPaint.color(tokens, "control.pressed"), ThemedPaint.radius(tokens, "radius.small"), 1); }
 			ThemedPaint.text(commands, layout, UIIds.child(row, "text"), tokens, "text.primary");
 		}
-		if (virtualize) { commands.clipEnd(); }
+		commands.clipEnd();
 		ThemedPaint.focusRing(commands, layout, self._id, box, tokens);
 	}
 
@@ -421,9 +838,10 @@ class ThemedList implements IThemedPrefab {
 	/// @param layout the solved arena
 	public void describe(AccessibilityTree tree, UILayoutArena layout) {
 		if (AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_LIST, self._props.text("title")) == null) { return; }
-		Vector<string> rows = self._props.list("rows");
+		if (self._generation != self._items.generation()) { return; }
+		var rows = self._items.peek();
 		int selected = self._props.integer("selected");
-		for (int index = self._firstRow; index < self._endRow && index < rows.length; index++) {
+		for (int index = self._window.first; index < self._window.end && index < rows.length; index++) {
 			var node = AccessibleElements.add(tree, layout, self.row(index), ACCESSIBLE_LIST_ITEM, rows.get(index), self._id);
 			if (node != null) { node.selected = index == selected; }
 		}
@@ -435,9 +853,11 @@ class ThemedList implements IThemedPrefab {
 	/// @param event the event
 	/// @returns true when the event is over the list
 	public bool pointer(UIId target, AppPointerEvent event) {
-		for (int index = self._firstRow; index < self._endRow; index++) {
-			if (self._press.track(target, event, self.row(index))) { self.choose(index); }
+		if (self._generation != self._items.generation()) { self._press.held = UIIds.none(); return false; }
+		for (int index = self._window.first; index < self._window.end; index++) {
+			if (self._press.track(target, event, self.row(index))) { return self.choose(index); }
 		}
+		if (event.action == APP_POINTER_RELEASED || event.action == APP_POINTER_CANCELLED) { self._press.held = UIIds.none(); }
 		return self._press.within(target, self._id);
 	}
 
@@ -463,8 +883,8 @@ class ThemedList implements IThemedPrefab {
 	/// @param action the action
 	/// @returns true when it chose one
 	public bool perform(long long key, AccessibleAction action) {
-		if (action != ACCESSIBLE_ACTION_PRESS) { return false; }
-		for (int index = self._firstRow; index < self._endRow; index++) {
+		if (action != ACCESSIBLE_ACTION_PRESS || self._generation != self._items.generation()) { return false; }
+		for (int index = self._window.first; index < self._window.end; index++) {
 			if (key == AccessibleElements.keyOf(self.row(index))) { return self.choose(index); }
 		}
 		return false;
@@ -476,7 +896,7 @@ class ThemedList implements IThemedPrefab {
 	/// @returns true when the row exists
 	public bool choose(int index) {
 		bool ok = ListChoice.choose(self._props, self._bindings, index);
-		if (ok && self._rows > LIST_VIRTUALIZE_THRESHOLD) {
+		if (ok && self._viewportHeight > 0.0f) {
 			float rowTop = (float)index * self._rowStride;
 			if (rowTop < self._scrollOffset) { self.setScrollOffset(rowTop); }
 			else if (rowTop + self._rowStride > self._scrollOffset + self._viewportHeight) {

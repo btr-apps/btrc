@@ -1,0 +1,164 @@
+import Library.Core.Bytes;
+import Library.Core.Bytes.MD5;
+import Library.Core.Collections.Array;
+import Library.Core.Math.Float;
+import Library.Media.Audio.AudioEncoder;
+import Library.Media.Audio.FlacDecoder;
+import Library.Media.Audio.FlacEncoder;
+import Library.Media.Audio.Mp3Encoder;
+import Library.Media.Audio.WavDecoder;
+import Library.Media.Audio.WavEncoder;
+
+bool sameBytes(Bytes a, Bytes b) {
+	if (a.length != b.length) { return false; }
+	for (int i = 0; i < a.length; i++) {
+		if (a.get(i) != b.get(i)) { return false; }
+	}
+	return true;
+}
+
+// Copy each borrowed packet before the next write, as a file sink does.
+Bytes encoded(IAudioEncoder encoder, Array<float> samples, int frames, bool split) {
+	var out = Bytes();
+	var placeholder = encoder.header();
+	out.appendBytes(placeholder);
+	int sizes[5] = {1, 17, 575, 2, 113};
+	int piece = 0;
+	int first = 0;
+	while (first < frames) {
+		int count = frames - first;
+		if (split && count > sizes[piece]) { count = sizes[piece]; }
+		out.appendBytes(encoder.feed(samples, first, count, 0.5f));
+		first += count;
+		piece = (piece + 1) % 5;
+	}
+	out.appendBytes(encoder.finish());
+	var header = encoder.header();
+	if (header.length != placeholder.length) { throw "Audio header changed size"; }
+	out.copyFrom(0, header, 0, header.length);
+	return out;
+}
+
+int lossless() {
+	var digest = MD5();
+	for (int i = 0; i < 8; i++) { digest.feed(Bytes.fromString("1234567890")); }
+	if (digest.finish().toHex() != "57edf4a22be3c955ac49da2e2107b67a") { return 1; }
+	if (MD5.digestBytes(Bytes.fromString("abc")).toHex() != "900150983cd24fb0d6963f7d28e17f72") { return 2; }
+	var digits = Bytes.fromString("123456789");
+	if (FlacEncoder.crc8(digits, 0, 9) != 0xf4 || FlacEncoder.crc16(digits, 0, 9) != 0xfee8) { return 3; }
+	// An empty stream has no audio frames and the MD5 of empty PCM.
+	var empty = FlacEncoder(48000, 1);
+	if (empty.finish().length != 0 || empty.header().slice(26, 42).toHex() != "d41d8cd98f00b204e9800998ecf8427e") { return 4; }
+	Array<float> data = Array(4103 * 3);
+	Array<float> stereo = Array(4103 * 2);
+	for (int i = 0; i < 4103; i++) {
+		data[3 * i] = (float)(i % 251 - 125) / 128.0f;
+		data[3 * i + 1] = (float)(i % 127 - 63) / 64.0f;
+		data[3 * i + 2] = 1.0f;
+		stereo[i * 2] = data[3 * i];
+		stereo[i * 2 + 1] = data[3 * i + 1];
+	}
+	var a = encoded(FlacEncoder(96000, 3, 24, true), data, 4103, true);
+	var b = encoded(FlacEncoder(96000, 2, 24, true), stereo, 4103, false);
+	if (!sameBytes(a, b) || a.readU32BE(0) != 0x664c6143u || a.readU16BE(42) != 0xfff8) { return 5; }
+	if ((a.readU64BE(18) & 68719476735ULL) != 4103ULL || (a.readU64BE(18) >> 44) != 96000ULL) { return 6; }
+	if (FlacEncoder.crc8(a, 42, 5) != a.get(47)) { return 7; }
+	Array<float> silence = Array(4096);
+	var mono = FlacEncoder(44100, 1, 16);
+	if (mono.feed(silence, 0, 4095).length != 0) { return 8; }
+	var packet = mono.feed(silence, 4095, 1);
+	if (packet.length != 11 || packet.get(6) != 0 || packet.readU16BE(9) != FlacEncoder.crc16(packet, 0, 9)) { return 9; }
+	if (mono.finish().length != 0 || mono.header().slice(26, 42).toHex() != MD5.digestBytes(Bytes.zeros(8192)).toHex()) { return 10; }
+	try { mono.feed(silence, 0, 1); return 11; } catch (string reason) {}
+	var info = FlacDecoder.inspect(a, stereo);
+	if (!info.crcValid || info.frameCount != 2LL || info.totalFrames != 4103LL || info.channels != 2) { return 19; }
+	if (stereo[0] < -0.488282f || stereo[0] > -0.488280f) { return 20; }
+	try { FlacDecoder.inspect(a, silence); return 21; } catch (string reason) {}
+	var header = a.slice(0, 42);
+	header.set(21, header.get(21) | 1);
+	if (FlacDecoder.header(header).totalFrames != 4294971399LL) { return 22; }
+	for (int i = 26; i < 42; i++) { header.set(i, 0); }
+	try { FlacDecoder.inspect(header); return 23; } catch (string reason) {}
+	a.set(a.length - 1, a.get(a.length - 1) ^ 1);
+	try { FlacDecoder.inspect(a); return 24; } catch (string reason) {}
+	FlacEncoder.validateDuration(68719476735LL);
+	try { FlacEncoder.validateDuration(68719476736LL); return 25; } catch (string reason) {}
+	var small = encoded(FlacEncoder(88200, 1, 16), silence, 1, false);
+	if (FlacDecoder.inspect(small).sampleRate != 88200) { return 26; }
+	return 0;
+}
+
+int lossy() {
+	Array<float> mono = Array(2305);
+	Array<float> stereo = Array(4610);
+	for (int i = 0; i < mono.length; i++) {
+		mono[i] = (float)(i % 97 - 48) / 48.0f;
+		stereo[2 * i] = mono[i];
+		stereo[2 * i + 1] = mono[i];
+	}
+	int rates[4] = {44100, 48000, 96000, 22050};
+	for (int i = 0; i < 4; i++) {
+		var writer = Mp3Encoder(rates[i], 1, 192, "Take");
+		int offset = writer.header().length;
+		var a = encoded(writer, mono, 2305, true);
+		var b = encoded(Mp3Encoder(rates[i], 2, 192, "Take"), stereo, 2305, false);
+		if (!sameBytes(a, b) || a.readU32BE(0) != 0x49443303u || a.readU16BE(offset) != 0xfffb) { return 12; }
+		int rate = rates[i] == 44100 ? 44100 : 48000;
+		int converted = (2305 * rate + rates[i] / 2) / rates[i];
+		int packets = (converted + 1151) / 1152 + 1;
+		if (a.length != offset + (packets * 144000 * 192) / rate) { return 13; }
+	}
+	var encoder = Mp3Encoder(48000, 2, 128, "Étude");
+	var header = encoder.header();
+	if (header.get(3) != 4 || header.get(20) != 3 || header.slice(21, header.length).toHex() != "c38974756465") { return 14; }
+	try { encoder.feed(stereo, 2305, 1); return 15; } catch (string reason) {}
+	if (encoder.feed(stereo, 0, 1151).length != 0 || encoder.feed(stereo, 1151, 1).length != 384) { return 16; }
+	if (encoder.finish().length != 384 || Mp3Encoder.bitrateFromIndex(9) != 128) { return 17; }
+	try { encoder.finish(); return 18; } catch (string reason) {}
+	return 0;
+}
+
+int wave() {
+	Array<float> source = Array(217);
+	for (int i = 0; i < source.length; i++) { source[i] = (float)(i % 23 - 11) / 4.0f; }
+	for (int depth = 16; depth <= 32; depth += 8) {
+		var split = encoded(WavEncoder(48000, 1, depth, true, 217LL), source, 217, true);
+		var single = encoded(WavEncoder(48000, 1, depth, true, 217LL), source, 217, false);
+		if (!sameBytes(split, single)) { return 27; }
+		var info = WavDecoder.inspectBytes(split);
+		if (info.frameCount != 217LL || info.dataOffset != 44LL || info.dataBytes != 217LL * (depth / 8)) { return 28; }
+		if (depth == 32 && (info.audioFormat != 3 || Float.fromBits(split.readU32LE(44)) != -1.375f)) { return 29; }
+	}
+	var header = WavEncoder(48000, 2, 24, false, 500000000LL).header();
+	var longClip = WavDecoder.inspectBytes(header, true);
+	if (longClip.dataBytes != 3000000000LL || longClip.frameCount != 500000000LL) { return 30; }
+	try { WavDecoder.inspectBytes(header); return 31; } catch (string reason) {}
+	var firstWide = WavEncoder(48000, 2, 32, false, 536870908LL).header();
+	if (firstWide.readU32BE(0) != 0x52463634u || firstWide.readU64LE(28) != 4294967264ULL) { return 32; }
+	var manyFrames = WavEncoder(96000, 2, 32, false, 9000000000LL).header();
+	var longInfo = WavDecoder.inspectBytes(manyFrames, true);
+	if (longInfo.dataOffset != 80LL || longInfo.frameCount != 9000000000LL || longInfo.dataBytes != 72000000000LL) { return 37; }
+	var zero = WavEncoder.recordingHeader(48000, 2, 0LL);
+	if (zero.readU32BE(0) != 0x52494646u || WavDecoder.inspectBytes(zero).dataOffset != longInfo.dataOffset) { return 38; }
+	manyFrames.set(36, 1);
+	try { WavDecoder.inspectBytes(manyFrames, true); return 39; } catch (string reason) {}
+	firstWide.set(12, 0);
+	try { WavDecoder.inspectBytes(firstWide, true); return 40; } catch (string reason) {}
+	try { WavEncoder.validateLayout(9223372036854775807LL, 2, 48000, 32); return 41; } catch (string reason) {}
+	var shortWrite = WavEncoder(44100, 1, 16, false, 2LL);
+	shortWrite.feed(source, 0, 1);
+	try { shortWrite.finish(); return 33; } catch (string reason) {}
+	try { shortWrite.feed(source, 1, 2); return 34; } catch (string reason) {}
+	shortWrite.feed(source, 1, 1);
+	if (shortWrite.finish().length != 0) { return 35; }
+	if (AudioSamples.resampledFrames(4410000000LL, 44100, 48000) != 4800000000LL ||
+		AudioSamples.resampledFrames(1LL, 96000, 22050) != 1LL ||
+		AudioSamples.cubic(0.0f, 1.0f, 2.0f, 3.0f, 0.5f) != 1.5f) { return 36; }
+	return 0;
+}
+
+int main() {
+	int result = wave();
+	if (result == 0) { result = lossless(); }
+	return result == 0 ? lossy() : result;
+}

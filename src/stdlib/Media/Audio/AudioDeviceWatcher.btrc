@@ -214,7 +214,7 @@ class AudioDeviceWakeSlot {
 /// The watcher makes one; programs use the watcher.
 class AudioDeviceWatchLoop implements INativeWorkerBody {
 	private IAudioDeviceWatchSource _source;
-	private ConcurrentQueue<AudioDeviceEvent> _events;
+	private ConcurrentQueue<AudioDeviceEvent>? _events = null;
 	private ConcurrentQueue<AudioDeviceInventory> _snapshots;
 	private ConcurrentQueue<AudioDeviceWakeSlot> _wakes;
 	private Atomic<bool> _stopping;
@@ -228,11 +228,12 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	private long long _nextListing = 0LL;
 
 	/// Makes the loop over `source`.
-	public AudioDeviceWatchLoop(IAudioDeviceWatchSource source) {
+	public AudioDeviceWatchLoop(IAudioDeviceWatchSource source, bool trackEvents = true, IAudioDeviceWatcherWake? wake = null) {
 		self._source = source;
-		self._events = new ConcurrentQueue<AudioDeviceEvent>(1024);
-		self._snapshots = new ConcurrentQueue<AudioDeviceInventory>(8);
-		self._wakes = new ConcurrentQueue<AudioDeviceWakeSlot>(8);
+		if (trackEvents) { self._events = new ConcurrentQueue<AudioDeviceEvent>(1024); }
+		self._snapshots = new ConcurrentQueue<AudioDeviceInventory>(1);
+		self._wakes = new ConcurrentQueue<AudioDeviceWakeSlot>(1);
+		self._wake = wake;
 		self._stopping.init(false);
 		self._overflowed.init(false);
 		self._listings.init(0);
@@ -246,9 +247,10 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// @returns 0
 	@blocking(io, threadWait)
 	public int workLoop() {
-		self.begin();
-		while (!self._stopping.load(MemoryOrder.ACQUIRE)) { self.step(50); }
-		self._source.unwatchChanges();
+		try {
+			self.begin();
+			while (!self._stopping.load(MemoryOrder.ACQUIRE)) { self.step(50); }
+		} finally { self.finish(); }
 		return 0;
 	}
 
@@ -262,6 +264,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// One non-sleeping turn for single-threaded hosts: checks for a pending
 	/// report without sleeping and lists when one arrived or a timer is due.
 	public void stepImmediate() {
+		if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
 		self.adoptWake();
 		bool due = self._reported ? self._source.awaitChange(0) : false;
 		if (!due && !MonotonicClock.before(self._nextListing)) { due = true; }
@@ -273,6 +276,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// came or a timer is due.
 	@blocking(io, threadWait)
 	public void step(int waitMillis) {
+		if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
 		self.adoptWake();
 		bool due = false;
 		if (self._reported) { due = self._source.awaitChange(waitMillis); }
@@ -281,18 +285,26 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 		if (!due) { return; }
 		/* One plug often brings several reports: let the burst finish, but
 		 * never for more than ten settle periods. */
-		for (int settled = 0; self._reported && waitMillis > 0 && settled < 10 && self._source.awaitChange(20); settled++) {}
+		for (int settled = 0; self._reported && waitMillis > 0 && settled < 10; settled++) {
+			if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
+			if (!self._source.awaitChange(20)) { break; }
+		}
 		self.list();
 	}
 
 	/// Asks the thread to finish its turn and stop. Any thread.
 	public void stop() { self._stopping.store(true, MemoryOrder.RELEASE); }
 
-	/// Stops the reports when the loop ran on the owner's thread.
-	public void finish() { self._source.unwatchChanges(); }
+	/// Stop reports on the thread that registered them, including on faults.
+	public void finish() {
+		self.stop();
+		self._wake = null;
+		if (self._reporting.load(MemoryOrder.ACQUIRE) != 0) { self._source.unwatchChanges(); }
+	}
 
 	/// Hands the thread a new wake, or null to clear it. Any thread.
 	public void offerWake(IAudioDeviceWatcherWake? wake) {
+		if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
 		var slot = AudioDeviceWakeSlot(wake);
 		while (!self._wakes.tryPush(slot)) { self._wakes.tryPop(); }
 	}
@@ -301,7 +313,9 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	///
 	/// @returns the event, or null when none is queued
 	public AudioDeviceEvent? takeEvent() {
-		var popped = self._events.tryPop();
+		var events = self._events;
+		if (events == null) { return null; }
+		var popped = events.tryPop();
 		if (popped.kind != CONCURRENT_QUEUE_READY) { return null; }
 		return popped.value();
 	}
@@ -310,13 +324,15 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	///
 	/// @returns the newest one, or `current` when none was published since
 	public AudioDeviceInventory takeSnapshot(AudioDeviceInventory current) {
-		AudioDeviceInventory newest = current;
-		for (int taken = 0; taken < 8; taken++) {
-			var popped = self._snapshots.tryPop();
-			if (popped.kind != CONCURRENT_QUEUE_READY) { break; }
-			newest = popped.value();
-		}
-		return newest;
+		var popped = self._snapshots.tryPop();
+		return popped.kind == CONCURRENT_QUEUE_READY ? popped.value() : current;
+	}
+
+	/// Drop undelivered events and the pending wake after the worker exits.
+	public void discardPending() {
+		var events = self._events;
+		if (events != null) { events.close(); }
+		self._wakes.tryPop();
 	}
 
 	/// Whether events were dropped since the last call, clearing the flag.
@@ -335,20 +351,26 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	public int reporting() { return self._reporting.load(MemoryOrder.ACQUIRE); }
 
 	private void adoptWake() {
-		for (int taken = 0; taken < 8; taken++) {
-			var popped = self._wakes.tryPop();
-			if (popped.kind != CONCURRENT_QUEUE_READY) { return; }
-			self._wake = popped.value().wake;
-		}
+		var popped = self._wakes.tryPop();
+		if (popped.kind != CONCURRENT_QUEUE_READY) { return; }
+		var wake = popped.value().wake;
+		self._wake = wake;
+		// A listener may attach after the first inventory was queued,
+		// without another hot-plug to wake it.
+		var events = self._events;
+		if (wake != null && (events == null ? self._snapshots.length > 0 : events.length > 0)) { wake.wake(); }
 	}
 
 	private void queue(AudioDeviceEvent event) {
-		if (!self._events.tryPush(event)) { self._overflowed.store(true, MemoryOrder.RELEASE); }
+		var events = self._events;
+		if (events != null && !events.tryPush(event)) { self._overflowed.store(true, MemoryOrder.RELEASE); }
 	}
 
 	private void list() {
+		if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
 		AudioDeviceInventoryResult listed = AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_FAILED);
 		try { listed = self._source.inventory(); } catch (string error) { listed = AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_FAILED, error); }
+		if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
 		if (!listed.succeeded()) {
 			self._failures.fetchAdd(1, MemoryOrder.ACQ_REL);
 			self._nextListing = MonotonicClock.deadlineAfter(1000LL);
@@ -361,7 +383,18 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 		AudioDeviceInventory previous = self._previous;
 		if (previous.generation() != 0ULL && next.generation() == previous.generation()) { return; }
 		self._previous = next;
-		while (!self._snapshots.tryPush(next)) { self._snapshots.tryPop(); }
+		// Only this worker publishes inventories. A single overflow can
+		// only have left an older generation in the slot.
+		if (!self._snapshots.tryPush(next)) {
+			self._snapshots.tryPop();
+			self._snapshots.tryPush(next);
+		}
+		if (self._events != null) { self.changes(previous, next); }
+		IAudioDeviceWatcherWake? wake = self._wake;
+		if (wake != null && !self._stopping.load(MemoryOrder.ACQUIRE)) { wake.wake(); }
+	}
+
+	private void changes(AudioDeviceInventory previous, AudioDeviceInventory next) {
 		if (previous.generation() != 0ULL) {
 			for (int index = 0; index < previous.length; index++) {
 				AudioDeviceDescriptor gone = previous.at(index);
@@ -376,8 +409,6 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 			}
 		}
 		self.queue(AudioDeviceEvent.ready(next));
-		IAudioDeviceWatcherWake? wake = self._wake;
-		if (wake != null) { wake.wake(); }
 	}
 
 	/// Returns the device identifier, or `""` when `device` is null.
@@ -412,9 +443,9 @@ class AudioDeviceWatcher {
 	///
 	/// @returns the watcher; `AUDIO_DEVICE_INVALID_ARGUMENT` for a null source;
 	/// `AUDIO_DEVICE_FAILED` when the thread cannot start
-	class AudioDeviceWatcherOpenResult open(IAudioDeviceWatchSource source) {
+	class AudioDeviceWatcherOpenResult open(IAudioDeviceWatchSource source, bool trackEvents = true, IAudioDeviceWatcherWake? wake = null) {
 		if (source == null) { return AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
-		var watcher = AudioDeviceWatcher(AudioDeviceWatchLoop(source));
+		var watcher = AudioDeviceWatcher(AudioDeviceWatchLoop(source, trackEvents, wake));
 		var started = watcher._worker.start(watcher._loop);
 		if (started == NATIVE_WORKER_STARTED) {
 			watcher._threaded = true;
@@ -446,7 +477,8 @@ class AudioDeviceWatcher {
 	/// Hands every queued event to `listener` on the calling thread, oldest
 	/// first. Never waits.
 	///
-	/// When more than 1024 events were waiting, the newer ones were dropped;
+	/// With trackEvents disabled, no events are queued. Otherwise, when
+	/// more than 1024 events were waiting, the newer ones were dropped;
 	/// the call then ends with
 	/// `onAudioInventoryReady` for the newest snapshot.
 	///
@@ -506,6 +538,8 @@ class AudioDeviceWatcher {
 		} else {
 			self._loop.finish();
 		}
+		self._latest = self._loop.takeSnapshot(self._latest);
+		self._loop.discardPending();
 		self._open = false;
 		return AUDIO_DEVICE_OK;
 	}
@@ -581,10 +615,13 @@ class AudioDevices {
 	/// provider; a listing after the provider closes fails and keeps the last
 	/// snapshot.
 	///
+	/// @param trackEvents pass false to read only latest(), skipping event
+	/// construction, inventory comparisons and the listener backlog
+	/// @param wake install before the first listing to hear every new generation
 	/// @returns the watcher; `AUDIO_DEVICE_INVALID_ARGUMENT` for a null or
 	/// closed provider; `AUDIO_DEVICE_FAILED` when the thread cannot start
-	class AudioDeviceWatcherOpenResult watch(IAudioDeviceProvider provider) {
+	class AudioDeviceWatcherOpenResult watch(IAudioDeviceProvider provider, bool trackEvents = true, IAudioDeviceWatcherWake? wake = null) {
 		if (provider == null || !provider.isOpen()) { return AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
-		return AudioDeviceWatcher.open(provider.watchSource());
+		return AudioDeviceWatcher.open(provider.watchSource(), trackEvents, wake);
 	}
 }

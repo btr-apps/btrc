@@ -37,7 +37,14 @@ interface IShimGPUView extends IGPUView {
 	void showThrough();
 }
 
-class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay {
+class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay, IGPUViewHost {
+	private weak IGPUViewContent? _content;
+
+	public void setSurfaceContent(IGPUViewContent content) {
+		if (self._content != null) { throw "GPU view already has content"; }
+		self._content = content;
+	}
+
 	private BtrcShimChildSurface* _childSurface = null;
 	private BtrcShimWindow* _childWindow = null;
 	private bool _childPlaced = false;
@@ -167,7 +174,12 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay 
 
 	public double fittingHeight() { self.requireOpen(); return 0.0; }
 
-	public void arrange(double x, double y, double width, double height) { self.requireOpen(); self.node().arrange(x, y, width, height); }
+	public void arrange(double x, double y, double width, double height) {
+		self.requireOpen();
+		self.node().arrange(x, y, width, height);
+		var content = self._content;
+		if (content != null) { content.surfaceArranged(width, height); }
+	}
 
 	public bool isVisible() { self.requireOpen(); return self.node().visible; }
 
@@ -509,6 +521,10 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay 
 		if (!self._closing) {
 			self.node().requireDetached();
 			self._closing = true;
+			var content = self._content;
+			self._content = null;
+			try { if (content != null) { content.surfaceClosing(); } }
+			catch (string error) { self._error = error; self._closeFailed = true; }
 			try {
 				self.node().cancelInput();
 				var renderer = self._renderer;

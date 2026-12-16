@@ -21,6 +21,7 @@ bool rejects(Bytes bytes, int maxPixels = 64000000) {
 void progressiveJPEG() {
 	var encoded = Bytes.fromHex("ffd8ffe000104a46494600010100000100010000ffdb0043000403030403030404040405050405070b07070606070e0a0a080b100e1111100e100f12141a16121318130f10161f17181b1b1d1d1d111620221f1c221a1c1d1cffc2000b08000d001701011100ffc40017000100030000000000000000000000000006050708ffdd00040002ffda00080101000000010ae3ffd06b1dffd1b333d7ffc4001810000301010000000000000000000000000004050203ffda00080101000105025660acc3ffd05a60aa983fffd1e99c248d1b6ddbd7ffc400221000000503040300000000000000000000000103113102041210132132415161ffda0008010100063f028103ffd08d3fffd1b8b9c72d94ea5318762715928a1a76a67c214756fbee3c8fffc4001a100002030101000000000000000000000000110121314151ffda0008010100013f21cce67fffd0acd73fffd1f4df8d647cc2dab0ca1451eb497d62c3ffda00080101000000103fffd07fffd1ff00ffc4001e100100030001050100000000000000000001001121f131415161a1b1ffda0008010100013f10e3a71d3fffd0cfe9e276ff0093ffd1fce1de24eb174d5f463b273ba4d2024e802c82d3ffd9");
 	if (encoded == null) { throw "Bad progressive fixture"; }
+	Expect.isTrue(JPEG.decodeRegion(encoded, 17, 8, 6, 5).diff(JPEG.decode(encoded).crop(17, 8, 6, 5)).exact());
 	var dct = JPEG.decodeDctBlocks(encoded);
 	Expect.intEq(dct.width, 23);
 	Expect.intEq(dct.height, 13);
@@ -70,6 +71,7 @@ void subsampledJPEG() {
 	if (encoded == null || expected == null) { throw "Bad subsampled JPEG fixture"; }
 	var image = JPEG.decode(encoded);
 	Expect.isTrue(image.width == 7 && image.height == 5);
+	Expect.isTrue(JPEG.decodeRegion(encoded, 3, 1, 4, 4).diff(image.crop(3, 1, 4, 4)).exact());
 	Expect.isTrue(Bytes.fromRaw((char*)image.data, 140) == expected);
 
 	// JFIF explicitly selects YCbCr even with component identifiers "RGB".
@@ -90,6 +92,9 @@ void arithmeticJPEG() {
 	if (sequential == null || progressive == null) { throw "Bad arithmetic JPEG fixture"; }
 	var image = JPEG.decode(sequential);
 	Expect.isTrue(image.diff(JPEG.decode(progressive)).exact());
+	var corner = image.crop(16, 8, 3, 1);
+	Expect.isTrue(JPEG.decodeRegion(sequential, 16, 8, 3, 1).diff(corner).exact());
+	Expect.isTrue(JPEG.decodeRegion(progressive, 16, 8, 3, 1).diff(corner).exact());
 	Expect.intEq(image.width, 19);
 	Expect.intEq(image.height, 9);
 	Expect.isTrue(Math.abs(image.pixel(0, 0).red - 3) <= 1);
@@ -163,7 +168,44 @@ void parallelAndHalfJPEG() {
 	Expect.isTrue(halfParallel.pixel(123, 77).red == half.pixel(123, 77).red && halfParallel.pixel(319, 239).blue == half.pixel(319, 239).blue, "parallel half size differs");
 }
 
+void bandEncoding() {
+	var source = Image(27, 29);
+	for (int y = 0; y < source.height; y++) {
+		for (int x = 0; x < source.width; x++) { source.setRGBA(x, y, x * 7, y * 8, x ^ y); }
+	}
+	var reference = JPEG.encode(source, 89, 3);
+	var band = Image(source.width, 17);
+	Vector<int> lengths = [3, 15, 1, 10];
+	var writer = JPEG.beginEncode(source.width, source.height, 89, 3);
+	bool refused = false;
+	try { writer.finish(); } catch (string error) { refused = true; }
+	Expect.isTrue(refused);
+	refused = false;
+	try { writer.appendRows(band, 1, 2147483647); } catch (string error) { refused = true; }
+	Expect.isTrue(refused);
+	int first = 0;
+	for count in lengths {
+		Expect.isTrue(band.copyRectFrom(source, 0, first, source.width, count, 0, 1));
+		writer.appendRows(band, 1, count);
+		band.fill(RGBA(255, 0, 0));
+		first += count;
+	}
+	Expect.isTrue(writer.finish().equals(reference));
+	writer.close();
+	writer.close();
+	refused = false;
+	try { writer.appendRows(band, 0, 1); } catch (string error) { refused = true; }
+	Expect.isTrue(refused);
+	var cancelled = JPEG.beginEncode(source.width, source.height);
+	cancelled.appendRows(source, 0, 5);
+	cancelled.close();
+	refused = false;
+	try { cancelled.finish(); } catch (string error) { refused = true; }
+	Expect.isTrue(refused);
+}
+
 int main() {
+	bandEncoding();
 	parallelAndHalfJPEG();
 	arithmeticJPEG();
 	subsampledJPEG();

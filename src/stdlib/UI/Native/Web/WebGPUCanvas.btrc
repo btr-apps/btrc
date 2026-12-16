@@ -80,7 +80,14 @@ interface IWebGPUCanvas extends IGPUView {
 /// The provider's host build, which the test suite runs against an in-memory
 /// DOM, has no canvas to present on: there the view renders into an
 /// offscreen texture on the host's device.
-class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay {
+class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay, IGPUViewHost {
+	private weak IGPUViewContent? _content;
+
+	public void setSurfaceContent(IGPUViewContent content) {
+		if (self._content != null) { throw "GPU view already has content"; }
+		self._content = content;
+	}
+
 	private GPUDevice? _device = null;
 	private GPUTexture2D? _target = null;
 	private GPUSurfaceRenderer? _renderer = null;
@@ -234,6 +241,8 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay 
 		if (self._webGPUReady && (pxWidth != self._targetWidth || pxHeight != self._targetHeight)) {
 			self.ensureRenderer(pxWidth, pxHeight);
 		}
+		var content = self._content;
+		if (content != null) { content.surfaceArranged(width, height); }
 	}
 
 	/// Opens what the view presents with: a WebGPU device and a renderer on
@@ -464,6 +473,10 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay 
 
 	/// Closes the renderer, the pipelines made through the view and the device, then the `<canvas>` element.
 	public void closeSubtree() {
+		var content = self._content;
+		self._content = null;
+		try { if (content != null) { content.surfaceClosing(); } }
+		catch (string error) { self._error = error; }
 		self._work.cancel();
 		self.releaseTargetAndRenderer();
 		for pipeline in self._pipelines {

@@ -2,9 +2,9 @@
  * in src/runtime/core/cycles.c.
  *
  * Compiles with BTRC_ARC_CHECKS=1 and proves over real production helpers
- * (__btrc_suspect_locked, __btrc_grow_suspect_keys_locked, __btrc_forget_suspect):
+ * (__btrc_suspect_locked, __btrc_cycle_grow_index, __btrc_forget_suspect):
  *  1. Inserting distinct suspect nodes maintains exact count, hash-key membership,
- *     and slot-table bijection (__btrc_suspects[__btrc_suspect_slots[k]] == obj).
+ *     and slot-table bijection (__btrc_suspects[__btrc_suspect_index.values[k]] == obj).
  *  2. Duplicate insertion is idempotent and never corrupts the table.
  *  3. Explicit hash-table growth (4 -> 8) preserves every suspect and slot mapping.
  *  4. Forgetting suspects in nondeterministic order (both middle swap-remove and
@@ -80,21 +80,23 @@ int main(void) {
     __btrc_suspect_locked(NULL, dummy_visit, dummy_destroy);
     __btrc_forget_suspect(NULL);
     __btrc_forget_suspect(&nodes[0]);
-    assert(__btrc_suspect_count == 0);
+    assert(__btrc_suspect_index.count == 0);
 
     /* Insert both suspects + duplicate insert of nodes[1]. */
     __btrc_suspect_locked(&nodes[0], dummy_visit, dummy_destroy);
     __btrc_suspect_locked(&nodes[1], dummy_visit, dummy_destroy);
     __btrc_suspect_locked(&nodes[1], dummy_visit, dummy_destroy);
-    assert(__btrc_suspect_count == 2);
+    assert(__btrc_suspect_index.count == 2);
     assert(atomic_load_explicit(&nodes[0].header.in_suspects, memory_order_acquire) == 1);
     assert(atomic_load_explicit(&nodes[1].header.in_suspects, memory_order_acquire) == 1);
 
     /* Grow suspect hash table (4 -> 8) and verify count & slot bijection survive rehash. */
-    int cap_before = __btrc_suspect_key_cap;
-    __btrc_grow_suspect_keys_locked();
-    assert(__btrc_suspect_key_cap == cap_before * 2);
-    assert(__btrc_suspect_count == 2);
+    int cap_before = __btrc_suspect_index.capacity;
+    __btrc_cycle_grow_index(&__btrc_suspect_index, true);
+    assert(__btrc_suspect_index.capacity == cap_before * 2);
+    assert(__btrc_cycle_lookup(&__btrc_suspect_index, &nodes[0]) == 0);
+    assert(__btrc_cycle_lookup(&__btrc_suspect_index, &nodes[1]) == 1);
+    assert(__btrc_suspect_index.count == 2);
 
     /* Nondeterministically choose deletion order:
      *  order == 0 deletes index 0 first (exercises swap-remove + moved-slot fixup),
@@ -103,28 +105,32 @@ int main(void) {
     int second = 1 - first;
 
     __btrc_forget_suspect(&nodes[first]);
-    assert(__btrc_suspect_count == 1);
+    assert(__btrc_suspect_index.count == 1);
     assert(atomic_load_explicit(&nodes[first].header.in_suspects, memory_order_acquire) == 0);
+    assert(__btrc_cycle_lookup(&__btrc_suspect_index, &nodes[first]) == -1);
+    assert(__btrc_cycle_lookup(&__btrc_suspect_index, &nodes[second]) == 0);
+    assert(__btrc_suspects[0] == &nodes[second]);
     /* Forgetting an already-removed suspect must be a safe no-op. */
     __btrc_forget_suspect(&nodes[first]);
-    assert(__btrc_suspect_count == 1);
+    assert(__btrc_suspect_index.count == 1);
 
     __btrc_forget_suspect(&nodes[second]);
-    assert(__btrc_suspect_count == 0);
+    assert(__btrc_suspect_index.count == 0);
     assert(atomic_load_explicit(&nodes[second].header.in_suspects, memory_order_acquire) == 0);
 
     /* Release suspect tables so --memory-leak-check verifies zero leaks. */
     free(__btrc_suspects);
     free(__btrc_visit_table);
     free(__btrc_destroy_table);
-    free(__btrc_suspect_keys);
-    free(__btrc_suspect_slots);
+    __btrc_cycle_release_index(&__btrc_suspect_index);
+#ifdef __BTRC_ARC_BIASED
+    assert(!__btrc_suspect_owners.first && !__btrc_suspect_owners.last);
+    free(__btrc_suspect_owners.links);
+    __btrc_suspect_owners.links = NULL;
+#endif
     __btrc_suspects = NULL;
     __btrc_visit_table = NULL;
     __btrc_destroy_table = NULL;
-    __btrc_suspect_keys = NULL;
-    __btrc_suspect_slots = NULL;
     __btrc_suspect_cap = 0;
-    __btrc_suspect_key_cap = 0;
     return 0;
 }

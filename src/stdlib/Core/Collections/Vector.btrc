@@ -50,6 +50,10 @@ class Vector<T> implements Iterable {
 		self.cap = 0;
 	}
 
+	/// Bytes reserved for elements, including unused slots. Referenced objects
+	/// have separate storage and are excluded from this count.
+	public long long storageBytes() { return (long long)self.cap * (long long)sizeof(T); }
+
 	private void ensureAppendCapacity() {
 		if (self.len == 2147483647) {
 			throw "Vector length overflow";

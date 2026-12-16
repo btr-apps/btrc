@@ -185,6 +185,12 @@ class CallableValueSemantics {
 
 	public bool lexicalIdentifier(string name, CallableBoundaryContext context) { return context.declaresCallable(name) || self.resolvesLexically(name); }
 
+	/* Planning and lowering must track exactly the same lexical slots.
+	 * An ordinary scalar assignment never carries a callable return ABI. */
+	public bool callableBinding(string name, CallableBoundaryContext context) {
+		return context.hasVariable(name) && self.callableType(context.variableType(name), context) && self.lexicalIdentifier(name, context);
+	}
+
 	/* Casts, pointer projections and assignments preserve the callable's
 	 * source. Either value branch of a conditional can supply the result. */
 	private bool pushCallableSources(Node? value, Vector<Node?> pending) {
@@ -224,12 +230,8 @@ class CallableValueSemantics {
 		if (expression.kind == NK_IDENTIFIER) {
 			int lexicalAbi = context.abiFor(expression.name);
 			if (lexicalAbi != 0) { return lexicalAbi; }
-			if (context.hasVariable(expression.name)) {
-				Node? lexicalType = SemanticTypeSystem.resolveTypedefType(context.variableType(expression.name), self.analysis.typedefTable);
-				if (lexicalType != null && (lexicalType.base == "__fn_ptr" || lexicalType.base == "__realtime_fn_ptr")) {
-					return 0;
-				}
-			}
+			// Any local shadows the source function, regardless of its type.
+			if (context.hasVariable(expression.name)) { return 0; }
 			if (!self.analysis.funcTable.has(expression.name)) {
 				return 0;
 			}
@@ -520,8 +522,7 @@ class CallableBoundaryPolicy {
 	public CallableBoundaryPolicy(CallableValueSemantics values) { self.values = values; }
 
 	public void rejectEnvironmentEscape(Node site) {
-		print("An environment-requiring callable value cannot escape " + "through a bare __fn_ptr; a tagged closure representation " + "is required");
-		exit(1);
+		throw "error: An environment-requiring callable value cannot escape through a bare __fn_ptr; a tagged closure representation is required";
 	}
 
 	public void rejectCapturedEnvironments(Vector<string> captures, Node site, CallableBoundaryContext context) {
@@ -616,12 +617,10 @@ class CallableBoundaryPolicy {
 
 	public void rejectPersistentStorage(Node? expectedType, Node? value, CallableBoundaryContext context, bool unsafe, string boundary) {
 		if (self.values.valueRequiresEnvironment(expectedType, value, context)) {
-			print("Environment-requiring callable value cannot cross " + boundary + "; bare __fn_ptr has no tagged receiver or " + "closure environment");
-			exit(1);
+			throw "error: Environment-requiring callable value cannot cross " + boundary + "; bare __fn_ptr has no tagged receiver or closure environment";
 		}
 		if (!unsafe) { return; }
-		print("Managed-return callback cannot cross " + boundary + "; bare __fn_ptr storage erases its return ABI");
-		exit(1);
+		throw "error: Managed-return callback cannot cross " + boundary + "; bare __fn_ptr storage erases its return ABI";
 	}
 
 	public void rejectAggregateInitializer(Node? expectedType, Node? value, CallableBoundaryContext context, bool unsafe) {
@@ -641,8 +640,7 @@ class CallableBoundaryPolicy {
 		}
 		bool storage = operand.kind == NK_FIELD_ACCESS_EXPR || operand.kind == NK_INDEX_EXPR || (operand.kind == NK_UNARY_EXPR && operand.op == "*") || (operand.kind == NK_IDENTIFIER && context.hasVariable(operand.name));
 		if (!storage) { return; }
-		print("Managed-return callable storage cannot be addressed; " + "an alias cannot preserve flow-sensitive return ownership ABI");
-		exit(1);
+		throw "error: Managed-return callable storage cannot be addressed; an alias cannot preserve flow-sensitive return ownership ABI";
 	}
 
 	public void rejectNonportableCallableCast(Node cast, Node? sourceType, CallableBoundaryContext context) {
@@ -654,14 +652,12 @@ class CallableBoundaryPolicy {
 			bool nullValue = cast.expr != null && cast.expr.kind == NK_NULL_LITERAL;
 			bool zeroValue = cast.expr != null && cast.expr.kind == NK_INT_LITERAL && cast.expr.valueInt == 0;
 			if (nullValue || zeroValue) { return; }
-			print("Function pointers cannot be cast from object pointers " + "or integer values in strict C11");
-			exit(1);
+			throw "error: Function pointers cannot be cast from object pointers or integer values in strict C11";
 		}
 		if (!sourceCallable || targetCallable) { return; }
 		bool targetBool = targetType != null && targetType.base == "bool" && targetType.pointerDepth == 0 && !targetType.isArray;
 		if (targetBool) { return; }
-		print("Function pointers cannot be cast to object pointers or " + "integer values in strict C11");
-		exit(1);
+		throw "error: Function pointers cannot be cast to object pointers or integer values in strict C11";
 	}
 
 	public void rejectAssignment(Node assignment, Node? targetType, CallableBoundaryContext context, bool unsafe) {
@@ -684,16 +680,13 @@ class CallableBoundaryPolicy {
 
 	private void rejectUnsafeArgument(Node parameter, Node argument, CallableBoundaryContext context) {
 		if (self.values.valueRequiresEnvironment(parameter.type, argument, context)) {
-			print("Environment-requiring callable value cannot cross " + "parameter '" + parameter.name + "'; bare __fn_ptr has no tagged receiver or closure " + "environment");
-			exit(1);
+			throw "error: Environment-requiring callable value cannot cross parameter '" + parameter.name + "'; bare __fn_ptr has no tagged receiver or closure environment";
 		}
 		if (!self.unsafeValue(parameter.type, argument, context)) { return; }
 		if (!self.values.managedReturnCallable(parameter.type, context)) {
-			print("Managed-return callback cannot cross parameter '" + parameter.name + "'; an erased or opaque value cannot " + "preserve its return ownership ABI");
-			exit(1);
+			throw "error: Managed-return callback cannot cross parameter '" + parameter.name + "'; an erased or opaque value cannot preserve its return ownership ABI";
 		}
-		print("Managed-return callback for parameter '" + parameter.name + "' erases its source-owned return ABI; bare __fn_ptr parameters " + "accept only borrowed C callbacks");
-		exit(1);
+		throw "error: Managed-return callback for parameter '" + parameter.name + "' erases its source-owned return ABI; bare __fn_ptr parameters accept only borrowed C callbacks";
 	}
 
 	public void rejectUnsafeArguments(Node call, Vector<Node> parameters, CallableBoundaryContext context) {
@@ -1030,8 +1023,7 @@ class CallableValueLowerer {
 
 	public CallableInvocationEnvironment prepareInvocationEnvironment(CallableLambdaPlan lambda, Vector<IRNode> captureValues) {
 		if (captureValues.length != lambda.captures.length) {
-			print("internal compiler error: immediate lambda capture plan is incomplete");
-			exit(1);
+			throw "internal compiler error: immediate lambda capture plan is incomplete";
 		}
 		CallableInvocationEnvironment invocation = CallableInvocationEnvironment();
 		if (!lambda.hasEnvironment) { return invocation; }
@@ -1057,8 +1049,7 @@ class CallableValueLowerer {
 		if (invocation.environmentArgument != null) {
 			arguments.push(invocation.environmentArgument);
 		} else if (lambda.hasEnvironment) {
-			print("internal compiler error: immediate lambda environment was not prepared");
-			exit(1);
+			throw "internal compiler error: immediate lambda environment was not prepared";
 		}
 		return IRNode.call(lambda.functionName, arguments);
 	}
@@ -1213,8 +1204,7 @@ class CallableValueLowerer {
 
 	public void materializeLifted(CallableLambdaPlan plan, IRNode loweredBody, IRModule module) {
 		if (plan.materialized) {
-			print("internal compiler error: lifted callable materialized twice");
-			exit(1);
+			throw "internal compiler error: lifted callable materialized twice";
 		}
 		Vector<IRNode> body = [];
 		int index = 0;
@@ -1246,8 +1236,7 @@ class CallableValueLowerer {
 
 	public void materializeSpawn(CallableSpawnPlan plan, IRNode loweredBody, IRModule module) {
 		if (plan.materialized) {
-			print("internal compiler error: spawn callable materialized twice");
-			exit(1);
+			throw "internal compiler error: spawn callable materialized twice";
 		}
 		Vector<IRNode> body = [];
 		int index = 0;

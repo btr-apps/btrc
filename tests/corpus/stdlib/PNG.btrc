@@ -20,7 +20,21 @@ string outline(Image image) {
 	return f"{image.width}x{image.height}:{digest.toHex()}";
 }
 
-void decodes(string name, string expected, string hex) { Expect.strEq(outline(PNG.decode(fixture(hex))), expected, name); }
+void decodes(string name, string expected, string hex) {
+	var data = fixture(hex);
+	var image = PNG.decode(data);
+	Expect.strEq(outline(image), expected, name);
+	if (image.width > 1 && image.height > 1) {
+		var reduced = Image(1, 1);
+		Expect.isTrue(image.resizeLinearInto(reduced), name);
+		Expect.isTrue(PNG.decodePreview(data, 1).diff(reduced).exact(), name);
+	}
+	int x = image.width > 2 ? 1 : 0;
+	int y = image.height > 2 ? 1 : 0;
+	int w = image.width - x;
+	int h = image.height - y;
+	Expect.isTrue(PNG.decodeRegion(data, x, y, w, h).diff(image.crop(x, y, w, h)).exact(), name);
+}
 
 string refusal(Bytes bytes, int maxPixels = 64000000) {
 	try { PNG.decode(bytes, maxPixels); }
@@ -185,16 +199,35 @@ void headers() {
 	Expect.isTrue(rejected);
 }
 
+Bytes encodeBands(Image source, bool opaque = false) {
+	var writer = PNG.beginEncode(source.width, source.height, opaque);
+	var band = Image(source.width, 3);
+	try {
+		for (int y = 0; y < source.height; y++) {
+			Expect.isTrue(band.copyRectFrom(source, 0, y, source.width, 1, 0, 1));
+			writer.appendRows(band, 1, 1);
+			// Deliberately leave transparent padding above and below.
+			band.fill(RGBA(0, 0, 0, 0));
+		}
+		return writer.finish();
+	} finally { writer.close(); }
+}
+
 void encoding() {
 	var image = Image(67, 41);
 	for (int y = 0; y < image.height; y++) {
 		for (int x = 0; x < image.width; x++) { image.setRGBA(x, y, x * 3, y * 5, (x * y) % 251, 255); }
 	}
 	var opaque = PNG.encode(image);
+	Expect.isTrue(encodeBands(image).equals(opaque) && encodeBands(image, true).equals(opaque));
 	Expect.intEq(PNGHeader.inspect(opaque).colorType, 2);
 	Expect.isTrue(PNG.decode(opaque).diff(image).exact());
 	image.setRGBA(66, 40, 1, 2, 3, 4);
 	var translucent = PNG.encode(image);
+	Expect.isTrue(encodeBands(image).equals(translucent));
+	bool lostAlpha = false;
+	try { encodeBands(image, true); } catch (string error) { lostAlpha = error == "Transparent pixels in opaque PNG"; }
+	Expect.isTrue(lostAlpha);
 	Expect.intEq(PNGHeader.inspect(translucent).colorType, 6);
 	Expect.intEq(PNGHeader.inspect(translucent).bitDepth, 8);
 	Expect.isTrue(PNG.decode(translucent).diff(image).exact());
@@ -204,6 +237,20 @@ void encoding() {
 	var packed = PNG.encode(flat);
 	Expect.isTrue(packed.length < 3000);
 	Expect.isTrue(PNG.decode(packed).diff(flat).exact());
+	// One RGBA row alone exceeds the compression window. The last pixel
+	// changes the colour type for every row, including the first.
+	var wide = Image(17003, 3);
+	for (int y = 0; y < wide.height; y++) {
+		for (int x = 0; x < wide.width; x++) {
+			wide.setRGBA(x, y, x & 255, (x * y) & 255, (x >> 7) & 255, 255);
+		}
+	}
+	wide.setRGBA(wide.width - 1, wide.height - 1, 5, 6, 7, 0);
+	var rows = PNG.encode(wide);
+	Expect.isTrue(encodeBands(wide).equals(rows));
+	Expect.intEq(PNGHeader.inspect(rows).colorType, 6);
+	Expect.isTrue(PNG.decode(rows).diff(wide).exact());
+
 	var single = Image(1, 1);
 	single.setRGBA(0, 0, 255, 0, 128, 255);
 	Expect.isTrue(PNG.decode(PNG.encode(single)).pixel(0, 0) == RGBA(255, 0, 128, 255));

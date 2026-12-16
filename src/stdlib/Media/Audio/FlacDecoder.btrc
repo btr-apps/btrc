@@ -1,0 +1,429 @@
+//! Sequential FLAC metadata, frame validation and PCM extraction. File
+//! input keeps a bounded byte window. Each channel reuses one decoded block.
+
+import Library.Core.Bytes;
+import Library.Core.Bytes.MD5;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.FlacEncoder;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.IO;
+
+/// STREAMINFO counts samples per channel. Before validation, a zero
+/// totalFrames can mean an unknown duration. frameCount is the actual
+/// number of encoded audio frames seen during inspection.
+class FlacStreamInfo {
+	public int minBlockSize;
+	public int maxBlockSize;
+	public int minFrameSize;
+	public int maxFrameSize;
+	public int sampleRate;
+	public int channels;
+	public int bitsPerSample;
+	public long long totalFrames;
+	public long long frameCount = 0LL;
+	public string md5Hex;
+	public bool crcValid = false;
+
+	public FlacStreamInfo() {}
+}
+
+// One cursor for memory and files. A refill folds the consumed prefix
+// into both checksums before replacing the bytes it covered.
+class FlacBitReader {
+	private Bytes _data;
+	private FileHandle? _file;
+	private long long _length;
+	private long long _base = 0LL;
+	private int _pos = 0;
+	private int _limit;
+	private int _checked = -1;
+	private int _crc8 = 0;
+	private int _crc16 = 0;
+	private bool _header = false;
+	private uint _bits = 0u;
+	private int _available = 0;
+
+	public FlacBitReader(Bytes data, FileHandle? file = null) {
+		self._data = data;
+		self._file = file;
+		self._length = file == null ? (long long)data.length : file.openedSnapshot().size();
+		self._limit = file == null ? data.length : 0;
+	}
+
+	public long long position() { return self._base + (long long)self._pos; }
+	public bool more() { return self.position() < self._length; }
+
+	private void checksum() {
+		if (self._checked < 0) { return; }
+		int length = self._pos - self._checked;
+		if (self._header) { self._crc8 = FlacEncoder.crc8(self._data, self._checked, length, self._crc8); }
+		self._crc16 = FlacEncoder.crc16(self._data, self._checked, length, self._crc16);
+		self._checked = self._pos;
+	}
+
+	private void refill() {
+		var file = self._file;
+		long long offset = self.position();
+		if (file == null || offset >= self._length) { throw "Truncated FLAC stream"; }
+		self.checksum();
+		long long remaining = self._length - offset;
+		int count = remaining < (long long)self._data.length ? (int)remaining : self._data.length;
+		if (file.readExactInto(offset, self._data, count) != null) { throw "Cannot read FLAC window"; }
+		self._base = offset;
+		self._pos = 0;
+		self._limit = count;
+		if (self._checked >= 0) { self._checked = 0; }
+	}
+
+	public int octet() {
+		if (self._pos == self._limit) { self.refill(); }
+		int value = self._data.get(self._pos);
+		self._pos++;
+		return value;
+	}
+
+	public int word() {
+		int high = self.octet();
+		return (high << 8) | self.octet();
+	}
+
+	public int uint24() {
+		int high = self.word();
+		return (high << 8) | self.octet();
+	}
+
+	public void skipMetadata(int count) {
+		long long here = self.position();
+		if (count < 0 || (long long)count > self._length - here) { throw "Truncated FLAC metadata"; }
+		if (count <= self._limit - self._pos) { self._pos += count; }
+		else {
+			self._base = here + (long long)count;
+			self._pos = 0;
+			self._limit = 0;
+		}
+	}
+
+	public void beginFrame() {
+		self._checked = self._pos;
+		self._crc8 = 0;
+		self._crc16 = 0;
+		self._header = true;
+	}
+
+	public void verifyHeader() {
+		self.checksum();
+		self._header = false;
+		if (self.octet() != self._crc8) { throw "FLAC CRC-8 mismatch"; }
+	}
+
+	public void verifyFrame() {
+		if (self._available > 0 && self.readBits(self._available) != 0u) { throw "Invalid FLAC subframe padding"; }
+		self.checksum();
+		self._checked = -1;
+		if (self.word() != self._crc16) { throw "FLAC CRC-16 mismatch"; }
+	}
+
+	// Unsigned UTF-8-style numbering in fixed and variable block streams.
+	public long long number() {
+		int first = self.octet();
+		if (first < 128) { return (long long)first; }
+		int mask = 128;
+		int count = 0;
+		while ((first & mask) != 0) { mask = mask >> 1; count++; }
+		if (count < 2 || count > 7) { throw "Invalid FLAC frame number"; }
+		long long value = (long long)(first & (mask - 1));
+		for (int i = 1; i < count; i++) {
+			int next = self.octet();
+			if ((next & 192) != 128) { throw "Invalid FLAC frame number continuation"; }
+			value = (value << 6) | (long long)(next & 63);
+		}
+		long long minimum = count == 2 ? 128LL : 1LL << (5 * count - 4);
+		if (value < minimum) { throw "Overlong FLAC frame number"; }
+		return value;
+	}
+
+	public uint readBits(int count) {
+		uint value = 0u;
+		while (count > 0) {
+			if (self._available == 0) {
+				self._bits = (uint)self.octet();
+				self._available = 8;
+			}
+			int n = count < self._available ? count : self._available;
+			self._available -= n;
+			count -= n;
+			value = (value << n) | ((self._bits >> self._available) & ((1u << n) - 1u));
+		}
+		return value;
+	}
+
+	public int signedBits(int bits) {
+		if (bits == 0) { return 0; }
+		uint value = self.readBits(bits);
+		if ((value & (1u << (bits - 1))) == 0u) { return (int)value; }
+		return (int)((long long)value - (1LL << bits));
+	}
+
+	public int unary() {
+		int zeros = 0;
+		while (self.readBits(1) == 0u) {
+			if (zeros == 2147483647) { throw "FLAC unary code exceeds sample range"; }
+			zeros++;
+		}
+		return zeros;
+	}
+
+	public long long residual(int k) {
+		long long quotient = (long long)self.unary();
+		long long value = (quotient << k) | (long long)self.readBits(k);
+		if (value > 4294967294LL) { throw "Invalid FLAC residual"; }
+		return (value & 1LL) == 0LL ? value >> 1 : -(value >> 1) - 1LL;
+	}
+}
+
+/// Parse headers without decoding, or validate an entire stream while
+/// optionally writing interleaved float PCM. Inspect on a worker. The
+/// destination is provisional until inspection returns successfully.
+class FlacDecoder {
+	/// Read only metadata. A returned header carries no CRC guarantee.
+	class FlacStreamInfo header(Bytes raw) {
+		return FlacDecoder.metadata(FlacBitReader(raw));
+	}
+
+	/// Check every frame, sequence number and advertised PCM digest.
+	/// Without a destination this never allocates full-track PCM.
+	class FlacStreamInfo inspect(Bytes raw, Array<float>? destination = null) {
+		return FlacDecoder.decode(FlacBitReader(raw), destination);
+	}
+
+	/// Read STREAMINFO without loading the file or any embedded artwork.
+	@blocking(io)
+	class FlacStreamInfo headerFile(string path) {
+		return FlacDecoder.readFile(path, false, null);
+	}
+
+	/// Validate the opened revision through a reusable byte window. The
+	/// optional destination must have space for every interleaved sample.
+	@blocking(io)
+	class FlacStreamInfo inspectFile(string path, Array<float>? destination = null) {
+		return FlacDecoder.readFile(path, true, destination);
+	}
+
+	@blocking(io)
+	private class FlacStreamInfo readFile(string path, bool decode, Array<float>? destination) {
+		var opened = FileHandle.openExact(path);
+		if (!opened.ok()) { throw "Cannot open FLAC source"; }
+		var file = opened.value();
+		try {
+			var reader = FlacBitReader(Bytes.zeros(decode ? 65536 : 42), file);
+			var info = decode ? FlacDecoder.decode(reader, destination) : FlacDecoder.metadata(reader);
+			var after = file.snapshot();
+			var current = FileHandle.inspectExact(path);
+			if (!after.ok() || !current.ok() || !after.value().sameVersion(file.openedSnapshot()) ||
+				!current.value().sameVersion(file.openedSnapshot())) { throw "FLAC source changed during read"; }
+			return info;
+		} finally { file.close(); }
+	}
+
+	private class FlacStreamInfo metadata(FlacBitReader reader) {
+		if (reader.word() != 0x664c || reader.word() != 0x6143) { throw "FLAC missing fLaC magic"; }
+		int type = reader.octet();
+		if ((type & 127) != 0 || reader.uint24() != 34) { throw "FLAC missing STREAMINFO"; }
+		var info = FlacStreamInfo();
+		info.minBlockSize = reader.word();
+		info.maxBlockSize = reader.word();
+		info.minFrameSize = reader.uint24();
+		info.maxFrameSize = reader.uint24();
+		info.sampleRate = (int)reader.readBits(20);
+		info.channels = (int)reader.readBits(3) + 1;
+		info.bitsPerSample = (int)reader.readBits(5) + 1;
+		long long high = (long long)reader.readBits(4);
+		info.totalFrames = (high << 32) | (long long)reader.readBits(32);
+		if (info.sampleRate == 0 || info.minBlockSize < 16 || info.minBlockSize > info.maxBlockSize ||
+			(info.maxFrameSize > 0 && info.minFrameSize > info.maxFrameSize)) { throw "Invalid FLAC STREAMINFO"; }
+		if (info.bitsPerSample != 16 && info.bitsPerSample != 24) { throw "FLAC requires 16-bit or 24-bit PCM"; }
+		var signature = Bytes();
+		for (int i = 0; i < 16; i++) { signature.append(reader.octet()); }
+		info.md5Hex = signature.toHex();
+		while ((type & 128) == 0) {
+			type = reader.octet();
+			if ((type & 127) == 0 || (type & 127) == 127) { throw "Invalid FLAC metadata block"; }
+			reader.skipMetadata(reader.uint24());
+		}
+		return info;
+	}
+
+	private class int blockFrames(FlacBitReader reader, int code) {
+		if (code == 0) { throw "Reserved FLAC block size"; }
+		if (code == 1) { return 192; }
+		if (code <= 5) { return 576 << (code - 2); }
+		if (code == 6) { return reader.octet() + 1; }
+		if (code == 7) { return reader.word() + 1; }
+		return 256 << (code - 8);
+	}
+
+	private class int frameRate(FlacBitReader reader, int code, int rate) {
+		if (code == 0) { return rate; }
+		if (code == 12) { return reader.octet() * 1000; }
+		if (code == 13) { return reader.word(); }
+		if (code == 14) { return reader.word() * 10; }
+		if (code == 15) { throw "Reserved FLAC sample rate"; }
+		int rates[12] = {0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000};
+		return rates[code];
+	}
+
+	private class void subframe(FlacBitReader reader, Array<int> samples, Array<int> taps, int count, int width) {
+		int header = (int)reader.readBits(8);
+		if ((header & 128) != 0) { throw "Invalid FLAC subframe header"; }
+		int kind = header >> 1;
+		int wasted = 0;
+		if ((header & 1) != 0) {
+			int zeros = reader.unary();
+			if (zeros >= width - 1) { throw "Invalid FLAC wasted bits"; }
+			wasted = zeros + 1;
+		}
+		int bits = width - wasted;
+		if (kind == 0) {
+			int value = reader.signedBits(bits);
+			for (int i = 0; i < count; i++) { samples[i] = value; }
+		} else if (kind == 1) {
+			for (int i = 0; i < count; i++) { samples[i] = reader.signedBits(bits); }
+		} else {
+			bool linear = kind >= 32;
+			if (!linear && (kind < 8 || kind > 12)) { throw "Reserved FLAC subframe type"; }
+			int order = linear ? kind - 31 : kind - 8;
+			if (order >= count) { throw "FLAC predictor exceeds block"; }
+			for (int i = 0; i < order; i++) { samples[i] = reader.signedBits(bits); }
+			int shift = 0;
+			if (linear) {
+				int precision = 1 + (int)reader.readBits(4);
+				shift = reader.signedBits(5);
+				if (precision > 15 || shift < 0) { throw "Invalid FLAC predictor coefficients"; }
+				for (int i = 0; i < order; i++) { taps[i] = reader.signedBits(precision); }
+			} else {
+				// Orders zero through four use the finite difference coefficients.
+				taps[0] = order;
+				taps[1] = -(order * (order - 1) / 2);
+				taps[2] = order == 4 ? 4 : 1;
+				taps[3] = -1;
+			}
+			int method = (int)reader.readBits(2);
+			int partitions = 1 << (int)reader.readBits(4);
+			int span = count / partitions;
+			if (method > 1 || span <= order || count % partitions != 0) { throw "Invalid FLAC Rice partition"; }
+			int parameterBits = 4 + method;
+			int escape = (1 << parameterBits) - 1;
+			int at = order;
+			long long bound = 1LL << (bits - 1);
+			for (int p = 0; p < partitions; p++) {
+				int k = (int)reader.readBits(parameterBits);
+				int rawWidth = k == escape ? (int)reader.readBits(5) : 0;
+				int stop = (p + 1) * span;
+				while (at < stop) {
+					long long error = k == escape ? (long long)reader.signedBits(rawWidth) : reader.residual(k);
+					long long prediction = 0LL;
+					for (int j = 0; j < order; j++) { prediction += (long long)taps[j] * (long long)samples[at - j - 1]; }
+					long long sample = (prediction >> shift) + error;
+					if (sample < -bound || sample >= bound) { throw "FLAC sample outside declared precision"; }
+					samples[at] = (int)sample;
+					at++;
+				}
+			}
+		}
+		if (wasted > 0) {
+			int factor = 1 << wasted;
+			for (int i = 0; i < count; i++) { samples[i] = samples[i] * factor; }
+		}
+	}
+
+	// Stereo decorrelation is reversed before updating the PCM digest.
+	private class void stereo(Array<int> left, Array<int> right, int count, int assignment) {
+		for (int i = 0; i < count; i++) {
+			int a = left[i];
+			int b = right[i];
+			if (assignment == 8) { right[i] = a - b; }
+			else if (assignment == 9) { left[i] = a + b; }
+			else {
+				int mid = a * 2 + (b & 1);
+				left[i] = (mid + b) >> 1;
+				right[i] = (mid - b) >> 1;
+			}
+		}
+	}
+
+	private class FlacStreamInfo decode(FlacBitReader reader, Array<float>? destination) {
+		var info = FlacDecoder.metadata(reader);
+		int channels = info.channels;
+		int bits = info.bitsPerSample;
+		int bound = 1 << (bits - 1);
+		float invScale = 1.0f / (float)bound;
+		if (destination != null && info.totalFrames > (long long)(destination.length / channels)) { throw "FLAC destination too short"; }
+		Vector<Array<int>> planes = [];
+		for (int ch = 0; ch < channels; ch++) {
+			Array<int> values = Array(info.maxBlockSize);
+			planes.push(values);
+		}
+		Array<int> taps = Array(32);
+		var digest = MD5();
+		long long frames = 0LL;
+		int blockingMode = -1;
+		int priorBlock = 0;
+		int written = 0;
+		while (reader.more()) {
+			long long start = reader.position();
+			reader.beginFrame();
+			int sync = reader.word();
+			if (sync != 0xfff8 && sync != 0xfff9) { throw "FLAC frame sync mismatch"; }
+			if (blockingMode < 0) { blockingMode = sync & 1; }
+			if (blockingMode != (sync & 1)) { throw "FLAC blocking strategy changed"; }
+			int sizeAndRate = reader.octet();
+			int format = reader.octet();
+			int assignment = format >> 4;
+			int sampleCode = (format >> 1) & 7;
+			if ((format & 1) != 0 || assignment > 10 || (assignment < 8 ? assignment + 1 : 2) != channels ||
+				(sampleCode != 0 && sampleCode != (bits == 16 ? 4 : 6))) { throw "FLAC frame format mismatch"; }
+			long long number = reader.number();
+			if (number != (blockingMode == 0 ? info.frameCount : frames)) { throw "FLAC frame out of sequence"; }
+			int count = FlacDecoder.blockFrames(reader, sizeAndRate >> 4);
+			int rate = FlacDecoder.frameRate(reader, sizeAndRate & 15, info.sampleRate);
+			reader.verifyHeader();
+			if (rate != info.sampleRate || count > info.maxBlockSize || (priorBlock > 0 &&
+				(priorBlock < info.minBlockSize || (blockingMode == 0 && priorBlock != info.maxBlockSize)))) { throw "Invalid FLAC block layout"; }
+			long long end = frames + (long long)count;
+			FlacEncoder.validateDuration(end);
+			if (info.totalFrames > 0LL && end > info.totalFrames) { throw "FLAC exceeds declared sample count"; }
+			if (destination != null && end > (long long)(destination.length / channels)) { throw "FLAC destination too short"; }
+			for (int ch = 0; ch < channels; ch++) {
+				bool side = (assignment == 9 && ch == 0) || ((assignment == 8 || assignment == 10) && ch == 1);
+				FlacDecoder.subframe(reader, planes.get(ch), taps, count, side ? bits + 1 : bits);
+			}
+			reader.verifyFrame();
+			long long bytes = reader.position() - start;
+			if (bytes < (long long)info.minFrameSize || (info.maxFrameSize > 0 && bytes > (long long)info.maxFrameSize)) { throw "FLAC frame size mismatch"; }
+			if (assignment >= 8) { FlacDecoder.stereo(planes.get(0), planes.get(1), count, assignment); }
+			for (int i = 0; i < count; i++) {
+				for (int ch = 0; ch < channels; ch++) {
+					int sample = planes.get(ch).get(i);
+					if (sample < -bound || sample >= bound) { throw "FLAC channel sample outside precision"; }
+					digest.push(sample & 255);
+					digest.push((sample >> 8) & 255);
+					if (bits == 24) { digest.push((sample >> 16) & 255); }
+					if (destination != null) {
+						destination.set(written, (float)sample * invScale);
+						written++;
+					}
+				}
+			}
+			priorBlock = count;
+			frames = end;
+			info.frameCount++;
+		}
+		if (info.totalFrames != 0LL && info.totalFrames != frames) { throw "Truncated FLAC audio"; }
+		string actual = digest.finish().toHex();
+		if (info.md5Hex != "00000000000000000000000000000000" && actual != info.md5Hex) { throw "FLAC MD5 verification failed"; }
+		info.totalFrames = frames;
+		info.crcValid = true;
+		return info;
+	}
+}

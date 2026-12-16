@@ -537,8 +537,7 @@ class FunctionLowerer {
 
 	private void materializeDefaultHelper(DefaultHelperPlan plan) {
 		if (plan.materialized) {
-			print("internal compiler error: default helper materialized twice");
-			exit(1);
+			throw "internal compiler error: default helper materialized twice";
 		}
 		Node parameter = plan.parameters.get(plan.parameterIndex);
 		string returnCType = self.cTypes.lower(parameter.type);

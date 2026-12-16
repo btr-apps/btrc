@@ -89,27 +89,13 @@ int snprintf(char *, size_t, const char *, ...);
 int fprintf(void *, const char *, ...);   /* stream arg is opaque here */
 extern void *stderr;                       /* unused if you remap fprintf */
 
-/* -- Memory & string ops (kernel provides all of these by the same name) - */
-void  *memcpy(void *, const void *, size_t);
-void  *memmove(void *, const void *, size_t);
-void  *memset(void *, int, size_t);
-int    memcmp(const void *, const void *, size_t);
-size_t strlen(const char *);
-int    strcmp(const char *, const char *);
-int    strncmp(const char *, const char *, size_t);
-char  *strcpy(char *, const char *);
-char  *strncpy(char *, const char *, size_t);
-char  *strstr(const char *, const char *);
-char  *strchr(const char *, int);
+/* Bootstrap.btrc declares the ABI. With BTRC_FREESTANDING_IMPL the
+ * generated provider supplies each group unless the target links its own
+ * BTRC_RT_EXTERNAL_MEMORY, _STRINGS, _CTYPE, _ALLOCATOR or _NUMBERS implementation. */
+#include "Bootstrap.h"
+
 float  strtof(const char *, char **);
 double strtod(const char *, char **);
-
-/* -- Character classification (kernel: linux/ctype.h) -------------------- */
-int isspace(int);
-int isdigit(int);
-int isalpha(int);
-int tolower(int);
-int toupper(int);
 
 /* -- Abnormal termination ------------------------------------------------ *
  *  Uncaught btrc errors call exit()/abort().
@@ -151,45 +137,7 @@ double fabs(double);
  * ========================================================================= */
 #include <stdarg.h>   /* freestanding-conforming per C11 7.16 */
 
-void *memset(void *dest, int value, size_t count) {
-    unsigned char *out = dest;
-    while (count-- > 0U) *out++ = (unsigned char)value;
-    return dest;
-}
-
-void *memcpy(void *dest, const void *source, size_t count) {
-    unsigned char *out = dest;
-    const unsigned char *in = source;
-    while (count-- > 0U) *out++ = *in++;
-    return dest;
-}
-
-void *memmove(void *dest, const void *source, size_t count) {
-    unsigned char *out = dest;
-    const unsigned char *in = source;
-    uintptr_t out_address = (uintptr_t)dest;
-    uintptr_t in_address = (uintptr_t)source;
-    if (out_address <= in_address || out_address - in_address >= count) {
-        while (count-- > 0U) *out++ = *in++;
-    } else {
-        out += count;
-        in += count;
-        while (count-- > 0U) *--out = *--in;
-    }
-    return dest;
-}
-
-int memcmp(const void *left, const void *right, size_t count) {
-    const unsigned char *a = left;
-    const unsigned char *b = right;
-    while (count-- > 0U) {
-        if (*a != *b) return (int)*a - (int)*b;
-        a++;
-        b++;
-    }
-    return 0;
-}
-
+#ifndef BTRC_RT_EXTERNAL_ALLOCATOR
 #ifndef BTRC_RT_ARENA_BYTES
 #define BTRC_RT_ARENA_BYTES (1u << 22)
 #endif
@@ -202,154 +150,32 @@ static union {
 } __btrc_arena;
 static size_t __btrc_arena_offset = 0U;
 
+/* Bind the platform's aligned storage to the bootstrap allocator. */
+#define BTRC_RT_ARENA_ARGS __btrc_arena.bytes, sizeof __btrc_arena.bytes, \
+    &__btrc_arena_offset, BTRC_RT_ALIGNMENT, BTRC_RT_HEADER_BYTES
+
 void *malloc(size_t size) {
-    if (size > SIZE_MAX - (BTRC_RT_ALIGNMENT - 1U)) return (void *)0;
-    size_t aligned = (size + BTRC_RT_ALIGNMENT - 1U)
-        / BTRC_RT_ALIGNMENT * BTRC_RT_ALIGNMENT;
-    if (aligned > SIZE_MAX - BTRC_RT_HEADER_BYTES) return (void *)0;
-    size_t total = BTRC_RT_HEADER_BYTES + aligned;
-    if (total > sizeof __btrc_arena.bytes - __btrc_arena_offset) return (void *)0;
-    unsigned char *block = __btrc_arena.bytes + __btrc_arena_offset;
-    __btrc_arena_offset += total;
-    memcpy(block, &size, sizeof size);
-    return block + BTRC_RT_HEADER_BYTES;
+    return btrcArenaReserve(BTRC_RT_ARENA_ARGS, 1U, size, 0);
 }
 
 void free(void *pointer) { (void)pointer; }
 
 void *calloc(size_t count, size_t size) {
-    if (size != 0U && count > SIZE_MAX / size) return (void *)0;
-    size_t total = count * size;
-    void *result = malloc(total);
-    if (result) memset(result, 0, total);
-    return result;
+    return btrcArenaReserve(BTRC_RT_ARENA_ARGS, count, size, 1);
 }
 
 void *realloc(void *pointer, size_t size) {
-    if (!pointer) return malloc(size);
-    size_t old_size = 0U;
-    memcpy(&old_size, (unsigned char *)pointer - BTRC_RT_HEADER_BYTES, sizeof old_size);
-    void *result = malloc(size);
-    if (result) memcpy(result, pointer, old_size < size ? old_size : size);
-    return result;
+    return btrcArenaResize(BTRC_RT_ARENA_ARGS, pointer, size);
 }
+#undef BTRC_RT_ARENA_ARGS
+#endif /* BTRC_RT_EXTERNAL_ALLOCATOR */
 
-size_t strlen(const char *value) {
-    const char *end = value;
-    while (*end) end++;
-    return (size_t)(end - value);
-}
-
-int strcmp(const char *left, const char *right) {
-    while (*left && *left == *right) { left++; right++; }
-    return (int)(unsigned char)*left - (int)(unsigned char)*right;
-}
-
-int strncmp(const char *left, const char *right, size_t count) {
-    while (count > 0U && *left && *left == *right) { left++; right++; count--; }
-    return count ? (int)(unsigned char)*left - (int)(unsigned char)*right : 0;
-}
-
-char *strcpy(char *dest, const char *source) {
-    char *result = dest;
-    while ((*dest++ = *source++) != '\0') {}
-    return result;
-}
-
-char *strncpy(char *dest, const char *source, size_t count) {
-    size_t index = 0U;
-    while (index < count && source[index] != '\0') {
-        dest[index] = source[index];
-        index++;
-    }
-    while (index < count) dest[index++] = '\0';
-    return dest;
-}
-
-char *strchr(const char *value, int needle) {
-    do {
-        if (*value == (char)needle) return (char *)value;
-    } while (*value++ != '\0');
-    return (char *)0;
-}
-
-char *strstr(const char *haystack, const char *needle) {
-    if (!*needle) return (char *)haystack;
-    for (; *haystack; haystack++) {
-        const char *left = haystack;
-        const char *right = needle;
-        while (*left && *right && *left == *right) { left++; right++; }
-        if (!*right) return (char *)haystack;
-    }
-    return (char *)0;
-}
-
-int isspace(int value) {
-    return value == ' ' || value == '\t' || value == '\n'
-        || value == '\r' || value == '\v' || value == '\f';
-}
-int isdigit(int value) { return value >= '0' && value <= '9'; }
-int isalpha(int value) {
-    return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z');
-}
-int tolower(int value) { return value >= 'A' && value <= 'Z' ? value + 32 : value; }
-int toupper(int value) { return value >= 'a' && value <= 'z' ? value - 32 : value; }
-
-static long double __btrc_rt_parse_real(const char *text, char **end_pointer) {
-    const char *start = text;
-    while (isspace((unsigned char)*text)) text++;
-    bool negative = false;
-    if (*text == '-' || *text == '+') { negative = *text == '-'; text++; }
-    long double value = 0.0L;
-    bool any = false;
-    while (isdigit((unsigned char)*text)) {
-        unsigned int digit = (unsigned int)(*text++ - '0');
-        any = true;
-        value = value > (LDBL_MAX - (long double)digit) / 10.0L
-            ? LDBL_MAX : value * 10.0L + (long double)digit;
-    }
-    if (*text == '.') {
-        const char *fraction_start = text++;
-        long double scale = 0.1L;
-        while (isdigit((unsigned char)*text)) {
-            unsigned int digit = (unsigned int)(*text++ - '0');
-            any = true;
-            if (value < LDBL_MAX) value += (long double)digit * scale;
-            scale /= 10.0L;
-        }
-        if (!any) text = fraction_start;
-    }
-    if (any && (*text == 'e' || *text == 'E')) {
-        const char *exponent_start = text++;
-        bool exponent_negative = false;
-        if (*text == '-' || *text == '+') {
-            exponent_negative = *text == '-';
-            text++;
-        }
-        int exponent = 0;
-        bool exponent_any = false;
-        while (isdigit((unsigned char)*text)) {
-            exponent_any = true;
-            if (exponent <= 999) exponent = exponent * 10 + (*text - '0');
-            else exponent = 10000;
-            text++;
-        }
-        if (!exponent_any) text = exponent_start;
-        else if (exponent_negative) while (exponent-- > 0 && value != 0.0L) value /= 10.0L;
-        else while (exponent-- > 0 && value < LDBL_MAX) {
-            value = value > LDBL_MAX / 10.0L ? LDBL_MAX : value * 10.0L;
-        }
-    }
-    if (end_pointer) *end_pointer = (char *)(any ? text : start);
-    if (!any) return 0.0L;
-    return negative ? -value : value;
-}
-
+/* LDBL_MAX belongs to the target ABI. The provider owns parsing. */
 float strtof(const char *text, char **end_pointer) {
-    return (float)__btrc_rt_parse_real(text, end_pointer);
+    return (float)btrcParseReal(text, end_pointer, LDBL_MAX);
 }
 double strtod(const char *text, char **end_pointer) {
-    return (double)__btrc_rt_parse_real(text, end_pointer);
+    return (double)btrcParseReal(text, end_pointer, LDBL_MAX);
 }
 
 #ifndef BTRC_RT_PUTS
@@ -364,280 +190,27 @@ _Noreturn void abort(void) { BTRC_RT_TRAP(); for (;;) {} }
 _Noreturn void exit(int code) { (void)code; BTRC_RT_TRAP(); for (;;) {} }
 void *stderr = (void *)0;
 
-typedef struct {
-    char *out;
-    size_t cap;
-    size_t pos;
-} __btrc_rt_sink;
-
-static void __btrc_rt_put(__btrc_rt_sink *sink, char value) {
-    if (sink->out && sink->pos + 1U < sink->cap) sink->out[sink->pos] = value;
-    sink->pos++;
-}
-
-static void __btrc_rt_pad(__btrc_rt_sink *sink, char value, int count) {
-    while (count-- > 0) __btrc_rt_put(sink, value);
-}
-
-static int __btrc_rt_digits(
-        char *reversed, uintmax_t value, unsigned int base, bool upper) {
-    const char *alphabet = upper
-        ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        : "0123456789abcdefghijklmnopqrstuvwxyz";
-    int length = 0;
-    do {
-        reversed[length++] = alphabet[value % base];
-        value /= base;
-    } while (value != 0U);
-    return length;
-}
-
-static void __btrc_rt_emit_integer(
-        __btrc_rt_sink *sink, uintmax_t value, bool negative,
-        unsigned int base, bool upper, bool alternate, int width,
-        int precision, bool zero, bool left, bool plus, bool space) {
-    char reversed[sizeof(uintmax_t) * CHAR_BIT + 1U];
-    int digits = value == 0U && precision == 0
-        ? 0 : __btrc_rt_digits(reversed, value, base, upper);
-    char sign = negative ? '-' : plus ? '+' : space ? ' ' : '\0';
-    const char *prefix = "";
-    int prefix_length = sign ? 1 : 0;
-    if (alternate && value != 0U && base == 16U) {
-        prefix = upper ? "0X" : "0x";
-        prefix_length += 2;
-    } else if (alternate && base == 8U && (digits == 0 || reversed[digits - 1] != '0')) {
-        prefix = "0";
-        prefix_length += 1;
-    }
-    int leading_zeroes = precision > digits ? precision - digits : 0;
-    int padding = width - prefix_length - leading_zeroes - digits;
-    if (!left && (!zero || precision >= 0)) __btrc_rt_pad(sink, ' ', padding);
-    if (sign) __btrc_rt_put(sink, sign);
-    while (*prefix) __btrc_rt_put(sink, *prefix++);
-    if (!left && zero && precision < 0) __btrc_rt_pad(sink, '0', padding);
-    __btrc_rt_pad(sink, '0', leading_zeroes);
-    while (digits-- > 0) __btrc_rt_put(sink, reversed[digits]);
-    if (left) __btrc_rt_pad(sink, ' ', padding);
-}
-
-
-static int __btrc_rt_normalize(long double *value) {
-    int exponent = 0;
-    if (*value == 0.0L) return 0;
-    while (*value >= 10.0L) { *value /= 10.0L; exponent++; }
-    while (*value < 1.0L) { *value *= 10.0L; exponent--; }
-    return exponent;
-}
-
-static int __btrc_rt_next_digit(long double *value) {
-    int digit = (int)*value;
-    if (digit < 0) digit = 0;
-    if (digit > 9) digit = 9;
-    *value = (*value - (long double)digit) * 10.0L;
-    if (*value < 0.0L) *value = 0.0L;
-    return digit;
-}
-
-static void __btrc_rt_emit_exponent(
-        __btrc_rt_sink *sink, int exponent, bool upper) {
-    char reversed[16];
-    int length;
-    __btrc_rt_put(sink, upper ? 'E' : 'e');
-    if (exponent < 0) { __btrc_rt_put(sink, '-'); exponent = -exponent; }
-    else __btrc_rt_put(sink, '+');
-    length = __btrc_rt_digits(reversed, (uintmax_t)exponent, 10U, false);
-    if (length < 2) __btrc_rt_put(sink, '0');
-    while (length-- > 0) __btrc_rt_put(sink, reversed[length]);
-}
-
-static void __btrc_rt_emit_fixed_body(
-        __btrc_rt_sink *sink, long double value, int precision) {
-    long double rounding = 0.5L;
-    for (int i = 0; i < precision; ++i) rounding /= 10.0L;
-    long double rounded = value + rounding;
-    if (rounded != 0.0L && rounded + rounded == rounded) rounded = value;
-    value = rounded;
-    int exponent = __btrc_rt_normalize(&value);
-    if (rounded == 0.0L || exponent < 0) {
-        __btrc_rt_put(sink, '0');
-    } else {
-        for (int place = exponent; place >= 0; --place)
-            __btrc_rt_put(sink, (char)('0' + __btrc_rt_next_digit(&value)));
-    }
-    if (precision <= 0) return;
-    __btrc_rt_put(sink, '.');
-    for (int place = -1; place >= -precision; --place) {
-        int digit = place > exponent || rounded == 0.0L
-            ? 0 : __btrc_rt_next_digit(&value);
-        __btrc_rt_put(sink, (char)('0' + digit));
-    }
-}
-
-static int __btrc_rt_significant_digits(
-        long double *value, int count, unsigned char *digits) {
-    if (*value == 0.0L) {
-        for (int i = 0; i < count; ++i) digits[i] = 0U;
-        return 0;
-    }
-    int exponent = __btrc_rt_normalize(value);
-    long double rounding = 0.5L;
-    for (int i = 1; i < count; ++i) rounding /= 10.0L;
-    *value += rounding;
-    if (*value >= 10.0L) { *value /= 10.0L; exponent++; }
-    for (int i = 0; i < count; ++i)
-        digits[i] = (unsigned char)__btrc_rt_next_digit(value);
-    return exponent;
-}
-
-static void __btrc_rt_emit_scientific_body(
-        __btrc_rt_sink *sink, long double value, int precision, bool upper) {
-    unsigned char digits[20];
-    int count = precision + 1;
-    int exponent = __btrc_rt_significant_digits(&value, count, digits);
-    __btrc_rt_put(sink, (char)('0' + digits[0]));
-    if (precision > 0) {
-        __btrc_rt_put(sink, '.');
-        for (int i = 1; i < count; ++i)
-            __btrc_rt_put(sink, (char)('0' + digits[i]));
-    }
-    __btrc_rt_emit_exponent(sink, exponent, upper);
-}
-
-static void __btrc_rt_emit_general_body(
-        __btrc_rt_sink *sink, long double value, int precision,
-        bool upper, bool alternate) {
-    unsigned char digits[18];
-    int exponent = __btrc_rt_significant_digits(&value, precision, digits);
-    int last = precision - 1;
-    if (!alternate) while (last >= 0 && digits[last] == 0) last--;
-    if (last < 0) { __btrc_rt_put(sink, '0'); return; }
-    if (exponent < -4 || exponent >= precision) {
-        __btrc_rt_put(sink, (char)('0' + digits[0]));
-        if (last > 0 || alternate) {
-            __btrc_rt_put(sink, '.');
-            for (int i = 1; i <= last; ++i)
-                __btrc_rt_put(sink, (char)('0' + digits[i]));
-        }
-        __btrc_rt_emit_exponent(sink, exponent, upper);
-        return;
-    }
-    if (exponent < 0) {
-        __btrc_rt_put(sink, '0');
-        __btrc_rt_put(sink, '.');
-        for (int place = -1; place > exponent; --place) __btrc_rt_put(sink, '0');
-        for (int i = 0; i <= last; ++i)
-            __btrc_rt_put(sink, (char)('0' + digits[i]));
-        return;
-    }
-    for (int place = 0; place <= exponent; ++place) {
-        int digit = place < precision ? digits[place] : 0;
-        __btrc_rt_put(sink, (char)('0' + digit));
-    }
-    if (last > exponent || alternate) {
-        __btrc_rt_put(sink, '.');
-        for (int i = exponent + 1; i <= last; ++i)
-            __btrc_rt_put(sink, (char)('0' + digits[i]));
-    }
-}
-
-static void __btrc_rt_emit_real_body(
-        __btrc_rt_sink *sink, long double value, char spec,
-        int precision, bool alternate) {
-    bool upper = spec == 'F' || spec == 'E' || spec == 'G';
-    char lower = upper ? (char)(spec + ('a' - 'A')) : spec;
-    if (value != value) {
-        const char *word = upper ? "NAN" : "nan";
-        while (*word) __btrc_rt_put(sink, *word++);
-    } else if (value != 0.0L && value + value == value) {
-        const char *word = upper ? "INF" : "inf";
-        while (*word) __btrc_rt_put(sink, *word++);
-    } else if (lower == 'f') {
-        __btrc_rt_emit_fixed_body(sink, value, precision);
-    } else if (lower == 'e') {
-        __btrc_rt_emit_scientific_body(sink, value, precision, upper);
-    } else {
-        __btrc_rt_emit_general_body(sink, value, precision, upper, alternate);
-    }
-}
-
-static void __btrc_rt_emit_real(
-        __btrc_rt_sink *sink, long double value, char spec, int width,
-        int precision, bool zero, bool left, bool plus, bool space,
-        bool alternate) {
-    bool negative = value < 0.0L;
-    if (negative) value = -value;
-    char sign = negative ? '-' : plus ? '+' : space ? ' ' : '\0';
-    __btrc_rt_sink count = {0};
-    __btrc_rt_emit_real_body(&count, value, spec, precision, alternate);
-    int padding = width - (int)count.pos - (sign ? 1 : 0);
-    if (!left && !zero) __btrc_rt_pad(sink, ' ', padding);
-    if (sign) __btrc_rt_put(sink, sign);
-    if (!left && zero) __btrc_rt_pad(sink, '0', padding);
-    __btrc_rt_emit_real_body(sink, value, spec, precision, alternate);
-    if (left) __btrc_rt_pad(sink, ' ', padding);
-}
-
+/* The C variadic ABI supplies each typed argument to the provider. */
 static size_t __btrc_fmt(char *out, size_t cap, const char *fmt, va_list ap) {
-    __btrc_rt_sink sink = {out, cap, 0U};
-    while (*fmt) {
-        if (*fmt != '%') { __btrc_rt_put(&sink, *fmt++); continue; }
-        fmt++;
-        bool left = false, plus = false, space = false, alternate = false, zero = false;
-        bool flags = true;
-        while (flags) {
-            switch (*fmt) {
-            case '-': left = true; fmt++; break;
-            case '+': plus = true; fmt++; break;
-            case ' ': space = true; fmt++; break;
-            case '#': alternate = true; fmt++; break;
-            case '0': zero = true; fmt++; break;
-            default: flags = false; break;
-            }
-        }
-        int width = 0;
-        if (*fmt == '*') {
-            width = va_arg(ap, int);
-            fmt++;
-            if (width < 0) {
-                left = true;
-                width = width == INT_MIN ? INT_MAX : -width;
-            }
-        }
-        else while (*fmt >= '0' && *fmt <= '9') {
-            if (width <= (INT_MAX - 9) / 10) width = width * 10 + (*fmt - '0');
-            fmt++;
-        }
-        int precision = -1;
-        if (*fmt == '.') {
-            fmt++; precision = 0;
-            if (*fmt == '*') { precision = va_arg(ap, int); fmt++; }
-            else while (*fmt >= '0' && *fmt <= '9') {
-                if (precision <= (INT_MAX - 9) / 10) precision = precision * 10 + (*fmt - '0');
-                fmt++;
-            }
-            if (precision < 0) precision = -1;
-        }
-        int length = 0;
-        if (*fmt == 'h') { fmt++; length = *fmt == 'h' ? (fmt++, -2) : -1; }
-        else if (*fmt == 'l') { fmt++; length = *fmt == 'l' ? (fmt++, 2) : 1; }
-        else if (*fmt == 'j') { fmt++; length = 3; }
-        else if (*fmt == 'z') { fmt++; length = 4; }
-        else if (*fmt == 't') { fmt++; length = 5; }
-        else if (*fmt == 'L') { fmt++; length = 6; }
-        char spec = *fmt;
-        if (!spec) break;
-        fmt++;
+    BtrcFormatSink sink = {out, cap, 0U};
+    BtrcFormatField field;
+    while ((fmt = btrcNextField(&sink, fmt, &field, INT_MAX)) != NULL) {
+        if (field.readWidth) btrcResolveWidth(&field, va_arg(ap, int), INT_MAX);
+        if (field.readPrecision) field.precision = va_arg(ap, int);
+        int length = field.length;
+        char spec = field.spec;
         if (spec == 'd' || spec == 'i') {
             intmax_t signed_value = length == 1 ? (intmax_t)va_arg(ap, long)
                 : length == 2 ? (intmax_t)va_arg(ap, long long)
                 : length == 3 ? va_arg(ap, intmax_t)
                 : length == 4 || length == 5 ? (intmax_t)va_arg(ap, ptrdiff_t)
                 : (intmax_t)va_arg(ap, int);
+            if (length == -1) signed_value = (short)signed_value;
+            if (length == -2) signed_value = (signed char)signed_value;
             bool negative = signed_value < 0;
             uintmax_t magnitude = negative
                 ? (uintmax_t)(-(signed_value + 1)) + 1U : (uintmax_t)signed_value;
-            __btrc_rt_emit_integer(&sink, magnitude, negative, 10U, false,
-                false, width, precision, zero, left, plus, space);
+            btrcEmitInteger(&sink, &field, magnitude, negative);
         } else if (spec == 'u' || spec == 'o' || spec == 'x' || spec == 'X') {
             uintmax_t value = length == 1 ? (uintmax_t)va_arg(ap, unsigned long)
                 : length == 2 ? (uintmax_t)va_arg(ap, unsigned long long)
@@ -645,45 +218,30 @@ static size_t __btrc_fmt(char *out, size_t cap, const char *fmt, va_list ap) {
                 : length == 4 ? (uintmax_t)va_arg(ap, size_t)
                 : length == 5 ? (uintmax_t)va_arg(ap, uintptr_t)
                 : (uintmax_t)va_arg(ap, unsigned int);
-            unsigned int base = spec == 'o' ? 8U : (spec == 'x' || spec == 'X' ? 16U : 10U);
-            __btrc_rt_emit_integer(&sink, value, false, base, spec == 'X',
-                alternate, width, precision, zero, left, false, false);
+            if (length == -1) value = (unsigned short)value;
+            if (length == -2) value = (unsigned char)value;
+            btrcEmitInteger(&sink, &field, value, false);
         } else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E'
                 || spec == 'g' || spec == 'G') {
             long double value = length == 6 ? va_arg(ap, long double)
                                             : (long double)va_arg(ap, double);
-            int real_precision = precision < 0 ? 6 : precision;
-            if ((spec == 'g' || spec == 'G') && real_precision == 0) real_precision = 1;
-            if (real_precision > 18) real_precision = 18;
-            __btrc_rt_emit_real(&sink, value, spec, width, real_precision,
-                zero, left, plus, space, alternate);
+            btrcEmitReal(&sink, &field, value);
         } else if (spec == 'c') {
-            int padding = width - 1;
-            if (!left) __btrc_rt_pad(&sink, ' ', padding);
-            __btrc_rt_put(&sink, (char)va_arg(ap, int));
-            if (left) __btrc_rt_pad(&sink, ' ', padding);
+            char ch = (char)va_arg(ap, int);
+            btrcEmitText(&sink, &field, &ch);
         } else if (spec == 's') {
             const char *value = va_arg(ap, const char *);
-            if (!value) value = "(null)";
-            size_t length_value = strlen(value);
-            if (precision >= 0 && length_value > (size_t)precision) length_value = (size_t)precision;
-            int padding = length_value < (size_t)width ? width - (int)length_value : 0;
-            if (!left) __btrc_rt_pad(&sink, ' ', padding);
-            for (size_t i = 0; i < length_value; ++i) __btrc_rt_put(&sink, value[i]);
-            if (left) __btrc_rt_pad(&sink, ' ', padding);
+            btrcEmitText(&sink, &field, value ? value : "(null)");
         } else if (spec == 'p') {
-            uintptr_t value = (uintptr_t)va_arg(ap, void *);
-            __btrc_rt_emit_integer(&sink, (uintmax_t)value, false, 16U, false,
-                true, width, precision, zero, left, false, false);
+            btrcEmitInteger(&sink, &field, (uintptr_t)va_arg(ap, void *), false);
         } else if (spec == '%') {
-            __btrc_rt_put(&sink, '%');
+            btrcPut(&sink, '%');
         } else {
-            __btrc_rt_put(&sink, '%');
-            __btrc_rt_put(&sink, spec);
+            btrcPut(&sink, '%');
+            btrcPut(&sink, spec);
         }
     }
-    if (out && cap) out[sink.pos < cap ? sink.pos : cap - 1U] = '\0';
-    return sink.pos;
+    return btrcFinishFormat(&sink);
 }
 
 int snprintf(char *out, size_t cap, const char *format, ...) {

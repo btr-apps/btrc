@@ -10,6 +10,8 @@
 //!     if (window.first != 4 || window.end != 24 || window.contentHeight != 500000.0) { return 1; }
 
 import Library.Core.Math;
+import Library.Core.Collections.Vector;
+import Library.UI.Layout.ScrollExtents;
 
 /// An existing prefix index, for example track tops that include extra
 /// take lanes below a fixed header. Indices run from zero through count.
@@ -19,6 +21,124 @@ interface IPrefabOffsets {
 	/// @param index row index, or the row count for the document end
 	/// @returns the top, or the bottom of the last row for the sentinel
 	double top(int index);
+}
+
+/// Optional inverse of top for a prefix tree. The extra lookup avoids
+/// binary searching an index whose own prefix queries cost logarithmic work.
+interface IPrefabOffsetIndex {
+	/// Row containing y, or the nearest insertion edge for midpoint mode.
+	int indexAt(double y, bool midpoint = false);
+}
+
+/// A shared header height plus optional detail below each header. Reading
+/// the document happens at ingestion, never to follow a scroll or resize.
+interface IPrefabRowMetrics {
+	/// Number of rows in display order.
+	int count();
+	/// Identity stable across changes of order and detail.
+	long long rowKey(int index);
+	/// Points below the shared header, or zero for a collapsed row.
+	double extraHeight(int index);
+}
+
+/// Positions of expandable rows. Only the extra space contributes to the
+/// prefix sum, so changing the shared header height needs no table rewrite.
+class PrefabRowLayout implements IPrefabOffsets, IPrefabOffsetIndex {
+	private Vector<long long> _keys = [];
+	private ScrollPrefix _extra = ScrollPrefix();
+	private int _expanded = 0;
+	private double _base = 0.0;
+
+	/// Number of indexed rows.
+	public int length { get { return self._keys.length; } }
+
+	/// Height shared by all rows before adding their detail.
+	public double baseHeight { get { return self._base; } }
+
+	/// Drop the document while retaining storage.
+	public void clear() {
+		self._keys.clear();
+		self._extra.reset(0);
+		self._expanded = 0;
+		self._base = 0.0;
+	}
+
+	/// Identity at one position in the indexed document.
+	public long long key(int index) { return self._keys.get(index); }
+
+	/// Row start, or document end at length.
+	public double top(int index) { return self._base * (double)index + (self._expanded == 0 ? 0.0 : self._extra.offsetOf(index)); }
+
+	/// Header and detail, in points.
+	public double height(int index) { return self._base + (self._expanded == 0 ? 0.0 : self._extra.offsetOf(index + 1) - self._extra.offsetOf(index)); }
+
+	/// Hit test a row, or find the insertion edge nearest the pointer.
+	public int indexAt(double y, bool midpoint = false) {
+		if (y <= 0.0 || self.length == 0) { return 0; }
+		int index = self._expanded == 0 ? (int)Math.minDouble((double)self.length, y / self._base) : self._extra.completed(y, self._base);
+		if (midpoint && index < self.length && y >= self.top(index) + self.height(index) * 0.5) { index++; }
+		return index;
+	}
+
+	private double detail(IPrefabRowMetrics rows, int index) {
+		double extra = rows.extraHeight(index);
+		if (extra < 0.0 || !Math.isFinite(extra)) { throw "Invalid prefab detail height"; }
+		return extra;
+	}
+
+	/// Return the offset keeping the leading row at the same point in
+	/// its detail, or the same fraction through its header. Pin the top
+	/// of the document and fall back to the nearest surviving position.
+	/// The viewport clamps this offset after installing its content size.
+	///
+	/// @param rows current source in display order
+	/// @param baseHeight size of the part every row shares
+	/// @param offset current vertical position in the previous layout
+	/// @param changed reread identities and detail heights
+	/// @param edits when order is unchanged, reread just these detail heights
+	public double reflow(IPrefabRowMetrics rows, double baseHeight, double offset, bool changed = true, Vector<int>? edits = null) {
+		int count = rows.count();
+		if (count < 0 || baseHeight <= 0.0 || !Math.isFinite(baseHeight) || !Math.isFinite(offset)) { throw "Invalid prefab row dimensions"; }
+		bool rebuild = changed || count != self.length;
+		if (!rebuild && baseHeight == self._base && (edits == null || edits.isEmpty())) { return offset; }
+		int anchor = offset > 0.0 && self.length > 0 ? self.indexAt(offset) : -1;
+		bool footer = anchor == self.length;
+		long long key = anchor >= 0 && !footer ? self.key(anchor) : -1LL;
+		double into = anchor < 0 ? 0.0 : offset - self.top(anchor);
+		if (anchor >= 0 && !footer && self._base != baseHeight) {
+			into = into < self._base ? into * baseHeight / self._base : into + baseHeight - self._base;
+		}
+		int found = anchor;
+		if (rebuild) {
+			self.clear();
+			self._keys.reserve(count);
+			self._extra.reset(count);
+			found = -1;
+			for (int i = 0; i < count; i++) {
+				long long id = rows.rowKey(i);
+				double extra = self.detail(rows, i);
+				if (id == key) { found = i; }
+				self._keys.push(id);
+				self._extra.append(extra);
+				if (extra > 0.0) { self._expanded++; }
+			}
+		} else if (edits != null) {
+			for index in edits {
+				if (index < 0 || index >= count || self.key(index) != rows.rowKey(index)) { throw "Prefab row changed identity during a height edit"; }
+				double next = self.detail(rows, index);
+				double prior = self._extra.offsetOf(index + 1) - self._extra.offsetOf(index);
+				if (prior == next) { continue; }
+				if (prior == 0.0) { self._expanded++; }
+				if (next == 0.0) { self._expanded--; }
+				self._extra.adjust(index, next - prior);
+			}
+		}
+		self._base = baseHeight;
+		if (anchor < 0 || count == 0) { return 0.0; }
+		if (footer) { return self.top(count) + into; }
+		if (found < 0) { return self.top(Math.min(anchor, count - 1)); }
+		return self.top(found) + (into < self.height(found) ? into : 0.0);
+	}
 }
 
 /// Bounds in item indices. Each end is exclusive.
@@ -31,7 +151,8 @@ class PrefabWindow {
 	public int visibleFirst = 0;
 	/// Index just past the last item intersecting the viewport.
 	public int visibleEnd = 0;
-	/// Scroll offset in points, clamped to the document.
+	/// Scroll offset in points. Embedded sections retain the parent's
+	/// signed offset so viewport boxes also include the space above them.
 	public double offset = 0.0;
 	/// Height of all rows, including any partial last row.
 	public double contentHeight = 0.0;
@@ -40,6 +161,22 @@ class PrefabWindow {
 
 	/// An empty window.
 	public PrefabWindow() {}
+
+	/// Row containing y, or count beyond the last row. With midpoint,
+	/// return an insertion position before or after the pointed row.
+	class int rowAt(int count, IPrefabOffsets offsets, double y, bool midpoint = false) {
+		var indexed = (IPrefabOffsetIndex?)offsets;
+		if (indexed != null) { return Math.min(count, indexed.indexAt(y, midpoint)); }
+		int low = 0;
+		int high = count;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			double edge = offsets.top(mid + 1);
+			if (midpoint) { edge = (offsets.top(mid) + edge) * 0.5; }
+			if (edge <= y) { low = mid + 1; } else { high = mid; }
+		}
+		return low;
+	}
 
 	/// Selects equally spaced horizontal strips. The final pitch includes
 	/// its gap. A viewport over padding or a gap has no visible strips.
@@ -53,11 +190,12 @@ class PrefabWindow {
 	/// @param leading padding before the first strip
 	/// @param trailing padding after the last pitch
 	/// @throws for invalid dimensions
-	public void selectStrips(int count, double width, double pitch, double offset, double viewport, int margin, double leading = 0.0, double trailing = 0.0) {
+	/// @param embedded the enclosing document owns the scroll position
+	public void selectStrips(int count, double width, double pitch, double offset, double viewport, int margin, double leading = 0.0, double trailing = 0.0, bool embedded = false) {
 		if (count < 0 || margin < 0 || width <= 0.0 || pitch < width || viewport < 0.0 || leading < 0.0 || trailing < 0.0 || !Math.isFinite(width) || !Math.isFinite(pitch) || !Math.isFinite(offset) || !Math.isFinite(viewport) || !Math.isFinite(leading) || !Math.isFinite(trailing)) { throw "Invalid prefab strip dimensions"; }
 		self.contentHeight = 0.0;
 		self.contentWidth = leading + (double)count * pitch + trailing;
-		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentWidth - viewport));
+		self.offset = embedded ? offset : Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentWidth - viewport));
 		double left = self.offset - leading;
 		double right = left + viewport;
 		int start = (int)Math.clampDouble(left / pitch, 0.0, (double)count);
@@ -84,29 +222,23 @@ class PrefabWindow {
 	/// @param margin additional rows at either end
 	/// @param trailingSpace padding below the last row
 	/// @throws for invalid dimensions
-	public void selectRows(int count, IPrefabOffsets offsets, double offset, double height, int margin, double trailingSpace = 0.0) {
+	/// @param embedded the enclosing document owns the scroll position
+	public void selectRows(int count, IPrefabOffsets offsets, double offset, double height, int margin, double trailingSpace = 0.0, bool embedded = false) {
 		if (count < 0 || margin < 0 || height < 0.0 || !Math.isFinite(offset) || !Math.isFinite(height) || trailingSpace < 0.0 || !Math.isFinite(trailingSpace)) { throw "Invalid prefab row window dimensions"; }
 		self.contentWidth = 0.0;
 		self.contentHeight = (count > 0 ? offsets.top(count) : 0.0) + trailingSpace;
-		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
-		int low = 0;
-		int high = count;
-		while (low < high) {
-			int mid = low + (high - low) / 2;
-			if (offsets.top(mid + 1) <= self.offset) { low = mid + 1; } else { high = mid; }
-		}
+		self.offset = embedded ? offset : Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
+		int low = PrefabWindow.rowAt(count, offsets, self.offset);
 		self.visibleFirst = low;
-		if (height == 0.0 || low == count) {
+		if (height == 0.0 || low == count || self.offset + height <= 0.0) {
 			self.first = low;
 			self.end = low;
 			self.visibleEnd = low;
 			return;
 		}
-		high = count;
-		while (low < high) {
-			int mid = low + (high - low) / 2;
-			if (offsets.top(mid) < self.offset + height) { low = mid + 1; } else { high = mid; }
-		}
+		double bottom = self.offset + height;
+		low = PrefabWindow.rowAt(count, offsets, bottom);
+		if (low < count && offsets.top(low) < bottom) { low++; }
 		self.visibleEnd = low;
 		self.first = Math.max(0, self.visibleFirst - margin);
 		self.end = count - low <= margin ? count : low + margin;
@@ -121,20 +253,22 @@ class PrefabWindow {
 	/// @param height viewport height
 	/// @param margin additional rows to keep on each side
 	/// @throws for invalid dimensions
-	public void select(int count, int columns, double pitch, double offset, double height, int margin) {
+	/// @param embedded the enclosing document owns the scroll position
+	public void select(int count, int columns, double pitch, double offset, double height, int margin, bool embedded = false) {
 		if (count < 0 || columns < 1 || margin < 0 || pitch <= 0.0 || height < 0.0 || !Math.isFinite(pitch) || !Math.isFinite(offset) || !Math.isFinite(height)) { throw "Invalid prefab window dimensions"; }
 		int rows = count > 0 ? (count - 1) / columns + 1 : 0;
 		self.contentWidth = 0.0;
 		self.contentHeight = (double)rows * pitch;
-		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
-		if (height == 0.0 || count == 0) {
-			self.first = 0;
-			self.end = 0;
-			self.visibleFirst = 0;
-			self.visibleEnd = 0;
+		self.offset = embedded ? offset : Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
+		if (height == 0.0 || count == 0 || self.offset >= self.contentHeight || self.offset + height <= 0.0) {
+			int edge = embedded && self.offset >= self.contentHeight ? count : 0;
+			self.first = edge;
+			self.end = edge;
+			self.visibleFirst = edge;
+			self.visibleEnd = edge;
 			return;
 		}
-		int top = (int)Math.minDouble((double)(rows - 1), self.offset / pitch);
+		int top = (int)Math.clampDouble(self.offset / pitch, 0.0, (double)(rows - 1));
 		int bottom = (int)Math.minDouble((double)rows, Math.ceilDouble((self.offset + height) / pitch));
 		self.visibleFirst = top * columns;
 		self.visibleEnd = bottom >= rows ? count : bottom * columns;

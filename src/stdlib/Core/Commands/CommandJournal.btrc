@@ -5,7 +5,7 @@
 //! whose args hold its `title` and its `commands`. Calls that were refused
 //! are recorded with their outcome (`rejected`, `stale`,
 //! `needs-confirmation`, `failed`) and skipped on replay. A prepared
-//! history step records its job ID on both the acceptance and the final
+//! edit, undo or redo records its job ID on both the acceptance and final
 //! entry. Replay skips pending and cancelled entries. Replaying a
 //! journal into a fresh document reproduces the session, which serves crash
 //! recovery from the last save, macro recording, and the journeys
@@ -25,8 +25,15 @@ interface IJournalSink {
 
 /// Records a dispatcher's calls as journal entries.
 class CommandJournal implements ICommandObserver {
-	/// The entries so far as compact JSON, one per line.
-	public Vector<string> lines = [];
+	/// A snapshot of the entries as compact JSON, one per line. In-memory
+	/// observers only pay for serialization when they request these lines.
+	public Vector<string> lines {
+		get {
+			Vector<string> result = [];
+			for entry in self._entries { result.push(entry.stringify()); }
+			return result;
+		}
+	}
 	/// Where lines also go as they are written, or null.
 	public IJournalSink? sink = null;
 	/// Whether queries are recorded too; off by default because they change nothing.
@@ -54,7 +61,7 @@ class CommandJournal implements ICommandObserver {
 	/// @returns the entries, oldest first
 	public JSONValue since(int since) {
 		var list = JSONValue.makeArray();
-		for (int seq = since < 0 ? 0 : since; seq < self._entries.length; seq++) { list.push(self._entries.get(seq)); }
+		for (int seq = since < 0 ? 0 : since; seq < self._entries.length; seq++) { list.push(self._entries.get(seq).snapshot()); }
 		return list;
 	}
 
@@ -68,7 +75,7 @@ class CommandJournal implements ICommandObserver {
 		bool command = commands.registry.spec(event.name) != null;
 		bool move = event.kind == COMMAND_EVENT_UNDONE || event.kind == COMMAND_EVENT_REDONE;
 		if (move) {
-			/* An undo that only cancelled an open session moved no step. */
+			/* Cancelling a preview or an edit preparation moved no step. */
 			if (event.name.isEmpty()) { return; }
 			self.add(event.kind == COMMAND_EVENT_UNDONE ? "history.undo" : "history.redo", JSONValue.makeObject(), event);
 			return;
@@ -93,7 +100,7 @@ class CommandJournal implements ICommandObserver {
 			if (event.kind != COMMAND_EVENT_PERFORMED) { return; }
 			var held = JSONValue.makeObject();
 			held.set("name", JSONValue.makeString(event.name));
-			held.set("args", event.args);
+			held.set("args", event.args.snapshot());
 			self._held.push(held);
 			return;
 		}
@@ -104,21 +111,19 @@ class CommandJournal implements ICommandObserver {
 		var entry = JSONValue.makeObject();
 		entry.set("seq", JSONValue.makeInt(self._entries.length));
 		entry.set("name", JSONValue.makeString(name));
-		entry.set("args", args);
+		entry.set("args", args.snapshot());
 		entry.set("source", JSONValue.makeString(CommandSources.name(event.source)));
 		entry.set("position", JSONValue.makeIntegral((double)event.outcome.position));
 		entry.set("outcome", JSONValue.makeString(event.outcome.status()));
 		if (!event.outcome.job.isEmpty()) { entry.set("job", JSONValue.makeString(event.outcome.job)); }
 		self._entries.push(entry);
-		string text = entry.stringify();
-		self.lines.push(text);
 		var sink = self.sink;
-		if (sink != null) { sink.append(text); }
+		if (sink != null) { sink.append(entry.stringify()); }
 	}
 
 	/// Replays journal lines into `commands`, as a script. Entries that did
 	/// not run the first time are skipped; a transaction replays as one.
-	/// The target must be able to undo or redo immediately. If it starts
+	/// The target must edit, undo and redo immediately. If it starts
 	/// preparation, replay cancels that job before reporting the error.
 	///
 	/// @param commands the dispatcher to replay into
@@ -144,10 +149,15 @@ class CommandJournal implements ICommandObserver {
 			} else {
 				outcome = CommandJournal.run(commands, entry);
 			}
-			if (outcome.kind == OUTCOME_PENDING && (name == "history.undo" || name == "history.redo")) {
-				string reason = "journal replay requires synchronous undo and redo";
-				commands.finishHistory(outcome.job, HISTORY_PREPARATION_CANCELLED, reason);
-				throw reason;
+			if (outcome.kind == OUTCOME_PENDING) {
+				var spec = commands.registry.spec(name);
+				if (spec != null && spec.kind == COMMAND_EDIT) {
+					bool history = commands.pendingHistoryJob == outcome.job;
+					string reason = history ? "journal replay requires synchronous undo and redo" : "journal replay requires synchronous edits";
+					if (history) { commands.finishHistory(outcome.job, HISTORY_PREPARATION_CANCELLED, reason); }
+					else { commands.finishEdit(outcome.job, HISTORY_PREPARATION_CANCELLED, reason); }
+					throw reason;
+				}
 			}
 			if (!outcome.ok()) { throw f"CommandJournal: {text} did not replay: {outcome.reason}"; }
 			count++;

@@ -34,10 +34,7 @@ class ShimImageHandle implements IShimImageHandle {
 	}
 
 	class ShimImageHandle create(Image pixels, int maximumPixels = 16777216) {
-		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
-		if (maximumPixels <= 0 || maximumPixels > 16777216 || (long long)pixels.width * (long long)pixels.height > (long long)maximumPixels) { throw "Native artwork exceeds image limits"; }
-		var copy = Image(pixels.width, pixels.height);
-		memcpy(copy.data, pixels.data, (size_t)pixels.width * (size_t)pixels.height * (size_t)4);
+		var copy = ImagePublication.snapshot(pixels, maximumPixels);
 		return ShimImageHandle(ShimImageHandle.nextIdentity(), copy);
 	}
 
@@ -55,6 +52,11 @@ class ShimImageHandle implements IShimImageHandle {
 
 	public int height() { return self._height; }
 
+	public long long storageBytes() {
+		var pixels = self._pixels.get();
+		return pixels == null ? 0LL : pixels.storageBytes();
+	}
+
 	public bool isOpen() { return self._pixels.get() != null; }
 
 	public void close() { self._pixels.set(null); }
@@ -65,7 +67,8 @@ class ShimImageHandle implements IShimImageHandle {
 class ShimImageView extends ShimNodeView implements IImageView {
 	private BtrcShimControl* _control;
 	private IShimImageHandle? _handle = null;
-	private Image? _pixels = null;
+	private int _imageWidth = 0;
+	private int _imageHeight = 0;
 	private bool _hasSourceRect = false;
 	private double _sourceX = 0.0;
 	private double _sourceY = 0.0;
@@ -84,26 +87,35 @@ class ShimImageView extends ShimNodeView implements IImageView {
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
-	public double fittingWidth() { var pixels = self._pixels; return pixels == null ? 0.0 : (double)pixels.width; }
+	public double fittingWidth() { return (double)self._imageWidth; }
 
-	public double fittingHeight() { var pixels = self._pixels; return pixels == null ? 0.0 : (double)pixels.height; }
+	public double fittingHeight() { return (double)self._imageHeight; }
+
+	/* The toolkit takes a synchronous copy. Keep only its layout facts and
+	 * the optional handle identity for repeated setImageHandle calls. */
+	private void publish(Image? pixels, IShimImageHandle? handle) {
+		self._handle = handle;
+		self._imageWidth = pixels == null ? 0 : pixels.width;
+		self._imageHeight = pixels == null ? 0 : pixels.height;
+		if (pixels == null) { btrcShimPictureSet(self.control(), null, 0, 0); }
+		else { btrcShimPictureSet(self.control(), pixels.data, pixels.width, pixels.height); }
+		self.node().invalidate();
+	}
 
 	public void setImage(Image? pixels, int maximumPixels = 16777216) {
-		if (pixels == null) { self.setImageHandle(null); return; }
-		self.setImageHandle(ShimImageHandle.create(pixels, maximumPixels));
+		if (pixels != null) { ImagePublication.requirePixels(pixels, maximumPixels); }
+		self.publish(pixels, null);
 	}
 
 	public void setImageHandle(IImageHandle? handle) {
-		if (handle == null) { self._handle = null; self._pixels = null; btrcShimPictureSet(self.control(), null, 0, 0); self.node().invalidate(); return; }
+		if (handle == null) { self.publish(null, null); return; }
 		IShimImageHandle? native = (IShimImageHandle?)handle;
 		if (native == null) { throw "Native image view requires an image handle of this provider"; }
 		/* Presentation owns its pixels independently of the publication handle.
 		 * Capture before the alias check, so a closed alias still rejects. */
 		var pixels = native.pixels();
 		if (self._handle == native) { return; }
-		self._handle = native; self._pixels = pixels;
-		btrcShimPictureSet(self.control(), pixels.data, pixels.width, pixels.height);
-		self.node().invalidate();
+		self.publish(pixels, native);
 	}
 
 	public void setSourceRect(double x, double y, double width, double height) {
@@ -137,7 +149,7 @@ class ShimImageView extends ShimNodeView implements IImageView {
 	public void setAccessibilityLabel(string label) { self.node().accessibilityLabel = label == null ? "" : label; btrcShimControlSetAccessibilityLabel(self.control(), self.node().accessibilityLabel); }
 
 	private void releaseNative() {
-		self._handle = null; self._pixels = null;
+		self._handle = null;
 		if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; }
 	}
 

@@ -1,0 +1,48 @@
+//! Load an exact shared library in a worker. Only the owner thread opens,
+//! looks up symbols or closes. Finish every callback and release every
+//! borrowed table before closing the library.
+
+import Library.Core.Bytes;
+import Library.System.Platform.Platform;
+
+class DynamicLibrary {
+	private void* _handle;
+	private string _path;
+
+	private DynamicLibrary(string path, void* handle) {
+		self._path = path;
+		self._handle = handle;
+	}
+
+	/// No implicit search of the working directory or system path.
+	class DynamicLibrary open(string path) {
+		if (!PlatformPath.isAbsoluteFor(path, Platform.isWindows()) || !Bytes.fromString(path).isNulFreeUtf8()) {
+			throw "A library needs an absolute UTF-8 path";
+		}
+		void* handle = LibraryLoader.load(path);
+		if (handle == null) { throw f"Cannot load library {path}"; }
+		return DynamicLibrary(path, handle);
+	}
+
+	public bool isOpen() { return self._handle != null; }
+
+	/// The returned address is borrowed until close. Resolve the symbol
+	/// once on the control thread and retain the owner for its entire use.
+	public void* symbol(string name) {
+		if (!self.isOpen()) { throw f"Library is closed: {self._path}"; }
+		if (name.isEmpty() || !Bytes.fromString(name).isNulFreeUtf8()) { throw "Invalid library symbol name"; }
+		void* address = LibraryLoader.lookup(self._handle, name);
+		if (address == null) { throw f"Cannot find {name} in {self._path}"; }
+		return address;
+	}
+
+	/// Detach before running any module finalizers. Repeated close is safe.
+	public void close() {
+		void* handle = self._handle;
+		if (handle == null) { return; }
+		self._handle = null;
+		LibraryLoader.unload(handle);
+	}
+
+	public void __del__() { self.close(); }
+}

@@ -133,6 +133,29 @@ class CompilerOptions:
     # --emit-summaries DIR: with module units, write each group's summary file
     # (modular compilation, stage M1) into DIR.
     summaries_dir: str | None = None
+    # A provider supplies the runtime itself. Its ABI definitions, including
+    # ones unreferenced in this unit, must survive the whole-program pass.
+    bootstrap_runtime: bool = False
+    # Only explicitly declared direct calls may cross a provider boundary.
+    runtime_imports: tuple[str, ...] = ()
+    abi_header: bool = False
+    abi_atomics: tuple[str, ...] = ()
+    abi_aliases: tuple[str, ...] = ()
+
+    @property
+    def isolated_profile(self) -> str:
+        """A freestanding input that must not read the enclosing workspace."""
+        if self.abi_header:
+            return "--emit-abi-header"
+        return "--bootstrap-runtime" if self.bootstrap_runtime else ""
+
+    def __post_init__(self) -> None:
+        if self.isolated_profile:
+            object.__setattr__(self, "freestanding", True)
+            object.__setattr__(self, "include_stdlib", False)
+            object.__setattr__(self, "dce", False)
+            object.__setattr__(self, "use_cache", False)
+            object.__setattr__(self, "use_ast_cache", False)
 
     @property
     def parses_program(self) -> bool:

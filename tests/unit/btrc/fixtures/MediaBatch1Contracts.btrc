@@ -1,5 +1,7 @@
 import Library.Core.Bytes;
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Audio.RealtimeAudioRouter;
 import Library.Media.Image.EncodedImage;
@@ -7,9 +9,12 @@ import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
 import Library.Media.Image.SystemImageDecoder;
 import Library.Media.Transport.RealtimeClipTransport;
+import Library.Media.Transport.PcmRegionBank;
 import Library.Media.Transport.StreamingCache;
 import Library.Media.Transport.StreamingClip;
 import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.ThreadId;
+import Library.System.Concurrency.WakeSignal;
 import Library.Testing.Expect;
 
 /* Wraps `preview` as an EXIF APP1 IFD1 thumbnail inside `original`. */
@@ -168,22 +173,145 @@ void checkEmbeddedAndDirectDecode() {
 	Expect.isTrue(rp.green > 170 && rp.blue < 80, f"rect pixel=({rp.red},{rp.green},{rp.blue})");
 }
 
+class RetirementProbe implements ITaskRetirementWork, ITaskRetired {
+	private ThreadId _owner = ThreadId.current();
+	public bool ready = false;
+	public int runs = 0;
+	public int completions = 0;
+	public int failures = 0;
+	public WakeSignal publication = WakeSignal();
+
+	public RetirementProbe() {}
+
+	public bool readyToRetire() { return self.ready; }
+	public void retireOnWorker() {
+		if (self._owner.isCurrent()) { throw "retirement ran on the owner"; }
+		self.runs++;
+		if (!self.publication.tryBeginPublish()) { throw "transient release failure"; }
+		self.publication.finishPublish(true);
+	}
+	public void taskRetired() {
+		Expect.isTrue(self._owner.isCurrent());
+		self.completions++;
+	}
+	public void taskRetirementFailed(string reason) {
+		Expect.isTrue(self._owner.isCurrent() && reason == "transient release failure");
+		self.failures++;
+	}
+}
+
+@ui
+TaskRetirement retireClip(RealtimeClipTransport transport, CallbackScope scope, TaskScheduler scheduler, RetirementProbe probe) {
+	return transport.retireAsync(scope, scheduler, probe);
+}
+
+@ui
+TaskRetirement retireCache(StreamingCache cache, CallbackScope scope, TaskScheduler scheduler, RetirementProbe probe) {
+	return cache.retireAsync(scope, scheduler, probe);
+}
+
+@ui
+void advanceRetirement(CallbackScope scope) { scope.pollCompletion(); }
+
+void collectRetirement(CallbackScope scope, TaskScheduler scheduler, TaskRetirement ticket) {
+	while (scope.pendingCount() > 0 && ticket.error().isEmpty()) {
+		advanceRetirement(scope);
+		if (scope.pendingCount() > 0 && ticket.error().isEmpty()) { scheduler.waitForCompletion(1); }
+	}
+}
+
+void checkRetirementRetry() {
+	var scope = CallbackScope();
+	var scheduler = TaskScheduler(1, 0, 2);
+	var probe = RetirementProbe();
+	var canceled = TaskRetirement(scope, scheduler, probe, probe);
+	Expect.isTrue(canceled.withdraw() && canceled.completed() && !canceled.withdraw());
+	Expect.isTrue(canceled.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	scope.pollCompletion();
+	Expect.isTrue(scope.pendingCount() == 0 && probe.runs == 0 && probe.completions == 0);
+	var ticket = TaskRetirement(scope, scheduler, probe, probe);
+	Expect.isTrue(ticket.cancel() == CALLBACK_CANCELLATION_PENDING);
+	Expect.isTrue(!ticket.withdraw());
+	scope.pollCompletion();
+	Expect.isTrue(probe.runs == 0 && scope.pendingCount() == 1);
+	// Hold a publication open. A worker that waits for this signal would
+	// deadlock the first collection. An aborted batch must not wake anyone.
+	int before = probe.publication.generation;
+	Expect.isTrue(probe.publication.tryBeginPublish());
+	probe.ready = true;
+	try { collectRetirement(scope, scheduler, ticket); }
+	finally { probe.publication.finishPublish(false); }
+	Expect.isTrue(probe.publication.generation == before);
+	Expect.isTrue(ticket.error() == "transient release failure" && probe.failures == 1);
+	Expect.isTrue(ticket.pollCompletion() == CALLBACK_CANCELLATION_RETRYABLE_FAILURE);
+	Expect.isTrue(!ticket.withdraw());
+	Expect.isTrue(scope.pendingCount() == 1 && probe.completions == 0);
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_PENDING);
+	collectRetirement(scope, scheduler, ticket);
+	Expect.isTrue(ticket.completed() && probe.runs == 2 && probe.completions == 1);
+	Expect.isTrue(probe.publication.parkFor(before, 0));
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE && scheduler.freeTasks == 2);
+	scheduler.close();
+}
+
+PcmRegionBank playbackEdition(StreamingReader reader) {
+	var edition = PcmRegionBank(1, 16);
+	int take = edition.stream("take", reader, 64LL);
+	Expect.isTrue(edition.stream("take", reader, 64LL) == take);
+	edition.add(0, take, 0LL, 64LL, 0LL, 1.0f, 1.0f, 0LL, 0LL, -1LL, -1LL, -1LL, -1LL);
+	edition.seal();
+	return edition;
+}
+
+// Return one open edit to verify that teardown waits for it after
+// every reader and transport lease has already drained.
+StreamingGroup pendingWindowEdit(StreamingCache cache, StreamingSource source) {
+	var options = StreamingGroupOptions(24000);
+	options.spanCapacity = 2;
+	var group = cache.openGroup(options);
+	var other = cache.openGroup(options);
+	var take = StreamingWindows();
+	take.add(source, 0LL, 32LL, -1LL, 0LL, 0.5, 1LL);
+	Expect.isTrue(take.count() == 1 && take.spanCount() == 1);
+	try { take.add(source, 2LL, 4LL, 0LL, 0LL, 0.5, 1LL); } catch (string reason) {}
+	Expect.isTrue(take.count() == 1);
+	var windows = StreamingWindows();
+	bool invalid = false;
+	try { windows.add(source, 1LL, 2LL, -9223372036854775807LL, 0LL, 1.0); }
+	catch (string reason) { invalid = true; }
+	Expect.isTrue(invalid && windows.count() == 0);
+	windows.add(source, 0LL, 32LL, -1LL, 0LL, 0.5);
+	windows.add(source, 4294967296LL, 4294967328LL, 4294967296LL, 0LL, 1.0);
+	Expect.isTrue(windows.count() == 2 && windows.spanCount() == 3);
+	Expect.isTrue(!windows.stage(group) && group.tryBeginSpans());
+	// Insufficient capacity rejects the entire list, including both
+	// interpolation spans already staged for the first interval.
+	Expect.isTrue(!windows.stage(group) && !group.hasPreparedSpans() && !group.tryCommitSpans());
+	Expect.isTrue(group.reserveSpans(3) && group.tryBeginSpans());
+	Expect.isTrue(windows.stage(group) && group.tryCommitSpans());
+	Expect.isTrue(other.tryBeginSpans() && !windows.stage(other) && !other.hasPreparedSpans());
+	other.close();
+	bool refused = false;
+	try { windows.add(source, 0LL, 8LL, 0LL, 0LL, 1.0); }
+	catch (string reason) { refused = true; }
+	Expect.isTrue(refused && group.reserveSpans(3));
+	Expect.isTrue(group.tryBeginSpans() && windows.stage(group));
+	return group;
+}
+
 void checkSharedSchedulerDecodeAndStreaming() {
 	TaskScheduler shared = TaskScheduler.shared();
 	Expect.isTrue(shared.isShared && !shared.isClosed, "shared state");
 	Expect.isTrue(TaskScheduler.shared() == shared, "shared singleton");
 
-	/* StreamingCache.shared() uses TaskScheduler.shared(). */
-	StreamingCache sharedCache = StreamingCache.shared();
-	Expect.isTrue(sharedCache.scheduler == shared, "sharedCache.scheduler");
-
-	/* ImageDecodeQueue borrowing TaskScheduler.shared() with rescore, cancel, and interacting. */
+	/* Exercise ranking before the streaming planner starts pumping the same
+	 * scheduler from another thread. */
 	Image imgA = Image(32, 32);
 	imgA.fill(RGBA(200, 40, 40, 255));
 	Bytes jpgA = JPEG.encode(imgA);
 	var limits = EncodedImageDecodeLimits(1048576, 1024, 1024, 1048576);
 
-	var queue = ImageDecodeQueue(2, 16, shared);
+	var queue = ImageDecodeQueue(2, 16);
 	Expect.isTrue(queue.scheduler == shared, "queue.scheduler");
 	queue.setInteracting(true);
 	shared.setClassLimit(TASK_VISIBLE, 2);
@@ -226,25 +354,110 @@ void checkSharedSchedulerDecodeAndStreaming() {
 	queue.close();
 	Expect.isTrue(!shared.isClosed, "shared open after queue.close");
 
-	/* StreamingCache with borrowed scheduler + lock-free pin/unpin via setLoop. */
+	StreamingCache sharedCache = StreamingCache.shared();
+	Expect.isTrue(sharedCache.scheduler == shared, "sharedCache.scheduler");
+	/* A custom sample budget also borrows the process scheduler. */
 	var opts = StreamingCacheOptions();
 	opts.budgetBytes = 262144LL;
 	opts.maximumBudgetBytes = 524288LL;
 	opts.blockFrames = 32;
-	opts.scheduler = shared;
 	var opened = StreamingCache.open(opts);
 	Expect.isTrue(opened.succeeded(), "StreamingCache.open");
 	var cache = opened.cache();
 	Expect.isTrue(cache.scheduler == shared, "cache.scheduler");
 
 	var pcm = PcmFileRegion("take.bin", 4LL, PCM_INT8, 3, 24000, 64LL);
-	var source = cache.pcmSource(pcm.channelPair(2, 0));
+	// Force several partial windows while reading every original channel,
+	// even when the region's selected playback pair is reversed.
+	Array<float> channels = Array(64 * 3);
+	var selected = pcm.channelPair(2, 0);
+	Expect.isTrue(selected.readInterleaved(channels, Bytes.zeros(19)));
+	for (int i = 0; i < channels.length; i += 3) {
+		Expect.isTrue(channels[i] == -1.0f && channels[i + 1] == 0.0f && channels[i + 2] == 0.5f);
+	}
+	Expect.isTrue(!selected.readInterleaved(channels, Bytes.zeros(2)) && channels[2] == 0.0f);
+	Array<float> tooShort = Array(63 * 3);
+	Expect.isTrue(!selected.readInterleaved(tooShort));
+	var source = cache.pcmSource(selected);
 	Vector<StreamingSource> stems = [source];
 	var clip = StreamingClip.open(cache, stems).clip();
 	Expect.isTrue(clip.prefetch(0LL, 64LL, 3000), "clip.prefetch");
+	var pending = StreamingClip.open(cache, stems).clip();
+	// Save As warms the new edition privately. The old bank keeps its
+	// reader even if the editor drops both publication handles.
+	var windows = StreamingGroupOptions(24000);
+	windows.spanCapacity = 2;
+	var prepared = cache.openGroup(windows);
+	var detached = cache.openGroup(windows);
+	var oldSource = cache.pcmSource(pcm.channelPair(0, 1));
+	var newSource = cache.pcmSource(pcm.channelPair(1, 2));
+	var oldReader = prepared.reader(oldSource);
+	var newReader = prepared.reader(newSource);
+	var prior = playbackEdition(oldReader);
+	Vector<StreamingReader> oldReaders = [oldReader];
+	Vector<StreamingReader> emptyReaders = [];
+	Expect.isTrue(!detached.retireGroup(oldReaders) && oldReader.view().storage != null);
+	Expect.isTrue(detached.retireGroup(emptyReaders) && detached.retireGroup(emptyReaders));
+	Expect.isTrue(!detached.canBeginSpans() && !detached.tryBeginSpans());
+	Expect.isTrue(prepared.tryBeginSpans() && prepared.tryAddSpan(oldSource, 0LL, 0LL, 64LL, 1.0));
+	Expect.isTrue(prepared.tryCommitSpans() && prepared.prefetch(0LL, 64LL, 3000));
+	Expect.isTrue(prepared.beginWarmingSpans() && !prepared.retireReaders(oldReaders) && !prepared.retireGroup(oldReaders));
+	Expect.isTrue(prepared.tryAddClipWindow(newSource, 0LL, 64LL, 0LL, 0LL, 1.0));
+	Expect.isTrue(prepared.prefetchPrepared(0LL, 32LL, 3000) && prepared.prefetchPrepared(32LL, 64LL, 3000));
+	Expect.isTrue(prepared.hasPreparedSpans());
+	prepared.cancelSpans();
+	Expect.isTrue(!prepared.hasPreparedSpans() && !prepared.tryCommitSpans());
+	Expect.isTrue(prepared.reserveSpans(2) && prepared.beginWarmingSpans());
+	Expect.isTrue(!prepared.tryAddSpan(newSource, 0LL, 0LL, 0LL, 1.0) && !prepared.hasPreparedSpans());
+	Expect.isTrue(prepared.reserveSpans(2) && prepared.beginWarmingSpans());
+	Expect.isTrue(prepared.tryAddSpan(newSource, 0LL, 0LL, 64LL, 1.0));
+	Expect.isTrue(prepared.prefetchPrepared(0LL, 64LL, 3000) && prepared.tryCommitSpans());
+	var nextEdition = playbackEdition(newReader);
+	var sharedEdition = PcmRegionBank(1, 16, prior);
+	Expect.isTrue(sharedEdition.reuseLane(prior, 0));
+	sharedEdition.seal();
+	var reused = sharedEdition.view();
+	var original = prior.view();
+	Expect.isTrue(reused.lanes[0].nodes == original.lanes[0].nodes && reused.lanes[0].left != original.lanes[0].left);
+	var conflict = PcmRegionBank(1, 16, prior);
+	conflict.stream("take", newReader, 64LL);
+	Expect.isTrue(!conflict.reuseLane(prior, 0));
+	conflict.close();
+	Expect.isTrue(prepared.retireReaders(oldReaders) && prepared.retireReaders(oldReaders));
+	Expect.isTrue(oldReader.view().storage == null);
+	var stale = PcmRegionBank(1, 16, sharedEdition);
+	Expect.isTrue(!stale.reuseLane(sharedEdition, 0));
+	stale.close();
+	float preview[32];
+	PcmRegions.read(prior.view(), 0, 0LL, Span(preview));
+	Expect.isTrue(preview[0] == -1.0f && preview[1] == 0.0f);
+	PcmRegions.read(nextEdition.view(), 0, 0LL, Span(preview));
+	Expect.isTrue(preview[0] == 0.0f && preview[1] == 0.5f);
+	prior.close();
+	PcmRegions.read(sharedEdition.view(), 0, 0LL, Span(preview));
+	Expect.isTrue(preview[0] == -1.0f && preview[1] == 0.0f);
+	sharedEdition.close();
+	Vector<StreamingReader> newReaders = [newReader];
+	Expect.isTrue(prepared.retireGroup(newReaders) && newReader.view().storage == null);
+	PcmRegions.read(nextEdition.view(), 0, 0LL, Span(preview));
+	Expect.isTrue(preview[0] == 0.0f && preview[1] == 0.5f);
+	nextEdition.close();
+	var group = cache.openGroup(StreamingGroupOptions(24000));
+	Expect.isTrue(group.beginSpans() && group.addSpan(source, 0LL, 0LL, 64LL, 1.0) && group.commitSpans());
+	var reader = group.reader(source);
+	var earlier = playbackEdition(reader);
+	var later = playbackEdition(reader);
 
 	var format = RealtimeAudioFormat(24000, 2);
 	var tLimits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
+	var rollback = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, tLimits)).transport();
+	Expect.isTrue(rollback.stageStreaming(pending).succeeded());
+	Expect.isTrue(rollback.discardUnpublished() == REALTIME_CLIP_TRANSPORT_OK && pending.stagedToken() == 0ULL);
+	Expect.isTrue(rollback.discardUnpublished() == REALTIME_CLIP_TRANSPORT_OK);
+	var lent = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, tLimits)).transport();
+	var borrowed = lent.realtimeProgram();
+	Expect.isTrue(borrowed.context() != null && lent.discardUnpublished() == REALTIME_CLIP_TRANSPORT_WRONG_STATE);
+	Expect.isTrue(lent.retireAsync(CallbackScope(), shared).completed());
 	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, tLimits, REALTIME_CLIP_RETAIN_AT_END)).transport();
 	var token = transport.stageStreaming(clip).token();
 	transport.activate(token);
@@ -254,14 +467,55 @@ void checkSharedSchedulerDecodeAndStreaming() {
 	float outBuf[32];
 	struct AudioBlockView block = {0, 2, 16, 0ULL, 0ULL, 1ULL, 0ULL, 0u};
 	Expect.isTrue(RealtimeClipTransport.render(transport.renderer(), block, Span(emptyIn, (size_t)0), Span(outBuf)), "transport.render");
+	Expect.isTrue(transport.discardUnpublished() == REALTIME_CLIP_TRANSPORT_WRONG_STATE);
 	Expect.isTrue(outBuf[0] == 0.5f && outBuf[1] == -1.0f, f"outBuf=({outBuf[0]},{outBuf[1]})");
 	Expect.isTrue(transport.setLoop(token, RealtimePlaybackLoop.disabled()) == REALTIME_CLIP_TRANSPORT_OK, "setLoop disabled");
-	transport.suspend();
-	transport.close();
+	var scope = CallbackScope();
+	var probe = RetirementProbe();
+	// Request shutdown before the open edit or playback loans drain.
+	var edit = pendingWindowEdit(cache, source);
+	var cacheScope = CallbackScope();
+	var shutdown = retireCache(cache, cacheScope, shared, probe);
+	Expect.isTrue(cache.retireAsync(cacheScope, shared) == shutdown && !shutdown.completed());
+	Expect.isTrue(!StreamingClip.open(cache, stems).succeeded());
+	bool rejected = false;
+	try { reader.lease(); } catch (string reason) { rejected = true; }
+	Expect.isTrue(rejected);
+	reader.close();
 	source.close();
-	cache.close();
-	/* Borrowed shared scheduler MUST still be open after closing cache! */
-	Expect.isTrue(!shared.isClosed, "shared open after cache.close");
+	group.close();
+	earlier.close();
+	earlier.close();
+	Expect.isTrue(RealtimeClipTransport.render(transport.renderer(), block, Span(emptyIn, (size_t)0), Span(outBuf)));
+	var retiring = retireClip(transport, scope, shared, probe);
+	Expect.isTrue(transport.retireAsync(scope, shared) == retiring);
+	Expect.isTrue(transport.lifecycle() == REALTIME_CLIP_TRANSPORT_RETIRING);
+	Expect.isTrue(transport.play(token) == REALTIME_CLIP_TRANSPORT_WRONG_STATE);
+	Expect.isTrue(transport.close() == REALTIME_CLIP_TRANSPORT_BUSY);
+	collectRetirement(scope, shared, retiring);
+	Expect.isTrue(retiring.completed() && probe.completions == 1 && clip.stagedToken() == 0ULL);
+	Expect.isTrue(transport.lifecycle() == REALTIME_CLIP_TRANSPORT_CLOSED);
+	var empty = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, tLimits)).transport();
+	Expect.isTrue(!empty.stageStreaming(pending).succeeded());
+	Expect.isTrue(empty.retireAsync(scope, shared, probe).completed());
+	Expect.isTrue(probe.completions == 2 && scope.pendingCount() == 0);
+	advanceRetirement(cacheScope);
+	Expect.isTrue(!shutdown.completed());
+	PcmRegions.read(later.view(), 0, 0LL, Span(outBuf));
+	Expect.isTrue(outBuf[0] == 0.5f && outBuf[1] == -1.0f);
+	later.close();
+	advanceRetirement(cacheScope);
+	Expect.isTrue(!shutdown.completed() && edit.hasPreparedSpans());
+	edit.close();
+	edit.cancelSpans();
+	Expect.isTrue(!edit.hasPreparedSpans() && !edit.tryCommitSpans() && !edit.tryBeginSpans());
+	collectRetirement(cacheScope, shared, shutdown);
+	Expect.isTrue(shutdown.completed() && probe.completions == 3);
+	Expect.isTrue(cacheScope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(!shared.isClosed && sharedCache.scheduler == shared, "other stream clients remain open");
+	sharedCache.close();
+	Expect.isTrue(!shared.isClosed, "retiring the last cache leaves the scheduler usable");
 }
 
 void checkRouterSteadyStateFastPath() {
@@ -303,6 +557,7 @@ void checkRouterSteadyStateFastPath() {
 int main() {
 	checkMixedAxisResizeAndFitAspectInto();
 	checkEmbeddedAndDirectDecode();
+	checkRetirementRetry();
 	checkSharedSchedulerDecodeAndStreaming();
 	checkRouterSteadyStateFastPath();
 	print("PASS MediaBatch1Contracts");

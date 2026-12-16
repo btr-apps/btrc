@@ -6,11 +6,13 @@ import Library.GPU.GPUTexture;
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.Pixels;
 import Library.Media.Image.SystemImageDecoder;
+import Library.System.Concurrency.TaskScheduler;
 import Library.Testing.Expect;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailGridView;
 import Library.UI.Native.ImageGrid;
 import Library.UI.Native.ImageTileCache;
+import Library.System.Concurrency.Cancellation;
 
 class ShutdownPhotos implements IImageGridSource {
 	public ShutdownPhotos() {}
@@ -27,7 +29,7 @@ class ShutdownPhotos implements IImageGridSource {
 
 	public void onAspectRatioResolved(int index, float aspectRatio) {}
 
-	public Image decodeItem(int index, int maxEdge) { return Image(maxEdge, maxEdge); }
+	public Image decodeItem(int index, int maxEdge, ICancellationToken? cancel) { return Image(maxEdge, maxEdge); }
 }
 
 int failNextJoin() {
@@ -36,19 +38,29 @@ int failNextJoin() {
 	return call;
 }
 
+int failSchedulerClose(TaskScheduler scheduler) {
+	int call = failNextJoin();
+	bool failed = false;
+	try { scheduler.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	Expect.isTrue(failed);
+	return call;
+}
+
 void decodeShutdown() {
 	int baseline = job_fault_live_threads();
-	var queue = ImageDecodeQueue(1, 2);
+	var scheduler = TaskScheduler(1, 0, 2, 1, true);
+	var queue = ImageDecodeQueue(1, 2, scheduler);
 	var limits = EncodedImageDecodeLimits(64, 16, 16, 256LL);
 	var destination = Image(4, 4);
 	var request = ImageDecodeRequest(Bytes.fromString("pending"), limits, 0, destination);
 	Expect.isTrue(queue.submit(request));
-	int call = failNextJoin();
+	int call = failSchedulerClose(scheduler);
 	bool failed = false;
-	try { queue.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	try { queue.close(); } catch (string error) { failed = error == "Retry TaskScheduler.close before releasing clients"; }
 	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1);
 	Expect.isTrue(request.task >= 0 && !request.cancelled && request.destination == destination);
 	Expect.isTrue(!queue.submit(ImageDecodeRequest(Bytes(), limits)) && queue.poll() == null && queue.pump() == 0);
+	scheduler.close();
 	queue.close();
 	queue.close();
 	Expect.isTrue(request.task == -1 && request.cancelled && request.result == null);
@@ -60,15 +72,17 @@ void streamerShutdown(GPUDevice device) {
 	var micro = ImageMicroAtlas(device, 4, 64, 16);
 	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
 	var previews = ImagePreviewCache(device, 2, 64);
-	var stream = ImageTileStreamer(ShutdownPhotos(), micro, thumbs, previews, 1, 4);
+	var scheduler = TaskScheduler(1, 0, 8, 1, true);
+	var stream = ImageTileStreamer(ShutdownPhotos(), micro, thumbs, previews, 1, 4, scheduler);
 	stream.requestPreview(1, 64);
 	Expect.isTrue(stream.pumpDispatch() == 1);
-	int call = failNextJoin();
+	int call = failSchedulerClose(scheduler);
 	bool failed = false;
-	try { stream.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	try { stream.close(); } catch (string error) { failed = error == "Retry TaskScheduler.close before releasing clients"; }
 	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1 && stream.outstanding() == 1);
 	stream.requestPreview(2, 64);
 	Expect.isTrue(stream.pumpDispatch() == 0 && stream.pendingCount() == 1);
+	scheduler.close();
 	stream.close();
 	stream.close();
 	Expect.isTrue(stream.pendingCount() == 0 && job_fault_live_threads() == baseline);
@@ -87,11 +101,13 @@ void attachedShutdown(GPUDevice device) {
 	options.focusCapacity = 1;
 	options.jobsInFlight = 4;
 	var grid = ImageGrid.createForFormat(device, GPU_FORMAT_BGRA8_UNORM, 64);
-	grid.attachContent(GalleryThumbnailContent(options), ShutdownPhotos());
-	int call = failNextJoin();
+	var scheduler = TaskScheduler(1, 0, 8, 1, true);
+	grid.attachContent(GalleryThumbnailContent(options, false, scheduler), ShutdownPhotos());
+	int call = failSchedulerClose(scheduler);
 	bool failed = false;
-	try { grid.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	try { grid.close(); } catch (string error) { failed = error == "Retry TaskScheduler.close before releasing clients"; }
 	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1);
+	scheduler.close();
 	grid.close();
 	grid.close();
 	Expect.isTrue(job_fault_live_threads() == baseline && job_fault_calls(FAULT_JOIN) == call + 1);

@@ -1,5 +1,6 @@
 /* Per-program semantic-validation composition and ordered validation cascade. */
 
+import Library.Core.Text.Strings;
 import ../../frontend/Timing.btrc;
 import ../../generated/ast/Node.btrc;
 import ../../parser/SourceMacros.btrc;
@@ -24,6 +25,153 @@ import ./Names.btrc;
 import ./Ownership.btrc;
 import ./Storage.btrc;
 import ./Types.btrc;
+
+/* The first wave checks nested callable types after typedef normalization.
+ * The later wave sees intact classes and completed interface and layout tables. */
+class SignatureCheckTask implements IParallelCheckTask {
+	private Vector<Node> declarations;
+	private DeclarationValidator validator;
+	private bool parameters;
+	private Vector<int> bounds = [];
+
+	public SignatureCheckTask(Node program, DeclarationValidator validator, bool parameters) {
+		self.declarations = program.declarations();
+		self.validator = validator;
+		self.parameters = parameters;
+	}
+
+	public bool run(IParallelBodyRunner? runner) {
+		if (runner == null) { return false; }
+		if (self.parameters) { self.declarations = DeclarationRanges.typeViews(self.declarations, runner.capacity()); }
+		self.bounds = DeclarationRanges.plan(self.declarations, runner.capacity(), self.parameters);
+		int ranges = self.bounds.length - 1;
+		if (ranges < 2) { return false; }
+		/* Retire every shape check before any contract, then the flexible
+		 * array checks. A shorter later range cannot select the first error. */
+		return runner.runChecks(self.parameters ? ranges : ranges * 3, self, self.parameters ? "signature-parameters" : "signature-contracts", null);
+	}
+
+	public string runCheck(int index) {
+		int ranges = self.bounds.length - 1;
+		int part = index % ranges;
+		int start = self.bounds.get(part);
+		int end = self.bounds.get(part + 1);
+		int step = index / ranges;
+		if (step == 1) {
+			for (int i = start; i < end; i++) {
+				Node declaration = self.declarations.get(i);
+				if (declaration.kind == NK_CLASS_DECL) { self.validator.validateClassContracts(declaration); }
+			}
+			return "";
+		}
+		Node view = Node();
+		view.kind = NK_PROGRAM;
+		for (int i = start; i < end; i++) { view.declarationsMut().push(self.declarations.get(i)); }
+		if (self.parameters) { self.validator.validateVoidAndUnnamedParameters(view); }
+		else if (step == 0) { self.validator.validateCallableShapes(view); }
+		else { self.validator.validateFlexibleArrayDeclarations(view); }
+		return "";
+	}
+}
+
+/* Each range validates its field types against the registered declarations
+ * and returns only by-value edges. Cycle detection remains in source order. */
+class AggregateLayoutTask implements IParallelCheckTask {
+	private SemanticValidationState state;
+	private TypeValidator types;
+	private Vector<Node> declarations = [];
+	private Map<string, Node> definitions = {};
+	private Vector<int> bounds = [];
+
+	public AggregateLayoutTask(SemanticValidationState state, TypeValidator types) {
+		self.state = state;
+		self.types = types;
+	}
+
+	public Map<string, Vector<string>>? plan(Node program, IParallelBodyRunner? runner) {
+		if (runner == null || runner.capacity() < 2) { return null; }
+		for decl in program.declarations() {
+			if (decl.kind == NK_STRUCT_DECL && !decl.isForward) {
+				if (decl.name.isEmpty() || self.definitions.has(decl.name)) { return null; }
+				self.definitions.put(decl.name, decl);
+			} else if (decl.kind != NK_RICH_ENUM_DECL && decl.kind != NK_TYPEDEF_DECL && decl.kind != NK_INTERFACE_DECL) {
+				continue;
+			}
+			self.declarations.push(decl);
+		}
+		self.bounds = DeclarationRanges.plan(self.declarations, runner.capacity(), false, true);
+		int ranges = self.bounds.length - 1;
+		if (ranges < 2) { return null; }
+		Vector<string> replies = [];
+		if (!runner.runChecks(ranges, self, "aggregate-layouts", replies) || replies.length != ranges) { return null; }
+		Map<string, Vector<string>> graph = {};
+		for (int part = 0; part < ranges; part++) {
+			Vector<string> rows = Strings.split(replies.get(part), "\n");
+			int cursor = 0;
+			for (int i = self.bounds.get(part); i < self.bounds.get(part + 1); i++) {
+				Node decl = self.declarations.get(i);
+				if (decl.kind != NK_STRUCT_DECL) { continue; }
+				if (cursor >= rows.length) { return null; }
+				Vector<string> ids = Strings.split(rows.get(cursor), "\t");
+				if (ids.length < 2 || ids.get(0) != decl.name || ids.get(1) != Strings.fromInt(ids.length - 2)) { return null; }
+				Vector<string> targets = [];
+				for (int j = 2; j < ids.length; j++) {
+					if (!self.definitions.has(ids.get(j))) { return null; }
+					targets.push(ids.get(j));
+				}
+				graph.put(decl.name, targets);
+				cursor++;
+			}
+			if (rows.length != cursor + 1 || rows.get(cursor) != "!") { return null; }
+		}
+		return graph;
+	}
+
+	public void validateOrder(Map<string, Vector<string>> graph) {
+		Map<string, int> states = {};
+		Vector<Node> ordered = [];
+		for decl in self.declarations {
+			if (decl.kind == NK_STRUCT_DECL) {
+				DeclarationValidator.visitStructDefinition(decl.name, self.definitions, self.state.analyzed.structTable, states, ordered, graph);
+			}
+		}
+	}
+
+	public string runCheck(int index) {
+		Node view = Node();
+		view.kind = NK_PROGRAM;
+		for (int i = self.bounds.get(index); i < self.bounds.get(index + 1); i++) {
+			view.declarationsMut().push(self.declarations.get(i));
+		}
+		int before = self.state.gpuCalls.count();
+		self.types.validateAggregateDeclarationTypes(view);
+		/* A recorded GPU refinement must survive into GPU analysis. Replay
+		 * the original pass on the owner if this worker discovered one. */
+		if (self.state.gpuCalls.count() != before) { return ""; }
+		StringBuilder rows = StringBuilder();
+		var registrations = self.state.analyzed.structTable;
+		for decl in view.declarations() {
+			if (decl.kind != NK_STRUCT_DECL) { continue; }
+			Vector<string> targets = [];
+			for field in SemanticTypeSystem.recordFields(decl) {
+				string target = DeclarationValidator.structFieldTarget(field.type, self.definitions, registrations);
+				if (target.isEmpty()) { continue; }
+				if (self.definitions.has(target)) { targets.push(target); }
+				else if (registrations.has(target) && registrations.get(target).isForward) { return ""; }
+			}
+			rows.append(decl.name);
+			rows.append("\t");
+			rows.append(Strings.fromInt(targets.length));
+			for target in targets {
+				rows.append("\t");
+				rows.append(target);
+			}
+			rows.append("\n");
+		}
+		rows.append("!");
+		return rows.toString();
+	}
+}
 
 class SemanticValidator implements IParallelBodyTask {
 	private Node program;
@@ -60,7 +208,16 @@ class SemanticValidator implements IParallelBodyTask {
 		self.calls.setInitializerValidator(self.expressions);
 		self.controlFlow = ControlFlowValidator(self.state, operators, self.types, self.constants, self.names, self.storage, self.ownership, self.borrows, self.expressions, NullableFlow(self.state, self.types, hostedAbi));
 		self.declarations = DeclarationValidator(self.state, hostedAbi, operators, self.types, self.constants, self.names, self.storage, self.ownership, self.expressions, self.controlFlow);
-		self.exports = ExportValidator(self.types, hostedAbi);
+		self.exports = ExportValidator(self.types, hostedAbi, analyzed);
+	}
+
+	private void validateLayouts() {
+		var task = AggregateLayoutTask(self.state, self.types);
+		var graph = task.plan(self.program, self.parallelRunner);
+		if (graph == null) { self.types.validateAggregateDeclarationTypes(self.program); }
+		self.ownership.validateConcreteMutexInstances();
+		if (graph == null) { self.declarations.validateStructLayouts(self.program); }
+		else { task.validateOrder(graph); }
 	}
 
 	public void validate() {
@@ -69,7 +226,9 @@ class SemanticValidator implements IParallelBodyTask {
 		 * name claim before it is a wrong-keyword tag. */
 		self.names.validateDeclarationNames(self.program);
 		self.names.validateTopLevelDuplicates(self.program);
-		self.declarations.validateVoidAndUnnamedParameters(self.program);
+		if (!SignatureCheckTask(self.program, self.declarations, true).run(self.parallelRunner)) {
+			self.declarations.validateVoidAndUnnamedParameters(self.program);
+		}
 		self.types.validateTypedefs(self.program);
 		self.declarations.validateInterfaceDeclarations(self.program);
 		int index = 0;
@@ -82,9 +241,7 @@ class SemanticValidator implements IParallelBodyTask {
 		}
 		BtrccPhaseTimer.mark("v-inheritance");
 		self.constants.validateProgramEnumValues(self.program);
-		self.types.validateAggregateDeclarationTypes(self.program);
-		self.ownership.validateConcreteMutexInstances();
-		self.declarations.validateStructLayouts(self.program);
+		self.validateLayouts();
 		BtrccPhaseTimer.mark("v-layouts");
 		self.names.validateDeclarationDuplicates(self.program);
 		BtrccPhaseTimer.mark("v-names");
@@ -92,19 +249,14 @@ class SemanticValidator implements IParallelBodyTask {
 		BtrccPhaseTimer.mark("v-symbols");
 		self.borrows.validateNativeInvocations(self.program);
 		BtrccPhaseTimer.mark("v-native-invocations");
-		self.declarations.validateCallableShapes(self.program);
-
-		BtrccPhaseTimer.mark("v-shapes");
-		index = 0;
-		while (index < self.program.declarations().length) {
-			Node declaration = self.program.declarations().get(index);
-			if (declaration.kind == NK_CLASS_DECL) {
-				self.declarations.validateClassContracts(declaration);
+		if (!SignatureCheckTask(self.program, self.declarations, false).run(self.parallelRunner)) {
+			self.declarations.validateCallableShapes(self.program);
+			for declaration in self.program.declarations() {
+				if (declaration.kind == NK_CLASS_DECL) { self.declarations.validateClassContracts(declaration); }
 			}
-			index = index + 1;
+			self.declarations.validateFlexibleArrayDeclarations(self.program);
 		}
-
-		self.declarations.validateFlexibleArrayDeclarations(self.program);
+		BtrccPhaseTimer.mark("v-shapes");
 
 		index = 0;
 		while (index < self.program.declarations().length) {
@@ -117,7 +269,7 @@ class SemanticValidator implements IParallelBodyTask {
 			index = index + 1;
 		}
 
-		self.controlFlow.flow.computeNonreturning(self.program);
+		self.controlFlow.flow.computeNonreturning(self.program, self.parallelRunner);
 		for declaration in self.program.declarations() {
 			if (declaration.kind == NK_FUNCTION_DECL && self.controlFlow.flow.neverReturns(declaration)) {
 				self.state.analyzed.nonreturningCallables.put(AstIdentity.key(declaration), true);
@@ -445,6 +597,11 @@ class SemanticValidator implements IParallelBodyTask {
 			}
 			if (fact.kind == VALIDATION_HOSTED_CALL) {
 				self.state.analyzed.recordHostedCall(node);
+			} else if (fact.kind == VALIDATION_REALTIME_CONTEXT) {
+				Node? signature = fact.value;
+				if (node.kind != NK_IDENTIFIER || !self.state.analyzed.funcTable.has(node.name) || signature == null ||
+					signature.base != "__realtime_fn_ptr" || !self.state.analyzed.funcTable.get(node.name).isRealtime) { return false; }
+				self.types.bindRealtimeContext(node, signature);
 			} else if (fact.kind == VALIDATION_GPU_VALUE_CALL) {
 				self.state.analyzed.recordGpuValueCall(node);
 			} else if (fact.kind == VALIDATION_JUMP_BODY) {
@@ -454,6 +611,9 @@ class SemanticValidator implements IParallelBodyTask {
 				self.state.analyzed.recordConstantArrayBound(node);
 			} else if (fact.kind == VALIDATION_ARRAY_BOUND_VALUE) {
 				self.state.analyzed.recordArrayBoundValue(node, fact.integerValue);
+			} else if (fact.kind == VALIDATION_CONSTANT_GLOBAL_READ) {
+				if (node.kind != NK_IDENTIFIER || !self.state.analyzed.globalVarTypes.has(node.name)) { return false; }
+				self.state.analyzed.recordConstantGlobalRead(node, fact.integerValue);
 			} else if (fact.kind == VALIDATION_DESIGNATOR_INDEX) {
 				self.state.analyzed.recordDesignatorIndex(node, fact.integerValue);
 			} else if (fact.kind == VALIDATION_ITERATION_CAPACITY) {

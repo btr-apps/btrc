@@ -25,19 +25,21 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler
+from src.compiler.python.application.modular import ModularGenerationRecord
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.compiler.python.ir.optimization.optimizer import IROptimizer
 from src.runtime.link_plan.native_plan import NativePlanBuilder, _ObjectCache, _PreludeAccelerator
 from tests.harness.module_records import RecordingCache
 from tests.harness.native import NativeBindingPackage
-from tests.harness.toolchains import configured_c_compiler
+from tests.harness.toolchains import HOST_CLANG, configured_c_compiler
 from tests.unit.python.native_import_fixtures import apple_environment
 from tests.unit.python.test_module_record_interchange import (
     _driver,
     module_record_driver,  # noqa: F401
 )
 from tests.unit.python.test_module_unit_staleness import _GPU_PROGRAM
+from tests.unit.python.test_package_ownership import _export_project
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULAR_RE = re.compile(r"modular-analysis=analyzed:(\d+),reused:(\d+),early-cutoff:(\d+)")
@@ -58,6 +60,8 @@ def _run_compile(
     out_dir: Path,
     cache_dir: Path,
     extra_flags: list[str] | None = None,
+    *,
+    jobs: int = 1,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], dict[str, str], str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = out_dir / "program"
@@ -70,7 +74,7 @@ def _run_compile(
         str(prefix),
         "--module-units",
         "--jobs",
-        "1",
+        str(jobs),
         *(extra_flags or []),
     ]
     env = {
@@ -413,6 +417,94 @@ def test_public_header_separates_layout_and_implementation_dependencies(
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_package_headers_and_native_objects_follow_direct_consumers(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared PCH must not pull private helpers or sibling exports into a consumer's object."""
+    if HOST_CLANG is None:
+        pytest.skip("the native plan builder needs clang")
+    monkeypatch.setattr(_ObjectCache, "OBSERVED_SLACK_NS", 0)
+    entry, widgets = _export_project(tmp_path.resolve(), '["GUI", "Peer", "Other"]')
+    private = widgets / "src/Internal.btrc"
+    peer = widgets / "src/Peer.btrc"
+    private.write_text("import Library.Core.Math.Float;\nint hiddenValue() { return (int)Float.fromHalf(15360); }\n")
+    peer.write_text("int peerValue() { return 3; }\n")
+    (widgets / "src/Other.btrc").write_text("int otherValue() { return 5; }\n")
+    app = entry.parent
+    (app / "Left.btrc").write_text(
+        "import widgets.GUI;\nimport widgets.Peer;\nint left() { return publicValue() + peerValue(); }\n"
+    )
+    (app / "Twin.btrc").write_text(
+        "import widgets.Peer;\nimport widgets.GUI;\nint twin() { return peerValue() + publicValue(); }\n"
+    )
+    (app / "Right.btrc").write_text(
+        "import widgets.Peer;\nimport widgets.Other;\nint right() { return peerValue() + otherValue(); }\n"
+    )
+    (app / "Single.btrc").write_text("import widgets.GUI;\nint single() { return publicValue(); }\n")
+    entry.write_text(
+        'import "./Left.btrc";\nimport "./Twin.btrc";\nimport "./Right.btrc";\nimport "./Single.btrc";\n'
+        "int main() { return left() + twin() + right() + single(); }\n"
+    )
+    out = tmp_path.resolve() / "out"
+    target = PackageTarget.parse(None).label
+
+    def emit(compiler: str, dest: Path, cache: str):
+        flags = ["--no-stdlib", "--target", target, "--emit-link-plan", str(dest / "plan.json")]
+        proc, *output = _run_compile(compiler, request, app, entry.name, dest, tmp_path / cache, flags)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, output
+
+    def native(expected: int):
+        report = NativePlanBuilder().build(
+            plan_path=out / "plan.json",
+            generated_c=out / "program.c",
+            output=out / "app",
+            cc=HOST_CLANG,
+            optimization=0,
+            object_cache=tmp_path / "objects",
+        )
+        assert subprocess.run([str(out / "app")], timeout=30).returncode == expected
+        return {Path(unit.source).name: unit.cache_status for unit in report.units}
+
+    _, (units, headers, _) = emit(frontend, out, "shared")
+    owners = {name.split("-")[1]: name for name in units if name.startswith("program.unit-")}
+    packages = {name for name in headers if name.startswith("pkg-widgets-")}
+    assert len(packages) == 2
+    left = next(name for name in packages if "unit-GUI-" in headers[name])
+    right = next(name for name in packages if "unit-Other-" in headers[name])
+    assert left != right and all("unit-Peer-" in headers[name] for name in packages)
+    assert all("unit-Internal-" not in headers[name] for name in packages)
+    assert left in units[owners["Left"]] and left in units[owners["Twin"]]
+    assert right in units[owners["Right"]] and "pkg-widgets-" not in units[owners["Single"]]
+    assert "pkg-widgets-" not in units[owners["Main"]]
+    native(17)
+
+    private.write_text(
+        "import Library.Core.Math.Float;\nint hiddenValue(int add = 2) { return add + (int)Float.fromHalf(15360); }\n"
+    )
+    log, edited = emit(frontend, out, "shared")
+    assert _parse_modular(log), log
+    assert edited == emit("python", tmp_path / "clean-private", "fresh-private")[1]
+    statuses = native(23)
+    assert all(statuses[owners[g]] == "hit" for g in ("Left", "Twin", "Right", "Single", "Float"))
+    assert all(statuses[owners[g]] != "hit" for g in ("Internal", "GUI"))
+
+    peer.write_text("int peerValue(int level = 4) { return level; }\n")
+    log, edited = emit(frontend, out, "shared")
+    assert _parse_modular(log), log
+    assert edited == emit("python", tmp_path / "clean-public", "fresh-public")[1]
+    statuses = native(26)
+    assert all(statuses[owners[g]] != "hit" for g in ("Left", "Twin", "Right", "Peer"))
+    assert all(statuses[owners[g]] == "hit" for g in ("Single", "GUI", "Other", "Float"))
+
+    # Direct imports change while Main's transitive graph stays identical.
+    entry.write_text(entry.read_text().replace("int main", "import widgets.GUI;\nimport widgets.Peer;\nint main"))
+    _, direct = emit(frontend, out, "shared")
+    assert left in direct[0][owners["Main"]]
+    assert direct == emit("python", tmp_path / "clean-direct", "fresh-direct")[1]
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_nested_receiver_layout_in_scoped_unit_and_cached_fragment(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
@@ -502,6 +594,7 @@ def test_signature_edits_and_revert_stay_modular_and_match_clean(
     r1, _u1, h1, _p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "body", cache, flags)
     assert r1.returncode == 0, r1.stderr
     assert _parse_modular(r1.stderr) == (1, 4, 2), r1.stderr
+    assert "modular-source-reused=4" in r1.stderr
     assert h1 == h0, "body-only edit must not change any emitted modular header"
     assert _compile_and_run(tmp_path / "body") == (4 * 2 + 1 + 4 * 3) + ((3 + 1) * 2)
 
@@ -536,6 +629,7 @@ def test_signature_edits_and_revert_stay_modular_and_match_clean(
     assert mod2 is not None, f"signature edit fell back to whole-program:\n{r2.stderr}"
     # Model, Service, Main analyzed; PeerA and PeerB reused untouched!
     assert mod2[0] == 3 and mod2[1] == 2, f"unexpected modular stats {mod2}:\n{r2.stderr}"
+    assert "modular-source-reused=3" in r2.stderr
     assert h2 != h0
 
     rc2, uc2, hc2, pc2 = _run_compile(
@@ -553,6 +647,7 @@ def test_signature_edits_and_revert_stay_modular_and_match_clean(
     mod3 = _parse_modular(r3.stderr)
     assert mod3 is not None, f"signature revert fell back to whole-program:\n{r3.stderr}"
     assert mod3[0] == 3 and mod3[1] == 2, f"unexpected revert stats {mod3}:\n{r3.stderr}"
+    assert "modular-source-reused=3" in r3.stderr
     assert u3 == u0 and h3 == h0 and p3 == p0
     assert _compile_and_run(tmp_path / "revert") == (4 * 2 + 4 * 3) + ((3 + 1) * 2)
 
@@ -609,6 +704,50 @@ def test_multishard_edit_keeps_sibling_native_headers(
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_multishard_undo_requires_every_historical_shard(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    cache = tmp_path / "cache"
+    heavy = src / "Heavy.btrc"
+    (src / "Main.btrc").write_text(
+        'import "./Heavy.btrc";\nint main() { HeavyController c = new HeavyController(); return c.runAll(1); }\n'
+    )
+
+    def emit(label: str, offset: int, jobs: int):
+        _write_heavy_multishard_file(heavy, "", "x", body_offset=offset)
+        proc, units, headers, primary = _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, cache, ["--no-stdlib"], jobs=jobs
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr, (units, headers, primary)
+
+    _, cold = emit("cold", 0, 1)
+    assert len([name for name in cold[0] if "Heavy" in name]) >= 2
+    secondary = next(
+        path.with_name("unit.c")
+        for path in cache.glob("modules-v1/*/record.txt")
+        if "Heavy.btrc#shard:" in path.read_text() and path.with_name("interface.header").is_file()
+    )
+    log, changed = emit("edit", 1, 2)
+    assert _parse_modular(log) == (1, 1, 1), log
+    assert changed[0] != cold[0] and changed[1] == cold[1]
+    for label, offset, expected, jobs in (("undo", 0, cold, 2), ("redo", 1, changed, 1)):
+        log, actual = emit(label, offset, jobs)
+        assert _parse_modular(log) == (0, 2, 1), log
+        assert "m2-scoped-lower" in log and "m2-lower-workers=" not in log, log
+        if frontend == "btrcc":
+            assert "module-units=lowered:0,reused:2" in log, log
+        assert actual == expected
+
+    # A valid analysis record and primary shard cannot cover a lost sibling.
+    secondary.unlink()
+    _, recovered = emit("recover", 0, 2)
+    assert recovered == cold
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
 def test_multishard_group_body_and_dependency_signature_edits_stay_modular(
     tmp_path: Path, request: pytest.FixtureRequest, frontend: str
 ) -> None:
@@ -641,8 +780,10 @@ def test_multishard_group_body_and_dependency_signature_edits_stay_modular(
 
     # 1. Direct body edit on multi-shard Heavy.btrc stays 100% modular and matches clean build.
     _write_heavy_multishard_file(src / "Heavy.btrc", 'import "./Model.btrc";', "(new Model(x)).get()", body_offset=1)
-    r1, u1, h1, p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_body", cache, flags)
+    r1, u1, h1, p1 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_body", cache, flags, jobs=2)
     assert r1.returncode == 0, r1.stderr
+    if hasattr(os, "fork"):
+        assert "m2-lower-workers=2" in r1.stderr and "m2-finish-workers=2" in r1.stderr
     mod1 = _parse_modular(r1.stderr)
     assert mod1 == (1, 3, 1), f"multi-shard body edit failed modularity: {mod1}\n{r1.stderr}"
     rc1, uc1, hc1, pc1 = _run_compile(
@@ -664,7 +805,7 @@ def test_multishard_group_body_and_dependency_signature_edits_stay_modular(
         encoding="utf-8",
     )
     _write_heavy_multishard_file(src / "Heavy.btrc", 'import "./Model.btrc";', "(new Model(x)).bonus()", body_offset=1)
-    r2, u2, h2, p2 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_sig", cache, flags)
+    r2, u2, h2, p2 = _run_compile(frontend, request, src, "Main.btrc", tmp_path / "heavy_sig", cache, flags, jobs=2)
     assert r2.returncode == 0, r2.stderr
     mod2 = _parse_modular(r2.stderr)
     assert mod2 is not None and mod2[0] == 3 and mod2[1] == 1, (
@@ -807,10 +948,10 @@ def test_cross_compiler_signature_edit_interchange_byte_identical(
     cc_cold = json.loads(cc_cold_proc.stdout)
     m4_kinds = {
         "group-analysis-v3",
-        "group-interface-v2",
+        "group-interface-v3",
         "group-summary-v2",
         "modular-generation-v2",
-        "modular-latest-v2",
+        ModularGenerationRecord.LATEST_KIND,
         "unit-header-v1",
     }
     py_m4 = {k: v[:2] for k, v in py_store.records.items() if v[0] in m4_kinds}

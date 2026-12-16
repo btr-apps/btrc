@@ -27,6 +27,9 @@ import Library.Media.Image.SystemImageDecoder;
 /* Private package implementation: the native services behind the GUI facade.
  * The facade validates requests and owns the application's lifetime. */
 class GUIProvider {
+	class bool hasFocus(IView view) { return MacOSView.hasFocus(view); }
+	class bool requestFocus(IView view) { return MacOSView.requestFocus(view); }
+
 	class void requireUIThread() { if (!NSThread.isMainThread()) { throw "GUI requires the main thread"; } }
 
 	class string toolkitName() { return "appkit"; }
@@ -80,6 +83,10 @@ class GUIProvider {
 
 	/* Conversion may run on a worker; it needs no initialized application. */
 	class IImageHandle createImageHandle(Image pixels, int maximumPixels) { return MacOSImageHandle.create(pixels, maximumPixels); }
+
+	/* Each call owns its Core Text line, drawing context and backing pixels.
+	 * A worker never consults GUIApplicationSlot or an AppKit control. */
+	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return TextRunProvider.worker(font); }
 
 	class void rasterizeText(IApplication? application, TextRasterization request) { MacOSSystemText.rasterize(request); }
 

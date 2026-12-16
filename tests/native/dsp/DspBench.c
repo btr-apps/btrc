@@ -1,4 +1,4 @@
-/* Benchmarks of the DSP kernels against direct baselines, per instruction set.
+/* Independent direct baselines for the kernels in DspBench.btrc.
  *
  * Each line is the median time of one call over several timed trials, in
  * microseconds. The baselines are the direct forms the kernels replace: an
@@ -12,11 +12,6 @@
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #endif
-
-#include "DspSimd.h"
-#include "PitchDetector.h"
-#include "RealFft.h"
-#include "TimeStretcher.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -96,11 +91,6 @@ static void naiveDft(void *context) {
     sink = spectrum[2];
 }
 
-static void fftForward(void *context) {
-    btrcRealFftForward((BtrcRealFft)context, tone, spectrum);
-    sink = spectrum[2];
-}
-
 /* The direct autocorrelation over lags 0 to MAX_LAG + 1, as MPM needs it. */
 static void naiveAutocorrelation(void *context) {
     (void)context;
@@ -109,22 +99,6 @@ static void naiveAutocorrelation(void *context) {
         for (int j = 0; j + tau < WINDOW; j++) { sum += tone[j] * tone[j + tau]; }
         work[tau] = sum;
     }
-    sink = work[100];
-}
-
-typedef struct {
-    BtrcRealFft fft;
-    const BtrcDspKernels *kernels;
-} FftAutocorrelation;
-
-/* The same lags through the zero-padded FFT: forward, |X|^2, inverse. */
-static void fftAutocorrelation(void *context) {
-    FftAutocorrelation *job = (FftAutocorrelation *)context;
-    memcpy(work, tone, WINDOW * sizeof(float));
-    memset(work + WINDOW, 0, WINDOW * sizeof(float));
-    btrcRealFftForward(job->fft, work, spectrum);
-    job->kernels->conjugateMultiply(spectrum, spectrum, spectrum, WINDOW + 1);
-    btrcRealFftInverse(job->fft, spectrum, work);
     sink = work[100];
 }
 
@@ -145,12 +119,6 @@ static void naiveYin(void *context) {
         work[tau] = running > 0.0f ? sum * (float)tau / running : 1.0f;
     }
     sink = work[100];
-}
-
-static void pitchDetect(void *context) {
-    float fields[BTRC_PITCH_FIELD_COUNT];
-    btrcPitchDetect((BtrcPitchDetector)context, tone, WINDOW, fields);
-    sink = fields[0];
 }
 
 /* The transport's lag search (RealtimeClipTransportRuntime's FindBestLag)
@@ -226,64 +194,8 @@ static void transportFullSearch(void *context) {
     sink = (float)transportSearch(0);
 }
 
-typedef struct {
-    BtrcTimeStretcher stretcher;
-    float *input;
-    float output[2 * 128];
-    long long read;
-} StretchJob;
-
-/* One 128-frame stereo callback at 0.75 speed, reading what it asks for. */
-static void stretchCallback(void *context) {
-    StretchJob *job = (StretchJob *)context;
-    int needed = btrcTimeStretcherInputNeeded(job->stretcher, 128, 0.75);
-    for (int frame = 0; frame < needed; frame++) {
-        float sample = tone[(job->read + frame) & (4 * WINDOW - 1)];
-        job->input[2 * frame] = sample;
-        job->input[2 * frame + 1] = sample;
-    }
-    job->read += needed;
-    btrcTimeStretcherProcess(job->stretcher, job->input, needed, job->output, 128, 0.75);
-    sink = job->output[0];
-}
-
-static const char *isaName(int isa) {
-    static const char *const names[BTRC_DSP_ISA_COUNT] = {"scalar", "sse2", "avx2", "neon", "wasm-simd"};
-    return isa >= 0 && isa < BTRC_DSP_ISA_COUNT ? names[isa] : "?";
-}
-
-/* Callback times of a stretcher over many callbacks: the mean, the 99.9th
- * percentile and the largest, in microseconds. */
-static void stretchCallbacks(int isa) {
-    int callbacks = quick ? 200 : 40000;
-    StretchJob job;
-    memset(&job, 0, sizeof(job));
-    job.stretcher = btrcTimeStretcherOpen(RATE, 2, 128, 4.0, isa);
-    job.input = (float *)calloc((size_t)btrcTimeStretcherCapacityFrames(job.stretcher) * 2u, sizeof(float));
-    double *times = (double *)calloc((size_t)callbacks, sizeof(double));
-    if (job.stretcher == NULL || job.input == NULL || times == NULL) { exit(2); }
-    for (int warm = 0; warm < 100; warm++) { stretchCallback(&job); }
-    double total = 0.0;
-    for (int call = 0; call < callbacks; call++) {
-        double start = nowNanoseconds();
-        stretchCallback(&job);
-        times[call] = (nowNanoseconds() - start) / 1000.0;
-        total += times[call];
-    }
-    qsort(times, (size_t)callbacks, sizeof(double), compareDoubles);
-    printf("%-10s %-44s mean %7.2f  p99.9 %7.2f  max %7.2f us (most search steps a call: %d)\n", isaName(isa), "stretch callback, 128 frames stereo @0.75",
-           total / (double)callbacks, times[(int)((double)callbacks * 0.999)], times[callbacks - 1], btrcTimeStretcherMostStepsPerCall(job.stretcher));
-    btrcTimeStretcherClose(job.stretcher);
-    free(job.input);
-    free(times);
-}
-
-static void report(const char *isa, const char *what, double microseconds, double baseline) {
-    if (baseline > 0.0) {
-        printf("%-10s %-44s %10.2f us  (%.1fx faster)\n", isa, what, microseconds, baseline / microseconds);
-    } else {
-        printf("%-10s %-44s %10.2f us\n", isa, what, microseconds);
-    }
+static void report(const char *what, double microseconds) {
+    printf("%-10s %-44s %10.2f us\n", "direct", what, microseconds);
 }
 
 int main(int argc, char **argv) {
@@ -297,48 +209,12 @@ int main(int argc, char **argv) {
         cosines[index] = (float)cos(2.0 * PI * index / WINDOW);
         sines[index] = (float)sin(2.0 * PI * index / WINDOW);
     }
-    printf("best instruction set: %s, clock: %s\n", isaName(btrcDspBestIsa()), cpuClock ? "thread CPU time" : "monotonic");
-    double dft = measure(naiveDft, NULL, 3);
-    report("direct", "real DFT, 2048 points", dft, 0.0);
-    double autocorrelation = measure(naiveAutocorrelation, NULL, 20);
-    report("direct", "autocorrelation, 2048 window, 802 lags", autocorrelation, 0.0);
-    double yin = measure(naiveYin, NULL, 10);
-    report("direct", "YIN difference + CMNDF, 2048 window, 801 lags", yin, 0.0);
-    double coarse = measure(transportCoarseSearch, NULL, 50);
-    report("transport", "WSOLA lag search (coarse), hop 1008, +-504", coarse, 0.0);
-    double full = measure(transportFullSearch, NULL, 5);
-    report("direct", "WSOLA lag search (every lag), hop 1008, +-504", full, 0.0);
-    double scalarTimes[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
-    for (int isa = 0; isa < BTRC_DSP_ISA_COUNT; isa++) {
-        if (!btrcDspIsaAvailable(isa)) { continue; }
-        const char *name = isaName(isa);
-        BtrcRealFft fft = btrcRealFftOpen(WINDOW, isa);
-        double forward = measure(fftForward, fft, 2000);
-        report(name, "real FFT forward, 2048 points", forward, dft);
-        btrcRealFftClose(fft);
-        FftAutocorrelation job = {btrcRealFftOpen(2 * WINDOW, isa), btrcDspKernels(isa)};
-        double viaFft = measure(fftAutocorrelation, &job, 1000);
-        report(name, "autocorrelation through a 4096-point FFT", viaFft, autocorrelation);
-        btrcRealFftClose(job.fft);
-        BtrcPitchDetector detectorYin = btrcPitchDetectorOpen(RATE, WINDOW, 60.0f, 1400.0f, BTRC_PITCH_YIN, 0.15f, 0.93f, 0.5f, 0.001f, isa);
-        double detectYin = measure(pitchDetect, detectorYin, 500);
-        report(name, "PitchDetector YIN detect, 2048 window", detectYin, yin);
-        btrcPitchDetectorClose(detectorYin);
-        BtrcPitchDetector detectorMpm = btrcPitchDetectorOpen(RATE, WINDOW, 60.0f, 1400.0f, BTRC_PITCH_MPM, 0.15f, 0.93f, 0.5f, 0.001f, isa);
-        double detectMpm = measure(pitchDetect, detectorMpm, 500);
-        report(name, "PitchDetector MPM detect, 2048 window", detectMpm, autocorrelation);
-        btrcPitchDetectorClose(detectorMpm);
-        if (isa == BTRC_DSP_ISA_SCALAR) {
-            scalarTimes[0] = forward;
-            scalarTimes[1] = viaFft;
-            scalarTimes[2] = detectYin;
-            scalarTimes[3] = detectMpm;
-        } else {
-            printf("%-10s against scalar: FFT %.2fx, autocorrelation %.2fx, YIN %.2fx, MPM %.2fx\n", name, scalarTimes[0] / forward, scalarTimes[1] / viaFft,
-                   scalarTimes[2] / detectYin, scalarTimes[3] / detectMpm);
-        }
-        stretchCallbacks(isa);
-    }
+    printf("clock: %s\n", cpuClock ? "thread CPU time" : "monotonic");
+    report("real DFT, 2048 points", measure(naiveDft, NULL, 3));
+    report("autocorrelation, 2048 window, 802 lags", measure(naiveAutocorrelation, NULL, 20));
+    report("YIN difference + CMNDF, 2048 window, 801 lags", measure(naiveYin, NULL, 10));
+    report("WSOLA lag search (coarse), hop 1008, +-504", measure(transportCoarseSearch, NULL, 50));
+    report("WSOLA lag search (every lag), hop 1008, +-504", measure(transportFullSearch, NULL, 5));
     printf("PASS: benchmarks ran\n");
     return 0;
 }

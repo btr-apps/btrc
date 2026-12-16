@@ -1,0 +1,9 @@
+//! Cooperative cancellation for work that can stop between reads or
+//! computation steps. A caller supplies a token for one operation.
+
+/// A read-only view of cancellation. Borrow it only until the operation
+/// returns. A pool may reuse the same token for the next input.
+interface ICancellationToken {
+	/// May be queried on a worker. True means discard any partial result.
+	bool requested();
+}

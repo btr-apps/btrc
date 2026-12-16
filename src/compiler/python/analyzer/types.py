@@ -133,20 +133,29 @@ class CIntegerWidths:
     int_: int
     long: int
     long_long: int
+    pointer: int = 64
+    char_signed: bool = True
 
     @classmethod
     def for_target(cls, row: GeneratedTargetRow | None = None) -> CIntegerWidths:
         """The widths of one target row; ``None`` is the host's row.
 
-        Only ``long`` varies: char, short, int and long long are pinned
-        across every row (platform-target-contract.md §1.8), and no width
-        depends on the Python process.
+        The widths of char, short, int and long long are pinned across rows.
+        Plain char signedness, long and pointer widths come from the target.
         """
         if row is None:
             row = TargetRepository.host()
             if row is None:
                 raise TargetSelectionError(TargetRepository.UNKNOWN_HOST_MESSAGE)
-        return cls(char=8, short=16, int_=32, long=row.sizeof_long * 8, long_long=64)
+        return cls(
+            char=8,
+            short=16,
+            int_=32,
+            long=row.sizeof_long * 8,
+            long_long=64,
+            pointer=row.sizeof_pointer * 8,
+            char_signed=row.char_signed,
+        )
 
 
 class NumericLiteralSemantics:
@@ -1304,6 +1313,8 @@ _INTRINSIC_REFERENCE_BASES = frozenset(
 
 class TypeSystem:
     """Canonical semantic types, inference, conversions, and operators."""
+
+    ATOMIC_PAYLOAD_REQUIREMENT = "must be bool, int, uint, long long, or a raw pointer"
 
     def __init__(
         self,
@@ -2720,7 +2731,7 @@ class TypeSystem:
             and not self.is_atomic_payload(canonical.generic_args[0])
         ):
             self.session.error(
-                "AtomicBuffer<T> payload must be bool, int, uint, or a raw pointer",
+                f"AtomicBuffer<T> payload {self.ATOMIC_PAYLOAD_REQUIREMENT}",
                 type_line,
                 type_col,
             )
@@ -2772,7 +2783,7 @@ class TypeSystem:
                 and not self.is_atomic_payload(canonical.generic_args[0])
             ):
                 self.session.error(
-                    "Atomic<T> payload must be bool, int, uint, or a raw pointer",
+                    f"Atomic<T> payload {self.ATOMIC_PAYLOAD_REQUIREMENT}",
                     type_line,
                     type_col,
                 )
@@ -3097,6 +3108,17 @@ class TypeSystem:
             return True
         return base.startswith(_EXPLICIT_C_TAG_PREFIXES)
 
+    @staticmethod
+    def atomic_scalar_family(base: str) -> str | None:
+        """The C11 lock-free family for an admitted scalar payload."""
+        if base == "bool":
+            return "BOOL"
+        if base in {"int", "signed", "signed int", "uint", "unsigned", "unsigned int"}:
+            return "INT"
+        if base in {"long long", "long long int", "signed long long", "signed long long int"}:
+            return "LLONG"
+        return None
+
     def is_atomic_payload(self, type_expr) -> bool:
         """Whether a value has an exact lock-free C11 atomic representation."""
         canonical = self.canonical_type(type_expr)
@@ -3110,7 +3132,7 @@ class TypeSystem:
             )
         if canonical.is_const or canonical.is_volatile:
             return False
-        return canonical.base in {"bool", "int", "signed", "signed int", "uint", "unsigned", "unsigned int"}
+        return self.atomic_scalar_family(canonical.base) is not None
 
     def is_realtime_pod(self, type_expr, visiting=frozenset()) -> bool:
         """Classify shallow-copyable values usable by borrowed/realtime storage."""
@@ -4282,6 +4304,30 @@ class TypeSystem:
     @staticmethod
     def is_floating_type(type_expr: TypeExpr | None) -> bool:
         return bool(TypeSystem._is_scalar(type_expr) and type_expr.base in _FLOATING_BASES)
+
+    @staticmethod
+    def direct_divmod(
+        operator: str,
+        left: TypeExpr | None,
+        right: TypeExpr | None,
+        divisor: str,
+        enum_names: Set[str],
+    ) -> bool:
+        """Whether typed lowering emits the operator without a trapping helper."""
+        if operator not in {"/", "%"}:
+            return False
+        if TypeSystem.is_floating_type(left) or TypeSystem.is_floating_type(right):
+            return operator == "/"  # IEEE quotient. A floating remainder still uses the helper.
+        if not divisor[:1].isdigit():
+            return False
+        if not TypeSystem.is_numeric_type(left, enum_names) or not TypeSystem.is_numeric_type(right, enum_names):
+            return False
+        # A portable positive int stays nonzero and cannot become signed -1
+        # after promotion. Only a literal carries this proof through lowering.
+        try:
+            return 0 < LiteralDecoder.parse_integer_value(divisor) <= 32767
+        except ValueError:
+            return False
 
     @staticmethod
     def is_numeric_type(type_expr: TypeExpr | None, enum_names: Set[str] = frozenset()) -> bool:

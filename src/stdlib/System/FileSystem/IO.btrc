@@ -275,6 +275,9 @@ class FileSnapshot {
 	/// @returns the inode number
 	public unsigned long long inode() { return self._inode; }
 
+	/// Whole seconds since the Unix epoch from this same status read.
+	public long long modifiedSeconds() { return (long long)self._modifiedSeconds; }
+
 	/// Whether this entry was modified later than `other`.
 	///
 	/// @param other the snapshot to compare with; it must not be null

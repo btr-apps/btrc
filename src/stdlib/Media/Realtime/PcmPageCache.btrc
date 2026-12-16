@@ -1,0 +1,1034 @@
+//! A bounded stereo page ring for each configured lane. The control owner
+//! supplies content keys. Scheduled readers process disjoint pages in
+//! playback order. A callback snapshots the cache before choosing a graph
+//! and pins only the lane a render task needs. Missing or replaced pages
+//! let the renderer fall back to live processing. Silence is a valid hit.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Collections.Array;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+enum PcmPageResult {
+	PCM_PAGE_EMPTY = 0,
+	PCM_PAGE_DATA = 1,
+	PCM_PAGE_SILENT = 2,
+	PCM_PAGE_MISSING = 3
+};
+
+/// Read a stereo page at firstFrame within the keyed segment. Fill every
+/// interleaved sample for DATA. The scratch array belongs to the worker
+/// and must not be retained. MISSING permits a later retry.
+interface IPcmPageSource {
+	@blocking(io) PcmPageResult readPcmPage(long long hi, long long lo, int firstFrame, Array<float> stereo);
+}
+
+struct PcmPageKey {
+	long long hi;
+	long long lo;
+	int segment;
+};
+
+struct PcmPageSlot {
+	long long number;
+	struct PcmPageKey key;
+	PcmPageResult status;
+	uint stream;
+	float* samples;
+};
+
+struct PcmPageLane {
+	long long edition;
+	int segments;
+	int count;
+	int installed;
+	struct PcmPageKey gap;
+	struct PcmPageKey* keys;
+	struct PcmPageSlot* slots;
+	Atomic<uint>* pins;
+};
+
+/// A plain borrow. The cache must outlive the graph and its last worker.
+struct PcmPageView {
+	Atomic<uint>* _cells;
+	Atomic<uint>* _active;
+	Atomic<uint>* _lanePins;
+	Atomic<long long>* _clock;
+	long long _cutoff;
+	int _boundLane;
+	struct PcmPageLane* _lanes;
+	int _count;
+	int _ring;
+	int _shift;
+	int _frames;
+};
+
+// Atomic words hold the reader count, the worker claim, counters and
+// versioned 64-bit transport positions. Per-lane stream stamps follow.
+const int PCM_READERS = 0;
+const int PCM_WORKER = 1;
+const int PCM_REVISION = 2;
+const int PCM_STREAMS = 3;
+const int PCM_WINDOW = 4;
+const int PCM_PLAY = 5;
+const int PCM_LOOP_START = 7;
+const int PCM_LOOP_END = 9;
+const int PCM_HINT = 11;
+const int PCM_HINT_ACTIVE = 13;
+const int PCM_HINT_VERSION = 14;
+const int PCM_HINT_CONSUMED = 15;
+const int PCM_UNDERRUNS = 16;
+const int PCM_LAST = 17;
+const int PCM_LAST_LANE = 18;
+const int PCM_LAST_FRAME = 19;
+const int PCM_SEEK_BANK = 21;
+const int PCM_SEEK_READER = 22;
+const int PCM_SEEK_SLOT = 23;
+const int PCM_SEEK_FRAMES = 25;
+const int PCM_LIFETIME = 33;
+const int PCM_STAMPS = 34;
+
+class PcmPagePins {
+	// The high bit reserves the slot for a publisher. Readers never
+	// compete for admission with other readers. A reader that arrives
+	// during publication subtracts its increment without touching PCM.
+	@realtime
+	class bool enter(Atomic<uint>* pins) {
+		uint before = pins[0].fetchAdd(1u, MemoryOrder.ACQUIRE);
+		if ((before & 0x80000000u) == 0u) { return true; }
+		PcmPagePins.leave(pins);
+		return false;
+	}
+
+	class bool reserve(Atomic<uint>* pins) {
+		uint idle = 0u;
+		return pins[0].compareExchangeStrong(&idle, 0x80000000u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+	}
+
+	// Preserve transient reader increments made during the reservation.
+	class void publish(Atomic<uint>* pins) { pins[0].fetchAnd(0x7fffffffu, MemoryOrder.RELEASE); }
+
+	@realtime
+	class void leave(Atomic<uint>* pins) { pins[0].fetchSub(1u, MemoryOrder.RELEASE); }
+
+	// Short independent borrows for page fill and control queries. A
+	// callback already holds LIFETIME across all of its lane borrows.
+	class bool acquireLane(struct PcmPageView view, int lane) {
+		if (!PcmPagePins.enter(&view._cells[PCM_LIFETIME])) { return false; }
+		if (PcmPagePins.enter(&view._lanePins[lane])) { return true; }
+		PcmPagePins.leave(&view._cells[PCM_LIFETIME]);
+		return false;
+	}
+
+	class void releaseLane(struct PcmPageView view, int lane) {
+		PcmPagePins.leave(&view._lanePins[lane]);
+		PcmPagePins.leave(&view._cells[PCM_LIFETIME]);
+	}
+
+	@realtime
+	class void changed(struct PcmPageView view) { view._cells[PCM_REVISION].fetchAdd(1u, MemoryOrder.RELEASE); }
+
+	// The caller owns a view pin. Keep the returned slot pinned until
+	// after the last sample read. Loop seams can alias the direct slot.
+	@realtime
+	class int find(struct PcmPageView view, struct PcmPageLane* lane, long long page) {
+		if (lane->slots == null || page < 0LL) { return -1; }
+		int ring = view._ring;
+		int direct = (int)((uint)page & (uint)(ring - 1));
+		for (int probe = 0; probe < ring; probe++) {
+			int i = (direct + probe) & (ring - 1);
+			if (!PcmPagePins.enter(&lane->pins[i])) { continue; }
+			if (lane->slots[i].status != PCM_PAGE_EMPTY && lane->slots[i].number == page) { return i; }
+			PcmPagePins.leave(&lane->pins[i]);
+		}
+		return -1;
+	}
+
+	// The control owner publishes one active bit per streaming lane.
+	// Scheduling work skips whole words of unused slots.
+	class int next(struct PcmPageView view, int first) {
+		int word = first >> 5;
+		uint mask = 0xffffffffu << (first & 31);
+		while (word < ((view._count + 31) >> 5)) {
+			uint bits = view._active[word].load(MemoryOrder.ACQUIRE) & mask;
+			if (bits != 0u) { return word * 32 + Bits.countTrailingZeros((unsigned long long)bits); }
+			word++;
+			mask = 0xffffffffu;
+		}
+		return -1;
+	}
+}
+
+/// Realtime operations on a pinned page cache. All lengths are stereo
+/// frames except the length of a sample span, which counts floats.
+class PcmPages {
+	/// Capture before selecting the render graph. Reuse the returned
+	/// view until the last worker leaves. A replacement published after
+	/// this point must not feed cached audio to an older graph.
+	@realtime
+	class struct PcmPageView snapshot(struct PcmPageView view) {
+		struct PcmPageView result = view;
+		result._boundLane = -1;
+		if (view._clock != null) { result._cutoff = view._clock[0].load(MemoryOrder.ACQUIRE); }
+		return result;
+	}
+
+	/// Snapshots exclude only a whole-cache reset. A plain view keeps
+	/// the original whole-cache pin for callers needing every lane fixed.
+	@realtime
+	class bool enter(struct PcmPageView view) {
+		int cell = view._cutoff == 0LL ? PCM_READERS : PCM_LIFETIME;
+		return view._cells != null && PcmPagePins.enter(&view._cells[cell]);
+	}
+
+	@realtime
+	class void leave(struct PcmPageView view) {
+		int cell = view._cutoff == 0LL ? PCM_READERS : PCM_LIFETIME;
+		if (view._cells != null) { PcmPagePins.leave(&view._cells[cell]); }
+	}
+
+	/// Borrow once for all reads in a lane's render slice. The parent
+	/// snapshot must be entered. A busy or newer lane returns an empty
+	/// view. All sample reads on that view fail without touching storage.
+	@realtime
+	class struct PcmPageView pinLane(struct PcmPageView view, int lane) {
+		struct PcmPageView empty = {};
+		if (view._cutoff == 0LL || view._boundLane >= 0 || lane < 0 || lane >= view._count) { return empty; }
+		if (!PcmPagePins.enter(&view._lanePins[lane])) { return empty; }
+		if (view._lanes[lane].edition > view._cutoff) {
+			PcmPagePins.leave(&view._lanePins[lane]);
+			return empty;
+		}
+		struct PcmPageView result = view;
+		result._boundLane = lane;
+		return result;
+	}
+
+	@realtime
+	class void unpinLane(struct PcmPageView view) {
+		if (view._cutoff != 0LL && view._boundLane >= 0) { PcmPagePins.leave(&view._lanePins[view._boundLane]); }
+	}
+
+	@realtime
+	class int streamingLanes(struct PcmPageView view) {
+		return view._cells == null ? 0 : (int)view._cells[PCM_STREAMS].load(MemoryOrder.ACQUIRE);
+	}
+
+	@realtime
+	class bool streaming(struct PcmPageView view, int lane) {
+		return lane >= 0 && lane < view._count && (view._cells[PCM_STAMPS + lane].load(MemoryOrder.ACQUIRE) & 1u) != 0u;
+	}
+
+	class int laneSegments(struct PcmPageView view, int lane) {
+		if (lane < 0 || lane >= view._count || !PcmPagePins.acquireLane(view, lane)) { return 0; }
+		int segments = view._lanes[lane].segments;
+		PcmPagePins.releaseLane(view, lane);
+		return segments;
+	}
+
+	/// Return the resident part of the current page. The caller must hold
+	/// a view pin. Another block may evict the page before a subsequent read.
+	@realtime
+	class int residentFrames(struct PcmPageView view, int lane, long long frame) {
+		if (view._cutoff != 0LL && view._boundLane != lane) { return 0; }
+		if (frame < 0LL || !PcmPages.streaming(view, lane)) { return 0; }
+		struct PcmPageLane* track = &view._lanes[lane];
+		int slot = PcmPagePins.find(view, track, frame >> view._shift);
+		if (slot < 0) { return 0; }
+		PcmPageResult status = track->slots[slot].status;
+		PcmPagePins.leave(&track->pins[slot]);
+		if (status != PCM_PAGE_DATA && status != PCM_PAGE_SILENT) { return 0; }
+		return view._frames - (int)(frame & (long long)(view._frames - 1));
+	}
+
+	@realtime
+	private class bool copy(struct PcmPageView view, int lane, long long frame, Span<float> stereo, int index, int frames) {
+		if (view._cutoff != 0LL && view._boundLane != lane) { return false; }
+		if (frame < 0LL || frames <= 0 || index < 0 || !stereo.isValid() || !PcmPages.streaming(view, lane)) { return false; }
+		if ((unsigned long long)index + (unsigned long long)frames > ((unsigned long long)stereo.length >> 1) || frame > 9223372036854775807LL - (long long)(frames - 1)) { return false; }
+		struct PcmPageLane* track = &view._lanes[lane];
+		int copied = 0;
+		int ring = view._ring;
+		for (int p = 0; p < ring; p++) {
+			long long source = frame + (long long)copied;
+			int slot = PcmPagePins.find(view, track, source >> view._shift);
+			if (slot < 0) { return false; }
+			struct PcmPageSlot* page = &track->slots[slot];
+			bool data = page->status == PCM_PAGE_DATA;
+			if (!data && page->status != PCM_PAGE_SILENT) {
+				PcmPagePins.leave(&track->pins[slot]);
+				return false;
+			}
+			int offset = (int)(source & (long long)(view._frames - 1));
+			int take = view._frames - offset;
+			if (take > frames - copied) { take = frames - copied; }
+			int samples = take * 2;
+			size_t start = ((size_t)index + (size_t)copied) * (size_t)2;
+			for (int i = 0; i < samples; i++) {
+				stereo.trySet(start + (size_t)i, data ? page->samples[offset * 2 + i] : 0.0f);
+			}
+			PcmPagePins.leave(&track->pins[slot]);
+			copied += take;
+			if (copied == frames) { return true; }
+		}
+		return false;
+	}
+
+	/// While holding a view pin, copy consecutive frames across page
+	/// boundaries. On false, discard the whole destination range.
+	@realtime
+	class bool readBlock(struct PcmPageView view, int lane, long long frame, Span<float> stereo, int frames) {
+		return PcmPages.copy(view, lane, frame, stereo, 0, frames);
+	}
+
+	/// Copy a single stereo pair into destination frame index.
+	@realtime
+	class bool readFrame(struct PcmPageView view, int lane, long long frame, Span<float> stereo, int index) {
+		return PcmPages.copy(view, lane, frame, stereo, index, 1);
+	}
+
+	/// Count the prefix resolved to PCM, silence or a known miss. A
+	/// negative lane takes the shortest prefix across streaming lanes.
+	class int resolvedPages(struct PcmPageView view, int lane, Span<long long> wanted) {
+		if (view._cells == null || lane >= view._count || !wanted.isValid() || wanted.length > (size_t)view._ring) { return 0; }
+		long long revision = PcmPages.windowRevision(view);
+		int ready = (int)wanted.length;
+		int n = lane >= 0 ? lane : PcmPagePins.next(view, 0);
+		while (n >= 0 && ready > 0) {
+			if (!PcmPagePins.acquireLane(view, n)) { return 0; }
+			struct PcmPageLane* track = &view._lanes[n];
+			if (track->count < track->segments && track->installed < track->count) { ready = 0; }
+			uint stamp = view._cells[PCM_STAMPS + n].load(MemoryOrder.ACQUIRE);
+			for (int i = 0; i < ready; i++) {
+				long long page = -1LL;
+				wanted.tryGet((size_t)i, &page);
+				int slot = PcmPagePins.find(view, track, page);
+				if (slot < 0) { ready = i; break; }
+				bool stale = track->slots[slot].status == PCM_PAGE_MISSING && track->slots[slot].stream != stamp;
+				PcmPagePins.leave(&track->pins[slot]);
+				if (stale) { ready = i; break; }
+			}
+			PcmPagePins.releaseLane(view, n);
+			if (lane >= 0) { break; }
+			n = PcmPagePins.next(view, n + 1);
+		}
+		return revision == PcmPages.windowRevision(view) ? ready : 0;
+	}
+
+	// A version brackets each set of 32-bit words. Acquire/release on
+	// the payload precludes accepting an old version with newer words.
+	@realtime
+	private class void storeFrame(Atomic<uint>* cells, int index, long long frame) {
+		cells[index].store((uint)frame, MemoryOrder.RELEASE);
+		cells[index + 1].store((uint)((unsigned long long)frame >> 32), MemoryOrder.RELEASE);
+	}
+
+	@realtime
+	private class long long loadFrame(Atomic<uint>* cells, int index) {
+		uint lo = cells[index].load(MemoryOrder.ACQUIRE);
+		uint hi = cells[index + 1].load(MemoryOrder.ACQUIRE);
+		return (long long)(((unsigned long long)hi << 32) | (unsigned long long)lo);
+	}
+
+	@realtime
+	private class bool claim(Atomic<uint>* cells, int index) {
+		uint version = cells[index].load(MemoryOrder.ACQUIRE);
+		return (version & 1u) == 0u && cells[index].compareExchangeStrong(&version, version + 1u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+	}
+
+	@realtime
+	class long long windowRevision(struct PcmPageView view) {
+		return view._cells == null ? 0LL : (long long)view._cells[PCM_REVISION].load(MemoryOrder.ACQUIRE);
+	}
+
+	/// One control writer owns the seek hint. Its release frame remains
+	/// visible until the next callback publishes an updated playhead.
+	class bool hint(struct PcmPageView view, long long frame, bool active) {
+		var cells = view._cells;
+		if (cells == null) { return false; }
+		cells[PCM_HINT_VERSION].fetchAdd(1u, MemoryOrder.ACQ_REL);
+		PcmPages.storeFrame(cells, PCM_HINT, frame < 0LL ? 0LL : frame);
+		cells[PCM_HINT_ACTIVE].store(active ? 1u : 0u, MemoryOrder.RELEASE);
+		cells[PCM_HINT_VERSION].fetchAdd(1u, MemoryOrder.RELEASE);
+		PcmPagePins.changed(view);
+		return true;
+	}
+
+	/// Only page changes and loop boundaries require a new worker turn.
+	@realtime
+	class void publishPlayhead(struct PcmPageView view, long long frame, long long loopStart, long long loopEnd) {
+		var cells = view._cells;
+		if (cells == null) { return; }
+		uint hintVersion = cells[PCM_HINT_VERSION].load(MemoryOrder.ACQUIRE);
+		cells[PCM_WINDOW].fetchAdd(1u, MemoryOrder.ACQ_REL);
+		if (frame < 0LL) { frame = 0LL; }
+		if (loopStart < 0LL || loopEnd <= loopStart) { loopStart = 0LL; loopEnd = 0LL; }
+		long long before = PcmPages.loadFrame(cells, PCM_PLAY);
+		bool changed = (before >> view._shift) != (frame >> view._shift) || (before < loopEnd) != (frame < loopEnd);
+		bool loopChanged = loopStart != PcmPages.loadFrame(cells, PCM_LOOP_START) || loopEnd != PcmPages.loadFrame(cells, PCM_LOOP_END);
+		PcmPages.storeFrame(cells, PCM_PLAY, frame);
+		if (loopChanged) {
+			PcmPages.storeFrame(cells, PCM_LOOP_START, loopStart);
+			PcmPages.storeFrame(cells, PCM_LOOP_END, loopEnd);
+		}
+		bool active = cells[PCM_HINT_ACTIVE].load(MemoryOrder.ACQUIRE) != 0u;
+		if (!active && (hintVersion & 1u) == 0u && cells[PCM_HINT_CONSUMED].load(MemoryOrder.RELAXED) != hintVersion) {
+			cells[PCM_HINT_CONSUMED].store(hintVersion, MemoryOrder.RELEASE);
+			changed = true;
+		}
+		cells[PCM_WINDOW].fetchAdd(1u, MemoryOrder.RELEASE);
+		if (loopChanged || (changed && !active)) { PcmPagePins.changed(view); }
+	}
+
+	/// Snapshot [frame, loopStart, loopEnd]. One means ready, zero means
+	/// closed or invalid, and minus one asks the coordinator to retry.
+	class int window(struct PcmPageView view, Span<long long> bounds) {
+		var cells = view._cells;
+		if (cells == null || !bounds.isValid() || bounds.length != (size_t)3) { return 0; }
+		uint version = cells[PCM_WINDOW].load(MemoryOrder.ACQUIRE);
+		uint hintVersion = cells[PCM_HINT_VERSION].load(MemoryOrder.ACQUIRE);
+		if (((version | hintVersion) & 1u) != 0u) { return -1; }
+		bool hinted = cells[PCM_HINT_ACTIVE].load(MemoryOrder.ACQUIRE) != 0u || cells[PCM_HINT_CONSUMED].load(MemoryOrder.ACQUIRE) != hintVersion;
+		bounds.trySet((size_t)0, PcmPages.loadFrame(cells, hinted ? PCM_HINT : PCM_PLAY));
+		bounds.trySet((size_t)1, PcmPages.loadFrame(cells, PCM_LOOP_START));
+		bounds.trySet((size_t)2, PcmPages.loadFrame(cells, PCM_LOOP_END));
+		if (version != cells[PCM_WINDOW].load(MemoryOrder.ACQUIRE) || hintVersion != cells[PCM_HINT_VERSION].load(MemoryOrder.ACQUIRE)) { return -1; }
+		return 1;
+	}
+
+	/// One transport owner publishes the next seek before dispatching it.
+	/// Simpson's four-slot protocol keeps a complete 64-bit position
+	/// readable even if several control events overtake the callback.
+	@realtime
+	class void setSeekFrame(struct PcmPageView view, long long frame) {
+		var cells = view._cells;
+		if (cells == null) { return; }
+		int bank = 1 - (int)cells[PCM_SEEK_READER].load(MemoryOrder.SEQ_CST);
+		int slot = 1 - (int)cells[PCM_SEEK_SLOT + bank].load(MemoryOrder.SEQ_CST);
+		PcmPages.storeFrame(cells, PCM_SEEK_FRAMES + bank * 4 + slot * 2, frame < 0LL ? 0LL : frame);
+		cells[PCM_SEEK_SLOT + bank].store((uint)slot, MemoryOrder.SEQ_CST);
+		cells[PCM_SEEK_BANK].store((uint)bank, MemoryOrder.SEQ_CST);
+	}
+
+	/// The single callback owner reads the seek before dispatching workers.
+	@realtime
+	class long long seekFrame(struct PcmPageView view) {
+		var cells = view._cells;
+		if (cells == null) { return 0LL; }
+		int bank = (int)cells[PCM_SEEK_BANK].load(MemoryOrder.SEQ_CST);
+		cells[PCM_SEEK_READER].store((uint)bank, MemoryOrder.SEQ_CST);
+		int slot = (int)cells[PCM_SEEK_SLOT + bank].load(MemoryOrder.SEQ_CST);
+		return PcmPages.loadFrame(cells, PCM_SEEK_FRAMES + bank * 4 + slot * 2);
+	}
+
+	/// Count every miss. Concurrent render workers may share the last
+	/// diagnostic, but neither waits for the other to publish it.
+	@realtime
+	class void noteUnderrun(struct PcmPageView view, int lane, long long frame) {
+		var cells = view._cells;
+		if (cells == null) { return; }
+		cells[PCM_UNDERRUNS].fetchAdd(1u, MemoryOrder.RELAXED);
+		if (!PcmPages.claim(cells, PCM_LAST)) { return; }
+		PcmPages.storeFrame(cells, PCM_LAST_FRAME, frame);
+		cells[PCM_LAST_LANE].store((uint)lane, MemoryOrder.RELEASE);
+		cells[PCM_LAST].fetchAdd(1u, MemoryOrder.RELEASE);
+	}
+
+	class int underruns(struct PcmPageView view) {
+		return view._cells == null ? 0 : (int)view._cells[PCM_UNDERRUNS].load(MemoryOrder.ACQUIRE);
+	}
+
+	class int lastUnderrunLane(struct PcmPageView view) {
+		return PcmPages.underruns(view) == 0 ? -1 : (int)view._cells[PCM_LAST_LANE].load(MemoryOrder.ACQUIRE);
+	}
+
+	class long long lastUnderrunFrame(struct PcmPageView view) {
+		if (PcmPages.underruns(view) == 0) { return -1LL; }
+		uint version = view._cells[PCM_LAST].load(MemoryOrder.ACQUIRE);
+		long long frame = PcmPages.loadFrame(view._cells, PCM_LAST_FRAME);
+		return (version & 1u) == 0u && version == view._cells[PCM_LAST].load(MemoryOrder.ACQUIRE) ? frame : -1LL;
+	}
+}
+
+/// Allocate sample pages only for configured lanes. Each slot owns its
+/// plane for the lifetime of the ring, independent of key-table edits.
+class PcmLaneStorage {
+	private RealtimeVoice<struct PcmPageSlot> _ring;
+	private AtomicBuffer<uint> _pins;
+
+	public PcmLaneStorage(int pages, int frames) {
+		self._ring = new RealtimeVoice<struct PcmPageSlot>(pages, 2 * frames, pages);
+		self._pins = new AtomicBuffer<uint>((size_t)pages);
+		if (!self._pins.opened()) { throw "Cannot allocate PCM reader counters"; }
+		var pins = self._pins.borrow();
+		for (int i = 0; i < pages; i++) {
+			pins[i].init(0u);
+			var slot = self._ring.state(i);
+			slot->samples = self._ring.plane(i);
+		}
+	}
+
+	public void bind(struct PcmPageLane* lane) {
+		lane->slots = self._ring.state();
+		lane->pins = self._pins.borrow();
+	}
+}
+
+/// One control-owner edit returned by prepareLane. Append exactly the
+/// requested key count in ascending segment order, including dense lanes.
+/// An invalid key rejects the edit. Start a new plan to correct it.
+class PcmLanePlan {
+	private int _lane;
+	private int _segments;
+	private int _count;
+	private int _used = 0;
+	private int _last = -1;
+	private bool _valid = true;
+	private RealtimeVoice<struct PcmPageKey>? _table;
+
+	public PcmLanePlan(int lane, int segments, int count, RealtimeVoice<struct PcmPageKey>? table) {
+		self._lane = lane;
+		self._segments = segments;
+		self._count = count;
+		self._table = table;
+	}
+
+	public int lane() { return self._lane; }
+	public bool ready() { return self._valid && self._used == self._count; }
+
+	public bool setKey(int segment, long long hi, long long lo) {
+		var table = self._table;
+		if (!self._valid || table == null || self._used >= self._count || segment <= self._last || segment >= self._segments) {
+			self._valid = false;
+			return false;
+		}
+		var key = table.state(self._used);
+		if (key == null) { self._valid = false; return false; }
+		key->segment = segment;
+		key->hi = hi;
+		key->lo = lo;
+		self._last = segment;
+		self._used++;
+		return true;
+	}
+
+	// A retained edit cannot modify or keep a retired key buffer alive.
+	public void discard() {
+		self._valid = false;
+		self._table = null;
+	}
+}
+
+// The cache keeps the storage private. The plan can fill keys but cannot
+// replace a pointer, access resident samples or select another lane.
+class PcmLaneCandidate {
+	public PcmLanePlan plan;
+	public PcmLaneStorage? ring;
+	public RealtimeVoice<struct PcmPageKey>? table;
+	public struct PcmPageLane track;
+
+	public PcmLaneCandidate(int lane, int segments, int count, long long gapHi, long long gapLo, PcmLaneStorage? ring) {
+		struct PcmPageLane next = {};
+		if (ring != null) { ring.bind(&next); }
+		self.ring = ring;
+		if (count > 0) {
+			var keys = new RealtimeVoice<struct PcmPageKey>(count);
+			self.table = keys;
+			next.keys = keys.state();
+		}
+		next.segments = segments;
+		next.count = count;
+		next.installed = count;
+		next.gap.hi = gapHi;
+		next.gap.lo = gapLo;
+		self.track = next;
+		self.plan = PcmLanePlan(lane, segments, count, self.table);
+	}
+}
+
+// Preallocated storage for a single scheduler slot. The slot index is
+// stable across physical worker threads and across continuation turns.
+class PcmPageTurn {
+	public Array<float> scratch;
+	public Array<long long> window;
+	public long long revision = -1LL;
+	public int count = 0;
+	public int page = 0;
+	public int lane = 0;
+	public int retry = 0;
+
+	public PcmPageTurn(int frames, int ringPages) {
+		self.scratch = Array(2 * frames);
+		self.window = Array(ringPages);
+	}
+
+	// Short-loop and prime requests may have different bounds at one
+	// revision. Retain only page numbers, never spans or page borrows.
+	public bool beginWindow(long long revision, Span<long long> wanted, bool incremental) {
+		int count = (int)wanted.length;
+		bool same = incremental && self.revision == revision && self.count == count;
+		for (int i = 0; i < count; i++) {
+			long long number = -1LL;
+			if (!wanted.tryGet((size_t)i, &number) || number < 0LL) {
+				self.revision = -1LL;
+				return false;
+			}
+			if (same && self.window.get(i) != number) { same = false; }
+			if (!same) { self.window.set(i, number); }
+		}
+		if (!same) {
+			self.revision = revision;
+			self.count = count;
+			self.page = 0;
+			self.lane = 0;
+			self.retry = 0;
+		}
+		return true;
+	}
+}
+
+/// Single control writer, bounded scheduled I/O turns and any number
+/// of audio readers. Each I/O turn owns only its private scratch while
+/// calling the source. Edits and retirement never wait on an open file.
+class PcmPageCache {
+	private struct PcmPageView _view;
+	private AtomicBuffer<uint> _cells;
+	private AtomicBuffer<uint> _lanePins;
+	private AtomicBuffer<long long> _clock;
+	private AtomicBuffer<uint> _claims;
+	private Array<PcmPageTurn?> _turns;
+	private RealtimeVoice<struct PcmPageLane> _lanes;
+	private Array<PcmLaneStorage?> _rings;
+	private Array<RealtimeVoice<struct PcmPageKey>?> _keys;
+	private Array<PcmLaneCandidate?> _pending;
+	private int _segmentPagesShift;
+	private int _publication = -1;
+	private bool _keysChanged = false;
+
+	/// Segment and page sizes are powers of two, expressed as frame
+	/// shifts. ringPages is the power-of-two residency budget per lane.
+	/// Submit one independent scheduler task per logical worker.
+	public PcmPageCache(int lanes, int segmentShift, int pageShift, int ringPages, int workers = 1) {
+		if (lanes <= 0 || lanes > 2147483647 - PCM_STAMPS || segmentShift < pageShift || segmentShift > 30 || pageShift < 0 || pageShift > 29) {
+			throw "Invalid PCM page geometry";
+		}
+		if (ringPages <= 0 || (ringPages & (ringPages - 1)) != 0) { throw "Invalid PCM ring size"; }
+		if (workers <= 0) { throw "PCM read-ahead needs at least one worker"; }
+		int frames = 1 << pageShift;
+		int words = (lanes + 31) >> 5;
+		size_t count = (size_t)(PCM_STAMPS + lanes) + (size_t)words;
+		self._cells = new AtomicBuffer<uint>(count);
+		if (!self._cells.opened()) { throw "Cannot allocate PCM transport"; }
+		var cells = self._cells.borrow();
+		for (size_t i = 0; i < count; i++) { cells[i].init(0u); }
+		self._lanePins = new AtomicBuffer<uint>((size_t)lanes);
+		self._clock = new AtomicBuffer<long long>((size_t)1);
+		self._claims = new AtomicBuffer<uint>((size_t)workers);
+		if (!self._lanePins.opened() || !self._clock.opened() || !self._claims.opened()) { throw "Cannot allocate PCM publication counters"; }
+		var pins = self._lanePins.borrow();
+		for (int i = 0; i < lanes; i++) { pins[i].init(0u); }
+		var clock = self._clock.borrow();
+		clock[0].init(1LL);
+		var claims = self._claims.borrow();
+		self._turns = Array(workers);
+		for (int i = 0; i < workers; i++) {
+			claims[i].init(0u);
+			self._turns.set(i, PcmPageTurn(frames, ringPages));
+		}
+		self._lanes = new RealtimeVoice<struct PcmPageLane>(lanes);
+		self._rings = Array(lanes);
+		self._keys = Array(lanes);
+		self._pending = Array(lanes);
+		self._segmentPagesShift = segmentShift - pageShift;
+		struct PcmPageView view = {};
+		view._cells = cells;
+		view._active = &cells[PCM_STAMPS + lanes];
+		view._lanePins = pins;
+		view._clock = clock;
+		view._lanes = self._lanes.state();
+		view._count = lanes;
+		view._ring = ringPages;
+		view._shift = pageShift;
+		view._frames = frames;
+		self._view = view;
+		PcmPagePins.changed(view);
+	}
+
+	public struct PcmPageView view() { return self._view; }
+
+	/// Build a lane without closing admission to any reader. Reuse its
+	/// sample ring even when the old and new key counts differ. A new
+	/// plan replaces the pending one. Zero segments prepares a removal.
+	public PcmLanePlan prepareLane(int lane, int segments, int keyCount, long long gapHi, long long gapLo) {
+		if (lane < 0 || lane >= self._view._count || segments < 0 || keyCount < 0 || keyCount > segments) {
+			throw "Invalid PCM lane geometry";
+		}
+		if (self._publication >= 0) { throw "Cannot prepare a PCM lane during publication"; }
+		PcmLaneStorage? ring = null;
+		if (segments > 0) {
+			ring = self._rings.get(lane);
+			var pending = self._pending.get(lane);
+			if (ring == null && pending != null) { ring = pending.ring; }
+			if (ring == null) { ring = new PcmLaneStorage(self._view._ring, self._view._frames); }
+		}
+		var candidate = PcmLaneCandidate(lane, segments, keyCount, gapHi, gapLo, ring);
+		self.cancelLane(lane);
+		self._pending.set(lane, candidate);
+		return candidate.plan;
+	}
+
+	public void cancelLane(int lane) {
+		if (lane < 0 || lane >= self._view._count) { return; }
+		var pending = self._pending.get(lane);
+		if (pending == null) { return; }
+		pending.plan.discard();
+		self._pending.set(lane, null);
+	}
+
+	/// Retry the same plan on false. A stale, foreign or incomplete edit
+	/// is an error. Only the pointer swap, resident tag comparison and
+	/// stream publication exclude readers. Both editions stay owned until
+	/// the gate reopens, including on removal.
+	public bool tryInstall(PcmLanePlan plan, bool active) {
+		int lane = plan.lane();
+		if (lane < 0 || lane >= self._view._count || !plan.ready()) { throw "Invalid or incomplete PCM lane plan"; }
+		var candidate = self._pending.get(lane);
+		if (candidate == null || candidate.plan != plan) { throw "PCM lane plan does not belong to this edit"; }
+		if (!self.tryPublish(lane)) { return false; }
+		try {
+			self._view._lanes[lane] = candidate.track;
+			self._keysChanged = true;
+			self.setStreaming(lane, active);
+		} finally { self.endPublish(); }
+		self._rings.set(lane, candidate.ring);
+		self._keys.set(lane, candidate.table);
+		self.cancelLane(lane);
+		return true;
+	}
+
+	/// Reserve an entire key update. Failing to acquire changes nothing.
+	public bool tryPublish(int lane) {
+		if (lane < 0 || lane >= self._view._count || self._publication >= 0) { return false; }
+		if (!PcmPagePins.reserve(&self._view._cells[PCM_READERS])) { return false; }
+		if (!PcmPagePins.reserve(&self._view._lanePins[lane])) {
+			PcmPagePins.publish(&self._view._cells[PCM_READERS]);
+			return false;
+		}
+		self._publication = lane;
+		return true;
+	}
+
+	public void endPublish() {
+		if (self._publication < 0) { return; }
+		if (self._keysChanged) {
+			struct PcmPageLane* track = &self._view._lanes[self._publication];
+			if (track->slots != null && (track->count == track->segments || track->installed == track->count)) { self.revalidate(track); }
+			// One control writer. Publish the edition before reopening the
+			// lane so a callback can reject a replacement made after capture.
+			track->edition = self._view._clock[0].load(MemoryOrder.RELAXED) + 1LL;
+			self._view._clock[0].store(track->edition, MemoryOrder.RELEASE);
+			PcmPagePins.changed(self._view);
+			self._keysChanged = false;
+		}
+		PcmPagePins.publish(&self._view._lanePins[self._publication]);
+		self._publication = -1;
+		PcmPagePins.publish(&self._view._cells[PCM_READERS]);
+	}
+
+	/// A stopped lane keeps good pages. A later start ignores all earlier
+	/// misses so a newly rendered segment can satisfy the next prime.
+	public void setStreaming(int lane, bool active) {
+		var view = self._view;
+		if (lane < 0 || lane >= view._count) { return; }
+		struct PcmPageLane* track = &view._lanes[lane];
+		if (track->slots == null || (track->count < track->segments && track->installed < track->count)) { active = false; }
+		if (active == PcmPages.streaming(view, lane)) { return; }
+		uint bit = 1u << (lane & 31);
+		view._cells[PCM_STAMPS + lane].fetchAdd(1u, MemoryOrder.RELEASE);
+		if (active) {
+			view._active[lane >> 5].fetchOr(bit, MemoryOrder.RELEASE);
+			view._cells[PCM_STREAMS].fetchAdd(1u, MemoryOrder.RELEASE);
+		} else {
+			view._active[lane >> 5].fetchAnd(~bit, MemoryOrder.RELEASE);
+			view._cells[PCM_STREAMS].fetchSub(1u, MemoryOrder.RELEASE);
+		}
+		if (self._publication >= 0) { self._keysChanged = true; }
+		else { PcmPagePins.changed(view); }
+	}
+
+	private void detachLane(int lane) {
+		self.setStreaming(lane, false);
+		struct PcmPageLane empty = {};
+		self._view._lanes[lane] = empty;
+	}
+
+	private void releaseLane(int lane) {
+		self.cancelLane(lane);
+		self._rings.set(lane, null);
+		self._keys.set(lane, null);
+	}
+
+	/// Drop all lane storage while preserving the view held by the graph.
+	/// If a reader is still pinned, defer the reset until it has drained.
+	public bool reset() {
+		if (!self.tryPublish(0)) { return false; }
+		if (!PcmPagePins.reserve(&self._view._cells[PCM_LIFETIME])) {
+			self.endPublish();
+			return false;
+		}
+		try {
+			self._keysChanged = true;
+			for (int lane = 0; lane < self._view._count; lane++) { self.detachLane(lane); }
+			self._view._cells[PCM_UNDERRUNS].store(0u, MemoryOrder.RELEASE);
+		} finally {
+			self.endPublish();
+			PcmPagePins.publish(&self._view._cells[PCM_LIFETIME]);
+		}
+		// Readers can already enter the empty cache while the owner drops
+		// the previous root's sample storage and outstanding candidates.
+		for (int lane = 0; lane < self._view._count; lane++) { self.releaseLane(lane); }
+		return true;
+	}
+
+	private struct PcmPageKey lookup(struct PcmPageLane* lane, long long page) {
+		long long segment = page >> self._segmentPagesShift;
+		struct PcmPageKey missing = {};
+		if (segment < 0LL || segment >= (long long)lane->segments) { return missing; }
+		if (lane->segments == lane->count) { return lane->keys[(int)segment]; }
+		int first = 0;
+		int last = lane->installed;
+		while (first < last) {
+			int mid = first + ((last - first) >> 1);
+			if (lane->keys[mid].segment < segment) { first = mid + 1; }
+			else { last = mid; }
+		}
+		if (first < lane->installed && lane->keys[first].segment == segment) { return lane->keys[first]; }
+		return lane->gap;
+	}
+
+	// A rebuild can insert or remove keys anywhere. Compare only the
+	// resident pages once per publication, never the whole timeline.
+	private void revalidate(struct PcmPageLane* lane) {
+		for (int i = 0; i < self._view._ring; i++) {
+			struct PcmPageSlot* slot = &lane->slots[i];
+			if (slot->status == PCM_PAGE_EMPTY) { continue; }
+			var key = self.lookup(lane, slot->number);
+			if (key.hi != slot->key.hi || key.lo != slot->key.lo) { slot->status = PCM_PAGE_EMPTY; }
+		}
+	}
+
+	/// A sparse lane stores only keys explicit in the source. All other
+	/// in-range segments share gapHi/gapLo. Zero segments removes a lane.
+	public bool configure(int lane, int segments, int keys, long long gapHi, long long gapLo) {
+		if (segments < 0 || keys < 0 || keys > segments || lane < 0 || lane >= self._view._count) { return false; }
+		bool own = self._publication < 0;
+		if (own ? !self.tryPublish(lane) : self._publication != lane) { return false; }
+		try {
+			struct PcmPageLane* track = &self._view._lanes[lane];
+			if (segments == 0) {
+				self.detachLane(lane);
+				self.releaseLane(lane);
+				self._keysChanged = true;
+				return true;
+			}
+			if (keys == segments && track->segments == segments && track->count == keys) { return true; }
+			self.cancelLane(lane);
+			var ring = self._rings.get(lane);
+			if (ring == null) { ring = new PcmLaneStorage(self._view._ring, self._view._frames); }
+			RealtimeVoice<struct PcmPageKey>? table = null;
+			if (keys > 0) {
+				if (keys < segments && track->count == keys) { table = self._keys.get(lane); }
+				if (table == null) { table = new RealtimeVoice<struct PcmPageKey>(keys); }
+			}
+			self.setStreaming(lane, false);
+			self._rings.set(lane, ring);
+			self._keys.set(lane, table);
+			ring.bind(track);
+			track->segments = segments;
+			track->count = keys;
+			track->installed = 0;
+			track->gap.hi = gapHi;
+			track->gap.lo = gapLo;
+			track->keys = table == null ? null : table.state();
+			self._keysChanged = true;
+			return true;
+		} finally { if (own) { self.endPublish(); } }
+	}
+
+	/// Dense keys may change independently. Sparse keys must arrive in
+	/// strictly increasing segment order following configure.
+	public bool setKey(int lane, int segment, long long hi, long long lo) {
+		if (lane < 0 || lane >= self._view._count || segment < 0) { return false; }
+		bool own = self._publication < 0;
+		if (own ? !self.tryPublish(lane) : self._publication != lane) { return false; }
+		try {
+			struct PcmPageLane* track = &self._view._lanes[lane];
+			if (segment >= track->segments || track->keys == null) { return false; }
+			bool sparse = track->count < track->segments;
+			int index = sparse ? track->installed : segment;
+			if (sparse && (index >= track->count || (index > 0 && track->keys[index - 1].segment >= segment))) { return false; }
+			struct PcmPageKey* key = &track->keys[index];
+			if (!sparse && key->hi == hi && key->lo == lo) { return true; }
+			self.cancelLane(lane);
+			key->segment = segment;
+			key->hi = hi;
+			key->lo = lo;
+			if (sparse) { track->installed++; }
+			self._keysChanged = true;
+			return true;
+		} finally { if (own) { self.endPublish(); } }
+	}
+
+	// A second scheduler turn may be publishing another page of the same
+	// lane. Inspect a slot only under its own pin. Keep every other page
+	// in the requested window, including colliding pages at a loop seam.
+	private bool replaceable(struct PcmPageSlot* slot, long long number, Span<long long> wanted) {
+		if (slot->status == PCM_PAGE_EMPTY || slot->number == number) { return true; }
+		for (size_t i = 0; i < wanted.length; i++) {
+			long long page = -1LL;
+			wanted.tryGet(i, &page);
+			if (slot->number == page) { return false; }
+		}
+		return true;
+	}
+
+	private int reserveTarget(struct PcmPageLane* track, long long number, int prior, Span<long long> wanted) {
+		int ring = self._view._ring;
+		int direct = prior >= 0 ? prior : (int)((uint)number & (uint)(ring - 1));
+		int limit = prior >= 0 ? 1 : ring;
+		for (int probe = 0; probe < limit; probe++) {
+			int i = (direct + probe) & (ring - 1);
+			struct PcmPageSlot* slot = &track->slots[i];
+			if (!PcmPagePins.enter(&track->pins[i])) { continue; }
+			bool usable = self.replaceable(slot, number, wanted);
+			PcmPagePins.leave(&track->pins[i]);
+			if (!usable || !PcmPagePins.reserve(&track->pins[i])) { continue; }
+			// Another fill may have finished between the two claims.
+			if (self.replaceable(slot, number, wanted)) { return i; }
+			PcmPagePins.publish(&track->pins[i]);
+		}
+		return -1;
+	}
+
+	@blocking(io)
+	private bool loadPage(int lane, long long number, long long revision, Span<long long> wanted, IPcmPageSource source, Array<float> scratch) {
+		var view = self._view;
+		if (!PcmPagePins.acquireLane(view, lane)) { return true; }
+		struct PcmPageKey key = {};
+		int prior = -1;
+		uint stamp = 0u;
+		try {
+			if (revision != PcmPages.windowRevision(view) || !PcmPages.streaming(view, lane)) { return false; }
+			struct PcmPageLane* track = &view._lanes[lane];
+			stamp = view._cells[PCM_STAMPS + lane].load(MemoryOrder.ACQUIRE);
+			prior = PcmPagePins.find(view, track, number);
+			if (prior >= 0) {
+				struct PcmPageSlot* slot = &track->slots[prior];
+				bool ready = slot->status != PCM_PAGE_MISSING || (stamp == slot->stream && slot->key.hi == 0LL && slot->key.lo == 0LL);
+				PcmPagePins.leave(&track->pins[prior]);
+				if (ready) { return false; }
+			}
+			key = self.lookup(track, number);
+		} finally { PcmPagePins.releaseLane(view, lane); }
+
+		// No borrowed lane, sample pointer or admission crosses file I/O.
+		PcmPageResult status = PCM_PAGE_MISSING;
+		bool keyed = key.hi != 0LL || key.lo != 0LL;
+		if (keyed) {
+			int first = (int)(number & ((1LL << self._segmentPagesShift) - 1LL)) << view._shift;
+			status = source.readPcmPage(key.hi, key.lo, first, scratch);
+			if (status != PCM_PAGE_DATA && status != PCM_PAGE_SILENT) { status = PCM_PAGE_MISSING; }
+		}
+
+		if (!PcmPagePins.acquireLane(view, lane)) { return true; }
+		try {
+			if (revision != PcmPages.windowRevision(view) || stamp != view._cells[PCM_STAMPS + lane].load(MemoryOrder.ACQUIRE)) { return false; }
+			struct PcmPageLane* track = &view._lanes[lane];
+			if (track->slots == null) { return false; }
+			var current = self.lookup(track, number);
+			if (current.hi != key.hi || current.lo != key.lo) { return false; }
+			int index = self.reserveTarget(track, number, prior, wanted);
+			if (index < 0) { return true; }
+			try {
+				struct PcmPageSlot* slot = &track->slots[index];
+				if (status == PCM_PAGE_DATA) {
+					slot->status = PCM_PAGE_EMPTY;
+					for (int i = 0; i < view._frames * 2; i++) { slot->samples[i] = scratch.get(i); }
+				}
+				if (revision != PcmPages.windowRevision(view)) { return false; }
+				slot->number = number;
+				slot->key = key;
+				slot->stream = stamp;
+				slot->status = status;
+				return keyed && status == PCM_PAGE_MISSING;
+			} finally { PcmPagePins.publish(&track->pins[index]); }
+		} finally { PcmPagePins.releaseLane(view, lane); }
+	}
+
+	@blocking(io)
+	private int prefetch(long long revision, Span<long long> wanted, IPcmPageSource source, int budget, int worker) {
+		var view = self._view;
+		if (!wanted.isValid() || wanted.length > (size_t)view._ring || source == null) { return 0; }
+		var turn = self._turns.get(worker);
+		if (turn == null) { throw "PCM worker has no storage"; }
+		if (revision != PcmPages.windowRevision(view) || !turn.beginWindow(revision, wanted, budget > 0)) { return 0; }
+		int remaining = budget;
+		int workers = self._turns.length;
+		while (turn.page < turn.count) {
+			if (revision != PcmPages.windowRevision(view)) { return 0; }
+			int lane = PcmPagePins.next(view, turn.lane);
+			if (lane < 0) {
+				turn.page++;
+				turn.lane = 0;
+				continue;
+			}
+			long long number = turn.window.get(turn.page);
+			// A page stays on one worker even when its position in the
+			// window changes. Adjacent pages of a single lane can overlap.
+			if (budget > 0 && workers > 1 && (number % workers + (long long)lane) % workers != worker) {
+				turn.lane = lane + 1;
+				continue;
+			}
+			if (budget > 0 && remaining == 0) { return 2; }
+			if (self.loadPage(lane, number, revision, wanted, source, turn.scratch)) { turn.retry = 1; }
+			turn.lane = lane + 1;
+			if (budget > 0) { remaining--; }
+		}
+		turn.revision = -1LL;
+		return revision == PcmPages.windowRevision(view) ? turn.retry : 0;
+	}
+
+	/// Submit one turn for each worker index with its own source and the
+	/// same ordered window. Each turn visits at most budget lane/page pairs.
+	/// Schedule result 2 immediately with the latest revision and window.
+	/// Result 1 requests a delayed retry for a busy slot or missing source.
+	/// Zero completes or supersedes that worker's pass. Reset the cache
+	/// before switching roots. An active source retains its own storage.
+	@blocking(io)
+	public int prefetchBatch(long long revision, Span<long long> wanted, IPcmPageSource source, int budget = 32, int worker = 0) {
+		if (budget <= 0 || worker < 0 || worker >= self._turns.length) { throw "Invalid PCM read-ahead worker or budget"; }
+		var cells = self._view._cells;
+		if (!PcmPagePins.enter(&cells[PCM_WORKER])) { return 1; }
+		try {
+			var claims = self._claims.borrow();
+			if (!PcmPagePins.reserve(&claims[worker])) { return 1; }
+			try { return self.prefetch(revision, wanted, source, budget, worker); }
+			finally { PcmPagePins.publish(&claims[worker]); }
+		} finally { PcmPagePins.leave(&cells[PCM_WORKER]); }
+	}
+
+	/// Process an entire window exclusively, starting at its first page.
+	/// A changed revision cancels this turn. One requests a retry.
+	@blocking(io)
+	public int prefetchStep(long long revision, Span<long long> wanted, IPcmPageSource source) {
+		var cells = self._view._cells;
+		if (!PcmPagePins.reserve(&cells[PCM_WORKER])) { return 1; }
+		try {
+			for (int i = 0; i < self._turns.length; i++) {
+				var turn = self._turns.get(i);
+				if (turn != null) { turn.revision = -1LL; }
+			}
+			return self.prefetch(revision, wanted, source, 0, 0);
+		} finally { PcmPagePins.publish(&cells[PCM_WORKER]); }
+	}
+}

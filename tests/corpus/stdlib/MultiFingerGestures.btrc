@@ -3,6 +3,7 @@ import Library.Core.Math;
 import Library.Testing;
 import Library.UI.Native.App;
 import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.IView;
 import Library.UI.Native.MediaPagerInteraction;
 
 /* Multi-finger gestures as a photo viewer sees them: a swipe whose spread
@@ -202,6 +203,69 @@ void noTailsAfterLift() {
 	Expect.isTrue(solver.feedMagnify(AppMagnifyEvent(0.1, 500.0, 400.0, APP_GESTURE_BEGAN)) != null, "and a new magnify");
 }
 
+void interruptedTransforms() {
+	var frames = Frames();
+	var solver = ContinuousTransformSolver(frames);
+	solver.scroll(AppScrollEvent(2.5, -5.0, 20.0, 30.0, true, APP_SCROLL_CANCELLED));
+	solver.scroll(AppScrollEvent(-0.75, 1.0, 20.0, 30.0, true, APP_SCROLL_NONE, APP_SCROLL_CANCELLED));
+	solver.magnify(AppMagnifyEvent(0.125, 20.0, 30.0, APP_GESTURE_CANCELLED));
+	Expect.isTrue(frames.seen.length == 3 && frames.seen.get(1).isMomentum, "each interruption keeps its phase and source");
+	for frame in frames.seen {
+		Expect.isTrue(frame.stage == CONTINUOUS_TRANSFORM_CANCELLED && frame.anchorX == 20.0 && frame.anchorY == 30.0);
+		Expect.isTrue(frame.deltaX == 0.0 && frame.deltaY == 0.0 && frame.scaleFactor == 1.0, "cancellation cannot scrub or zoom");
+	}
+	solver.scroll(AppScrollEvent(2.5, -5.0, 20.0, 30.0, true, APP_SCROLL_ENDED));
+	Expect.isTrue(frames.totalX() == 2.5, "a normal lift still applies its last delta");
+}
+
+class PinchLog implements IViewMagnifyHandler {
+	public Vector<AppMagnifyEvent> seen = [];
+
+	public bool magnify(AppMagnifyEvent event) {
+		self.seen.push(event);
+		return true;
+	}
+}
+
+void nativePinch() {
+	var solver = ContinuousTransformSolver();
+	solver.pinMagnifyAnchor = true;
+	var began = solver.feedMagnify(AppMagnifyEvent(0.0, 20.0, 10.0, APP_GESTURE_BEGAN));
+	Expect.isTrue(began != null && began.valid() && began.scaleFactor == 1.0);
+	var pan = solver.feedScroll(AppScrollEvent(1.25, -2.75, 200.0, 120.0, true, APP_SCROLL_BEGAN));
+	Expect.isTrue(pan != null && pan.anchorX == 200.0 && pan.deltaX == 1.25 && pan.deltaY == -2.75);
+	var coast = solver.feedScroll(AppScrollEvent(0.25, -0.5, 220.0, 130.0, true, APP_SCROLL_NONE, APP_SCROLL_CHANGED));
+	Expect.isTrue(coast != null && coast.isMomentum && coast.anchorX == 220.0 && coast.anchorY == 130.0);
+	var wheel = solver.feedScroll(AppScrollEvent(0.0, 1.0, 210.0, 80.0, false, APP_SCROLL_NONE, APP_SCROLL_NONE, AppKeyModifiers(false, true, false, false)));
+	Expect.isTrue(wheel != null && wheel.scaleFactor > 1.0 && wheel.anchorX == 210.0);
+	var pinch = solver.feedMagnify(AppMagnifyEvent(0.1, 300.0, -20.0, APP_GESTURE_CHANGED));
+	Expect.isTrue(pinch != null && pinch.anchorX == 20.0 && pinch.anchorY == 10.0 && pinch.scaleFactor > 1.0, "scroll and wheel do not move the initial pinch target");
+	var cancelled = solver.feedMagnify(AppMagnifyEvent(0.1, 320.0, 0.0, APP_GESTURE_CANCELLED));
+	Expect.isTrue(cancelled != null && !cancelled.valid() && cancelled.scaleFactor == 1.0);
+	var next = solver.feedMagnify(AppMagnifyEvent(-0.1, 90.0, 30.0, APP_GESTURE_CHANGED));
+	Expect.isTrue(next != null && next.anchorX == 90.0, "interruption releases the anchor");
+
+	var log = PinchLog();
+	IViewTouchGestureHandler receiver = PinchGestureMagnify(log);
+	var start = AppTouchGesture(APP_TOUCH_GESTURE_PINCH, APP_GESTURE_BEGAN, 2, 20.0, 10.0, 0.0, 0.0, 1.0, 0.0);
+	var moved = AppTouchGesture(APP_TOUCH_GESTURE_PINCH, APP_GESTURE_CHANGED, 2, 20.0, 10.0, 40.0, -8.0, 1.25, 0.0);
+	var stop = AppTouchGesture(APP_TOUCH_GESTURE_PINCH, APP_GESTURE_CANCELLED, 2, 20.0, 10.0, 40.0, -8.0, 1.0, 0.0);
+	Vector<AppTouch> empty = [];
+	var a = AppTouchEvent(1.0, empty, 400.0, 300.0, gesture=start);
+	var b = AppTouchEvent(1.01, empty, 400.0, 300.0, gesture=moved);
+	var c = AppTouchEvent(1.02, empty, 400.0, 300.0, gesture=stop);
+	Expect.isTrue(receiver.touchGesture(a) && receiver.touchGesture(b) && receiver.touchGesture(c));
+	var gate = PinchDeadzone();
+	Expect.isTrue(gate.filter(log.seen.get(0)) == null);
+	var engaged = gate.filter(log.seen.get(1));
+	Expect.isTrue(engaged != null && engaged.phase == APP_GESTURE_BEGAN && Math.absDouble(Math.expDouble(engaged.magnification) - 1.25) < 0.00001);
+	var closed = gate.filter(log.seen.get(2));
+	Expect.isTrue(closed != null && closed.phase == APP_GESTURE_CANCELLED && closed.magnification == 0.0 && !gate.engaged());
+	solver.feedTouch(a);
+	var update = solver.feedTouch(b);
+	Expect.isTrue(update != null && update.anchorX == 20.0 && update.anchorY == 10.0 && update.deltaX == 40.0 && update.deltaY == -8.0);
+}
+
 /* An indirect stroke across the trackpad pans about 1.15 views; a direct one pans 1:1. */
 void trackpadGain() {
 	var frames = Frames();
@@ -227,6 +291,8 @@ int main() {
 	twistNeedsRotation();
 	panAndPinchTogether();
 	noTailsAfterLift();
+	interruptedTransforms();
+	nativePinch();
 	trackpadGain();
 	printf("PASS: multi-finger gestures\n");
 	return 0;

@@ -1,0 +1,269 @@
+//! Discover and prepare shared effects on the control thread. Publish only
+//! the prepared numeric parameters and preallocated storage to the renderer.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.PedalCabinet;
+import Library.Media.DSP.PedalMotion;
+import Library.Media.DSP.RealtimeCompressor;
+import Library.Media.DSP.RealtimeDeEsser;
+import Library.Media.DSP.RealtimeDelay;
+import Library.Media.DSP.RealtimeDrive;
+import Library.Media.DSP.RealtimeEq;
+import Library.Media.DSP.RealtimeGainPan;
+import Library.Media.DSP.RealtimeGate;
+import Library.Media.DSP.RealtimeLimiter;
+import Library.Media.DSP.RealtimeModulation;
+import Library.Media.DSP.RealtimeNeuralAmp;
+import Library.Media.DSP.RealtimeReverb;
+
+/// Version of the portable effect record, independent of a host or plugin release.
+const int EFFECT_PRESET_VERSION = 1;
+
+/// A stereo voice at a single, settled preset. All counts are per instance.
+/// A negative count requires information from the host or the running signal.
+class EffectDescriptor {
+	/// Persistent preset key. The host owns localized names and plugin IDs.
+	public string model;
+	/// Nominal compensation in frames. Wet taps and pre-delay are musical time.
+	public int latencyFrames;
+	/// Upper bound on silent input frames to drain the voice, including
+	/// lookahead. A feedback or filter tail has no fixed cutoff and returns -1.
+	public int tailFrames;
+	/// Mutable processor state in bytes, excluding published control snapshots.
+	public int stateBytes;
+	/// Additional floats borrowed from the host. Delay and modulation use
+	/// two equal planes. Reverb uses a single contiguous tank.
+	public int sampleFloats;
+
+	public EffectDescriptor(string model, int stateBytes, int latencyFrames = 0, int tailFrames = 0, int sampleFloats = 0) {
+		self.model = model;
+		self.stateBytes = stateBytes;
+		self.latencyFrames = latencyFrames;
+		self.tailFrames = tailFrames;
+		self.sampleFloats = sampleFloats;
+	}
+}
+
+/// Enumerate identities without constructing every processor's controls.
+class EffectCatalog {
+	class Vector<string> models() {
+		Vector<string> models = [
+			EffectModels.studioDrive(), EffectModels.studioEq(), EffectModels.studioReverb(), EffectModels.studioDelay(),
+			EffectModels.studioModulation(), EffectModels.studioGate(), EffectModels.studioCompressor(), EffectModels.studioLimiter(),
+			EffectModels.studioGainPan(), EffectModels.studioNeuralAmp(), EffectModels.studioTape(), EffectModels.studioDeEsser()
+		];
+		for model in EffectCatalog.pedalModels() { models.push(model); }
+		return models;
+	}
+
+	/// Available pedal models in picker order. Use displayName for
+	/// presentation and pass the model key unchanged to insertStage.
+	class Vector<string> pedalModels() {
+		return [
+			EffectModels.pedalDrive(), EffectModels.pedalEq(), EffectModels.pedalCabinet(), EffectModels.pedalReverb(), EffectModels.pedalDelay(),
+			EffectModels.pedalChorus(), EffectModels.pedalFlanger(), EffectModels.pedalTremolo(), EffectModels.pedalPhaser(),
+			EffectModels.pedalVibrato(), EffectModels.pedalRotary(), EffectModels.pedalGate(), EffectModels.pedalCompressor(), EffectModels.pedalLimiter()
+		];
+	}
+
+	/// Short labels for effect lists and automation lanes. Store the model
+	/// key in presets and control IDs so a label can change independently.
+	class string displayName(string model) {
+		if (model == EffectModels.studioDrive()) { return "Amp & Cabinet"; }
+		if (model == EffectModels.studioGainPan()) { return "Gain & Pan"; }
+		if (model == EffectModels.studioNeuralAmp()) { return "Distilled Neural Amp & Cab"; }
+		if (model == EffectModels.studioTape()) { return "Tape Bus Glue"; }
+		if (model == EffectModels.studioEq()) { return "Parametric EQ"; }
+		if (model == EffectModels.studioReverb()) { return "Studio Reverb"; }
+		if (model == EffectModels.studioDelay()) { return "Stereo Delay"; }
+		if (model == EffectModels.studioModulation()) { return "Stereo Modulation"; }
+		if (model == EffectModels.studioGate()) { return "Studio Noise Gate"; }
+		if (model == EffectModels.studioDeEsser()) { return "De-Esser"; }
+		if (model == EffectModels.studioCompressor()) { return "Studio Compressor"; }
+		if (model == EffectModels.studioLimiter()) { return "Lookahead Limiter"; }
+		if (model == EffectModels.pedalDrive()) { return "Drive"; }
+		if (model == EffectModels.pedalEq()) { return "EQ"; }
+		if (model == EffectModels.pedalCabinet()) { return "Cabinet"; }
+		if (model == EffectModels.pedalReverb()) { return "Reverb"; }
+		if (model == EffectModels.pedalDelay()) { return "Delay"; }
+		if (model == EffectModels.pedalChorus()) { return "Chorus"; }
+		if (model == EffectModels.pedalFlanger()) { return "Flanger"; }
+		if (model == EffectModels.pedalTremolo()) { return "Tremolo"; }
+		if (model == EffectModels.pedalPhaser()) { return "Phaser"; }
+		if (model == EffectModels.pedalVibrato()) { return "Vibrato"; }
+		if (model == EffectModels.pedalRotary()) { return "Rotary Speaker"; }
+		if (model == EffectModels.pedalGate()) { return "Noise Gate"; }
+		if (model == EffectModels.pedalCompressor()) { return "Compressor"; }
+		if (model == EffectModels.pedalLimiter()) { return "Limiter"; }
+		throw f"Unknown effect model {model}";
+	}
+
+	/// A fresh editor with the processor's own ranges, mappings and defaults.
+	/// Pass fast for the live compressor's stepped ratio and knee.
+	class EffectPreset preset(string model, bool fast = false) {
+		if (model == EffectModels.studioDrive()) { return RealtimeDrive.ampPreset(); }
+		if (model == EffectModels.studioGainPan()) { return RealtimeGainPan.preset(); }
+		if (model == EffectModels.studioNeuralAmp()) { return RealtimeNeuralAmp.preset(); }
+		if (model == EffectModels.studioTape()) { return RealtimeTape.preset(); }
+		if (model == EffectModels.studioEq()) { return RealtimeEq.studioPreset(); }
+		if (model == EffectModels.studioReverb()) { return RealtimeReverb.studioPreset(); }
+		if (model == EffectModels.studioDelay()) { return StudioDelay.preset(); }
+		if (model == EffectModels.studioModulation()) { return RealtimeModulation.studioPreset(); }
+		if (model == EffectModels.studioGate()) { return RealtimeGate.studioPreset(); }
+		if (model == EffectModels.studioDeEsser()) { return RealtimeDeEsser.studioPreset(); }
+		if (model == EffectModels.studioCompressor()) { return RealtimeCompressor.studioPreset(fast); }
+		if (model == EffectModels.studioLimiter()) { return RealtimeLimiter.studioPreset(); }
+		if (model == EffectModels.pedalDrive()) { return RealtimeDrive.pedalPreset(); }
+		if (model == EffectModels.pedalEq()) { return RealtimeEq.pedalPreset(); }
+		if (model == EffectModels.pedalCabinet()) { return PedalCabinet.preset(); }
+		if (PedalMotion.supports(model)) { return PedalMotion.preset(model); }
+		if (model == EffectModels.pedalReverb()) { return RealtimeReverb.pedalPreset(); }
+		if (model == EffectModels.pedalDelay()) { return RealtimeDelay.pedalPreset(); }
+		if (model == EffectModels.pedalChorus()) { return RealtimeModulation.pedalChorusPreset(); }
+		if (model == EffectModels.pedalFlanger()) { return RealtimeModulation.pedalFlangerPreset(); }
+		if (model == EffectModels.pedalGate()) { return RealtimeGate.pedalPreset(); }
+		if (model == EffectModels.pedalCompressor()) { return RealtimeCompressor.pedalPreset(); }
+		if (model == EffectModels.pedalLimiter()) { return RealtimeLimiter.pedalPreset(); }
+		throw f"Unknown effect model {model}";
+	}
+
+	/// Validate custom editors against the published model. Restore omitted
+	/// controls to their defaults and return a detached catalog-order copy.
+	/// Clear the binding only when creating a new, independent stage.
+	class EffectPreset canonical(EffectPreset preset, bool keepStage = true) {
+		if (preset == null) { throw "Missing effect preset"; }
+		string model = preset.model();
+		var copy = EffectCatalog.preset(model);
+		copy.recall(model, preset.values(), true);
+		copy.bypassed = preset.bypassed;
+		if (keepStage && preset.stageId() >= 0) { copy.bindStage(preset.stageId()); }
+		return copy;
+	}
+
+	/// Write every value in catalog order, including unsnapped automation.
+	/// Hosts can add names, routing and plugin IDs alongside these fields.
+	class JSONValue toJson(EffectPreset preset) {
+		var canonical = EffectCatalog.canonical(preset);
+		var params = JSONValue.makeObject();
+		for (int i = 0; i < canonical.controlCount(); i++) {
+			string id = canonical.controlAt(i).id;
+			params.set(id, JSONValue.makeFloat((double)canonical.getParameter(id)));
+		}
+		var saved = JSONValue.makeObject();
+		saved.set("effectModel", JSONValue.makeString(canonical.model()));
+		saved.set("effectVersion", JSONValue.makeInt(EFFECT_PRESET_VERSION));
+		saved.set("bypassed", JSONValue.makeBool(canonical.bypassed));
+		saved.set("params", params);
+		return saved;
+	}
+
+	/// Read into a fresh editor before publishing anything. Pass the target
+	/// slot's model to reject incompatible records. Omitted parameters take
+	/// their model defaults. Untagged legacy files remain host-specific.
+	class EffectPreset fromJson(JSONValue saved, string expectedModel = "", bool fast = false) {
+		if (saved == null || !saved.isObject() || !saved.get("effectModel").isString()) { throw "Missing effect model"; }
+		string model = saved.get("effectModel").asString();
+		if (expectedModel != "" && model != expectedModel) { throw f"Expected {expectedModel}, got {model}"; }
+		var version = saved.get("effectVersion");
+		if (!version.isInt() || version.asFloat() != (double)EFFECT_PRESET_VERSION) { throw "Unsupported effect preset version"; }
+		if (saved.has("bypassed") && !saved.get("bypassed").isBool()) { throw "Invalid effect bypass state"; }
+		var params = saved.get("params");
+		if (!params.isObject()) { throw "Missing effect parameters"; }
+		var editor = EffectCatalog.preset(model, fast);
+		if (params.length > editor.controlCount()) { throw f"Too many parameters for {model}"; }
+		for id in params.keys() {
+			var number = params.get(id);
+			if (!number.isNumber()) { throw f"Invalid number for {model} control {id}"; }
+			editor.loadParameter(id, number.asFloat());
+		}
+		editor.bypassed = saved.get("bypassed").asBool();
+		return editor;
+	}
+
+	/// Size an uncapped stereo voice. Pass the host's resolved studio delay
+	/// tap for tempo sync or a capped pool. Zero leaves sync unresolved.
+	/// Reserve for every automation target before playback. For studio
+	/// reverb take the maximum of each StudioReverb.layout ring group.
+	class EffectDescriptor describe(EffectPreset preset, int sampleRate, float resolvedDelayFrames = 0.0f, bool fast = false) {
+		if (preset == null || sampleRate < 8000 || sampleRate > 768000) { throw "Invalid effect preset or sample rate"; }
+		string model = preset.model();
+		if (model == EffectModels.studioGainPan()) { return EffectDescriptor(model, (int)sizeof(struct RealtimeGainPanState)); }
+		if (model == EffectModels.studioNeuralAmp()) { return EffectDescriptor(model, (int)sizeof(struct RealtimeNeuralAmpState), DRIVE_AMP_LATENCY, -1); }
+		if (model == EffectModels.studioTape()) { return EffectDescriptor(model, (int)sizeof(struct RealtimeTapeState), DRIVE_AMP_LATENCY, -1); }
+		if (model == EffectModels.studioDrive() || model == EffectModels.pedalDrive()) {
+			int latency = model == EffectModels.studioDrive() ? DRIVE_AMP_LATENCY : 0;
+			return EffectDescriptor(model, (int)sizeof(struct RealtimeDriveState), latency, -1);
+		}
+		if (model == EffectModels.studioEq() || model == EffectModels.pedalEq()) {
+			int bands = model == EffectModels.studioEq() ? STUDIO_EQ_BANDS : 1;
+			return EffectDescriptor(model, bands * (int)sizeof(struct RealtimeEqState), tailFrames=-1);
+		}
+		if (model == EffectModels.studioGate()) { return EffectDescriptor(model, (int)sizeof(struct RealtimeGateState)); }
+		if (model == EffectModels.studioDeEsser()) { return EffectDescriptor(model, (int)sizeof(struct RealtimeDeEsserState), 0, -1); }
+		if (model == EffectModels.pedalCabinet()) { return EffectDescriptor(model, (int)sizeof(struct PedalCabinetState), tailFrames=-1); }
+		if (PedalMotion.supports(model)) {
+			var motion = PedalMotion.fromPreset(sampleRate, preset);
+			int tail = motion.kind == PEDAL_TREMOLO ? 0 : -1;
+			if (motion.kind == PEDAL_VIBRATO) { tail = motion.depthFrames == 0.0f ? 0 : motion.planeFrames - 1; }
+			return EffectDescriptor(model, (int)sizeof(struct PedalMotionState), tailFrames=tail, sampleFloats=2 * motion.planeFrames);
+		}
+		if (model == EffectModels.studioCompressor()) {
+			// The FET circuit has an audio-path DC blocker.
+			int tail = preset.integer("mode") == (int)COMPRESSOR_FET ? -1 : 0;
+			return EffectDescriptor(model, (int)sizeof(struct RealtimeCompressorState), tailFrames=tail);
+		}
+		if (model == EffectModels.studioLimiter()) {
+			return EffectDescriptor(model, (int)sizeof(struct RealtimeLimiterState), LIMITER_LOOKAHEAD, LIMITER_LOOKAHEAD);
+		}
+		// Pedal dynamics run one independent follower per channel.
+		if (model == EffectModels.pedalGate()) { return EffectDescriptor(model, 2 * (int)sizeof(struct GateFollower)); }
+		if (model == EffectModels.pedalCompressor()) { return EffectDescriptor(model, 2 * (int)sizeof(struct CompressorFollower)); }
+		if (model == EffectModels.pedalLimiter()) { return EffectDescriptor(model, 2 * (int)sizeof(struct LimiterFollower)); }
+		if (model == EffectModels.pedalDelay()) {
+			var echo = RealtimeDelay.fromPreset(sampleRate, preset);
+			int tail = echo.feedback == 0.0f ? echo.frames : -1;
+			return EffectDescriptor(model, (int)sizeof(struct RealtimeDelayState), tailFrames=tail, sampleFloats=2 * RealtimeDelay.requiredFrames(echo));
+		}
+		if (model == EffectModels.studioDelay()) {
+			int bytes = (int)sizeof(struct StudioDelayState);
+			float frames = resolvedDelayFrames;
+			if (frames == 0.0f) {
+				if (preset.integer("sync_division") != 0) { return EffectDescriptor(model, bytes, tailFrames=-1, sampleFloats=-1); }
+				frames = preset.getParameter("delay_ms") * 0.001f * (float)sampleRate;
+			}
+			var delay = StudioDelay.fromPreset(sampleRate, preset, frames, fast);
+			int plane = StudioDelay.requiredFrames(delay);
+			if (plane == 0 || plane > 2147483647 / 2) { throw "Studio delay exceeds stereo pool capacity"; }
+			int tail = delay.feedback == 0.0f ? plane : -1;
+			return EffectDescriptor(model, bytes, tailFrames=tail, sampleFloats=2 * plane);
+		}
+		if (model == EffectModels.studioModulation() || model == EffectModels.pedalChorus() || model == EffectModels.pedalFlanger()) {
+			var modulation = RealtimeModulation.fromPreset(sampleRate, preset, fast);
+			int plane = RealtimeModulation.requiredFrames(modulation);
+			// Without feedback a ring drains in at most one revolution.
+			// The phaser's all-pass stages retain their own histories.
+			int tail = modulation.feedback == 0.0f && modulation.mode != 2 ? plane : -1;
+			int bytes = modulation.pedal ? (int)sizeof(struct PedalSweepState) : (int)sizeof(struct RealtimeModulationState);
+			return EffectDescriptor(model, bytes, tailFrames=tail, sampleFloats=2 * plane);
+		}
+		if (model == EffectModels.pedalReverb()) {
+			var compact = RealtimeReverb.fromPreset(sampleRate, preset);
+			return EffectDescriptor(model, (int)sizeof(struct RealtimeReverbState), tailFrames=-1, sampleFloats=RealtimeReverb.requiredSamples(compact));
+		}
+		if (model == EffectModels.studioReverb()) {
+			var plan = RealtimeReverb.fromPreset(sampleRate, preset);
+			var rings = StudioReverb.layout(plan);
+			int samples = StudioReverb.requiredSamples(rings.preCapacity, rings.diffuserCapacity, rings.lineCapacity);
+			if (plan.model == REVERB_IMPULSE) {
+				// The direct tap has zero compensation latency. The last echo
+				// follows the input by pre-delay plus the final tap index.
+				int tail = plan.preDelay + StudioImpulse.frames(plan.impulsePreset) - 1;
+				return EffectDescriptor(model, (int)sizeof(struct StudioReverbState), tailFrames=tail, sampleFloats=samples + STUDIO_IR_SAMPLES);
+			}
+			return EffectDescriptor(model, (int)sizeof(struct StudioReverbState), tailFrames=-1, sampleFloats=samples);
+		}
+		throw f"Unknown effect model {model}";
+	}
+}

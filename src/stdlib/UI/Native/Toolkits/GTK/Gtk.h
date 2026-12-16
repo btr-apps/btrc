@@ -196,6 +196,7 @@ extern const BtrcShimPortalFamily btrcGtkPortalFamily;
 extern const BtrcShimHostFamily btrcGtkHostFamily;
 extern const BtrcShimToolbarFamily btrcGtkToolbarFamily;
 extern const BtrcShimToolbarSearchFamily btrcGtkToolbarSearchFamily;
+extern const BtrcShimToolbarFocusFamily btrcGtkToolbarFocusFamily;
 extern const BtrcShimSplitFamily btrcGtkSplitFamily;
 extern const BtrcShimTableFamily btrcGtkTableFamily;
 extern const BtrcShimPopoverFamily btrcGtkPopoverFamily;

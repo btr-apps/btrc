@@ -1,0 +1,8 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_game_scene"
+exports = ["Camera", "Scene", "Transform"]
+
+[dependencies]
+core = { path = "../../Core" }

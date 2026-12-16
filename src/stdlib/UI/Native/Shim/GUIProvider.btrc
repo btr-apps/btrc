@@ -29,6 +29,23 @@ import Library.System.Platform;
  * toolkit is started once and kept for the process: a later initialize
  * reuses it and its thread stays fixed. */
 class GUIProvider {
+	class bool hasFocus(IView view) {
+		var child = (IShimView?)view;
+		if (child == null) { return false; }
+		var node = child.node();
+		var host = node.host;
+		return host != null && host.focusedId != 0 && node.containsFocus(host.focusedId);
+	}
+
+	class bool requestFocus(IView view) {
+		var child = (IShimView?)view;
+		if (child == null) { return false; }
+		var node = child.node();
+		if (!node.focusable || node.host == null || !node.effectiveEligible()) { return false; }
+		node.requestFocus();
+		return true;
+	}
+
 	class bool toolkitReady = false;
 
 	/* The toolkit's thread is the one that first started it: GUI.initialize. */
@@ -87,7 +104,7 @@ class GUIProvider {
 	}
 
 	/* The shim's picture of a run, copied into an image the caller owns. */
-	class Image rasterized(TextRun run) {
+	private class Image systemRaster(TextRun run) {
 		int width = 0;
 		int height = 0;
 		unsigned char* pixels = btrcShimRasterizeText(run.text(), (double)run.fontSize(), run.weight() >= 600, run.lineHeight(), &width, &height);
@@ -107,11 +124,15 @@ class GUIProvider {
 		} finally { btrcShimFreePixels(pixels); }
 	}
 
+	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return TextRunProvider.worker(font); }
+
 	class void rasterizeText(IApplication? application, TextRasterization request) {
 		if (application == null) { throw "Initialize GUI before creating views or running work"; }
 		GUIProvider.shimApplication(application);
 		var run = request.run();
-		request.complete(run.text().isEmpty() ? Image.empty() : GUIProvider.rasterized(run));
+		TextRunRasterizer provider = TextRunProvider.worker(run.font());
+		if (provider != (TextRunRasterizer)null) { provider(request); return; }
+		request.complete(run.text().isEmpty() ? Image.empty() : GUIProvider.systemRaster(run));
 	}
 
 	/* The window composites every GPU child itself, so the readback is the

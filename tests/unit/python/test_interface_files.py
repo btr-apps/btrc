@@ -35,7 +35,8 @@ enum Corner { TOP_LEFT, TOP_RIGHT = 4, BOTTOM };
 class Box<T> {
     public T value;
     public Box(T value) { self.value = value; }
-    public T get() { return self.value; }
+    public U echo<U>(U value) { return value; }
+    public T get() { return self.echo<T>(self.value); }
 }
 
 class Rect implements IShape {
@@ -55,6 +56,10 @@ class Square extends Rect {
 #define UNIT_COUNT 3
 
 typedef struct { int numerator; int denominator; } Ratio;
+
+struct UnitApi { CFunction<int, int> convert; };
+@noThrow int convertUnits(int value) { return value; }
+@export("unit_api") const struct UnitApi unit_api = {convertUnits};
 
 class Units {
     class double scale() { return 1.0; }
@@ -141,7 +146,7 @@ def _varint(data: bytes, at: list[int]) -> int:
 def _sections(data: bytes) -> dict[int, bytes]:
     assert data[:4] == b"BTRI"
     at = [4]
-    assert _varint(data, at) == 1
+    assert _varint(data, at) == 3
     table = []
     for _ in range(_varint(data, at)):
         kind, offset, length = _varint(data, at), _varint(data, at), _varint(data, at)

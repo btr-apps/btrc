@@ -1,0 +1,88 @@
+//! CRC-32 uses the reflected ISO 3309 polynomial (`0xedb88320`) that
+//! PNG and gzip use.
+//!
+//! A CRC catches accidental corruption. Anyone can
+//! change data and fix up its CRC, so never use one to detect tampering.
+//!
+//! @example
+//!     import Library.Core.Bytes;
+//!     import Library.Core.Bytes.CRC32;
+//!
+//!     Bytes data = Bytes.fromString("123456789");
+//!     CRC32 crc = CRC32();
+//!     if (crc.crc(data, 0, data.length) != 0xcbf43926u) { return 1; }
+//!     if (crc.crc(data, 0, 0) != 0u) { return 1; }
+
+import Library.Core.Bytes;
+
+/// Reflected CRC-32 with eight tables of successive zero-byte advances.
+/// Each instance builds its tables once. Calls share no mutable stream state.
+class CRC32 {
+	private uint table[2048];
+
+	public CRC32() {
+		// CRC is linear. Derive each half of the base table by XORing
+		// the preceding half with the contribution of one more input bit.
+		self.table[0] = 0u;
+		uint bit = 0xedb88320u;
+		for (int mask = 128; mask > 0; mask >>= 1) {
+			for (int prefix = 0; prefix < 256; prefix += mask * 2) {
+				self.table[prefix + mask] = self.table[prefix] ^ bit;
+			}
+			bit = (bit & 1u) != 0u ? (bit >> 1) ^ 0xedb88320u : bit >> 1;
+		}
+		for (int i = 256; i < 2048; i++) {
+			uint prior = self.table[i - 256];
+			self.table[i] = self.table[prior & 255u] ^ (prior >> 8);
+		}
+	}
+
+	/// The CRC-32 of the bytes from `start` up to, not including, `end`.
+	///
+	/// @param bytes the data, borrowed for the call
+	/// @param start the index of the first byte to include
+	/// @param end the index just past the last byte to include
+	/// @returns the checksum; 0 for an empty range
+	/// @throws "Invalid CRC-32 input range" when `bytes` is null, `start` is
+	/// negative, `end` is less than `start` or `end` is past the end of `bytes`
+	public unsigned int crc(Bytes bytes, int start, int end) {
+		return self.update(0u, bytes, start, end);
+	}
+
+	/// Extend a finished CRC with another range without joining the buffers.
+	///
+	/// @param previous the previous return value, or zero for the first range
+	/// @param bytes the next buffer
+	/// @param start the first byte to include
+	/// @param end the first byte after the range
+	/// @returns the checksum of both ranges, unchanged for an empty range
+	/// @throws "Invalid CRC-32 input range" for a null buffer or invalid range
+	public unsigned int update(unsigned int previous, Bytes bytes, int start, int end) {
+		if (bytes == null || start < 0 || end < start || end > bytes.length) { throw "Invalid CRC-32 input range"; }
+		return self.updateSpan(previous, bytes.asConstSpan().slice((size_t)start, (size_t)(end - start)));
+	}
+
+	/// Extends a CRC over a borrowed range without copying the input.
+	/// Use zero for the first range. An empty range preserves the CRC.
+	public unsigned int updateSpan(unsigned int previous, Span<const unsigned char> bytes) {
+		if (!bytes.isValid()) { throw "Invalid CRC-32 input range"; }
+		unsigned int value = previous ^ 0xffffffffu;
+		// Slicing by eight. Independent lookups handle a full block
+		// without alignment or endianness requirements on the input.
+		size_t i = 0;
+		while (bytes.length - i >= (size_t)8) {
+			uint low = value ^ (uint)bytes[i] ^ ((uint)bytes[i + 1] << 8) ^
+				((uint)bytes[i + 2] << 16) ^ ((uint)bytes[i + 3] << 24);
+			value = self.table[1792u + (low & 255u)] ^ self.table[1536u + ((low >> 8) & 255u)] ^
+				self.table[1280u + ((low >> 16) & 255u)] ^ self.table[1024u + (low >> 24)] ^
+				self.table[768u + (uint)bytes[i + 4]] ^ self.table[512u + (uint)bytes[i + 5]] ^
+				self.table[256u + (uint)bytes[i + 6]] ^ self.table[(uint)bytes[i + 7]];
+			i += 8;
+		}
+		while (i < bytes.length) {
+			value = self.table[(value ^ (uint)bytes[i]) & 255u] ^ (value >> 8);
+			i++;
+		}
+		return value ^ 0xffffffffu;
+	}
+}

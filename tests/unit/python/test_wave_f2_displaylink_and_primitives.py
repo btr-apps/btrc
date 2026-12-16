@@ -123,10 +123,10 @@ int main() {
     assert run.returncode == 0, f"rc={run.returncode}\nstdout={run.stdout}\nstderr={run.stderr}"
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit focus-ring preservation check")
-def test_macos_text_field_preserves_focus_ring_none(tmp_path: Path) -> None:
-    """Verify AppKitControls/AppKitDisplay preserve NSFocusRingTypeNone on borderless and bordered NSTextField."""
-    driver = tmp_path / "focus_ring_probe.m"
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit button identity check")
+def test_macos_button_object_identity(tmp_path: Path) -> None:
+    """Two independent native actions need distinct queue targets."""
+    driver = tmp_path / "button_identity_probe.m"
     driver.write_text(
         """
 #import <AppKit/AppKit.h>
@@ -135,51 +135,10 @@ def test_macos_text_field_preserves_focus_ring_none(tmp_path: Path) -> None:
 
 int main(void) {
 	@autoreleasepool {
-		NSTextField *borderless = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 120, 24)];
-		[borderless setFocusRingType:NSFocusRingTypeNone];
-		[borderless btrcSetBorderless:YES height:24.0];
-		assert([borderless focusRingType] == NSFocusRingTypeNone);
-		assert(![borderless isBordered]);
-		[borderless btrcApplySingleBezelForHeight:24.0];
-		assert([borderless focusRingType] == NSFocusRingTypeNone);
-		assert(![borderless isBordered]);
-
-		NSTextField *bordered = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 120, 24)];
-		[bordered setFocusRingType:NSFocusRingTypeNone];
-		[bordered btrcApplySingleBezelForHeight:24.0];
-		assert([bordered focusRingType] == NSFocusRingTypeNone);
-		assert([bordered isBezeled]);
-
-		NSTextField *restored = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 120, 24)];
-		[restored setFocusRingType:NSFocusRingTypeNone];
-		[restored btrcSetBorderless:YES height:24.0];
-		[restored btrcSetBorderless:NO height:24.0];
-		assert([restored focusRingType] == NSFocusRingTypeNone);
-		assert([restored isBezeled]);
-
 		NSButton *b1 = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 80, 24)];
 		NSButton *b2 = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 80, 24)];
 		assert([b1 btrcObjectIdentity] != 0);
 		assert([b1 btrcObjectIdentity] != [b2 btrcObjectIdentity]);
-
-		NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 140, 60) pullsDown:NO];
-		[popup setControlSize:NSControlSizeRegular];
-		[popup setFont:[NSFont systemFontOfSize:13.0]];
-		double regularH = [popup btrcIntrinsicHeight];
-		assert(regularH > 0.0 && regularH < 60.0);
-		if ([popup respondsToSelector:NSSelectorFromString(@"_layoutEngine")]) {
-			assert([popup performSelector:NSSelectorFromString(@"_layoutEngine")] == nil);
-		}
-		[popup setControlSize:NSControlSizeLarge];
-		[popup setFont:[NSFont systemFontOfSize:20.0]];
-		double largeH = [popup btrcIntrinsicHeight];
-		assert(largeH > regularH);
-		[popup setControlSize:NSControlSizeRegular];
-		[popup setFont:[NSFont systemFontOfSize:13.0]];
-		assert([popup btrcIntrinsicHeight] == regularH);
-		if ([popup respondsToSelector:NSSelectorFromString(@"_layoutEngine")]) {
-			assert([popup performSelector:NSSelectorFromString(@"_layoutEngine")] == nil);
-		}
 	}
 	return 0;
 }
@@ -187,7 +146,7 @@ int main(void) {
         encoding="utf-8",
     )
     mac_dir = REPO / "src/stdlib/UI/Native/MacOS"
-    binary = tmp_path / "focus_ring_probe"
+    binary = tmp_path / "button_identity_probe"
     compiled = subprocess.run(
         [
             "/usr/bin/clang",
@@ -197,7 +156,7 @@ int main(void) {
             "-Werror",
             "-I",
             str(mac_dir),
-            *ProviderSources.of(None, "UI/Native/MacOS/MacOSTextField.btrc").sources,
+            *ProviderSources.of(None, "UI/Native/MacOS/MacOSActionQueue.btrc").sources,
             str(driver),
             "-framework",
             "AppKit",

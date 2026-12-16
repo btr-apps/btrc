@@ -1,0 +1,26 @@
+//! Hashes used by generic collections. The lowerer selects an operation
+//! from the key type. Equal values must agree even on a target with padding.
+
+@noThrow
+unsigned int hash_real(long double value) {
+	if (value == 0.0L) { return 0U; }
+	// Hash bytes of a double, never padding in an extended register spill.
+	double canonical = (double)value;
+	const unsigned char* bytes = (const unsigned char*)&canonical;
+	unsigned int hash = 2166136261U;
+	for (size_t i = 0; i < sizeof(double); i++) {
+		hash = (hash ^ (unsigned int)bytes[i]) * 16777619U;
+	}
+	return hash;
+}
+
+@noThrow
+unsigned int hash_str(const char* text) {
+	if (text == (const char*)0) { return 0U; }
+	unsigned int hash = 5381U;
+	while (*text != 0) {
+		hash = hash * 33U + (unsigned int)(unsigned char)*text;
+		text++;
+	}
+	return hash;
+}

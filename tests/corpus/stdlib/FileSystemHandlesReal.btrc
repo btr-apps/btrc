@@ -147,6 +147,15 @@ int main() {
 	Expect.isTrue(held.isOpen());
 	Expect.isTrue(held.snapshot().ok());
 	Expect.isTrue(held.snapshot().value().sameVersion(held.openedSnapshot()));
+	var destination = Bytes.fromString("....");
+	Expect.isTrue(held.readExactInto(2LL, destination, 2, 1) == null);
+	Expect.strEq(destination.toString(), ".BC.");
+	Expect.isTrue(held.readExactInto(4LL, destination, 0, 4) == null);
+	Expect.isTrue(held.readExactInto(0LL, destination, 3, 2) != null);
+	Expect.isTrue(held.readExactInto(9223372036854775807LL, destination, 1) != null);
+	Expect.strEq(destination.toString(), ".BC.");
+	var shortRead = held.readExactInto(3LL, destination, 2);
+	Expect.isTrue(shortRead != null && shortRead.kind() == FS_CHANGED);
 	FileReadResult first = held.readAt(0LL, 2);
 	Expect.isTrue(first.kind() == FS_READ_DATA);
 	Expect.intEq(first.bytes().length, 2);

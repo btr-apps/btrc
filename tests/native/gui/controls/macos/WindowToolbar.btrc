@@ -1,9 +1,33 @@
 import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
 import Library.Interop.Callback;
 import Library.Testing.Expect;
+import Library.UI.Interaction.CommandBindings;
 import Library.UI.Native;
 import Library.UI.Native.IToolbar;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.MacOSWindow;
 import Library.UI.Native.Menu;
+
+class PlaybackAction implements ICommand, ICheckedState {
+	public int calls = 0;
+	public bool enabled = true;
+	public bool selected = false;
+
+	public CommandAvailability availability(CommandArguments? args) {
+		return self.enabled ? CommandAvailability.enabled() : CommandAvailability.disabled("No song");
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.calls++;
+		self.selected = !self.selected;
+		return CommandResult.done();
+	}
+
+	public bool checked() { return self.selected; }
+}
 
 class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler {
 	private IWindow _window;
@@ -13,6 +37,10 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 	private Vector<ToolbarEvent> _events = [];
 	private int _command = 0;
 	private int _step = 0;
+	private Commands _commands = Commands();
+	private PlaybackAction _play = PlaybackAction();
+	private PlaybackAction _repeat = PlaybackAction();
+	private CommandToolbar _bindings;
 
 	public ToolbarJourney(IWindow window) {
 		self._window = window;
@@ -22,9 +50,14 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 		bool rejected = false;
 		try { GUI.createToolbar(window); } catch (string error) { rejected = true; }
 		Expect.isTrue(rejected, "A window cannot have two toolbars");
-		bar.addButton("play", "Play", "play.fill", "Start playback");
+		self._play.enabled = false;
+		self._commands.registry.add(CommandSpec.action("transport.play", "Play"), self._play);
+		self._commands.registry.add(CommandSpec.view("repeat", "Repeat"), self._repeat, self._repeat);
+		self._bindings = CommandToolbar(self._commands, bar, self._scope);
+		self._bindings.add("transport.play", "play.fill", "Start playback", id="play");
 		bar.addSpace(false);
 		bar.addToggle("repeat", "Repeat", "repeat", false);
+		self._bindings.bind("repeat");
 		bar.addSeparator();
 		bar.addMenu("actions", "Actions", "ellipsis", Menu().add(21, "Export"), self, self._menus);
 		bar.addSpace(true);
@@ -32,12 +65,14 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 		bar.onItemPressed(self, self._scope);
 		bar.onToggleChanged(self, self._scope);
 		bar.onSearchChanged(self, self._scope);
-		bar.setItemEnabled("play", false);
-		bar.setItemChecked("repeat", true);
+		self._commands.invoke("repeat", null, COMMAND_SOURCE_SHORTCUT);
+		Expect.isTrue(self._repeat.selected && self._commands.observerCount == 1);
 		bar.setItemLabel("play", "Start");
+		bar.setItemLabel("repeat", "Répéter");
 		bar.setItemLabel("find", "Find songs");
-		bar.setSearchText("find", "Restored");
+		bar.setSearchText("find", "Initial");
 		bar.setItemPriority("play", TOOLBAR_PRIORITY_HIGH);
+		bar.setItemPriority("repeat", TOOLBAR_PRIORITY_LOW);
 		bar.setItemPriority("find", TOOLBAR_PRIORITY_LOW);
 		Expect.isTrue(bar.hasItem("play") && bar.hasItem("repeat") && bar.hasItem("find") && !bar.hasItem("other"));
 		rejected = false;
@@ -49,34 +84,116 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 
 	public void menuItemChosen(int id) { self._command = id; }
 
+	private NSToolbarItem item(unsigned long index) {
+		var host = (IMacOSWindow?)self._window;
+		if (host == null) { throw "Missing AppKit window"; }
+		var bar = host.nativeWindow().toolbar();
+		if (bar == null) { throw "Missing AppKit toolbar"; }
+		var item = (NSToolbarItem?)bar.items().objectAtIndex(index);
+		if (item == null) { throw "Missing AppKit command"; }
+		return item;
+	}
+
+	private NSMenuItem overflow(unsigned long index) {
+		var action = self.item(index).menuFormRepresentation();
+		if (action == null) { throw "Missing AppKit overflow action"; }
+		return action;
+	}
+
+	// AppKit attaches these exact items to a menu while tracking. Exercise
+	// the same native target and action even outside the tracking loop.
+	private void choose(NSMenuItem action) {
+		var existing = action.menu();
+		if (existing != null) {
+			existing.performActionForItemAtIndex(existing.indexOfItem(action));
+			return;
+		}
+		var menu = NSMenu.new();
+		if (menu == null) { throw "Missing overflow menu"; }
+		menu.setAutoenablesItems(false);
+		menu.addItem(action);
+		try { menu.performActionForItemAtIndex(0L); }
+		finally { menu.removeItem(action); }
+	}
+
+	private void verifyRepeat(bool checked, bool enabled) {
+		var toggle = (NSToolbarItemGroup?)self.item(2UL);
+		if (toggle == null) { throw "Missing inline toggle"; }
+		var action = self.overflow(2UL);
+		Expect.strEq(AppKitText.ownedValue(action.title()), "Répéter", "localized toggle title");
+		Expect.isTrue(action.submenu() == null && action.isEnabled() == enabled, "single toggle is one menu action");
+		Expect.isTrue(toggle.isSelectedAtIndex(0L) == checked, "inline toggle tracks selection");
+		Expect.isTrue(action.state() == (checked ? NSControlStateValueOn : NSControlStateValueOff), "overflow tracks selection");
+	}
+
+	private void sendActions() {
+		var play = self.overflow(0UL);
+		Expect.strEq(AppKitText.ownedValue(play.title()), "Start", "renamed action in overflow");
+		self.choose(play);
+		self.verifyRepeat(true, true);
+		self.choose(self.overflow(2UL));
+		self.verifyRepeat(false, true);
+		Expect.isTrue(ToolbarProbe.queueDraft(), "search has a live native target");
+		var actions = self.overflow(4UL).submenu();
+		if (actions == null || actions.numberOfItems() != 1L) { throw "A menu command retains its submenu"; }
+		actions.performActionForItemAtIndex(0L);
+	}
+
 	public void run() {
 		if (self._step == 0) {
+			self._toolbar.focusSearch("find");
+			self._toolbar.setSearchText("find", "Restored");
 			Expect.isTrue(ToolbarProbe.verifySetup(), "native item kinds, enabled state and labels");
 			Expect.isTrue(self._events.isEmpty(), "setters are silent");
 			self._window.setContentSize(240.0, 320.0);
 		} else if (self._step == 1) {
-			Expect.isTrue(ToolbarProbe.verifyOverflow(), "AppKit overflows the narrow title bar");
-			self._toolbar.setItemEnabled("play", true);
-			Expect.isTrue(ToolbarProbe.sendActions(), "toolbar and menu actions have native targets");
+			var find = (NSSearchToolbarItem?)self.item(6UL);
+			if (find == null) { throw "Missing search item"; }
+			Expect.strEq(AppKitText.ownedValue(find.searchField().stringValue()), "Restored", "search survives narrowing");
+			Expect.isTrue(self.item(6UL).isVisible() && !self.item(2UL).isVisible(), "Repeat overflows while Find is active");
+			self._play.enabled = true;
+			self._bindings.refresh();
+			self.sendActions();
+			self._play.enabled = false;
+			self._repeat.enabled = false;
+			self._bindings.refresh();
+			self.verifyRepeat(true, false);
+			self._toolbar.setItemEnabled("actions", false);
+			self._toolbar.setSearchText("find", "Restored");
+			self._repeat.enabled = true;
+			self._bindings.refresh();
+			self._toolbar.setItemEnabled("actions", true);
+		} else if (self._step == 2) {
+			Expect.isTrue(self._events.isEmpty() && self._command == 0, "re-enabling items cannot revive discarded actions");
+			Expect.isTrue(self._repeat.calls == 1 && self._repeat.selected && self._play.calls == 0, "cancelled click leaves the model untouched");
+			Expect.isTrue(ToolbarProbe.verifySetup(), "native selection returns to the model without another command");
+			self._play.enabled = true;
+			self._bindings.refresh();
+			self.sendActions();
 			Expect.isTrue(self._events.isEmpty() && self._command == 0, "delivery waits for the executor");
 			self._window.setContentSize(1024.0, 320.0);
-		} else if (self._step == 2) {
+		} else if (self._step == 3) {
+			self.verifyRepeat(false, true);
+			Expect.isTrue(self.item(2UL).isVisible(), "Repeat returns inline after expansion");
 			Expect.isTrue(self._events.length == 3 && self._command == 21, "one event per action");
+			Expect.isTrue(self._play.calls == 1 && self._repeat.calls == 2 && !self._repeat.selected, "native and overflow actions invoke each command once");
 			var play = self._events.get(0);
 			var toggle = self._events.get(1);
 			var search = self._events.get(2);
 			Expect.isTrue(play.kind == TOOLBAR_ITEM_PRESSED && play.itemId == "play");
 			Expect.isTrue(toggle.kind == TOOLBAR_TOGGLE_CHANGED && toggle.itemId == "repeat" && !toggle.checked);
-			Expect.isTrue(search.kind == TOOLBAR_SEARCH_CHANGED && search.itemId == "find" && search.text == "Guitare");
+			Expect.isTrue(search.kind == TOOLBAR_SEARCH_CHANGED && search.itemId == "find" && search.text == "Queued draft");
 			self._menus.cancel();
 			Expect.isTrue(ToolbarProbe.verifyCancelled(), "the menu scope removes its target");
 			Expect.isTrue(ToolbarProbe.press());
 			self._scope.cancel();
+			Expect.isTrue(self._commands.observerCount == 0 && !self._bindings.isOpen());
 			Expect.isTrue(self._toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
 			self._toolbar = GUI.createToolbar(self._window);
 			self._toolbar.addButton("late", "Later", "unknown.symbol", "");
 		} else {
-			Expect.isTrue(self._events.length == 3, "cancelled click was discarded");
+			Expect.isTrue(self._events.length == 3 && self._play.calls == 1, "cancelled click was discarded");
+			self._commands.close();
 			GUI.requestQuit();
 			return;
 		}

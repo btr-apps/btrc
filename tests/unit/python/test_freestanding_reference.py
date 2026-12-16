@@ -1,6 +1,9 @@
 """Strict behavioral contracts for the zero-libc reference runtime."""
 
+import ctypes
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -56,6 +59,13 @@ int main(void) {
             || !same(text, "abc")) return 12;
     if (snprintf((char *)0, 0U, "%llu", 12345ULL) != 5) return 13;
 
+    if (snprintf(text, sizeof text, "%#.3o %#.0f %.3g", 7U, 2.0, 0.00313)
+            != 14 || !same(text, "007 2. 0.00313")) return 27;
+    if (snprintf(text, 4U, "%1000000d", 42) != 1000000 || !same(text, "   ")) return 28;
+    const char raw[2] = {'a', 'b'};
+    if (snprintf(text, sizeof text, "%*.*s|%hhu|%04X|%%", -4, 2, raw, 257U, 15U)
+            != 13 || !same(text, "ab  |1|000F|%")) return 30;
+    if (snprintf(text, sizeof text, "%+.*d", -4, 42) != 3 || !same(text, "+42")) return 31;
     char *end = (char *)0;
     const char *number = "  -12.5e2tail";
     double parsed = strtod(number, &end);
@@ -63,6 +73,7 @@ int main(void) {
     const char *invalid = "  nope";
     if (strtof(invalid, &end) != 0.0F || end != invalid) return 15;
 
+    if (strtod("-.75E+rest", &end) != -0.75 || !same(end, "E+rest")) return 29;
     unsigned char *small = malloc(4U);
     if (!small) return 16;
     small[0] = 1U; small[1] = 2U; small[2] = 3U; small[3] = 4U;
@@ -132,3 +143,134 @@ def test_reference_runtime_is_strict_and_width_correct(
     assert compiled.returncode == 0, compiled.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert result.returncode == 0, f"reference runtime check {result.returncode} failed"
+
+
+@requires_host_c_compiler
+def test_target_can_link_separate_bootstrap_capabilities(tmp_path: Path):
+    """Run the same client with memory and ctype supplied by another translation unit."""
+    compiler = HOST_C_COMPILERS[0]
+    flags = ["-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-builtin"]
+    (tmp_path / "btrc_rt.h").write_text(FreestandingRuntime().header)
+    source = tmp_path / "client.c"
+    source.write_text(HARNESS)
+    provider = tmp_path / "target.o"
+    binary = tmp_path / "client"
+    header = Path(__file__).resolve().parents[3] / "src/runtime/core/Bootstrap.h"
+    subprocess.run(
+        [
+            compiler, *flags, "-DBTRC_FREESTANDING_IMPL", "-DBTRC_RT_EXTERNAL_ALLOCATOR",
+            "-DBTRC_RT_EXTERNAL_STRINGS", "-DBTRC_RT_EXTERNAL_NUMBERS", "-x", "c", "-c", str(header), "-o", str(provider),
+        ],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    subprocess.run(
+        [
+            compiler, *flags, "-DBTRC_RT_EXTERNAL_MEMORY", "-DBTRC_RT_EXTERNAL_CTYPE",
+            str(source), str(provider), "-o", str(binary),
+        ],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    subprocess.run([str(binary)], check=True, timeout=RUN_TIMEOUT)
+
+
+@requires_host_c_compiler
+@pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda path: Path(path).name)
+def test_bootstrap_provider_has_no_host_imports(tmp_path: Path, c_compiler: str):
+    """Inspect the optimized object, then call its ABI directly without the surrounding runtime."""
+    symbols = shutil.which("llvm-nm") or shutil.which("nm")
+    if symbols is None or sys.platform == "win32":
+        pytest.skip("the host ABI check uses Unix object tools")
+    header = Path(__file__).resolve().parents[3] / "src/runtime/core/Bootstrap.h"
+    provider = tmp_path / "provider.o"
+    binary = tmp_path / "provider.so"
+    subprocess.run(
+        [
+            c_compiler,
+            "-x", "c",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-DBTRC_FREESTANDING_IMPL",
+            "-fno-stack-protector",
+            "-fPIC",
+            "-O2",
+            "-c", str(header),
+            "-o", str(provider),
+        ],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    imports = subprocess.check_output([symbols, "-u", str(provider)], timeout=RUN_TIMEOUT, text=True)
+    assert not imports.strip(), imports
+    exported = subprocess.check_output([symbols, "-g", str(provider)], timeout=RUN_TIMEOUT, text=True)
+    names = {line.split()[-1].removeprefix("_") for line in exported.splitlines() if " T " in line}
+    assert {
+        "memcpy", "memset", "memmove", "memcmp", "strlen", "strcpy", "strncpy", "strcmp", "strncmp",
+        "strchr", "strstr", "isspace", "isdigit", "isalpha", "tolower", "toupper", "btrcBoundedSize", "btrcArenaReserve", "btrcArenaResize",
+        "btrcParseReal", "btrcPut", "btrcPad", "btrcDigits", "btrcEmitInteger",
+        "btrcReadDecimal", "btrcNextField", "btrcResolveWidth", "btrcEmitText", "btrcFinishFormat",
+        "btrcNormalize", "btrcNextDigit", "btrcSignificantDigits", "btrcEmitExponent",
+        "btrcEmitFixed", "btrcEmitMagnitude", "btrcEmitReal",
+    } == names
+    # Darwin requires libSystem for the loader even when the object imports nothing.
+    link = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared", "-nostdlib", "-Wl,-Bsymbolic"]
+    subprocess.run(
+        [c_compiler, *link, str(provider), "-o", str(binary)],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    lib = ctypes.CDLL(str(binary))
+    ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.memcmp.argtypes = [ptr, ptr, size]
+    lib.memmove.argtypes = [ptr, ptr, size]
+    lib.memmove.restype = ptr
+    for left, right in ((b"", b""), (b"\0\x80", b"\0\x7f"), (b"\xff", b"\0"), (b"aa", b"az")):
+        actual = lib.memcmp(left, right, len(left))
+        assert (actual > 0) - (actual < 0) == (left > right) - (left < right)
+    for dest, source in ((0, 1), (1, 0), (0, 0)):
+        data = ctypes.create_string_buffer(b"abcdef")
+        start = ctypes.addressof(data)
+        expected = bytearray(data.raw)
+        expected[dest : dest + 5] = expected[source : source + 5]
+        assert lib.memmove(start + dest, start + source, 5) == start + dest
+        assert data.raw == expected
+
+    lib.btrcBoundedSize.argtypes = [size, size, size, ctypes.POINTER(size)]
+    lib.btrcBoundedSize.restype = ctypes.c_bool
+    maximum = size(-1).value
+    half = 1 << (ctypes.sizeof(size) * 4)
+    for count, width, limit in (
+        (half - 1, half - 1, maximum), (half, half, maximum),
+        (half - 1, half, (half - 1) * half - 1),
+        (0, maximum, 0), (maximum, 0, 0), (3, 13, 39), (3, 13, 38),
+        (maximum, 1, maximum), (maximum, 2, maximum), (2, maximum, maximum),
+    ):
+        actual = size(17)
+        fits = count * width <= limit
+        assert lib.btrcBoundedSize(count, width, limit, ctypes.byref(actual)) == fits
+        assert actual.value == (count * width if fits else 17)
+
+    # An overfull request cannot consume the cursor or overwrite the previous block.
+    arena = ctypes.create_string_buffer(b"\x7f" * 128)
+    cursor = size()
+    alignment = ctypes.sizeof(size)
+    state = (arena, 128, ctypes.byref(cursor), alignment, alignment)
+    lib.btrcArenaReserve.argtypes = [ptr, size, ctypes.POINTER(size), size, size, size, size, ctypes.c_int]
+    lib.btrcArenaReserve.restype = ptr
+    reserve = lib.btrcArenaReserve
+    first = reserve(*state, 3, 5, 1)
+    assert first == ctypes.addressof(arena) + alignment
+    assert ctypes.string_at(first, 15) == bytes(15)
+    before = cursor.value, arena.raw
+    assert reserve(*state, size(-1), 2, 1) is None
+    assert reserve(*state, 1, 128, 0) is None
+    assert (cursor.value, arena.raw) == before
+    remaining = 128 - cursor.value - alignment
+    assert reserve(*state, 1, remaining, 0)
+    assert cursor.value == 128

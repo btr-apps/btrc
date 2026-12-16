@@ -76,8 +76,17 @@ class UI {
 	/// Renders a keyed reactive list of string items, recycling retained child views across updates.
 	class UIForEach forEach(StateCell<Vector<string>> items, IUIStringItemBuilder itemBuilder, double gap = 0.0, bool horizontal = false) { return UIForEach(items, itemBuilder, gap, horizontal); }
 
-	/// Renders a virtualized reactive list backed by `RecycledViewList`, mounting only O(visible) native row slots.
-	class UIForEach virtualForEach(StateCell<Vector<string>> items, IUIStringItemBuilder itemBuilder, double rowHeight = 32.0) { return UIForEach(items, itemBuilder).virtualized(rowHeight); }
+	/// Recycles native labels or, with onSelect, buttons. The first frame can
+	/// be empty. A press supplies the current index, including duplicate titles.
+	/// For a horizontal strip, rowHeight specifies the item width.
+	class UIForEach rows(StateCell<Vector<string>> items, IIntHandler? onSelect = null, double rowHeight = 32.0, bool horizontal = false) {
+		return UI.virtualForEach(items, (string item, int index) => UIStringRow(items, onSelect), rowHeight, horizontal);
+	}
+
+	/// Mounts only the rows in the viewport plus a margin. Return an
+	/// `IUIReusableItem` to keep the same mounted tree from row to row.
+	/// For a horizontal strip, rowHeight specifies the item width.
+	class UIForEach virtualForEach(StateCell<Vector<string>> items, IUIStringItemBuilder itemBuilder, double rowHeight = 32.0, bool horizontal = false) { return UIForEach(items, itemBuilder, 0.0, horizontal).virtualized(rowHeight); }
 
 	/// Creates a declarative GPU canvas (`IGPUView`) with optional frame capture, continuous gestures, and context action.
 	class UIGPUCanvas gpuCanvas(bool capture = false) { return UIGPUCanvas(capture); }

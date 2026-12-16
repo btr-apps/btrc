@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler
+from src.compiler.python.application.modular import ModularGenGroupRow, ModularGenerationRecord, ModularGroupScan
 from src.compiler.python.application.modules import (
     ModuleUnitCompiler,
     ModuleUnitGraph,
     ModuleUnitRecord,
     ProgramInterface,
-    SharedDeclarations,
 )
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.artifacts.cache import CompilerCache
@@ -25,7 +25,6 @@ from src.compiler.python.frontend.sources import (
     SourceDependencyKind,
 )
 from src.compiler.python.frontend.stage import FrontendStage
-from src.compiler.python.ir.nodes import CType, IRFunctionDecl, IRModule
 from src.compiler.python.ir.optimization.exceptions.effects import ErrorClause
 from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
@@ -707,6 +706,73 @@ def test_grouped_interfaces_share_cache_and_invalidation(tmp_path, request, monk
         assert json.loads(result.stdout) == expected
 
 
+def test_modular_scan_matches_unit_keys_for_interrupted_groups(tmp_path):
+    root, included, leaf, empty = (
+        SourceDependencyGraph.canonical_file(str(tmp_path / f"{name}.btrc")) for name in ("Main", "Part", "é", "Empty")
+    )
+    graph = SourceDependencyGraph()
+    graph.add_include(root, included)
+    graph.add_import(included, leaf)
+    graph.add_import(root, empty)
+    text = 'int before;\nint middle;\nstring name = "café";\nint after;'
+    source = ResolvedSource(
+        user_source=text,
+        source=text,
+        source_positions=((root, 1), (included, 1), (leaf, 12), (root, 3)),
+        graph=graph,
+        root_source_path=root,
+    )
+    scan = ModularGroupScan(source)
+    inputs = scan.unit_inputs(source)
+    assert inputs is not None
+    assert inputs.groups is scan.groups and inputs.reached is scan.reached
+    assert inputs.line_numbers is scan.line_numbers
+    assert [inputs.line_numbers.relative(i) for i in (4, 1, 3, 2)] == [3, 1, 1, 2]
+    assert [inputs.line_numbers.merged(root)(i) for i in (3, 1, 2)] == [4, 1, 2]
+    assert inputs.line_counts == {root: 3, leaf: 1}
+    assert empty in inputs.reached[root] and empty not in inputs.digests
+    assert (inputs.digests, inputs.line_counts) == ModuleUnitCompiler._group_sources(source, inputs.groups)
+    assert inputs.reached == ProgramInterface().dependencies(source, inputs.groups)
+
+    generation = ModularGenerationRecord(
+        group_rows=[
+            ModularGenGroupRow(name, value, "", "", "", "", "", "", 1, source_receipt=scan.source_receipts[name])
+            for name, value in scan.source_digests.items()
+        ]
+    )
+    prior = ModularGenerationRecord.from_text(generation.to_text(), incremental=True)
+    assert prior is not None
+    groups = len(scan.topo_order)
+    unchanged = ModularGroupScan(source, prior=prior)
+    assert unchanged.reused_source_keys == groups
+    assert unchanged.source_digests == scan.source_digests
+
+    moved = replace(source, source_positions=(*source.source_positions[:3], (root, 4)))
+    changed_text = text.replace("café", "caff")
+    edited = replace(source, source=changed_text, user_source=changed_text)
+    for candidate in (moved, edited):
+        warm = ModularGroupScan(candidate, prior=prior)
+        assert warm.reused_source_keys == groups - 1
+        assert warm.source_digests == ModularGroupScan(candidate).source_digests != scan.source_digests
+
+    # A row's receipt binds the exact key. Substituting another digest or
+    # dropping a receipt must force the full calculation for that group.
+    for damage in ({"source_digest": "0" * 64}, {"source_receipt": ""}):
+        rows = [replace(row, **damage) if row.group == leaf else row for row in prior.group_rows]
+        warm = ModularGroupScan(source, prior=replace(prior, group_rows=rows))
+        assert warm.reused_source_keys == groups - 1
+        assert warm.source_digests == scan.source_digests
+
+    # A different resolution can have the same number of lines. Qualification
+    # and noncanonical paths also need their own source-key calculation.
+    assert scan.unit_inputs(replace(source, user_source=text.replace("after", "last"))) is None
+    qualified = replace(source, qualified_names="Main.Item")
+    assert ModularGroupScan(qualified).unit_inputs(qualified) is None
+    alias = str(Path(root).parent / "folder" / ".." / Path(root).name)
+    aliased = replace(source, source_positions=((alias, 1), *source.source_positions[1:]))
+    assert ModularGroupScan(aliased).unit_inputs(aliased) is None
+
+
 def test_pipeline_captures_interfaces_before_analysis(tmp_path, monkeypatch):
     from src.compiler.python.application.pipeline import CompilationPipeline
 
@@ -717,6 +783,8 @@ def test_pipeline_captures_interfaces_before_analysis(tmp_path, monkeypatch):
 
     def capture_before(self, *args, **kwargs):
         digest = capture(self, *args, **kwargs)
+        assert self.inputs is kwargs["inputs"]
+        assert {Path(group).name for group in self.inputs.digests} == {"Main.btrc", "Shared.btrc"}
         events.append(("capture", digest))
         return digest
 
@@ -730,12 +798,18 @@ def test_pipeline_captures_interfaces_before_analysis(tmp_path, monkeypatch):
         assert kwargs["interface_digest"] == events[-2][1]
         return compile_units(self, *args, **kwargs)
 
+    def repeated_scan(*args, **kwargs):
+        pytest.fail("module units rescanned resolved lines or dependencies")
+
+    monkeypatch.setattr(ModuleUnitCompiler, "_group_sources", repeated_scan)
+    monkeypatch.setattr(ProgramInterface, "dependencies", repeated_scan)
     monkeypatch.setattr(ProgramInterface, "capture", capture_before)
     monkeypatch.setattr(CompilationPipeline, "analyze", analyze_after)
     monkeypatch.setattr(ModuleUnitCompiler, "compile", lower_after)
+    (tmp_path / "Shared.btrc").write_text("int answer() { return 7; }\n")
     result = Compiler().compile(
-        "int main() { return 0; }",
-        str(tmp_path / "Main.btrc"),
+        'import "Shared.btrc";\nint main() { return answer() - 7; }\n',
+        SourceDependencyGraph.canonical_file(str(tmp_path / "Main.btrc")),
         CompilerOptions(
             include_stdlib=False,
             use_cache=False,
@@ -892,65 +966,28 @@ def test_module_interface_edit_reuses_unrelated_group(tmp_path, monkeypatch, req
 
 
 @pytest.mark.parametrize("frontend", ["reference", "selfhost"])
-def test_declaration_certificate_checks_content_and_new_providers_not_order(tmp_path, request, frontend):
+@pytest.mark.parametrize("whole", [False, True], ids=["consumer", "all-groups"])
+def test_scoped_interfaces_bind_visible_headers_independent_of_group_order(tmp_path, request, frontend, whole):
     binary = request.getfixturevalue("module_record_driver") if frontend == "selfhost" else None
-    roots = ["left", "right", "unknown"]
+    empty = hashlib.sha256(b"").hexdigest()
 
     def digest(declarations):
-        if frontend == "reference":
-            unit = IRModule(function_decls=[IRFunctionDecl(name, CType(kind)) for name, kind in declarations])
-            return SharedDeclarations(unit).dependency_digest(roots)
-        path = tmp_path / "dependencies.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "roots": roots,
-                    "declarations": [{"name": name, "type": kind} for name, kind in declarations],
-                }
-            )
-        )
-        completed = _driver(binary, "dependencies", path, "unused")
-        assert completed.returncode == 0, completed.stderr
-        return completed.stdout.strip()
-
-    original = [("left", "int"), ("right", "int")]
-    baseline = digest(original)
-    assert digest([("unrelated", "int"), *original]) == baseline
-    assert digest([("left", "long"), ("right", "int")]) != baseline
-    # G12: a unit takes its shared declarations by name, so their program
-    # order is not part of the answer.
-    assert digest(list(reversed(original))) == baseline
-    assert digest([*original, ("unknown", "int")]) != baseline
-
-
-@pytest.mark.parametrize("frontend", ["reference", "selfhost"])
-def test_declaration_table_digest_matches_between_frontends(tmp_path, request, frontend):
-    """A record made against an equal shared table skips its closure walk, so
-    the table digest must move with any entry and agree between compilers."""
-    binary = request.getfixturevalue("module_record_driver") if frontend == "selfhost" else None
-
-    def digests(declarations):
-        unit = IRModule(function_decls=[IRFunctionDecl(name, CType(kind)) for name, kind in declarations])
-        reference = SharedDeclarations(unit).table_digest()
-        if binary is None:
-            return reference
-        path = tmp_path / "table.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "roots": [],
-                    "declarations": [{"name": name, "type": kind} for name, kind in declarations],
-                }
-            )
-        )
-        completed = _driver(binary, "dependencies", path, "table")
-        assert completed.returncode == 0, completed.stderr
-        assert completed.stdout.strip() == reference
+        sources = [(owner, f"extern {kind} {owner}();") for owner, kind in declarations]
+        imports = [owner for owner, _ in sources] if whole else ["left", "right", "unknown"]
+        groups = {"group:" + owner: _interface(source)["digest"] for owner, source in sources}
+        reference = ProgramInterface.scoped_interface(imports, groups, {}, empty, empty)
+        if binary is not None:
+            path = tmp_path / "scope.json"
+            path.write_text(json.dumps({"imports": imports, "sources": sources}))
+            completed = _driver(binary, "header-scope", path, "unused")
+            assert completed.returncode == 0, completed.stderr
+            assert completed.stdout.strip() == reference
         return reference
 
     original = [("left", "int"), ("right", "int")]
-    baseline = digests(original)
-    assert digests(list(reversed(original))) == baseline
-    assert digests([("left", "long"), ("right", "int")]) != baseline
-    assert digests([*original, ("unrelated", "int")]) != baseline
-    assert digests([]) != baseline
+    baseline = digest(original)
+    assert digest(list(reversed(original))) == baseline
+    assert digest([("left", "long"), ("right", "int")]) != baseline
+    assert digest([*original, ("unknown", "int")]) != baseline
+    assert (digest([("unrelated", "int"), *original]) != baseline) == whole
+    assert digest([]) != baseline

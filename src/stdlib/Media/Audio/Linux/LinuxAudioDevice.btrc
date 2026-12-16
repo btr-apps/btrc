@@ -602,6 +602,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 		if (inputCount > 0) {
 			if (btrcAudioCopyFrames(state->physicalInput, (size_t)frames * (size_t)state->physicalInputCount, state->selectedInput, selectedInputSamples, state->physicalInputCount, state->inputChannels, inputCount, frames, 1) != frames) {
 				btrcAudioClear(state->selectedInput, selectedInputSamples * sizeof(float));
+				flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
 			}
 		}
 		btrcAudioClear(state->selectedOutput, selectedOutputSamples * sizeof(float));

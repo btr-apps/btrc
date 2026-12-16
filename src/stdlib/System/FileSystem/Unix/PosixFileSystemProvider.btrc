@@ -524,6 +524,19 @@ class FileSystemHostProvider {
 		return FileSnapshotResult.Ok(FileSystemHostProvider.snapshotFromStat(&status));
 	}
 
+	class FileSystemError? readFileBuffer(NativeFileState state, string path, long long offset, char* buffer, int count, int* received) {
+		off_t at = (off_t)offset;
+		if ((long long)at != offset) { return FileSystemError.invalid("read file", path); }
+		ssize_t length;
+		do { length = pread(state.descriptor, buffer, (size_t)count, at); } while (length < (ssize_t)0 && errno == EINTR);
+		if (length < (ssize_t)0) {
+			int code = errno;
+			return FileSystemHostProvider.errorFromNative("read file", path, code);
+		}
+		*received = (int)length;
+		return null;
+	}
+
 	class FileReadResult readFileAt(NativeFileState state, string path, long long offset, int maximumBytes) {
 		if (offset < 0LL || maximumBytes <= 0) {
 			return FileReadResult.Failed(FileSystemError.invalid("read file", path));
@@ -531,26 +544,21 @@ class FileSystemHostProvider {
 		if (!state.isOpen()) {
 			return FileReadResult.Failed(FileSystemError.closed("read file", path));
 		}
-		off_t nativeOffset = (off_t)offset;
-		if ((long long)nativeOffset != offset) {
-			return FileReadResult.Failed(FileSystemError.invalid("read file", path));
-		}
 		char* buffer = (char*)malloc((size_t)maximumBytes);
 		if (buffer == null) {
 			return FileReadResult.Failed(FileSystemError(FS_RESOURCE_EXHAUSTED, "read file", path, ENOMEM, "filesystem read buffer allocation failed"));
 		}
-		errno = 0;
-		ssize_t length = pread(state.descriptor, buffer, (size_t)maximumBytes, nativeOffset);
-		if (length < (ssize_t)0) {
-			int nativeCode = errno;
+		int length = 0;
+		var problem = FileSystemHostProvider.readFileBuffer(state, path, offset, buffer, maximumBytes, &length);
+		if (problem != null) {
 			free(buffer);
-			return FileReadResult.Failed(FileSystemHostProvider.errorFromNative("read file", path, nativeCode));
+			return FileReadResult.Failed(problem);
 		}
-		if (length == (ssize_t)0) {
+		if (length == 0) {
 			free(buffer);
 			return FileReadResult.End();
 		}
-		Bytes bytes = Bytes.fromRaw(buffer, (int)length);
+		Bytes bytes = Bytes.fromRaw(buffer, length);
 		free(buffer);
 		return FileReadResult.Data(bytes);
 	}
@@ -917,7 +925,8 @@ class FileSystemHostProvider {
 		return unlinkat(directory, name, 0) == 0 || errno == ENOENT;
 	}
 
-	class NativeFileOpen stageTextAt(NativeDirectoryState parent, string name, string text, int mode, bool durable = true) {
+	class NativeFileOpen beginStageAt(NativeDirectoryState parent, string name, int mode) {
+		(void)mode;
 		if (!FileSystemHostProvider.protectedStageSource(parent)) { return NativeFileOpen.Err(FileSystemError.changed("validate staging directory", name)); }
 		int directory = parent.publicationSource();
 		int fd = openat(directory, name, (int)O_WRONLY | (int)O_CREAT | (int)O_EXCL | (int)O_CLOEXEC | (int)O_NOFOLLOW, (mode_t)0o600);
@@ -929,10 +938,20 @@ class FileSystemHostProvider {
 			FileSystemHostProvider.closeFile(writer, name);
 			return NativeFileOpen.Err(created.error());
 		}
+		return NativeFileOpen.Ok(writer, created.value());
+	}
+
+	// The pinned writer contains either the copied bytes or an empty file
+	// followed by the text below. Finish always consumes that writer.
+	class NativeFileOpen finishStageAt(NativeDirectoryState parent, string name, NativeFileOpen stage, string text, int mode, bool durable) {
+		var created = stage.openedSnapshot();
+		int directory = parent.publicationSource();
+		var writer = stage.state();
+		int fd = writer.unixDescriptor();
 		int pin = fcntl(fd, F_DUPFD_CLOEXEC, 0);
 		if (pin < 0) {
 			int nativeCode = errno;
-			FileSystemHostProvider.discardStageAt(parent, name, created.value());
+			FileSystemHostProvider.discardStageAt(parent, name, created);
 			FileSystemHostProvider.closeFile(writer, name);
 			return NativeFileOpen.Err(FileSystemHostProvider.errorFromNative("retain candidate", name, nativeCode));
 		}
@@ -953,12 +972,12 @@ class FileSystemHostProvider {
 		var finalVersion = code == 0 ? FileSystemHostProvider.snapshotFile(handle, name) : FileSnapshotResult.Err(FileSystemHostProvider.errorFromNative("stage candidate", name, code));
 		if (finalVersion.ok()) { finalVersion = FileSystemHostProvider.inspectEntryAt(directory, name, name, finalVersion.value()); }
 		if (finalVersion.ok()) { return NativeFileOpen.Ok(handle, finalVersion.value()); }
-		FileSystemHostProvider.discardStageAt(parent, name, created.value());
+		FileSystemHostProvider.discardStageAt(parent, name, created);
 		FileSystemHostProvider.closeFile(handle, name);
 		return NativeFileOpen.Err(finalVersion.error());
 	}
 
-	class DurableReplaceResult publishStageAt(NativeDirectoryState parent, string name, FileSnapshot expected, string destination) {
+	class DurableReplaceResult publishStageAt(NativeDirectoryState parent, string name, FileSnapshot expected, string destination, bool exclusive) {
 		int directory = dirfd(parent.directory);
 		int source = parent.publicationSource();
 		if (!FileSystemHostProvider.protectedStageSource(parent)) { return DurableReplaceResult.Failed(FileSystemError.changed("validate staging directory", name)); }
@@ -971,6 +990,17 @@ class FileSystemHostProvider {
 		}
 		var current = FileSystemHostProvider.inspectEntryAt(source, name, name, expected);
 		if (!current.ok()) { return DurableReplaceResult.Failed(current.error()); }
+		if (exclusive) {
+			// Both names are relative to pinned directories on one volume.
+			// linkat creates a name atomically and never replaces an entry.
+			if (linkat(source, name, directory, destination, 0) != 0) {
+				return DurableReplaceResult.Failed(FileSystemHostProvider.errorFromNative("create destination", destination, errno));
+			}
+			if (unlinkat(source, name, 0) != 0) {
+				return DurableReplaceResult.DurabilityUncertain(FileSystemHostProvider.errorFromNative("remove staging link", name, errno));
+			}
+			return DurableReplaceResult.Committed();
+		}
 		if (renameat(source, name, directory, destination) != 0) { return DurableReplaceResult.Failed(FileSystemHostProvider.errorFromNative("publish candidate", destination, errno)); }
 		return DurableReplaceResult.Committed();
 	}

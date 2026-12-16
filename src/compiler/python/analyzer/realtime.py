@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from types import MappingProxyType
-from typing import ClassVar
+from typing import ClassVar, Protocol
 
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.frontend.native.models import NativeHeaderSource
@@ -17,7 +18,7 @@ from src.compiler.python.syntax.ast import generated as ast
 
 from .flow import JumpScopeIndex
 from .program import AnalysisSession, DeclarationIndex, DeclaredEffects
-from .types import TypeSystem
+from .types import NumericLiteralSemantics, TypeSystem
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +49,71 @@ RealtimeEvent = RealtimeEffect | RealtimeEdge
 
 
 @dataclass(slots=True)
+class _PositiveDivisors:
+    """Local integer snapshots whose nonpositive branch cannot fall through."""
+
+    stable: set[str] = field(default_factory=set)
+    sites: set[int] = field(default_factory=set)
+    jumped: bool = False
+
+    @classmethod
+    def _returns(cls, statement) -> bool:
+        if isinstance(statement, ast.Block):
+            return bool(statement.statements) and cls._returns(statement.statements[-1])
+        if isinstance(statement, ast.IfStmt):
+            return cls._returns(statement.then_block) and cls._returns(statement.else_block)
+        if isinstance(statement, ast.ElseBlock):
+            return cls._returns(statement.body)
+        if isinstance(statement, ast.ElseIf):
+            return cls._returns(statement.if_stmt)
+        return isinstance(statement, ast.ReturnStmt)
+
+    def after(self, declaration, statement) -> None:
+        if not isinstance(declaration, ast.VarDeclStmt) or not isinstance(statement, ast.IfStmt):
+            return
+        if statement.else_block is not None:
+            return
+        t = declaration.type
+        if (
+            declaration.is_state or declaration.initializer is None or t is None or t.base != "int"
+            or t.is_static or t.is_extern or t.is_volatile or t.is_nullable or t.is_array or t.pointer_depth
+        ):
+            return
+        test = statement.condition
+        if not isinstance(test, ast.BinaryExpr) or test.op not in {"<=", ">=", "<", ">"}:
+            return
+        value, limit = (test.left, test.right) if test.op in {"<=", "<"} else (test.right, test.left)
+        if (
+            isinstance(value, ast.Identifier)
+            and value.name == declaration.name
+            and isinstance(limit, ast.IntLiteral)
+            and limit.raw == ("0" if test.op in {"<=", ">="} else "1")
+            and self._returns(statement.then_block)
+        ):
+            self.stable.add(value.name)
+
+    def observe(self, node) -> None:
+        # A forward jump could enter after the guard. A later write can
+        # affect an earlier use on the next iteration of a bounded loop.
+        if isinstance(node, ast.GotoStmt):
+            self.jumped = True
+        if not self.stable:
+            return
+        if isinstance(node, ast.VarDeclStmt):
+            self.stable.discard(node.name)
+        elif isinstance(node, ast.ForInStmt):
+            self.stable.discard(node.var_name)
+            self.stable.discard(node.var_name2)
+        elif isinstance(node, ast.AssignExpr) and isinstance(node.target, ast.Identifier):
+            self.stable.discard(node.target.name)
+        elif isinstance(node, ast.UnaryExpr) and node.op in {"&", "++", "--"} and isinstance(node.operand, ast.Identifier):
+            self.stable.discard(node.operand.name)
+        elif isinstance(node, ast.BinaryExpr) and node.op in {"/", "%"} and isinstance(node.right, ast.Identifier):
+            if node.right.name in self.stable:
+                self.sites.add(id(node))
+
+
+@dataclass(slots=True)
 class RealtimeCallable:
     key: str
     label: str
@@ -56,10 +122,41 @@ class RealtimeCallable:
     source_file: str | None
     local_names: frozenset[str]
     address_taken_names: frozenset[str] = frozenset()
+    divisors: _PositiveDivisors | None = None
     events: list[RealtimeEvent] = field(default_factory=list)
     # After its first effect a callable's verdict and witness are fixed; see
     # _effect.
     settled: bool = False
+    # A proven loop belongs to this process's AST. Workers never transmit its identity.
+    bounded_loops: set[int] | None = None
+
+
+def _unsafe_callers(
+    callables: Mapping[str, RealtimeCallable],
+    initial: set[str] | None = None,
+    group: Sequence[str] | None = None,
+) -> set[str]:
+    """Propagate each unsafe verdict once. Witnesses still follow source event order."""
+    keys = callables.keys() if group is None else group
+    unsafe = set(initial or ())
+    for key in keys:
+        if any(isinstance(event, RealtimeEffect) for event in callables[key].events):
+            unsafe.add(key)
+    if not unsafe:
+        return unsafe
+    callers: dict[str, list[str]] = {}
+    for key in keys:
+        if key not in unsafe:
+            for event in callables[key].events:
+                if isinstance(event, RealtimeEdge):
+                    callers.setdefault(event.target, []).append(key)
+    pending = list(unsafe)
+    while pending:
+        for caller in callers.pop(pending.pop(), ()):
+            if caller not in unsafe:
+                unsafe.add(caller)
+                pending.append(caller)
+    return unsafe
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +213,12 @@ class RealtimeAnalyzer:
         session: AnalysisSession,
         index: DeclarationIndex,
         runtime: RuntimeHelperCatalog,
+        literals: NumericLiteralSemantics | None = None,
     ) -> None:
         self.session = session
         self.index = index
         self.runtime = runtime
+        self._literals = literals if literals is not None else NumericLiteralSemantics()
         self.hosted = HOSTED_ABI
         self.callables: dict[str, RealtimeCallable] = {}
         self._declaration_keys: dict[int, str] = {}
@@ -131,6 +230,7 @@ class RealtimeAnalyzer:
         self._external_blocking_effects: Mapping[str, str] = {}
         self._last_recursive: set[str] = set()
         self.witnesses: dict[str, RealtimeWitness] = {}
+        self._retain_loops = False
 
     def analyze(
         self,
@@ -138,6 +238,7 @@ class RealtimeAnalyzer:
         *,
         external_blocking_effects: Mapping[str, str] | None = None,
         summarize: bool = False,
+        runner: VerificationRunner | None = None,
     ) -> frozenset[str]:
         """Return the callable keys proven free of every forbidden effect.
 
@@ -151,17 +252,19 @@ class RealtimeAnalyzer:
         has_root = self._has_realtime_root(program)
         if not has_root and not summarize:
             return frozenset()
-        bounded = None if has_root else set(self.session.realtime_bounded_loop_ids)
+        self._retain_loops = has_root
         self._index_callables(program)
-        for callable_ in self.callables.values():
-            self._scan_callable(callable_)
+        if not summarize or not _CallableEffectRanges(self).scan(runner):
+            for callable_ in self.callables.values():
+                self._scan_callable(callable_)
         summaries = self._fixed_point()
         self.witnesses = summaries
-        if bounded is not None:
-            self.session.realtime_bounded_loop_ids.clear()
-            self.session.realtime_bounded_loop_ids.update(bounded)
+        if not has_root:
             return frozenset()
         for callable_ in self.callables.values():
+            if callable_.bounded_loops:
+                self.session.realtime_bounded_loop_ids.update(callable_.bounded_loops)
+                callable_.bounded_loops = None
             if self.session.is_elided_body(callable_.body):
                 continue
             if not (
@@ -219,16 +322,7 @@ class RealtimeAnalyzer:
                             composed.add(key)
                         elif event.target in unsafe:
                             gaps += 1
-            changed = True
-            while changed:
-                changed = False
-                for key in keys:
-                    if key not in composed and any(
-                        isinstance(event, RealtimeEdge) and event.target in composed and event.target in inside
-                        for event in callables[key].events
-                    ):
-                        composed.add(key)
-                        changed = True
+            composed = _unsafe_callers(callables, composed, keys)
             for key in keys:
                 if (key in composed) != (key in unsafe):
                     verdict = "unsafe" if key in composed else "safe"
@@ -310,39 +404,34 @@ class RealtimeAnalyzer:
         key = f"property:{owner}.{declaration.name}:{kind}"
         label = f"{owner}.{declaration.name}.{kind}"
         self._property_keys[(owner, declaration.name, kind)] = key
-        self._add_callable(key, label, declaration, body, source_file, property_accessor=True)
+        self._add_callable(key, label, declaration, body, source_file)
 
-    def _add_callable(
-        self,
-        key,
-        label,
-        declaration,
-        body,
-        source_file,
-        *,
-        property_accessor=False,
-    ) -> None:
+    def _add_callable(self, key, label, declaration, body, source_file) -> None:
+        self.callables[key] = RealtimeCallable(key, label, declaration, body, source_file, frozenset())
+        self._declaration_keys[id(declaration)] = key
+
+    def _prepare_locals(self, callable_: RealtimeCallable, body: ast.Block) -> None:
+        declaration = callable_.declaration
         local_names = {parameter.name for parameter in getattr(declaration, "params", ())}
         address_taken_names: set[str] = set()
-        if property_accessor and key.endswith(":set"):
+        if callable_.key.endswith(":set"):
             local_names.add("value")
-        if body is not None and not self.session.is_elided_body(body):
-            for node in self._walk(body):
+        divisors = _PositiveDivisors() if getattr(declaration, "is_realtime", False) else None
+        previous = None
+        for statement in body.statements if divisors is not None else (body,):
+            for node in self._walk(statement):
                 if isinstance(node, ast.VarDeclStmt):
                     local_names.add(node.name)
                 elif isinstance(node, ast.UnaryExpr) and node.op == "&" and isinstance(node.operand, ast.Identifier):
                     address_taken_names.add(node.operand.name)
-        callable_ = RealtimeCallable(
-            key=key,
-            label=label,
-            declaration=declaration,
-            body=body,
-            source_file=source_file,
-            local_names=frozenset(local_names),
-            address_taken_names=frozenset(address_taken_names),
-        )
-        self.callables[key] = callable_
-        self._declaration_keys[id(declaration)] = key
+                if divisors is not None:
+                    divisors.observe(node)
+            if divisors is not None:
+                divisors.after(previous, statement)
+                previous = statement
+        callable_.local_names = frozenset(local_names)
+        callable_.address_taken_names = frozenset(address_taken_names)
+        callable_.divisors = divisors
 
     def _scan_callable(self, callable_: RealtimeCallable) -> None:
         declaration = callable_.declaration
@@ -397,6 +486,7 @@ class RealtimeAnalyzer:
             self._effect(callable_, "ARC", "managed return type", return_type)
         if callable_.settled or callable_.body is None:
             return
+        self._prepare_locals(callable_, callable_.body)
         self._shadowed_globals = [p.name for p in getattr(declaration, "params", ())]
         if callable_.key.endswith(":set"):
             self._shadowed_globals.append("value")
@@ -476,8 +566,10 @@ class RealtimeAnalyzer:
                 self._visit(callable_, node.body)
             finally:
                 self._loop_guards.pop()
-            if not guard.violated:
-                self.session.realtime_bounded_loop_ids.add(id(node))
+            if self._retain_loops and not guard.violated:
+                if callable_.bounded_loops is None:
+                    callable_.bounded_loops = set()
+                callable_.bounded_loops.add(id(node))
             del self._shadowed_globals[mark:]
             return
         if isinstance(node, ast.CallExpr):
@@ -746,8 +838,22 @@ class RealtimeAnalyzer:
         self._edge(callable_, target, call)
 
     def _checked_division(self, callable_, operator: str, left_type, right_type, node) -> None:
-        """Integer `/` and every `%` exit on a zero divisor; a floating quotient is plain IEEE division."""
-        if operator == "/" and (TypeSystem.is_floating_type(left_type) or TypeSystem.is_floating_type(right_type)):
+        # Compound updates materialize the RHS in a temporary before arithmetic.
+        divisor = node.right.raw if isinstance(node, ast.BinaryExpr) and isinstance(node.right, ast.IntLiteral) else ""
+        if TypeSystem.direct_divmod(operator, left_type, right_type, divisor, self.index.enum_table):
+            return
+        proof = callable_.divisors
+        if (
+            proof is not None
+            and not proof.jumped
+            and id(node) in proof.sites
+            and node.right.name in proof.stable
+            and node.right.name not in callable_.address_taken_names
+            and right_type is not None and right_type.base == "int"
+            and TypeSystem.is_numeric_type(left_type, self.index.enum_table)
+            and not TypeSystem.is_floating_type(left_type)
+        ):
+            self.session.positive_divisor_ids.add(id(node))
             return
         self._effect(callable_, "runtime", f"checked '{operator}' operator", node)
 
@@ -895,19 +1001,35 @@ class RealtimeAnalyzer:
             if isinstance(declaration, ast.VarDeclStmt)
         }
         condition = loop.condition
-        if not isinstance(condition, ast.BinaryExpr) or condition.op not in {"<", ">"}:
+        if not isinstance(condition, ast.BinaryExpr) or condition.op not in {"<", ">", "<=", ">="}:
             return None
         # Either side may name the induction variable; with a declarator on
         # each side, the one the update steps is it.
+        ascending = condition.op in {"<", "<="}
         for name, bound, direction in (
-            (condition.left, condition.right, "++" if condition.op == "<" else "--"),
-            (condition.right, condition.left, "--" if condition.op == "<" else "++"),
+            (condition.left, condition.right, "++" if ascending else "--"),
+            (condition.right, condition.left, "--" if ascending else "++"),
         ):
             if isinstance(name, ast.Identifier) and name.name in declarations:
                 proven = self._canonical_induction(callable_, loop, declarations[name.name], bound, direction)
                 if proven is not None:
                     return proven
         return None
+
+    def _loop_literal(self, expr) -> tuple[int, bool] | None:
+        """Return the value and signedness, excluding negation that wraps in C."""
+        negative = isinstance(expr, ast.UnaryExpr) and expr.op == "-"
+        literal = expr.operand if negative else expr
+        if not isinstance(literal, ast.IntLiteral):
+            return None
+        try:
+            base = self._literals.integer_type(literal.raw, literal.value)
+        except ValueError:
+            return None
+        signed = not base.startswith("unsigned")
+        if negative and not signed:
+            return None
+        return (-literal.value if negative else literal.value), signed
 
     def _canonical_induction(
         self,
@@ -918,28 +1040,19 @@ class RealtimeAnalyzer:
         direction: str,
     ) -> tuple[frozenset[str], ast.VarDeclStmt, object] | None:
         init_expr = declaration.initializer
-        if (
-            isinstance(init_expr, ast.CastExpr)
-            and self._integral_scalar(init_expr.target_type)
-            and isinstance(init_expr.expr, ast.IntLiteral)
-        ):
+        start = self._loop_literal(init_expr.expr if isinstance(init_expr, ast.CastExpr) else init_expr)
+        if start is None:
+            return None
+        start_val = start[0]
+        if isinstance(init_expr, ast.CastExpr):
             cast_range = self._integral_range(init_expr.target_type)
-            if cast_range is None or init_expr.expr.value < cast_range[0] or init_expr.expr.value > cast_range[1]:
+            if cast_range is None or not cast_range[0] <= start_val <= cast_range[1]:
                 return None
-            init_literal = init_expr.expr
-        elif isinstance(init_expr, ast.IntLiteral):
-            init_literal = init_expr
-        else:
-            return None
         induction_type = declaration.type or self.session.node_types.get(id(declaration.initializer))
-        if not self._integral_scalar(induction_type):
-            return None
-
         induction_range = self._integral_range(induction_type)
         if induction_range is None:
             return None
         ind_min, ind_max = induction_range
-        start_val = init_literal.value
         if start_val < ind_min or start_val > ind_max:
             return None
 
@@ -953,6 +1066,7 @@ class RealtimeAnalyzer:
             bound_range = self._integral_range(bound_type)
             if bound_range is None or bound_type.is_volatile:
                 return None
+            bound_signed = bound_range[0] < 0
             # A declaration elsewhere in the callable does not hide a global
             # here. The loop header is in scope before its initializers are visited.
             global_decl = self.index.global_declarations.get(bound.name)
@@ -965,22 +1079,12 @@ class RealtimeAnalyzer:
                 initializer = global_decl.initializer
                 if not bound_type.is_const or initializer is None:
                     return None
-                if isinstance(initializer, ast.IntLiteral):
-                    if not bound_range[0] <= initializer.value <= bound_range[1]:
+                constant = self._loop_literal(initializer)
+                if constant is not None:
+                    if not bound_range[0] <= constant[0] <= bound_range[1]:
                         return None
-                    bound_range = (initializer.value, initializer.value)
-            bound_min, bound_max = bound_range
-            if direction == "++" and bound_max > ind_max:
-                return None
-            if direction == "--" and bound_min < ind_min:
-                return None
+                    bound_range = (constant[0], constant[0])
             protected.add(bound.name)
-        elif isinstance(bound, ast.IntLiteral):
-            bound_val = bound.value
-            if direction == "++" and start_val < bound_val and bound_val > ind_max:
-                return None
-            if direction == "--" and start_val > bound_val and bound_val < ind_min:
-                return None
         elif (
             isinstance(bound, ast.FieldAccessExpr)
             and not bound.arrow
@@ -1002,13 +1106,29 @@ class RealtimeAnalyzer:
                 or bound_range is None
             ):
                 return None
-            bound_min, bound_max = bound_range
-            if direction == "++" and bound_max > ind_max:
-                return None
-            if direction == "--" and bound_min < ind_min:
-                return None
+            bound_signed = False
             protected.add(bound.obj.name)
         else:
+            literal = self._loop_literal(bound)
+            if literal is None:
+                return None
+            value, bound_signed = literal
+            bound_range = (value, value)
+
+        # An inclusive comparison still runs the step at equality. Compare
+        # endpoints directly so the proof itself cannot overflow.
+        bound_min, bound_max = bound_range
+        inclusive = loop.condition.op in {"<=", ">="}
+        if direction == "++":
+            if bound_max > ind_max or (inclusive and bound_max == ind_max):
+                return None
+            if ind_min == 0 and bound_min < 0 and (inclusive or bound_max <= 0):
+                return None
+        elif bound_min < ind_min or (inclusive and bound_min == ind_min):
+            return None
+        # A negative counter converted to unsigned can satisfy the comparison
+        # again, including after the final decrement through zero.
+        if not bound_signed and (start_val < 0 or (direction == "--" and inclusive and bound_min == 0)):
             return None
 
         steps = [
@@ -1029,8 +1149,13 @@ class RealtimeAnalyzer:
             return None
         if type_expr.base in self.index.typedef_table:
             return self._integral_range(self.index.typedef_table[type_expr.base], (*seen, type_expr.base))
+        widths = self._literals.widths
+        signed_long = (-(1 << (widths.long - 1)), (1 << (widths.long - 1)) - 1)
+        unsigned_long = (0, (1 << widths.long) - 1)
+        signed_pointer = (-(1 << (widths.pointer - 1)), (1 << (widths.pointer - 1)) - 1)
+        unsigned_pointer = (0, (1 << widths.pointer) - 1)
         ranges = {
-            "char": (0, 127),
+            "char": (-128, 127) if widths.char_signed else (0, 255),
             "signed char": (-128, 127),
             "int8_t": (-128, 127),
             "unsigned char": (0, 255),
@@ -1052,26 +1177,26 @@ class RealtimeAnalyzer:
             "unsigned int": (0, 4294967295),
             "uint": (0, 4294967295),
             "uint32_t": (0, 4294967295),
-            "long": (-2147483648, 2147483647),
-            "long int": (-2147483648, 2147483647),
-            "signed long": (-2147483648, 2147483647),
-            "signed long int": (-2147483648, 2147483647),
-            "unsigned long": (0, 4294967295),
-            "unsigned long int": (0, 4294967295),
+            "long": signed_long,
+            "long int": signed_long,
+            "signed long": signed_long,
+            "signed long int": signed_long,
+            "unsigned long": unsigned_long,
+            "unsigned long int": unsigned_long,
             "long long": (-9223372036854775808, 9223372036854775807),
             "long long int": (-9223372036854775808, 9223372036854775807),
             "signed long long": (-9223372036854775808, 9223372036854775807),
             "signed long long int": (-9223372036854775808, 9223372036854775807),
             "int64_t": (-9223372036854775808, 9223372036854775807),
-            "ssize_t": (-9223372036854775808, 9223372036854775807),
-            "ptrdiff_t": (-9223372036854775808, 9223372036854775807),
-            "intptr_t": (-9223372036854775808, 9223372036854775807),
+            "ssize_t": signed_pointer,
+            "ptrdiff_t": signed_pointer,
+            "intptr_t": signed_pointer,
             "intmax_t": (-9223372036854775808, 9223372036854775807),
             "unsigned long long": (0, 18446744073709551615),
             "unsigned long long int": (0, 18446744073709551615),
             "uint64_t": (0, 18446744073709551615),
-            "size_t": (0, 18446744073709551615),
-            "uintptr_t": (0, 18446744073709551615),
+            "size_t": unsigned_pointer,
+            "uintptr_t": unsigned_pointer,
             "uintmax_t": (0, 18446744073709551615),
         }
         return ranges.get(type_expr.base)
@@ -1265,20 +1390,7 @@ class RealtimeAnalyzer:
     def _fixed_point(self) -> dict[str, RealtimeWitness]:
         recursive = self._recursive_callables()
         self._last_recursive = recursive
-        unsafe = set(recursive) | {
-            key
-            for key, callable_ in self.callables.items()
-            if any(isinstance(event, RealtimeEffect) for event in callable_.events)
-        }
-        changed = True
-        while changed:
-            changed = False
-            for key, callable_ in self.callables.items():
-                if key in unsafe:
-                    continue
-                if any(isinstance(event, RealtimeEdge) and event.target in unsafe for event in callable_.events):
-                    unsafe.add(key)
-                    changed = True
+        unsafe = _unsafe_callers(self.callables, recursive)
         summaries = {}
         memo: dict[str, RealtimeWitness] = {}
         visiting: set[str] = set()
@@ -1431,6 +1543,112 @@ class RealtimeAnalyzer:
                     stack.append(getattr(current, name))
 
 
+class _CallableEffectRanges:
+    """Scan independent bodies, then retire validated edges in declaration order."""
+
+    def __init__(self, analyzer: RealtimeAnalyzer | UiEffectAnalyzer) -> None:
+        self._realtime = isinstance(analyzer, RealtimeAnalyzer)
+        self.session = analyzer.session
+        self.callables = analyzer.callables
+        self._scan_callable = analyzer._scan_callable
+        self._external_blocking_effects = analyzer._external_blocking_effects
+
+    def _scan_range(self, work: list[RealtimeCallable], start: int, end: int) -> str:
+        """Return ordered edges and direct effects, without changing the owner's callable records."""
+        rows = []
+        for i in range(start, end):
+            item = dataclasses.replace(work[i], events=[], settled=False, bounded_loops=None)
+            self._scan_callable(item)
+            if item.bounded_loops:
+                # Only the owner can attach a loop proof to the original AST.
+                rows.append(f"{i}\towner")
+                continue
+            rows.append(f"{i}\t{len(item.events)}")
+            for event in item.events:
+                if isinstance(event, RealtimeEdge):
+                    rows.append(f"C\t{event.line}\t{event.col}\t{event.target}")
+                else:
+                    rows.append(f"E\t{event.line}\t{event.col}\t{event.category}\t{event.operation}")
+        rows.append("!")
+        return "\n".join(rows)
+
+    @staticmethod
+    def _number(value: str) -> int:
+        if not value.isascii() or not value.isdecimal() or len(value) > 10:
+            return -1
+        parsed = int(value)
+        return parsed if parsed <= 2147483647 and str(parsed) == value else -1
+
+    def scan(self, runner: VerificationRunner | None) -> bool:
+        if runner is None or runner.jobs < 2:
+            return False
+        # Imported summaries and explicit contracts need no body walk.
+        work = [
+            item
+            for item in self.callables.values()
+            if item.body is not None
+            and not self.session.is_elided_body(item.body)
+            # A realtime root can also publish positive divisor proofs.
+            and not (self._realtime and getattr(item.declaration, "is_realtime", False))
+            and not getattr(item.declaration, "ui_effect", "")
+            and not getattr(item.declaration, "ui_blocking", False)
+            and not self._external_blocking_effects.get(item.label)
+        ]
+        count = len(work)
+        slices = min(runner.jobs * 2, count // 64)
+        if slices < 2:
+            return False
+        width = (count + slices - 1) // slices
+        checks = [partial(self._scan_range, work, i, min(i + width, count)) for i in range(0, count, width)]
+        replies: list[str] = []
+        phase = "realtime-effects" if self._realtime else "blocking-effects"
+        if not runner.run(checks, self.session, phase=phase, results=replies):
+            return False
+        if len(replies) != len(checks):
+            return False
+        pending: dict[str, list[RealtimeEvent]] = {}
+        for part, reply in enumerate(replies):
+            rows = iter(reply.split("\n"))
+            start = part * width
+            for i in range(start, min(start + width, count)):
+                header = next(rows, "").split("\t")
+                if len(header) != 2 or header[0] != str(i):
+                    return False
+                if header[1] == "owner" and self._realtime:
+                    continue
+                length = self._number(header[1])
+                if length < 0:
+                    return False
+                item = work[i]
+                events: list[RealtimeEvent] = []
+                for _ in range(length):
+                    fields = next(rows, "").split("\t")
+                    if len(fields) not in (4, 5) or not fields[3]:
+                        return False
+                    line, col = self._number(fields[1]), self._number(fields[2])
+                    if line < 0 or col < 0:
+                        return False
+                    if len(fields) == 4 and fields[0] == "C":
+                        if fields[3] not in self.callables or (events and isinstance(events[-1], RealtimeEffect)):
+                            return False
+                        events.append(RealtimeEdge(fields[3], line, col))
+                    elif len(fields) == 5 and fields[0] == "E" and fields[4]:
+                        events.append(RealtimeEffect(fields[3], fields[4], line, col, item.source_file))
+                    else:
+                        return False
+                pending[item.key] = events
+            if next(rows, "") != "!" or next(rows, None) is not None:
+                return False
+        # A failed range above leaves the serial diagnostic path untouched.
+        for key, item in self.callables.items():
+            if key in pending:
+                item.events = pending[key]
+                item.settled = bool(item.events) and isinstance(item.events[-1], RealtimeEffect)
+            else:
+                self._scan_callable(item)
+        return True
+
+
 class UiEffectAnalyzer:
     """Transitive UI-thread effect proof for ``@ui`` roots and interface callbacks."""
 
@@ -1542,6 +1760,7 @@ class UiEffectAnalyzer:
         collect_blocking_effects: bool = False,
         summarize: bool = False,
         external_blocking_effects: Mapping[str, str] | None = None,
+        runner: VerificationRunner | None = None,
     ) -> dict[str, str]:
         self._external_blocking_effects = external_blocking_effects or {}
         if report_escapes:
@@ -1563,10 +1782,15 @@ class UiEffectAnalyzer:
         ):
             return {}
         self._custom_effects = has_custom_effects
-        # A call through an interface adds its signature's callable while
-        # the bodies are scanned; a signature has no body to scan.
-        for callable_ in list(self.callables.values()):
-            self._scan_callable(callable_)
+        # Custom annotations can add interface signatures during traversal.
+        # Keep their registration in declaration order on the owner.
+        if (
+            has_custom_effects
+            or not (collect_blocking_effects or check_unmarked)
+            or not _CallableEffectRanges(self).scan(runner)
+        ):
+            for callable_ in list(self.callables.values()):
+                self._scan_callable(callable_)
         unsafe, summaries = self._fixed_point()
         self.unsafe = frozenset(unsafe)
         for key, callable_ in self.callables.items():
@@ -1656,12 +1880,13 @@ class UiEffectAnalyzer:
                 missing = next((category for category in categories if category not in covered), "")
                 if not missing:
                     continue
+                message = DeclaredEffects.declare(DeclaredEffects.blocking(missing), label, callable_.label)
+                hit = self._find_effect_path(key, blocking_category=missing)
+                if hit is not None:
+                    _, path, effect = hit
+                    message += f" (reaches '{effect.operation}' via {' -> '.join(path)})"
                 with self.session.source(callable_.source_file):
-                    self.session.error(
-                        DeclaredEffects.declare(DeclaredEffects.blocking(missing), label, callable_.label),
-                        callable_.declaration.line,
-                        callable_.declaration.col,
-                    )
+                    self.session.error(message, callable_.declaration.line, callable_.declaration.col)
                 break
 
     def _covered_categories(self, label: str, base, unsafe: set[str]) -> set[str]:
@@ -2066,24 +2291,16 @@ class UiEffectAnalyzer:
                                 member,
                                 member.setter_body,
                                 source_file,
-                                is_setter=True,
                             )
 
-    def _add_callable(self, key, label, declaration, body, source_file, *, is_setter: bool = False) -> None:
-        local_names = {parameter.name for parameter in getattr(declaration, "params", ())}
-        if is_setter:
-            local_names.add("value")
-        if body is not None and not self.session.is_elided_body(body):
-            for node in RealtimeAnalyzer._walk(body):
-                if isinstance(node, ast.VarDeclStmt):
-                    local_names.add(node.name)
+    def _add_callable(self, key, label, declaration, body, source_file) -> None:
         callable_ = RealtimeCallable(
             key=key,
             label=label,
             declaration=declaration,
             body=body,
             source_file=source_file,
-            local_names=frozenset(local_names),
+            local_names=frozenset(),
         )
         self.callables[key] = callable_
         self._declaration_keys[id(declaration)] = key
@@ -2102,6 +2319,13 @@ class UiEffectAnalyzer:
             return
         if callable_.body is None or self.session.is_elided_body(callable_.body):
             return
+        local_names = {parameter.name for parameter in getattr(declaration, "params", ())}
+        if callable_.key.endswith(":set"):
+            local_names.add("value")
+        for node in RealtimeAnalyzer._walk(callable_.body):
+            if isinstance(node, ast.VarDeclStmt):
+                local_names.add(node.name)
+        callable_.local_names = frozenset(local_names)
         if callable_.key.startswith("method:") or callable_.key.startswith("property:"):
             self._current_owner = callable_.label.split(".", 1)[0]
         else:
@@ -2342,20 +2566,7 @@ class UiEffectAnalyzer:
         )
 
     def _fixed_point(self) -> tuple[set[str], dict[str, RealtimeWitness]]:
-        unsafe = {
-            key
-            for key, callable_ in self.callables.items()
-            if any(isinstance(event, RealtimeEffect) for event in callable_.events)
-        }
-        changed = True
-        while changed:
-            changed = False
-            for key, callable_ in self.callables.items():
-                if key in unsafe:
-                    continue
-                if any(isinstance(event, RealtimeEdge) and event.target in unsafe for event in callable_.events):
-                    unsafe.add(key)
-                    changed = True
+        unsafe = _unsafe_callers(self.callables)
         summaries = {}
         for key in self.callables:
             if key in unsafe and key in self._ui_roots:
@@ -2451,6 +2662,21 @@ class UiEffectAnalyzer:
             self.session.error(message, effect.line, effect.col)
 
 
+class VerificationRunner(Protocol):
+    """Run independent checks on a frozen analysis. False requests serial replay."""
+
+    jobs: int
+
+    def run(
+        self,
+        checks: Sequence[Callable[[], str | None]],
+        session: AnalysisSession,
+        *,
+        phase: str = "semantic-check",
+        results: list[str] | None = None,
+    ) -> bool: ...
+
+
 class VerifiabilityAnalyzer:
     """Enforce ``@nothrow``, ``@noalloc``, ``@alloc(arena)``, and ``@must_close``."""
 
@@ -2509,20 +2735,36 @@ class VerifiabilityAnalyzer:
         self._borrowing_returns: set[str] = set()
         self._current_owner: str = ""
 
-    def analyze(self, program: ast.Program) -> None:
+    def analyze(self, program: ast.Program, runner: VerificationRunner | None = None) -> None:
         self._collect_must_close_classes(program)
         has_nothrow, has_noalloc, has_alloc_arena = self._has_effect_roots(program)
         if not (has_nothrow or has_noalloc or has_alloc_arena or self._must_close_classes):
             return
         self._index_callables(program)
-        if has_nothrow:
-            self._check_nothrow()
-        if has_noalloc:
-            self._check_alloc(arena_allowed=False)
-        if has_alloc_arena:
-            self._check_alloc(arena_allowed=True)
+        checks: list[Callable[[], None]] = []
+        if has_nothrow and self._nothrow_roots:
+            checks.append(self._check_nothrow)
+        if has_noalloc and self._noalloc_roots:
+            checks.append(partial(self._check_alloc, arena_allowed=False))
+        if has_alloc_arena and self._alloc_arena_roots:
+            checks.append(partial(self._check_alloc, arena_allowed=True))
         if self._must_close_classes:
-            self._check_must_close()
+            self._compute_consuming_params()
+            self._compute_borrowing_returns()
+            # Consecutive ranges preserve the relative order of diagnostics.
+            bodies = tuple(c for c in self.callables.values() if c.body is not None)
+            slices = min(max(1, runner.jobs) if runner else 1, len(bodies))
+            if slices:
+                width, extra = divmod(len(bodies), slices)
+                start = 0
+                for index in range(slices):
+                    end = start + width + (index < extra)
+                    checks.append(partial(self._check_must_close, bodies, start, end))
+                    start = end
+        if runner and len(checks) > 1 and runner.run(checks, self.session):
+            return
+        for check in checks:
+            check()
 
     def _collect_must_close_classes(self, program: ast.Program) -> None:
         for decl in program.declarations:
@@ -2764,20 +3006,7 @@ class VerifiabilityAnalyzer:
             self._add_edge(callable_, target, access)
 
     def _fixed_point(self, roots: set[str]) -> dict[str, RealtimeWitness]:
-        unsafe = {
-            key
-            for key, callable_ in self.callables.items()
-            if any(isinstance(ev, RealtimeEffect) for ev in callable_.events)
-        }
-        changed = True
-        while changed:
-            changed = False
-            for key, callable_ in self.callables.items():
-                if key in unsafe:
-                    continue
-                if any(isinstance(ev, RealtimeEdge) and ev.target in unsafe for ev in callable_.events):
-                    unsafe.add(key)
-                    changed = True
+        unsafe = _unsafe_callers(self.callables)
         summaries: dict[str, RealtimeWitness] = {}
         for key in self.callables:
             if key in unsafe and key in roots:
@@ -3151,12 +3380,9 @@ class VerifiabilityAnalyzer:
 
     # ---- @must_close ----
 
-    def _check_must_close(self) -> None:
-        self._compute_consuming_params()
-        self._compute_borrowing_returns()
-        for callable_ in self.callables.values():
-            if callable_.body is None:
-                continue
+    def _check_must_close(self, bodies: tuple[RealtimeCallable, ...], start: int, end: int) -> None:
+        for index in range(start, end):
+            callable_ = bodies[index]
             self._current_owner = self._owner_of(callable_)
             open_vars: dict[str, tuple[str, int, int]] = {}
             reported: set[tuple[str, int]] = set()

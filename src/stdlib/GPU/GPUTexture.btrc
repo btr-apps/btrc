@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Array;
 import Library.GPU.Driver;
+import Library.GPU.GPUBuffer;
 import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
 import Library.Media.Image;
@@ -50,6 +51,25 @@ const int GPU_TEXTURE_USE_ATOMIC = 32;
 /// if (GPUTextureFormats.bytesPerPixel(GPU_FORMAT_RGBA8_UNORM) != 4) { return 1; }
 /// ```
 class GPUTextureFormats {
+	/// Reject invalid regions before staging or calculating transfer sizes.
+	class void requireRegion(int x, int y, int width, int height, int limitW, int limitH, string operation) {
+		if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > limitW - width || y > limitH - height) {
+			throw f"GPU texture {operation} region ({x}, {y}) {width} x {height} lies outside the {limitW} x {limitH} texture";
+		}
+	}
+
+	/// A completed, tightly packed staging transfer. Preserve RGBA and RG
+	/// ordering and convert half samples using the same path for both APIs.
+	class void copyFloatTexels(GPUStagingBuffer staging, GPUTextureFormat format, Array<float> output, int offset) {
+		if (GPUTextureFormats.floatComponents(format) == 0) { throw "readbackFloats needs a float GPU texture format"; }
+		if (!GPUTextureFormats.isHalf(format)) { staging.copyFloats(output, offset); return; }
+		if (output == null || offset < 0 || offset > output.length ||
+			staging.byteCount() > (unsigned long long)(output.length - offset) * 2ULL) { throw "Invalid GPU half-float destination"; }
+		int count = (int)(staging.byteCount() / 2ULL);
+		unsigned short* halves = (unsigned short*)(void*)staging.bytes();
+		for (int i = 0; i < count; i++) { output.set(offset + i, GPUTextureFormats.halfToFloat(halves[i])); }
+	}
+
 	/// The driver's format: GPUTextureFormat keeps its historical order, so it
 	/// converts by name.
 	class uint32_t driverFormat(GPUTextureFormat format) {
@@ -301,7 +321,7 @@ class GPUTextureStorage {
 		self.requireOpen();
 		self.requireCopyable();
 		self.requireSlices(layer, slices);
-		if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > self.width - width || y > self.height - height) { throw f"GPU texture upload region ({x}, {y}) {width} x {height} lies outside the {self.width} x {self.height} texture"; }
+		GPUTextureFormats.requireRegion(x, y, width, height, self.width, self.height, "upload");
 		return GPUDriver.region(self._texture, x, y, layer, width, height, slices);
 	}
 
@@ -334,14 +354,22 @@ class GPUTextureStorage {
 	/// Copies whole slices back into a READBACK staging buffer of tightly
 	/// packed rows and returns it, filled. Blocks.
 	public GPUStagingBuffer readSlices(int layer, int slices, long timeoutMilliseconds) {
+		return self.readRegion(0, 0, self.width, self.height, layer, slices, timeoutMilliseconds);
+	}
+
+	private GPUStagingBuffer readRegion(int x, int y, int width, int height, int layer, int slices, long timeoutMilliseconds) {
 		self.requireOpen();
 		self.requireCopyable();
 		self.requireSlices(layer, slices);
 		if ((self.usage & GPU_TEXTURE_USE_COPY_SOURCE) == 0) { throw "GPU texture was not created with GPU_TEXTURE_USE_COPY_SOURCE"; }
-		unsigned long long rowBytes = (unsigned long long)self.width * (unsigned long long)GPUTextureFormats.bytesPerPixel(self.format);
-		var staging = self._device.driverAcquireReadback(rowBytes * (unsigned long long)self.height * (unsigned long long)slices);
+		GPUTextureFormats.requireRegion(x, y, width, height, self.width, self.height, "readback");
+		unsigned long long rowBytes = (unsigned long long)width * (unsigned long long)GPUTextureFormats.bytesPerPixel(self.format);
+		if (rowBytes == 0ULL || rowBytes > 4294967295ULL || rowBytes * (unsigned long long)height > 18446744073709551615ULL / (unsigned long long)slices) {
+			throw "GPU texture readback exceeds the staging layout";
+		}
+		var staging = self._device.driverAcquireReadback(rowBytes * (unsigned long long)height * (unsigned long long)slices);
 		try {
-			staging.receiveFromTexture(GPUDriver.region(self._texture, 0, 0, layer, self.width, self.height, slices), (unsigned int)rowBytes, (unsigned int)self.height, timeoutMilliseconds);
+			staging.receiveFromTexture(GPUDriver.region(self._texture, x, y, layer, width, height, slices), (unsigned int)rowBytes, (unsigned int)height, timeoutMilliseconds);
 		} catch (string failure) {
 			staging.close();
 			throw failure;
@@ -354,81 +382,93 @@ class GPUTextureStorage {
 
 	/// uploadBytes and uploadRegionBytes: Array bytes, rows `bytesPerRow`
 	/// apart, gathered straight into the device's upload ring.
-	public void uploadArrayBytes(Array<unsigned char> data, int x, int y, int layer, int width, int height, int slices, int bytesPerRow) {
-		int rowBytes = width * GPUTextureFormats.bytesPerPixel(self.format);
-		if (bytesPerRow < rowBytes) { throw f"GPU texture upload rows of {bytesPerRow} bytes are shorter than the {rowBytes} bytes of {width} texels"; }
-		long long needed = (long long)bytesPerRow * (long long)(height * slices - 1) + (long long)rowBytes;
-		if (needed > (long long)data.length) { throw f"GPU texture upload needs {needed} source bytes; the array holds {data.length}"; }
+	public void uploadArrayBytes(Array<unsigned char> data, int x, int y, int layer, int width, int height, int slices, int sourceStride, int sourceOffset = 0) {
 		BtrcGpuTextureRegion region = self.uploadRegion(x, y, layer, width, height, slices);
+		long long rowBytes = (long long)width * (long long)GPUTextureFormats.bytesPerPixel(self.format);
+		if ((long long)sourceStride < rowBytes) { throw f"GPU texture upload rows of {sourceStride} bytes are shorter than the {rowBytes} bytes of {width} texels"; }
+		long long needed = GPUBufferRanges.rowEnd(sourceOffset, sourceStride, rowBytes, (long long)height * (long long)slices);
+		if (needed > (long long)data.length) { throw f"GPU texture upload needs {needed} source bytes; the array holds {data.length}"; }
+		self.uploadArrayRows(data, region, sourceOffset, sourceStride, (int)rowBytes, height, slices, false);
+	}
+
+	/// An RGBA Image into a region of an eight-bit color texture; a BGRA
+	/// texture's channels are swapped on the way into the upload ring.
+	public void uploadImageRows(Image image, int x, int y, int layer, int sourceX = 0, int sourceY = 0, bool fillTexture = false) {
+		if (!GPUTextureFormats.isEightBitColor(self.format)) { throw "Uploading an Image needs an RGBA8 or BGRA8 GPU texture"; }
+		if (image == null || image.data == null || !Image.validDimensions(image.width, image.height)) { throw "GPU texture upload needs a valid RGBA image"; }
+		int width = fillTexture ? self.width : image.width;
+		int height = fillTexture ? self.height : image.height;
+		GPUTextureFormats.requireRegion(sourceX, sourceY, width, height, image.width, image.height, "source");
+		size_t stride = (size_t)image.width * (size_t)4;
+		unsigned char* source = image.data + (size_t)sourceY * stride + (size_t)sourceX * (size_t)4;
+		if (!GPUTextureFormats.isBGRA(self.format)) {
+			self.uploadRows(source, x, y, layer, width, height, 1, (unsigned long long)stride, (unsigned long long)stride * (unsigned long long)height);
+			return;
+		}
+		BtrcGpuTextureRegion region = self.uploadRegion(x, y, layer, width, height, 1);
 		BtrcGpuUploadSpan span;
 		BtrcGpuTexelLayout layout;
 		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
-		/* Core's Array exposes no storage address: its bytes are read one by one. */
-		int pitch = (int)layout.bytesPerRow;
-		int image = pitch * (int)layout.rowsPerImage;
-		for (int slice = 0; slice < slices; slice++) {
+		size_t pitch = (size_t)layout.bytesPerRow;
+		if (pitch == stride && width == image.width) {
+			btrc_gpu_swizzle_rb_u8(bytes, source, (size_t)width * (size_t)height);
+		} else {
 			for (int row = 0; row < height; row++) {
-				int from = (slice * height + row) * bytesPerRow;
-				int to = slice * image + row * pitch;
-				for (int column = 0; column < rowBytes; column++) { bytes[to + column] = data.iterGet(from + column); }
+				btrc_gpu_swizzle_rb_u8(bytes + (size_t)row * pitch, source + (size_t)row * stride, (size_t)width);
 			}
 		}
 		self.commitUpload(&region, &span, &layout);
 	}
 
-	/// An RGBA Image into a region of an eight-bit color texture; a BGRA
-	/// texture's channels are swapped on the way into the upload ring.
-	public void uploadImageRows(Image image, int x, int y, int layer) {
-		if (!GPUTextureFormats.isEightBitColor(self.format)) { throw "Uploading an Image needs an RGBA8 or BGRA8 GPU texture"; }
-		if (image == null || image.data == null || !Image.validDimensions(image.width, image.height)) { throw "GPU texture upload needs a valid RGBA image"; }
-		unsigned long long rowBytes = (unsigned long long)image.width * 4ULL;
-		if (!GPUTextureFormats.isBGRA(self.format)) {
-			self.uploadRows(image.data, x, y, layer, image.width, image.height, 1, rowBytes, rowBytes * (unsigned long long)image.height);
-			return;
+	/// Uploads one rectangular plane of unsigned 16-bit samples.
+	public void uploadUInt16Rows(Array<unsigned short> source, int sourceStride, int sourceOffset) {
+		if (self.format != GPU_FORMAT_R16_UINT) { throw "Unsigned 16-bit samples require an R16_UINT texture"; }
+		BtrcGpuTextureRegion region = self.uploadRegion(0, 0, 0, self.width, self.height, 1);
+		if (sourceStride == 0) { sourceStride = self.width; }
+		if (GPUBufferRanges.rowEnd(sourceOffset, sourceStride, self.width, self.height) > (long long)source.length) {
+			throw "Unsigned 16-bit texture upload exceeds the source";
 		}
-		BtrcGpuTextureRegion region = self.uploadRegion(x, y, layer, image.width, image.height, 1);
-		BtrcGpuUploadSpan span;
-		BtrcGpuTexelLayout layout;
-		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
-		size_t pitch = (size_t)layout.bytesPerRow;
-		if (pitch == (size_t)rowBytes) {
-			btrc_gpu_swizzle_rb_u8(bytes, image.data, (size_t)image.width * (size_t)image.height);
-		} else {
-			for (int row = 0; row < image.height; row++) {
-				unsigned char* to = bytes + (size_t)row * pitch;
-				unsigned char* from = image.data + (size_t)row * (size_t)rowBytes;
-				btrc_gpu_swizzle_rb_u8(to, from, (size_t)image.width);
-			}
-		}
-		self.commitUpload(&region, &span, &layout);
+		self.uploadArrayRows(source, region, sourceOffset, sourceStride, self.width, self.height, 1, false);
 	}
 
 	/// Floats, `components` per texel, into whole slices of a float texture;
 	/// half formats are converted with round-to-nearest-even on the way into
 	/// the upload ring.
-	public void uploadFloatSlices(Array<float> data, int layer, int slices) {
+	public void uploadFloatSlices(Array<float> data, int layer, int slices, int sourceStride = 0, int sourceOffset = 0) {
 		int components = GPUTextureFormats.floatComponents(self.format);
 		if (components == 0) { throw "uploadFloats needs a float GPU texture format"; }
-		long long needed = (long long)self.width * (long long)self.height * (long long)slices * (long long)components;
-		if ((long long)data.length < needed) { throw f"uploadFloats needs {needed} floats; the array holds {data.length}"; }
-		bool half = GPUTextureFormats.isHalf(self.format);
 		BtrcGpuTextureRegion region = self.uploadRegion(0, 0, layer, self.width, self.height, slices);
+		if (self.width > 2147483647 / components) { throw "GPU float row exceeds the size of an Array"; }
+		int rowValues = self.width * components;
+		if (sourceStride == 0) { sourceStride = rowValues; }
+		long long needed = GPUBufferRanges.rowEnd(sourceOffset, sourceStride, rowValues, (long long)self.height * (long long)slices);
+		if ((long long)data.length < needed) { throw f"uploadFloats needs {needed} floats; the array holds {data.length}"; }
+		self.uploadArrayRows(data, region, sourceOffset, sourceStride, rowValues, self.height, slices, GPUTextureFormats.isHalf(self.format));
+	}
+
+	// One reservation per upload. The driver pitch can differ from both
+	// the source stride and the width of the destination row.
+	private void uploadArrayRows<T>(Array<T> data, BtrcGpuTextureRegion region, int sourceOffset, int sourceStride, int rowValues, int height, int slices, bool half) {
 		BtrcGpuUploadSpan span;
 		BtrcGpuTexelLayout layout;
 		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
-		int rowValues = self.width * components;
-		for (int slice = 0; slice < slices; slice++) {
-			for (int row = 0; row < self.height; row++) {
-				unsigned char* to = bytes + ((size_t)slice * (size_t)layout.rowsPerImage + (size_t)row) * (size_t)layout.bytesPerRow;
-				int from = (slice * self.height + row) * rowValues;
-				if (half) {
-					unsigned short* halves = (unsigned short*)(void*)to;
-					for (int index = 0; index < rowValues; index++) { halves[index] = GPUTextureFormats.floatToHalf(data.iterGet(from + index)); }
-				} else {
-					float* floats = (float*)(void*)to;
-					for (int index = 0; index < rowValues; index++) { floats[index] = data.iterGet(from + index); }
+		try {
+			for (int slice = 0; slice < slices; slice++) {
+				for (int row = 0; row < height; row++) {
+					unsigned char* to = bytes + ((size_t)slice * (size_t)layout.rowsPerImage + (size_t)row) * (size_t)layout.bytesPerRow;
+					int from = sourceOffset + (slice * height + row) * sourceStride;
+					if (half) {
+						unsigned short* halves = (unsigned short*)(void*)to;
+						for (int index = 0; index < rowValues; index++) { halves[index] = GPUTextureFormats.floatToHalf((float)data.iterGet(from + index)); }
+					} else {
+						Span<unsigned char> target = Span(to, (size_t)rowValues * sizeof(T));
+						data.copyPackedScalarsTo(from, target);
+					}
 				}
 			}
+		} catch (string error) {
+			btrc_gpu_upload_cancel(self._device.driverDevice(), &span);
+			throw error;
 		}
 		self.commitUpload(&region, &span, &layout);
 	}
@@ -441,7 +481,8 @@ class GPUTextureStorage {
 		try {
 			unsigned char* bytes = staging.bytes();
 			Array<unsigned char> result = Array((int)total);
-			for (int index = 0; index < (int)total; index++) { result.set(index, bytes[index]); }
+			Span<const unsigned char> src = Span((const unsigned char*)bytes, (size_t)total);
+			result.copyPackedScalars(0, src);
 			return result;
 		} finally {
 			self._device.driverReleaseReadback(staging);
@@ -450,20 +491,19 @@ class GPUTextureStorage {
 
 	/// Reads texels and decodes their components into single-precision host values.
 	public Array<float> readbackFloatSlices(int layer, int slices, long timeoutMilliseconds) {
+		return self.readbackFloatRegion(0, 0, self.width, self.height, layer, slices, timeoutMilliseconds);
+	}
+
+	public Array<float> readbackFloatRegion(int x, int y, int width, int height, int layer, int slices, long timeoutMilliseconds) {
 		int components = GPUTextureFormats.floatComponents(self.format);
 		if (components == 0) { throw "readbackFloats needs a float GPU texture format"; }
-		long long count = (long long)self.width * (long long)self.height * (long long)slices * (long long)components;
-		if (count > 2147483647LL) { throw "GPU texture readback exceeds the size of an Array"; }
-		var staging = self.readSlices(layer, slices, timeoutMilliseconds);
+		self.requireSlices(layer, slices);
+		GPUTextureFormats.requireRegion(x, y, width, height, self.width, self.height, "readback");
+		if (width > 2147483647 / components / height / slices) { throw "GPU texture readback exceeds the size of an Array"; }
+		var staging = self.readRegion(x, y, width, height, layer, slices, timeoutMilliseconds);
 		try {
-			Array<float> result = Array((int)count);
-			if (GPUTextureFormats.isHalf(self.format)) {
-				unsigned short* halves = (unsigned short*)(void*)staging.bytes();
-				for (int index = 0; index < (int)count; index++) { result.set(index, GPUTextureFormats.halfToFloat(halves[index])); }
-			} else {
-				float* floats = (float*)(void*)staging.bytes();
-				for (int index = 0; index < (int)count; index++) { result.set(index, floats[index]); }
-			}
+			Array<float> result = Array(width * height * slices * components);
+			GPUTextureFormats.copyFloatTexels(staging, self.format, result, 0);
 			return result;
 		} finally {
 			self._device.driverReleaseReadback(staging);
@@ -571,16 +611,22 @@ class GPUTexture2D {
 	/// For Library.GPU: the usage the texture was created with.
 	public int driverUsage() { self._storage.requireOpen(); return self._storage.usage; }
 
-	/// `bytesPerRow` apart, the whole texture.
-	public void uploadBytes(Array<unsigned char> data, int bytesPerRow) {
+	/// Fills the texture from rows starting at a byte offset in the source.
+	public void uploadBytes(Array<unsigned char> data, int bytesPerRow, int sourceOffsetBytes = 0) {
 		self._storage.requireOpen();
-		self._storage.uploadArrayBytes(data, 0, 0, 0, self._storage.width, self._storage.height, 1, bytesPerRow);
+		self._storage.uploadArrayBytes(data, 0, 0, 0, self._storage.width, self._storage.height, 1, bytesPerRow, sourceOffsetBytes);
 	}
 
-	/// Copies host rows into a rectangular destination region. Coordinates are measured in texels.
-	public void uploadRegionBytes(Array<unsigned char> data, int dstX, int dstY, int width, int height, int srcBytesPerRow) {
+	/// Copies host rows into a destination region. The destination counts texels.
+	public void uploadRegionBytes(Array<unsigned char> data, int dstX, int dstY, int width, int height, int srcBytesPerRow, int sourceOffsetBytes = 0) {
 		self._storage.requireOpen();
-		self._storage.uploadArrayBytes(data, dstX, dstY, 0, width, height, 1, srcBytesPerRow);
+		self._storage.uploadArrayBytes(data, dstX, dstY, 0, width, height, 1, srcBytesPerRow, sourceOffsetBytes);
+	}
+
+	/// Fills the texture from a window in the original image without a cropped copy.
+	public void uploadImageWindow(Image image, int sourceX, int sourceY) {
+		self._storage.requireOpen();
+		self._storage.uploadImageRows(image, 0, 0, 0, sourceX, sourceY, true);
 	}
 
 	/// The image must have the texture's size.
@@ -596,10 +642,18 @@ class GPUTexture2D {
 		self._storage.uploadImageRows(image, dstX, dstY, 0);
 	}
 
-	/// Converts floating-point component data to the texture format and uploads it.
-	public void uploadFloats(Array<float> data) {
+	/// Fills an R16_UINT texture from unsigned samples. Count both stride
+	/// and offset in samples. Zero stride selects tightly packed rows.
+	public void uploadUInt16(Array<unsigned short> source, int sourceStride = 0, int sourceOffset = 0) {
 		self._storage.requireOpen();
-		self._storage.uploadFloatSlices(data, 0, 1);
+		self._storage.uploadUInt16Rows(source, sourceStride, sourceOffset);
+	}
+
+	/// Fills the texture from float components. The stride and offset count
+	/// floats, including all channels. Zero stride selects tightly packed rows.
+	public void uploadFloats(Array<float> data, int sourceStride = 0, int sourceOffset = 0) {
+		self._storage.requireOpen();
+		self._storage.uploadFloatSlices(data, 0, 1, sourceStride, sourceOffset);
 	}
 
 	/// Fills every level below the first from it, recorded into the batch.
@@ -610,6 +664,13 @@ class GPUTexture2D {
 
 	/// Reads texels into a new array of single-precision components.
 	public Array<float> readbackFloats(long timeoutMilliseconds = 30000) { return self._storage.readbackFloatSlices(0, 1, timeoutMilliseconds); }
+
+	/// Read just this mip-zero rectangle into tightly packed row-major
+	/// floats. Coordinates are in texels. Call from a worker.
+	@blocking(gpuWait)
+	public Array<float> readbackRegionFloats(int x, int y, int width, int height, long timeoutMilliseconds = 30000) {
+		return self._storage.readbackFloatRegion(x, y, width, height, 0, 1, timeoutMilliseconds);
+	}
 
 	/// Copies an 8-bit color slice to a new host image.
 	public Image readbackImage(long timeoutMilliseconds = 30000) { return self._storage.readbackImageSlice(0, timeoutMilliseconds); }

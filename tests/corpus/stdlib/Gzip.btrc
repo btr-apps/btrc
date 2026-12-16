@@ -6,7 +6,25 @@ int main() {
 	if (source == null) { throw "Invalid gzip fixture"; }
 	var decoded = Gzip.decode(source, 11);
 	if (decoded.toString() != "hello world") { throw "Wrong gzip data"; }
-	if (CRC32().crc(decoded, 0, decoded.length) != 0x0d4a1185u) { throw "Wrong CRC-32"; }
+	var crc = CRC32();
+	if (GzipCRC32().crc(decoded, 0, decoded.length) != 0x0d4a1185u) { throw "Wrong gzip CRC-32"; }
+	for (int split = 0; split <= decoded.length; split++) {
+		unsigned int head = crc.crc(decoded, 0, split);
+		if (crc.update(head, decoded, split, split) != head) { throw "Empty range changed CRC-32"; }
+		if (crc.update(head, decoded, split, decoded.length) != 0x0d4a1185u) { throw "Wrong split CRC-32"; }
+	}
+	// Cover all input bytes on an unaligned view, including joins
+	// inside the eight-byte loop and both tails.
+	var bytes = Bytes.zeros(258);
+	for (int i = 0; i < 256; i++) { bytes.set(i + 1, i); }
+	for (int split = 1; split <= 257; split++) {
+		uint prefix = crc.update(0u, bytes, 1, split);
+		var rest = bytes.asConstSpan().slice((size_t)split, (size_t)(257 - split));
+		if (crc.updateSpan(prefix, rest) != 0x29058c73u) { throw "Incorrect unaligned CRC-32"; }
+	}
+	bool invalid = false;
+	try { crc.update(0u, decoded, 0, decoded.length + 1); } catch (string error) { invalid = error == "Invalid CRC-32 input range"; }
+	if (!invalid) { throw "Invalid range was accepted"; }
 	for (int i = 0; i < 6; i++) {
 		var input = source.slice(0, source.length);
 		if (i == 0) { input.set(28, input.get(28) ^ 1); }

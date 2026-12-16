@@ -1,0 +1,24 @@
+//! Host Audio Unit v2 components in the isolated processor worker.
+//! Enumeration only copies component metadata. Opening an instance runs
+//! plug-in code, so keep it off the device callback and the UI thread.
+
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.HostedAudioPlugin;
+
+import ./AudioUnitDescriptor.btrc;
+
+class AudioUnitLibrary {
+	/// Return effects and instruments installed on this system. Platforms
+	/// without a component manager return an empty collection.
+	class Vector<AudioUnitDescriptor> scan() {
+		return AudioUnitProvider.scan();
+	}
+}
+
+class AudioUnitInstance {
+	/// Open a stereo effect or instrument. Stop the exchange before closing
+	/// its instance. Command calls must hold the exchange control lease.
+	class IHostedAudioPlugin open(string id, int sampleRate, int maxBlockFrames) {
+		return AudioUnitProvider.open(id, sampleRate, maxBlockFrames);
+	}
+}

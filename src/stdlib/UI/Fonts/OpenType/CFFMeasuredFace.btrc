@@ -8,11 +8,9 @@ import ./OpenTypeData.btrc;
 import ./OpenTypeHorizontalMetrics.btrc;
 import ./OpenTypeLineMetrics.btrc;
 import ./SFNTDirectory.btrc;
-import ./WOFF2Font.btrc;
-import ./WOFFFont.btrc;
 
 /* First-party CFF1 and CFF2 OpenType reader and rasterizer supporting
- * standalone OTF, OTC collections, WOFF and WOFF2 containers. A variable
+ * standalone OTF and OTC collections. A variable
  * CFF2 font is drawn at `weight` on its wght axis, its other axes at their
  * defaults; a weight of 0 draws its default instance. Advances stay those
  * of the default instance (HVAR is not applied). */
@@ -29,12 +27,8 @@ class CFFMeasuredFace implements IFontFace {
 		self.gate.init(0u);
 		if (pixels < 1 || pixels > 65535) { throw "Invalid CFF pixel size"; }
 		self.pixels = pixels;
-		unsigned int format = bytes.length >= 4 ? bytes.readU32BE(0) : 0U;
-		Bytes sfnt = bytes;
-		if (format == 0x774f4632U) { sfnt = WOFF2Font().unpack(bytes); }
-		else if (format == 0x774f4646U) { sfnt = WOFFFont().unpack(bytes); }
-		var data = OpenTypeData(sfnt);
-		int offset = faceOffset == 0 ? SFNTDirectory.firstFaceOffset(data) : faceOffset;
+		var data = OpenTypeData(bytes);
+		int offset = faceOffset == 0 ? SFNTDirectory.faceOffset(data) : faceOffset;
 		var dir = SFNTDirectory(data, offset, true);
 		var head = dir.required(0x68656164LL, 54);
 		int units = data.u16(head.offset + 18);

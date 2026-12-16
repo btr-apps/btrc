@@ -5,6 +5,7 @@
 import Library.Testing.Expect;
 import Library.System.Concurrency.NativeWorker;
 import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.ThreadId;
 import Library.System.Concurrency.WakeSignal;
 
 /* job_fault_* and ThreadFault come from NativeThreadFaultControl.h,
@@ -115,6 +116,233 @@ void failSchedulerJoin(TaskScheduler scheduler, int call) {
 	Expect.isTrue(job_fault_disposals() == 0);
 }
 
+/* Hold a worker across cancel so its result arrives late. A slot number
+ * reused by a new request must not make the retired result current. */
+void completionGeneration(bool shared) {
+	job_fault_reset();
+	var gate = JoinGate();
+	var scheduler = TaskScheduler(1, 0, 2, 1, shared);
+	int client = scheduler.addClient(HeldTask(gate));
+	int original = scheduler.generation(client);
+	int running = scheduler.submit(client, TASK_VISIBLE, 0.0, 1LL, 0);
+	int pending = scheduler.submit(client, TASK_VISIBLE, 1.0, 2LL, 0);
+	Expect.isTrue(scheduler.pump() == 1 && gate.entered.parkFor(0, 5000));
+	int current = scheduler.cancel(client);
+	scheduler.pump();
+	var dropped = scheduler.poll(client);
+	Expect.isTrue(dropped.task == pending && !dropped.ran && dropped.generation == original);
+	gate.resume.notify();
+	scheduler.waitForCompletion(5000);
+	scheduler.pump();
+	var late = scheduler.poll(client);
+	Expect.isTrue(late.task == running && late.ran && late.result == 0);
+	int next = scheduler.submit(client, TASK_VISIBLE, 0.0, 3LL, 0);
+	Expect.isTrue(next == running && scheduler.taskGeneration(next) == current);
+	Expect.isTrue(late.generation == original && late.generation != current);
+	var empty = scheduler.poll(client);
+	Expect.isTrue(empty.task < 0 && empty.generation == -1);
+	scheduler.close();
+	gate.entered.close();
+	gate.resume.close();
+	job_fault_reset();
+}
+
+// Hold one client at its limit while the other uses the same priority.
+// A new arrival must wake a heap that contained only capped requests.
+void limitedClient() {
+	job_fault_reset();
+	var first = JoinGate();
+	var second = JoinGate();
+	var scheduler = TaskScheduler(2, 1, 8, 1, true);
+	int photos = scheduler.addClient(HeldTask(first), 1);
+	int other = scheduler.addClient(HeldTask(second));
+	int active = scheduler.submit(photos, TASK_VISIBLE, 0.0, 1LL, 0);
+	int queued = scheduler.submit(photos, TASK_VISIBLE, 1.0, 2LL, 0);
+	int disk = scheduler.submit(photos, TASK_VISIBLE, 0.0, 3LL, 0, TASK_IO);
+	Expect.isTrue(scheduler.pump() == 1 && first.entered.parkFor(0, 5000));
+	Expect.isTrue(scheduler.isPending(queued) && scheduler.isPending(disk));
+	Expect.isTrue(scheduler.pump() == 0);
+	int neighbor = scheduler.submit(other, TASK_VISIBLE, 2.0, 4LL, 0);
+	Expect.isTrue(scheduler.pump() == 1 && second.entered.parkFor(0, 5000));
+	Expect.isTrue(scheduler.isPending(queued) && scheduler.isPending(disk));
+	Expect.isTrue(scheduler.cancelTask(queued));
+	var skipped = scheduler.poll(photos);
+	Expect.isTrue(!skipped.ran && skipped.task == queued);
+	first.resume.notify();
+	scheduler.waitForCompletion(5000);
+	Expect.isTrue(scheduler.pump() == 1);
+	Expect.isTrue(scheduler.poll(photos).task == active);
+	scheduler.waitForCompletion(5000);
+	scheduler.pump();
+	var last = scheduler.poll(photos);
+	Expect.isTrue(last.task == disk && last.ran && last.result == 0);
+	scheduler.removeClient(photos);
+	second.resume.notify();
+	scheduler.waitForCompletion(5000);
+	scheduler.pump();
+	Expect.isTrue(scheduler.poll(other).task == neighbor && scheduler.freeTasks == 8);
+	scheduler.close();
+	first.entered.close();
+	first.resume.close();
+	second.entered.close();
+	second.resume.close();
+	job_fault_reset();
+}
+
+class SlotEcho implements ITaskHandler {
+	public SlotEcho() {}
+	public int runTask(long long subject, int argument, int worker) { return worker; }
+}
+
+class HeldWake implements ITaskCompletionSignal {
+	private JoinGate _gate;
+	public HeldWake(JoinGate gate) { self._gate = gate; }
+	public void completionReady() {
+		self._gate.entered.notify();
+		self._gate.resume.parkFor(0, 10000);
+		self._gate.finished.fetchAdd(1, MemoryOrder.RELEASE);
+	}
+}
+
+// A frame-driven client owns the only worker. Releasing it must start
+// queued event work without any owner pump, including during UI shutdown.
+void eventClientRetirement() {
+	job_fault_reset();
+	var busy = JoinGate();
+	var notifying = JoinGate();
+	var scheduler = TaskScheduler(1, 0, 4, 1, true);
+	int other = scheduler.addClient(HeldTask(busy));
+	var handler = SlotEcho();
+	int client = scheduler.addClient(handler, 1, false, HeldWake(notifying));
+	scheduler.submit(other, TASK_VISIBLE, 0.0, 1LL, 0);
+	Expect.isTrue(scheduler.pump() == 1 && busy.entered.parkFor(0, 5000));
+	Expect.isTrue(scheduler.tryPost(client, TASK_INTERACTIVE, 0.0, 2LL, 17) == TASK_POST_QUEUED);
+	busy.resume.notify();
+	Expect.isTrue(notifying.entered.parkFor(0, 5000), "completion wakes without a frame");
+	var result = scheduler.tryCollect(client);
+	Expect.isTrue(result.task >= 0 && result.ran && result.argument == 17);
+	Expect.isTrue(!scheduler.tryDetach(client, handler), "publishing still holds the signal");
+	notifying.resume.notify();
+	scheduler.removeClient(other);
+	scheduler.removeClient(client);
+	Expect.isTrue(notifying.finished.load(MemoryOrder.ACQUIRE) == 1);
+	scheduler.close();
+	busy.entered.close();
+	busy.resume.close();
+	notifying.entered.close();
+	notifying.resume.close();
+	job_fault_reset();
+}
+
+class ScopedHandle implements ITaskWorkerResource {
+	private ThreadId _owner;
+	private JoinGate _released;
+
+	public ScopedHandle(JoinGate released) {
+		self._owner = ThreadId.current();
+		self._released = released;
+	}
+
+	public void close() {
+		self._released.finished.fetchAdd(self._owner.isCurrent() ? 1 : -1, MemoryOrder.RELEASE);
+		self._released.entered.notify();
+	}
+}
+
+class ScopedTask implements ITaskHandler {
+	private TaskWorkerScope _scope;
+	private JoinGate _busy;
+	private JoinGate _released;
+
+	public ScopedTask(TaskWorkerScope scope, JoinGate busy, JoinGate released) {
+		self._scope = scope;
+		self._busy = busy;
+		self._released = released;
+	}
+
+	public int runTask(long long subject, int argument, int worker) {
+		if (worker != 0) { return -1; }
+		if (argument == 0) {
+			if (self._scope.current() != null || !self._scope.bind(ScopedHandle(self._released))) { return -2; }
+		} else {
+			if ((ScopedHandle?)self._scope.current() == null) { return -3; }
+			self._busy.entered.notify();
+			if (!self._busy.resume.parkFor(0, 5000)) { return -4; }
+		}
+		return 0;
+	}
+}
+
+// One compact slot migrates from CPU to I/O. Both lanes must find their
+// own handle again. Retirement interrupts neither a task nor its caller.
+void scopedResources() {
+	job_fault_reset();
+	var scheduler = TaskScheduler(1, 1, 4, 1, true);
+	var scope = TaskWorkerScope(scheduler);
+	var released = JoinGate();
+	var busy = JoinGate();
+	var handler = ScopedTask(scope, busy, released);
+	int client = scheduler.addClient(handler, 1, true);
+	Expect.isTrue(scope.current() == null);
+	for (int step = 0; step < 3; step++) {
+		var lane = step == 1 ? TASK_IO : TASK_CPU;
+		Expect.isTrue(scheduler.submit(client, TASK_VISIBLE, 0.0, 0LL, step / 2, lane) >= 0);
+		scheduler.pump();
+		if (step == 2) {
+			Expect.isTrue(busy.entered.parkFor(0, 5000));
+			scope.close();
+			scope.close();
+			Expect.isTrue(released.entered.parkFor(0, 5000));
+			Expect.isTrue(released.finished.load(MemoryOrder.ACQUIRE) == 1);
+			busy.resume.notify();
+		}
+		scheduler.waitForCompletion(5000);
+		scheduler.pump();
+		var done = scheduler.poll(client);
+		Expect.isTrue(done.ran && done.result == 0);
+	}
+	scheduler.close();
+	Expect.isTrue(released.finished.load(MemoryOrder.ACQUIRE) == 2);
+	busy.entered.close();
+	busy.resume.close();
+	released.entered.close();
+	released.resume.close();
+	job_fault_reset();
+}
+
+void compactDecodeSlots() {
+	// Both physical I/O workers have indexes outside the two-slot pool.
+	// Completion order is unconstrained. Each pair must own distinct slots.
+	var scheduler = TaskScheduler(2, 2, 4, 1, true);
+	int client = scheduler.addClient(SlotEcho(), 2, true);
+	for (int round = 0; round < 3; round++) {
+		for (int job = 0; job < 2; job++) {
+			Expect.isTrue(scheduler.submit(client, TASK_VISIBLE, 0.0, (long long)job, 0, TASK_IO) >= 0);
+		}
+		Expect.isTrue(scheduler.pump() == 2);
+		int mask = 0;
+		for (int job = 0; job < 2; job++) {
+			var done = scheduler.poll(client);
+			if (done.task < 0) {
+				scheduler.waitForCompletion(5000);
+				scheduler.pump();
+				done = scheduler.poll(client);
+			}
+			Expect.isTrue(done.ran && done.result >= 0 && done.result < 2);
+			mask |= 1 << done.result;
+		}
+		Expect.isTrue(mask == 3);
+	}
+	scheduler.removeClient(client);
+	int physical = scheduler.addClient(SlotEcho());
+	Expect.isTrue(physical == client && scheduler.submit(physical, TASK_NEAR, 0.0, 0LL, 0, TASK_IO) >= 0);
+	scheduler.pump();
+	scheduler.waitForCompletion(5000);
+	scheduler.pump();
+	Expect.isTrue(scheduler.poll(physical).result >= 2);
+	scheduler.close();
+}
+
 void schedulerRetry(bool shared) {
 	job_fault_reset();
 	var gate = JoinGate();
@@ -172,6 +400,12 @@ int main() {
 	runsOnce(0, true, true);
 	createFailure();
 	joinRetry();
+	completionGeneration(false);
+	completionGeneration(true);
+	limitedClient();
+	eventClientRetirement();
+	scopedResources();
+	compactDecodeSlots();
 	schedulerRetry(false);
 	schedulerRetry(true);
 	partialSchedulerStartup();

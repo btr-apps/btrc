@@ -1,0 +1,72 @@
+//! AppKit fixture for shutdown of one mounted Metal child in a test process.
+
+import Library.Interop.Callback;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.MacOS.MacOSGPUSurface;
+import Library.UI.Native.MacOS.MacOSGPUView;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSWindow;
+import Library.UI.Native.MacOS.MetalLayer;
+
+/// Observes a real GPU child without changing any other view in the process.
+/// A failed shutdown keeps its native objects alive. Run that case in an
+/// isolated subprocess and exit without releasing the failed owner.
+class WindowCleanupProbe {
+	private IMacOSWindow _window;
+	private IMacOSGPUView _gpu;
+	private NSView _view;
+	private CAMetalLayer _original;
+	private CAMetalLayer _expected;
+
+	/// Binds this fixture to a particular mounted child, including SceneView.view().
+	public WindowCleanupProbe(IWindow window, IView child) {
+		var owner = (IMacOSWindow?)window;
+		var gpu = (IMacOSGPUView?)child;
+		if (owner == null || gpu == null) { throw "Window cleanup requires an AppKit window and GPU child"; }
+		var root = owner.nativeWindow().contentView();
+		var view = gpu.captureSurface().nativeView();
+		if (root == null || view.superview() == null || !view.isDescendantOf(root)) { throw "GPU child is not mounted in this window"; }
+		var layer = (CAMetalLayer?)view.layer();
+		if (layer == null) { throw "GPU child has no Metal layer"; }
+		self._window = owner;
+		self._gpu = gpu;
+		self._view = view;
+		self._original = layer;
+		self._expected = layer;
+	}
+
+	/// Sends the native close before the toolkit has initiated owner cleanup.
+	public void closeNative() { self._window.nativeWindow().close(); }
+
+	/// Gives another layer ownership of the native view before closing it.
+	public void displaceLayer() {
+		if (!self._gpu.isOpen() || (CAMetalLayer?)self._view.layer() != self._original) { throw "GPU layer is no longer available"; }
+		var layer = CAMetalLayer.layer();
+		if (layer == null || layer == self._original) { throw "Cannot allocate a replacement Metal layer"; }
+		self._view.setLayer(layer);
+		if ((CAMetalLayer?)self._view.layer() != layer) { throw "AppKit did not install the replacement layer"; }
+		self._expected = layer;
+	}
+
+	/// A refusal must originate at layer teardown and leave the layer intact.
+	public bool failedSafely() {
+		return self._gpu.pollClose() == CALLBACK_CANCELLATION_FAILED &&
+			self._gpu.error() == MacOSGPUSurface.displacedLayerError() &&
+			(CAMetalLayer?)self._view.layer() == self._expected;
+	}
+
+	/// Remove the cause after the first refusal. A retry would now clear the
+	/// original layer, so failedSafely() distinguishes a sticky failure from a retry.
+	public void restoreLayer() {
+		if (self._expected == self._original || !self.failedSafely()) { throw "Cannot restore an unverified layer"; }
+		self._view.setLayer(self._original);
+		self._expected = self._original;
+	}
+
+	/// Successful shutdown must retire the original layer and detach the child.
+	public bool released() {
+		return self._gpu.pollClose() == CALLBACK_CANCELLATION_COMPLETE &&
+			self._view.superview() == null && (CAMetalLayer?)self._view.layer() != self._original;
+	}
+}

@@ -11,6 +11,10 @@ import ../../lowering/ControlFlow.btrc;
 import ../../Model.btrc;
 import ./Effects.btrc;
 
+interface IGuardVerification {
+	@blocking(io, spawn) bool verifyGuards(ErrorGuardPruner pruner, Vector<IRFunction> functions);
+}
+
 /* Apply the deletion rules to one module and its native units. */
 class ErrorGuardPruner {
 	private IRModule module;
@@ -25,13 +29,13 @@ class ErrorGuardPruner {
 
 	/* Delete dead error structure from every function, then the forwarder
 	 * thunks, record each function's solved effect, and verify the result. */
-	public void prune(Vector<ErrorFunctionFlow> flows) {
+	public void prune(Vector<ErrorFunctionFlow> flows, IGuardVerification? checks = null) {
 		for flow in flows {
 			if (flow.hasErrorStructure()) { self.pruneFunction(flow); }
 		}
 		self.deleteForwarderThunks(flows);
 		self.recordEffects();
-		self.verify();
+		self.verify(checks);
 	}
 
 	private Vector<IRModule> units() {
@@ -793,13 +797,20 @@ class ErrorGuardPruner {
 	}
 
 	/* Check the error-return protocol on the pruned module (section 4.5). */
-	public void verify() {
+	public void verify(IGuardVerification? checks = null) {
+		Vector<IRFunction> functions = self.analysis.functions(self.module);
+		if (checks != null && checks.verifyGuards(self, functions)) { return; }
+		self.verifyFunctions(functions, 0, 1);
+	}
+
+	/* The inherited module is read-only. The flow reader's scratch maps and
+	 * the observer cache are private to the process doing the verification. */
+	public void verifyFunctions(Vector<IRFunction> functions, int first, int stride) {
 		int c11Count = self.module.functions.length;
-		int index = 0;
 		Map<string, bool>? cachedObservers = null;
-		for owner in self.analysis.functions(self.module) {
+		for (int index = first; index < functions.length; index += stride) {
+			IRFunction owner = functions.get(index);
 			bool c11 = index < c11Count;
-			index = index + 1;
 			/* Reading the flow again pairs every unwind with its guard. */
 			ErrorFunctionFlow flow = self.analysis.flowOf(owner);
 			IRNode? body = owner.body;

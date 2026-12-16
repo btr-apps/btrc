@@ -1,0 +1,43 @@
+import Library.Core.Bytes;
+import Library.Core.Bytes.BitPattern;
+import Library.Core.Collections.Array;
+import Library.System.FileSystem;
+import Library.System.FileSystem.MappedFile;
+import Library.Testing;
+
+int main() {
+	var tmp = TestDir("mapped-columns-");
+	string path = PathTools.join(tmp.path, "columns");
+	var bytes = Bytes();
+	bytes.append(99);
+	bytes.appendU32LE(0x80000000u);
+	bytes.appendU32LE(0x7fc12345u);
+	bytes.appendU64LE(0xffffffffffffffffULL);
+	bytes.appendU64LE(0x8000000000000000ULL);
+	Expect.isTrue(FileSystem.writeBytes(path, bytes));
+	var file = MappedFile.openReadOnly(path);
+	try {
+		var ints = new Array<int>(3);
+		ints.set(2, 99);
+		file.copyToIntArray(1LL, ints, 2);
+		Expect.isTrue(BitPattern32.fromSignedInteger(ints.get(0)) == 0x80000000u);
+		Expect.intEq(ints.get(2), 99);
+		var floats = new Array<float>(2);
+		file.copyToFloatArray(1LL, floats, 2);
+		Expect.isTrue(BitPattern32.fromFloatingPoint(floats.get(0)) == 0x80000000u);
+		Expect.isTrue(BitPattern32.fromFloatingPoint(floats.get(1)) == 0x7fc12345u);
+		var longs = new Array<long long>(2);
+		file.copyToLongArray(9LL, longs, 2);
+		Expect.intEq(longs.get(0), -1LL);
+		Expect.isTrue(BitPattern64.fromSignedInteger(longs.get(1)) == 0x8000000000000000ULL);
+		bool refused = false;
+		try { file.copyToLongArray(10LL, longs, 2); } catch (string failure) { refused = true; }
+		Expect.isTrue(refused && longs.get(0) == -1LL);
+		var big = Bytes.fromHex("01fffe");
+		if (big == null) { return 1; }
+		var shorts = new Array<short>(2);
+		shorts.copyPackedScalars(1, big.asConstSpan().slice((size_t)1, (size_t)2), true);
+		Expect.intEq(shorts.get(1), -2LL);
+	} finally { file.close(); }
+	return 0;
+}

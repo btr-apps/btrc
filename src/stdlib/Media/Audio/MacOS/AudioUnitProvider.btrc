@@ -1,0 +1,665 @@
+//! Audio Unit v2 runs in the isolated worker. A single control owner
+//! opens and closes the component. The worker handles one render call
+//! at a time using permanently allocated input, output and event storage.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Media.Audio.HostedAudioPlugin;
+import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.OwnedBuffer;
+
+import ../AudioUnitDescriptor.btrc;
+
+class AudioUnitProvider {
+	class string text(CFStringRef? source) {
+		if (source == null) { return ""; }
+		CFIndex capacity = CFStringGetMaximumSizeForEncoding(CFStringGetLength(source), kCFStringEncodingUTF8);
+		if (capacity <= 0 || capacity >= 2147483647) { return ""; }
+		OwnedBuffer<char> bytes = OwnedBuffer((size_t)capacity + (size_t)1);
+		if (!bytes.opened() || CFStringGetCString(source, bytes.borrow(), capacity + 1, kCFStringEncodingUTF8) == 0) { return ""; }
+		return Strings.copy(bytes.borrow());
+	}
+
+	private class string fourCC(uint value) {
+		char text[5];
+		for (int n = 0; n < 4; n++) {
+			int ascii = (int)((value >> (24 - n * 8)) & 255u);
+			if (ascii < 32 || ascii > 126) { return ""; }
+			text[n] = (char)ascii;
+		}
+		text[4] = 0;
+		return Strings.copy(text);
+	}
+
+	private class uint code(string id, int start) {
+		uint result = 0u;
+		for (int n = 0; n < 4; n++) {
+			int ascii = (int)id[start + n];
+			if (ascii < 32 || ascii > 126) { throw "Invalid Audio Unit component code"; }
+			result = (result << 8) | (uint)ascii;
+		}
+		return result;
+	}
+
+	private class void collect(Vector<AudioUnitDescriptor> results, uint kind, string category) {
+		AudioComponentDescription query = {kind, 0u, 0u, 0u, 0u};
+		var component = AudioComponentFindNext(null, &query);
+		while (component != null) {
+			AudioComponentDescription info = {};
+			if (AudioComponentGetDescription(component, &info) == 0) {
+				string typeCode = AudioUnitProvider.fourCC(info.componentType);
+				string subtype = AudioUnitProvider.fourCC(info.componentSubType);
+				string maker = AudioUnitProvider.fourCC(info.componentManufacturer);
+				string id = f"au:{typeCode}:{subtype}:{maker}";
+				if (id.length == 17) {
+					var copied = AudioComponentCopyName(component);
+					string name = copied.status == 0 ? AudioUnitProvider.text(copied.value) : "";
+					string vendor = "Apple";
+					int split = name.indexOf(": ");
+					if (split >= 0) {
+						vendor = name.substring(0, split);
+						name = name.substring(split + 2, name.length - split - 2);
+					}
+					if (name.isEmpty()) { name = "AudioUnit"; }
+					results.push(AudioUnitDescriptor(id, name, vendor, category));
+				}
+			}
+			component = AudioComponentFindNext(component, &query);
+		}
+	}
+
+	class Vector<AudioUnitDescriptor> scan() {
+		Vector<AudioUnitDescriptor> results = [];
+		AudioUnitProvider.collect(results, kAudioUnitType_Effect, "effect");
+		AudioUnitProvider.collect(results, kAudioUnitType_MusicDevice, "instrument");
+		return results;
+	}
+
+	class IHostedAudioPlugin open(string id, int sampleRate, int maxBlockFrames) {
+		if (sampleRate <= 0 || maxBlockFrames <= 0 || maxBlockFrames > 2147483647 / 4) {
+			throw "Invalid Audio Unit render format";
+		}
+		if (id.length != 17 || !id.startsWith("au:") || id[7] != ':' || id[12] != ':') {
+			throw "Invalid Audio Unit identifier";
+		}
+		uint kind = AudioUnitProvider.code(id, 3);
+		if (kind != kAudioUnitType_Effect && kind != kAudioUnitType_MusicDevice) { throw "Unsupported Audio Unit component type"; }
+		AudioComponentDescription query = {kind, AudioUnitProvider.code(id, 8), AudioUnitProvider.code(id, 13), 0u, 0u};
+		return MacOSHostedUnit.create(&query, sampleRate, maxBlockFrames);
+	}
+}
+
+struct HostedUnitControl {
+	uint id;
+	double minimum;
+	double maximum;
+	double current;
+};
+
+struct HostedUnitEvent {
+	float parameter;
+	uint status;
+	uint first;
+	uint second;
+	uint offset;
+};
+
+struct HostedUnitBlock {
+	// AudioBufferList has one trailing AudioBuffer. Reserve its second
+	// slot in the same allocation to describe the right-hand plane.
+	AudioBufferList buffers;
+	AudioBuffer second;
+	float* input[2];
+	float* output[2];
+	UInt32 available;
+	int capacity;
+	int rate;
+	double sampleTime;
+	double beats;
+	double bpm;
+	double timeline;
+	int numerator;
+	int denominator;
+	bool playing;
+	bool recording;
+	bool cycling;
+	bool changed;
+	bool resetClock;
+	int controls;
+	struct HostedUnitControl parameters[AUDIO_PIPELINE_MAX_PARAMS];
+	int pending;
+	struct HostedUnitEvent events[AUDIO_PIPELINE_MAX_EVENTS];
+};
+
+@noThrow
+OSStatus hostedUnitInput(void* context, AudioUnitRenderActionFlags* flags, const AudioTimeStamp* time,
+	UInt32 bus, UInt32 frames, AudioBufferList* buffers) {
+	var state = (struct HostedUnitBlock*)context;
+	if (state == null || buffers == null || bus != 0u || buffers->mNumberBuffers != 2u || frames > state->available) {
+		return kAudio_ParamError;
+	}
+	UInt32 start = 0u;
+	if (time != null && (time->mFlags & kAudioTimeStampSampleTimeValid) != 0u) {
+		double delta = time->mSampleTime - state->sampleTime;
+		if (!isfinite(delta) || delta < 0.0 || delta > (double)(state->available - frames)) { return kAudio_ParamError; }
+		start = (UInt32)delta;
+	}
+	UInt32 bytes = frames * (UInt32)sizeof(float);
+	var channels = &buffers->mBuffers[0];
+	for (int channel = 0; channel < 2; channel++) {
+		var plane = &channels[channel];
+		if (plane->mNumberChannels != 1u) { return kAudio_ParamError; }
+		float* source = state->input[channel] + start;
+		if (plane->mData == null) { plane->mData = source; }
+		else {
+			if (plane->mDataByteSize < bytes) { return kAudio_ParamError; }
+			if (plane->mData != source) { memcpy(plane->mData, source, (size_t)bytes); }
+		}
+		plane->mDataByteSize = bytes;
+	}
+	return 0;
+}
+
+@noThrow
+OSStatus hostedUnitBeat(void* context, Float64* beat, Float64* bpm) {
+	var state = (struct HostedUnitBlock*)context;
+	if (state == null || state->bpm <= 0.0) { return kAudio_ParamError; }
+	if (beat != null) { *beat = state->beats; }
+	if (bpm != null) { *bpm = state->bpm; }
+	return 0;
+}
+
+@noThrow
+OSStatus hostedUnitMeter(void* context, UInt32* untilBeat, Float32* numerator, UInt32* denominator, Float64* downbeat) {
+	var state = (struct HostedUnitBlock*)context;
+	if (state == null || state->bpm <= 0.0 || state->numerator <= 0 || state->denominator <= 0) { return kAudio_ParamError; }
+	double width = 4.0 * (double)state->numerator / (double)state->denominator;
+	if (numerator != null) { *numerator = (float)state->numerator; }
+	if (denominator != null) { *denominator = (uint)state->denominator; }
+	if (downbeat != null) { *downbeat = floor(state->beats / width) * width; }
+	if (untilBeat != null) {
+		double frames = (ceil(state->beats) - state->beats) * 60.0 * (double)state->rate / state->bpm;
+		if (!isfinite(frames) || frames > 4294967295.0) { return kAudio_ParamError; }
+		*untilBeat = (uint)(frames + 0.5);
+	}
+	return 0;
+}
+
+@noThrow
+OSStatus hostedUnitTimeline(void* context, Boolean* playing, Boolean* recording, Boolean* changed,
+	Float64* sample, Boolean* cycling, Float64* start, Float64* end) {
+	var state = (struct HostedUnitBlock*)context;
+	if (state == null) { return kAudio_ParamError; }
+	if (playing != null) { *playing = (Boolean)state->playing; }
+	if (recording != null) { *recording = (Boolean)state->recording; }
+	if (changed != null) { *changed = (Boolean)state->changed; }
+	if (sample != null) { *sample = state->timeline; }
+	if (cycling != null) { *cycling = (Boolean)state->cycling; }
+	// The exchange supplies the cycle flag but no loop range.
+	if (start != null) { *start = 0.0; }
+	if (end != null) { *end = 0.0; }
+	return 0;
+}
+
+@noThrow
+OSStatus hostedUnitTransport(void* context, Boolean* playing, Boolean* changed, Float64* sample,
+	Boolean* cycling, Float64* start, Float64* end) {
+	return hostedUnitTimeline(context, playing, null, changed, sample, cycling, start, end);
+}
+
+class AudioUnitMetadata {
+	private class string symbol(AudioUnitParameterUnit unit) {
+		if (unit == kAudioUnitParameterUnit_Hertz) { return "Hz"; }
+		if (unit == kAudioUnitParameterUnit_Decibels) { return "dB"; }
+		if (unit == kAudioUnitParameterUnit_Percent) { return "%"; }
+		if (unit == kAudioUnitParameterUnit_Seconds) { return "s"; }
+		if (unit == kAudioUnitParameterUnit_Milliseconds) { return "ms"; }
+		return "";
+	}
+
+	// Only retain fields present under the SDK flags. The imported
+	// property owns a returned +1 and takes a copy of every +0 reference.
+	class HostedAudioParameter? parameter(uint id, AudioUnitParameterInfoResult info) {
+		if (info.status != 0 || !info.sizeValid || !isfinite(info.minValue) || !isfinite(info.maxValue) ||
+			!isfinite(info.defaultValue) || info.minValue > info.defaultValue || info.defaultValue > info.maxValue) { return null; }
+		string name = AudioUnitProvider.text(info.cfNameString);
+		if (name.isEmpty()) { name = info.name; }
+		string unit = info.unit == kAudioUnitParameterUnit_CustomUnit ? AudioUnitProvider.text(info.unitName) : AudioUnitMetadata.symbol(info.unit);
+		return HostedAudioParameter.fromNative(id, name, unit, (double)info.minValue, (double)info.maxValue, (double)info.defaultValue);
+	}
+}
+
+const uint AUDIO_UNIT_STATE_TAG = 0x54535541u;
+const int AUDIO_UNIT_STATE_LIMIT = 16777216;
+
+class MacOSHostedUnit implements IHostedAudioPlugin {
+	private AudioComponentInstance? _unit;
+	private struct OwnedBufferStorage* _context = null;
+	private struct OwnedBufferStorage* _samples = null;
+	private struct HostedUnitBlock* _state = null;
+	private Vector<HostedAudioParameter> _parameters = [];
+	private bool _initialized = false;
+	private bool _instrument = false;
+	private bool _nativeState = false;
+	private int _latency = 0;
+
+	private MacOSHostedUnit(bool instrument) {
+		self._instrument = instrument;
+	}
+
+	class MacOSHostedUnit create(AudioComponentDescription* desc, int rate, int capacity) {
+		var component = AudioComponentFindNext(null, desc);
+		if (component == null) { throw "Audio Unit was not found"; }
+		var instance = MacOSHostedUnit(desc->componentType == kAudioUnitType_MusicDevice);
+		try {
+			var result = openHostedUnit(component);
+			instance._unit = result.value;
+			if (result.status != 0 || instance._unit == null) { throw "Cannot create Audio Unit instance"; }
+			instance.allocate(capacity);
+			if (!instance.activate(rate)) { throw "Cannot initialize stereo Audio Unit"; }
+			instance.discover();
+			return instance;
+		} catch (string reason) {
+			instance.close();
+			throw reason;
+		}
+	}
+
+	private void allocate(int frames) {
+		if (OwnedBuffers.tryOpen((size_t)1, sizeof(struct HostedUnitBlock), &self._context) != OWNED_BUFFER_OPENED ||
+			OwnedBuffers.tryOpen((size_t)frames * (size_t)4, sizeof(float), &self._samples) != OWNED_BUFFER_OPENED) {
+			throw "Cannot prepare Audio Unit buffers";
+		}
+		OwnedBuffers.prefault(self._context, sizeof(struct HostedUnitBlock));
+		OwnedBuffers.prefault(self._samples, sizeof(float));
+		var state = (struct HostedUnitBlock*)OwnedBuffers.borrow(self._context, sizeof(struct HostedUnitBlock));
+		self._state = state;
+		state->capacity = frames;
+		state->input[0] = (float*)OwnedBuffers.borrow(self._samples, sizeof(float));
+		state->input[1] = state->input[0] + frames;
+		state->output[0] = state->input[1] + frames;
+		state->output[1] = state->output[0] + frames;
+	}
+
+	private bool activate(int rate) {
+		var state = self._state;
+		AudioStreamBasicDescription format = {};
+		format.mSampleRate = (Float64)rate;
+		format.mFormatID = kAudioFormatLinearPCM;
+		format.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagsNativeEndian;
+		format.mFramesPerPacket = 1u;
+		format.mChannelsPerFrame = 2u;
+		format.mBitsPerChannel = 32u;
+		format.mBytesPerFrame = (UInt32)sizeof(float);
+		format.mBytesPerPacket = format.mBytesPerFrame;
+		UInt32 maximum = (UInt32)state->capacity;
+		if (setHostedUnitProperty(self._unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0u,
+			&maximum, (UInt32)sizeof(UInt32)) != 0) {
+			UInt32 size = (UInt32)sizeof(UInt32);
+			if (AudioUnitGetProperty(self._unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0u, &maximum, &size) != 0 ||
+				size != (UInt32)sizeof(UInt32) || maximum < (UInt32)state->capacity) { return false; }
+		}
+		if (setHostedUnitProperty(self._unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0u,
+			&format, (UInt32)sizeof(AudioStreamBasicDescription)) != 0) { return false; }
+		if (!self._instrument) {
+			if (setHostedUnitProperty(self._unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0u,
+				&format, (UInt32)sizeof(AudioStreamBasicDescription)) != 0) { return false; }
+			AURenderCallbackStruct input = {};
+			input.inputProc = hostedUnitInput;
+			input.inputProcRefCon = state;
+			if (setHostedUnitProperty(self._unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0u,
+				&input, (UInt32)sizeof(AURenderCallbackStruct)) != 0) { return false; }
+		}
+		// The transport property is optional. A plug-in may accept the
+		// stereo format and ignore host tempo and transport information.
+		HostCallbackInfo timing = {};
+		timing.hostUserData = state;
+		timing.beatAndTempoProc = hostedUnitBeat;
+		timing.musicalTimeLocationProc = hostedUnitMeter;
+		timing.transportStateProc = hostedUnitTransport;
+		timing.transportStateProc2 = hostedUnitTimeline;
+		setHostedUnitProperty(self._unit, kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global, 0u,
+			&timing, (UInt32)sizeof(HostCallbackInfo));
+		if (AudioUnitInitialize(self._unit) != 0) { return false; }
+		self._initialized = true;
+		state->rate = rate;
+		state->sampleTime = 0.0;
+		state->resetClock = true;
+		self.refreshLatency();
+		return true;
+	}
+
+	private void refreshLatency() {
+		Float64 seconds = 0.0;
+		UInt32 size = (UInt32)sizeof(Float64);
+		self._latency = 0;
+		if (AudioUnitGetProperty(self._unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0u, &seconds, &size) == 0 &&
+			size == (UInt32)sizeof(Float64) && isfinite(seconds) && seconds > 0.0) {
+			double frames = seconds * (double)self._state->rate;
+			if (frames <= 2147483647.0) { self._latency = (int)(frames + 0.5); }
+		}
+	}
+
+	private void discover() {
+		UInt32 bytes = 0u;
+		self._nativeState = AudioUnitGetPropertyInfo(self._unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0u,
+			&bytes, null) == 0 && bytes == (UInt32)sizeof(void*);
+		if (AudioUnitGetPropertyInfo(self._unit, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0u,
+			&bytes, null) != 0 || bytes == 0u) { return; }
+		UInt32 stride = (UInt32)sizeof(AudioUnitParameterID);
+		if (bytes % stride != 0u) { throw "Invalid Audio Unit parameter list size"; }
+		OwnedBuffer<AudioUnitParameterID> ids = OwnedBuffer((size_t)(bytes / stride));
+		if (!ids.opened()) { throw "Cannot allocate Audio Unit parameter list"; }
+		var list = ids.borrow();
+		UInt32 received = bytes;
+		if (AudioUnitGetProperty(self._unit, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0u,
+			list, &received) != 0 || received > bytes || received % stride != 0u) { throw "Cannot read Audio Unit parameter list"; }
+		var state = self._state;
+		for (UInt32 i = 0u; i < received / stride && state->controls < AUDIO_PIPELINE_MAX_PARAMS; i++) {
+			uint id = list[i];
+			if (id == 0xffffffffu) { continue; }
+			var info = readAudioUnitParameterInfo(self._unit, kAudioUnitScope_Global, id);
+			var parameter = AudioUnitMetadata.parameter(id, info);
+			if (parameter == null) { continue; }
+			var cell = &state->parameters[state->controls];
+			cell->id = id;
+			cell->minimum = parameter.minimum;
+			cell->maximum = parameter.maximum;
+			cell->current = parameter.defaultValue;
+			state->controls++;
+			self._parameters.push(parameter);
+		}
+		self.refreshValues();
+	}
+
+	private void refreshValues() {
+		var state = self._state;
+		for (int i = 0; i < state->controls; i++) {
+			var cell = &state->parameters[i];
+			AudioUnitParameterValue value = 0.0f;
+			if (AudioUnitGetParameter(self._unit, cell->id, kAudioUnitScope_Global, 0u, &value) == 0 && isfinite(value)) {
+				cell->current = (double)value;
+			}
+		}
+	}
+
+	/// Change format only while the worker is quiescent. Pending offset
+	/// events still belong to the next packet, regardless of its rate.
+	public bool prepareRate(int sampleRate) {
+		var state = self._state;
+		if (!self._initialized || sampleRate < 1) { return false; }
+		if (state->rate == sampleRate) { return true; }
+		int previous = state->rate;
+		AudioUnitParameterValue values[AUDIO_PIPELINE_MAX_PARAMS];
+		for (int i = 0; i < state->controls; i++) {
+			var cell = &state->parameters[i];
+			AudioUnitParameterValue value = 0.0f;
+			values[i] = AudioUnitGetParameter(self._unit, cell->id, kAudioUnitScope_Global, 0u, &value) == 0 &&
+				isfinite(value) ? value : (float)cell->current;
+		}
+		if (AudioUnitUninitialize(self._unit) != 0) { return false; }
+		self._initialized = false;
+		bool changed = self.activate(sampleRate);
+		if (!changed && !self.activate(previous)) { return false; }
+		for (int i = 0; i < state->controls; i++) {
+			uint id = state->parameters[i].id;
+			AudioUnitParameterValue value = 0.0f;
+			if (AudioUnitGetParameter(self._unit, id, kAudioUnitScope_Global, 0u, &value) == 0 && value != values[i]) {
+				AudioUnitSetParameter(self._unit, id, kAudioUnitScope_Global, 0u, values[i], 0u);
+			}
+		}
+		self.refreshLatency();
+		return changed;
+	}
+
+	public int audioInputPorts() { return !self._initialized || self._instrument ? 0 : 1; }
+	public int audioOutputPorts() { return self._initialized ? 1 : 0; }
+	public int noteInputPorts() { return self._initialized && self._instrument ? 1 : 0; }
+	public int latencySamples() { return self._latency; }
+	public bool hasNativeStateExt() { return self._initialized && self._nativeState; }
+	public bool requestsPending() { return false; }
+	public uint pollRequests() { return 0u; }
+	public int parameterCount() { return self._state == null ? 0 : self._state->controls; }
+
+	public uint parameterId(int index) {
+		return index < 0 || index >= self.parameterCount() ? 0xffffffffu : self._state->parameters[index].id;
+	}
+
+	public double parameterValue(int index) {
+		return index < 0 || index >= self.parameterCount() ? 0.0 : self._state->parameters[index].current;
+	}
+
+	public HostedAudioParameter parameter(int index) { return self._parameters.get(index); }
+
+	public double getParameter(string id) {
+		return self.parameterValue(HostedAudioParameter.indexOf(self._parameters, id));
+	}
+
+	public bool setParameter(string id, double value, int sampleOffset = 0) {
+		return self.applyParameter(HostedAudioParameter.indexOf(self._parameters, id), value, sampleOffset, true);
+	}
+
+	// A zero status denotes an AU parameter, otherwise the entry is a
+	// channel message. Equal offsets retain their original arrival order.
+	private bool enqueue(uint offset, uint status, uint first, uint second, float value) {
+		var state = self._state;
+		if (state->pending >= AUDIO_PIPELINE_MAX_EVENTS) { return false; }
+		int at = state->pending;
+		if (at > 0 && state->events[at - 1].offset > offset) {
+			int low = 0;
+			while (low < at) {
+				int mid = low + (at - low) / 2;
+				if (state->events[mid].offset <= offset) { low = mid + 1; }
+				else { at = mid; }
+			}
+			memmove(&state->events[at + 1], &state->events[at], (size_t)(state->pending - at) * sizeof(struct HostedUnitEvent));
+		}
+		var entry = &state->events[at];
+		entry->offset = offset;
+		entry->status = status;
+		entry->first = first;
+		entry->second = second;
+		entry->parameter = value;
+		state->pending++;
+		return true;
+	}
+
+	public bool applyParameter(int index, double value, int sampleOffset, bool persistent) {
+		var state = self._state;
+		if (!self._initialized || index < 0 || index >= state->controls || sampleOffset < 0 ||
+			sampleOffset >= state->capacity || !isfinite(value)) { return false; }
+		var cell = &state->parameters[index];
+		double clamped = value < cell->minimum ? cell->minimum : value > cell->maximum ? cell->maximum : value;
+		if (sampleOffset == 0) {
+			if (AudioUnitSetParameter(self._unit, cell->id, kAudioUnitScope_Global, 0u, (float)clamped, 0u) != 0) { return false; }
+		} else if (!self.enqueue((uint)sampleOffset, 0u, cell->id, 0u, (float)clamped)) { return false; }
+		if (persistent) { cell->current = clamped; }
+		return true;
+	}
+
+	public bool queueNote(int sampleOffset, bool isNoteOn, int channel, int key, double velocity) {
+		if (!isfinite(velocity)) { return false; }
+		double level = velocity < 0.0 ? 0.0 : velocity > 1.0 ? 1.0 : velocity;
+		return self.midi(sampleOffset, isNoteOn ? 0 : 1, channel, key, isNoteOn ? (int)(level * 127.0 + 0.5) : 0);
+	}
+
+	public bool queueMidiCC(int sampleOffset, int channel, int cc, int value) {
+		return self.midi(sampleOffset, 2, channel, cc, value);
+	}
+
+	public bool midi(int offset, int kind, int channel, int data1, int data2) {
+		if (!self._initialized || !self._instrument || offset < 0 || offset >= self._state->capacity ||
+			kind < 0 || kind > 2 || channel < 0 || channel > 15 || data1 < 0 || data1 > 127 || data2 < 0 || data2 > 127) { return false; }
+		uint status = kind == 0 ? 0x90u : kind == 1 ? 0x80u : 0xb0u;
+		return self.enqueue((uint)offset, status | (uint)channel, (uint)data1, (uint)data2, 0.0f);
+	}
+
+	// One exchange packet can be split at many automation points. Keep
+	// events on the right boundary for the next slice, including when a
+	// caller issues several short renders before reaching that boundary.
+	private bool dispatch(int frames) {
+		var state = self._state;
+		int count = state->pending;
+		if (count == 0) { return true; }
+		bool ok = true;
+		int consumed = 0;
+		while (consumed < count && state->events[consumed].offset < (uint)frames) {
+			var entry = &state->events[consumed];
+			if (ok && entry->status == 0u) {
+				ok = AudioUnitSetParameter(self._unit, entry->first, kAudioUnitScope_Global, 0u, entry->parameter, entry->offset) == 0;
+			} else if (ok) {
+				ok = MusicDeviceMIDIEvent(self._unit, entry->status, entry->first, entry->second, entry->offset) == 0;
+			}
+			consumed++;
+		}
+		state->pending = count - consumed;
+		for (int i = 0; i < state->pending; i++) {
+			if (consumed != 0) { state->events[i] = state->events[i + consumed]; }
+			state->events[i].offset -= (uint)frames;
+		}
+		return ok;
+	}
+
+	public void transport(double bpm, double beat, double seconds, bool playing, bool recording, bool cycleOn, int numerator, int denominator) {
+		var state = self._state;
+		if (!self._initialized) { return; }
+		double timeline = seconds * (double)state->rate;
+		if (!isfinite(timeline)) { timeline = 0.0; }
+		double delta = timeline - state->timeline;
+		state->changed = state->resetClock || state->playing != playing || state->recording != recording ||
+			state->cycling != cycleOn || delta < -0.5 || delta > 0.5;
+		state->resetClock = false;
+		state->bpm = isfinite(bpm) && isfinite(beat) && bpm > 0.0 ? bpm : 0.0;
+		state->beats = isfinite(beat) ? beat : 0.0;
+		state->timeline = timeline;
+		state->numerator = numerator;
+		state->denominator = denominator;
+		state->playing = playing;
+		state->recording = recording;
+		state->cycling = cycleOn;
+	}
+
+	public void reset() {
+		if (!self._initialized) { return; }
+		self._state->pending = 0;
+		self._state->sampleTime = 0.0;
+		self._state->resetClock = true;
+		AudioUnitReset(self._unit, kAudioUnitScope_Global, 0u);
+	}
+
+	public bool render(int frames, int sampleRate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR) {
+		var state = self._state;
+		if (!self._initialized || frames < 1 || frames > state->capacity || sampleRate != state->rate ||
+			inL.length < (size_t)frames || inR.length < (size_t)frames || outL.length < (size_t)frames ||
+			outR.length < (size_t)frames || !self.dispatch(frames)) { return false; }
+		for (int i = 0; i < frames; i++) {
+			if (!self._instrument) {
+				inL.tryGet((size_t)i, &state->input[0][i]);
+				inR.tryGet((size_t)i, &state->input[1][i]);
+			}
+			state->output[0][i] = 0.0f;
+			state->output[1][i] = 0.0f;
+		}
+		UInt32 bytes = (UInt32)frames * (UInt32)sizeof(float);
+		var channels = &state->buffers.mBuffers[0];
+		state->buffers.mNumberBuffers = 2u;
+		for (int c = 0; c < 2; c++) {
+			channels[c].mData = state->output[c];
+			channels[c].mNumberChannels = 1u;
+			channels[c].mDataByteSize = bytes;
+		}
+		AudioTimeStamp stamp = {};
+		stamp.mSampleTime = state->sampleTime;
+		stamp.mFlags = kAudioTimeStampSampleTimeValid;
+		AudioUnitRenderActionFlags flags = 0u;
+		state->available = (UInt32)frames;
+		var result = renderHostedUnit(self._unit, &flags, &stamp, 0u, (UInt32)frames, &state->buffers);
+		state->available = 0u;
+		state->sampleTime += (double)frames;
+		if (state->playing) { state->timeline += (double)frames; }
+		if (result != 0 || state->buffers.mNumberBuffers != 2u) { return false; }
+		bool silent = (flags & kAudioUnitRenderAction_OutputIsSilence) != 0u;
+		if (!silent && (channels[0].mData == null || channels[1].mData == null ||
+			channels[0].mNumberChannels != 1u || channels[1].mNumberChannels != 1u ||
+			channels[0].mDataByteSize < bytes || channels[1].mDataByteSize < bytes)) { return false; }
+		var left = (float*)channels[0].mData;
+		var right = (float*)channels[1].mData;
+		for (int i = 0; i < frames; i++) {
+			outL.trySet((size_t)i, silent ? 0.0f : left[i]);
+			outR.trySet((size_t)i, silent ? 0.0f : right[i]);
+		}
+		return true;
+	}
+
+	/// The class-info selector returns a retained dictionary. Store its
+	/// binary property list intact so opaque third-party state survives.
+	public Bytes? saveState() {
+		if (!self.hasNativeStateExt()) { return null; }
+		var result = copyAudioUnitSnapshot(self._unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0u);
+		var snapshot = result.value;
+		if (result.status != 0 || !result.sizeValid || snapshot == null || CFGetTypeID(snapshot) != CFDictionaryGetTypeID()) { return null; }
+		var data = CFPropertyListCreateData(kCFAllocatorDefault, snapshot, kCFPropertyListBinaryFormat_v1_0, 0u, null);
+		if (data == null) { return null; }
+		CFIndex size = CFDataGetLength(data);
+		if (size <= 0 || size > AUDIO_UNIT_STATE_LIMIT - 4) { return null; }
+		var raw = CFDataGetBytePtr(data);
+		if (raw == null) { return null; }
+		var bytes = Bytes();
+		bytes.reserve((int)size + 4);
+		bytes.appendU32LE(AUDIO_UNIT_STATE_TAG);
+		bytes.appendRaw((char*)raw, (int)size);
+		return bytes;
+	}
+
+	public bool loadState(Bytes data) {
+		if (!self.hasNativeStateExt() || data.length <= 4 || data.length > AUDIO_UNIT_STATE_LIMIT ||
+			data.readU32LE(0) != AUDIO_UNIT_STATE_TAG) { return false; }
+		var raw = CFDataCreate(kCFAllocatorDefault, (const UInt8*)(data.rawPointer() + 4), (CFIndex)(data.length - 4));
+		if (raw == null) { return false; }
+		var snapshot = CFPropertyListCreateWithData(kCFAllocatorDefault, raw, kCFPropertyListImmutable, null, null);
+		if (snapshot == null || CFGetTypeID(snapshot) != CFDictionaryGetTypeID()) { return false; }
+		// The selector needs a pointer to the native dictionary reference,
+		// not the address of its managed owner. The array borrows it only
+		// for this synchronous property update.
+		var holder = CFArrayCreateMutable(kCFAllocatorDefault, 1, null);
+		if (holder == null) { return false; }
+		CFArrayAppendValue(holder, snapshot);
+		CFRange range = {0, 1};
+		const void* value = null;
+		CFArrayGetValues(holder, range, &value);
+		if (value == null || setHostedUnitProperty(self._unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global,
+			0u, &value, (UInt32)sizeof(void*)) != 0) { return false; }
+		self._state->pending = 0;
+		self._state->resetClock = true;
+		self.refreshValues();
+		self.refreshLatency();
+		return true;
+	}
+
+	public void close() {
+		var unit = self._unit;
+		self._state = null;
+		self._latency = 0;
+		if (unit != null) {
+			if (self._initialized) { AudioUnitUninitialize(unit); }
+			self._initialized = false;
+			OSStatus status = unit.close();
+			self._unit = null;
+			if (status != 0) {
+				// Failed disposal has indeterminate ownership. Quarantine
+				// anything native code might still borrow until worker exit.
+				self._samples = null;
+				self._context = null;
+				throw f"Audio Unit disposal failed ({status})";
+			}
+		}
+		OwnedBuffers.close(&self._samples);
+		OwnedBuffers.close(&self._context);
+	}
+
+	public void __del__() {
+		try { self.close(); }
+		catch (string reason) { }
+	}
+}

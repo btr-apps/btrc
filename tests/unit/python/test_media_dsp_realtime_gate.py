@@ -14,8 +14,43 @@ from tests.unit.python.test_network_runtime import _transpile
 
 SOURCE = r"""
 import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
 import Library.Media.DSP.RealtimeGate;
+
+@realtime
+int sharedDynamics() {
+	// Hysteresis continues to apply on the last held sample. Restoring
+	// that state must neither drop the gate nor reopen a closed one.
+	struct DspGateLatch gate = {0, 0};
+	gate = dspGateStep(gate, -44.0f, -40.0f, -44.0f, 1);
+	if (gate.isOpen != 0) { return 1; }
+	gate = dspGateStep(gate, -40.0f, -40.0f, -44.0f, 1);
+	gate = dspGateStep(gate, -60.0f, -40.0f, -44.0f, 1);
+	if (gate.isOpen != 1 || gate.remaining != 0) { return 2; }
+	gate = dspGateStep(gate, -44.0f, -40.0f, -44.0f, 2);
+	if (gate.isOpen != 1 || gate.remaining != 2) { return 3; }
+	for (int n = 0; n < 3; n++) {
+		gate = dspGateStep(gate, -45.0f, -40.0f, -44.0f, 2);
+		if (gate.isOpen != (n < 2 ? 1 : 0)) { return 4; }
+	}
+	gate = dspGateStep(gate, -39.0f, -40.0f, -44.0f, 0);
+	gate = dspGateStep(gate, -45.0f, -40.0f, -44.0f, 0);
+	if (gate.isOpen != 0 || gate.remaining != 0) { return 5; }
+	if (dspDynamicsEnvelopeDb(-8.0f, 0.0f, 1, 0.25f, 0.75f) != -2.0f || dspDynamicsEnvelopeDb(-8.0f, 0.0f, 0, 0.25f, 0.75f) != -6.0f) { return 6; }
+	if (dspDynamicsEnvelopeDb(0.0f, -8.0f, 1, 0.25f, 0.75f) != -2.0f || dspDynamicsEnvelopeDb(0.0f, -8.0f, 0, 0.25f, 0.75f) != -6.0f) { return 7; }
+	var knee = dspPrepareCompressorCurve(4.0f, 8.0f);
+	if (dspPreparedCompressorGainDb(knee, -4.0f) != 0.0f || dspPreparedCompressorGainDb(knee, 0.0f) != -0.75f || dspPreparedCompressorGainDb(knee, 4.0f) != -3.0f) { return 8; }
+	var hard = dspPrepareCompressorCurve(2.0f, 0.0f);
+	if (dspPreparedCompressorGainDb(hard, -2.0f) != 0.0f || dspPreparedCompressorGainDb(hard, 2.0f) != -1.0f) { return 9; }
+	float limit = 1.0e-7f;
+	if (EffectControls.smooth(0.0f, limit, 0.5f, true) != limit || EffectControls.smooth(0.0f, -limit, 0.5f) != -0.5f * limit) { return 10; }
+	float inf = uintBitsToFloat(0x7f800000u);
+	if (RealtimeEffectMath.studioSample(inf, false) != 0.0f || RealtimeEffectMath.studioSample(-inf, true) != -64.0f) { return 11; }
+	if (RealtimeEffectMath.studioSample(uintBitsToFloat(0x7fc00000u), true) != 0.0f || RealtimeEffectMath.studioSample(-1.0e-21f, false) != 0.0f) { return 12; }
+	return 0;
+}
 
 @realtime
 bool near(float a, float b) {
@@ -135,7 +170,9 @@ int main() {
 	if (studio.holdFrames != 320 || edit.holdFrames != 0 || studio.closeThreshold != -44.0f) { return 3; }
 	unsigned long long start = RuntimeCounters.allocations();
 	if (RealtimeGate.levelDb(1.0e-6f, true) != -120.0f || !near(RealtimeGate.levelDb(0.5f, true), -6.0205999f)) { return 4; }
-	int status = independent(pedal);
+	int status = sharedDynamics();
+	if (status != 0) { return 100 + status; }
+	status = independent(pedal);
 	if (status != 0) { return 10 + status; }
 	status = keyed(studio, edit);
 	if (status != 0) { return 20 + status; }

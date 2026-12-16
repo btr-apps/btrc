@@ -13,7 +13,444 @@ import ./HostedAbi.btrc;
 import ./Models.btrc;
 import ./Types.btrc;
 
+/* Estimate weight from immediate children and keep generic scopes intact.
+ * A single range stays on the calling thread. */
+class DeclarationRanges {
+	class int statementCount(Node? block) {
+		if (block == null || block.statementsStorage == null) { return 0; }
+		return block.statementsStorage.length;
+	}
+
+	class int bodyWeight(Node declaration) {
+		if (declaration.kind == NK_PROPERTY_DECL) {
+			return DeclarationRanges.statementCount(declaration.getterBody) + DeclarationRanges.statementCount(declaration.setterBody);
+		}
+		return DeclarationRanges.statementCount(declaration.bodyNode);
+	}
+
+	class Vector<int> plan(Vector<Node> declarations, int jobs, bool nested, bool layouts = false) {
+		Vector<int> bounds = [0];
+		if (jobs < 2 || declarations.length < 2) { return bounds; }
+		int grain = 64;
+		Vector<int> ends = [];
+		int total = 0;
+		for declaration in declarations {
+			total++;
+			if (declaration.membersStorage != null) { total += declaration.membersStorage.length; }
+			if (declaration.methodsStorage != null) { total += declaration.methodsStorage.length; }
+			if (layouts && declaration.fieldsStorage != null) { total += declaration.fieldsStorage.length; }
+			if (layouts && declaration.variantsStorage != null) { total += declaration.variantsStorage.length; }
+			if (nested && declaration.kind == NK_CLASS_DECL) {
+				for member in declaration.members() { total += DeclarationRanges.bodyWeight(member); }
+			} else if (nested) {
+				total += DeclarationRanges.bodyWeight(declaration);
+			}
+			ends.push(total);
+		}
+		if (total < 2 * grain) { return bounds; }
+		int available = total / grain;
+		int slices = jobs > available / 2 ? available : 2 * jobs;
+		int width = (total - 1) / slices + 1;
+		int consumed = 0;
+		for (int i = 0; i < ends.length; i++) {
+			int weight = ends.get(i);
+			if (total - weight < grain || bounds.length >= slices) { break; }
+			/* Don't swallow a full range when the last method alone passes
+			 * the target width. Every slice must still cover a full grain. */
+			bool lastCut = total - ends.get(i + 1) < grain;
+			if (weight - consumed >= width || (lastCut && weight - consumed >= grain)) {
+				bounds.push(i + 1);
+				consumed = weight;
+			}
+		}
+		if (bounds.length > 1) { bounds.push(ends.length); }
+		return bounds;
+	}
+
+	/* Only independent type scans see these views. Registration, lexical
+	 * name resolution and class contracts always use the original class. */
+	class Vector<Node> typeViews(Vector<Node> declarations, int jobs, Map<Node, Node>? owners = null) {
+		if (jobs < 2) { return declarations; }
+		Vector<Node> views = [];
+		int copied = 0;
+		for (int i = 0; i < declarations.length; i++) {
+			Node declaration = declarations.get(i);
+			if (declaration.kind != NK_CLASS_DECL) { continue; }
+			Vector<Node> members = declaration.members();
+			if (members.length < 2) { continue; }
+			Vector<int> cuts = DeclarationRanges.plan(members, jobs, true);
+			if (cuts.length < 3) { continue; }
+			for (int j = copied; j < i; j++) { views.push(declarations.get(j)); }
+			copied = i + 1;
+			for (int part = 1; part < cuts.length; part++) {
+				Node view = Node();
+				view.kind = NK_CLASS_DECL;
+				view.name = declaration.name;
+				view.sourceFile = declaration.sourceFile;
+				view.line = declaration.line;
+				view.col = declaration.col;
+				view.genericParamsStorage = declaration.genericParamsStorage;
+				/* Match AstStructure.children: value parameters precede the
+				 * members, parent arguments and decorators follow them. */
+				if (part == 1) {
+					view.genericValueParamsStorage = declaration.genericValueParamsStorage;
+				}
+				if (part == cuts.length - 1) {
+					view.parentGenericArgsStorage = declaration.parentGenericArgsStorage;
+					view.decoratorsStorage = declaration.decoratorsStorage;
+				}
+				Vector<Node> group = view.membersMut();
+				for (int j = cuts.get(part - 1); j < cuts.get(part); j++) { group.push(members.get(j)); }
+				if (owners != null) { owners.put(view, declaration); }
+				views.push(view);
+			}
+		}
+		if (copied == 0) { return declarations; }
+		for (int i = copied; i < declarations.length; i++) { views.push(declarations.get(i)); }
+		return views;
+	}
+}
+
+/* Both rewrites need the same lexical generic scope at every type site.
+ * Keep the original typedef bases until all lone
+ * void parameters have been classified, as in the original pass order. */
+class DeclarationTypeNormalizer implements IParallelCheckTask {
+	private Map<string, Node> typedefs;
+	private Map<string, string> unshadowedRecords = {};
+	private Map<string, string> shadowedRecords = {};
+	private bool hasRecords = false;
+	private bool tagsOnly = false;
+	private Vector<Node> retag = [];
+	private Vector<string> spellings = [];
+	private Vector<Node> declarations = [];
+	private Vector<int> bounds = [];
+	private bool inspecting = false;
+	private bool selected = false;
+	private bool ambiguous = false;
+
+	public DeclarationTypeNormalizer(Map<string, Node> typedefs) {
+		self.typedefs = typedefs;
+	}
+
+	/* Spell every source record's C tag as the record's name (C row 9).
+	 * btrc emits `typedef struct P P;` for every source record, so `struct
+	 * P` and `P` are one C type. Rewriting the written tag, in every type
+	 * position (generic and tuple arguments and CFunction signatures
+	 * included), makes them one btrc type too: one generic instance, one
+	 * assignability rule and one lowering. A tag of another kind stays for
+	 * the wrong-keyword refusal, an SDK record keeps its written spelling,
+	 * and a typedef named for its own tag (`typedef struct P P;`) keeps its
+	 * original for identity-typedef classification.
+	 *
+	 * A record named like any generic parameter in the program (`T`, `K`,
+	 * `V`, `Buffer`, the stdlib's included) keeps its written tag everywhere
+	 * and normalizes bare occurrences outside scopes where that name is an
+	 * active type parameter to its tagged spelling (`struct T`, `union V`).
+	 * Inside a generic scope whose type parameter has that name, bare `T`
+	 * stays the type parameter while `struct T` and any outer declaration's
+	 * type stay the concrete record so specialization never captures them. */
+	public Vector<Node> prepare(Node program, Analyzed analyzed, IParallelBodyRunner? runner, Vector<Node> pointerOwners) {
+		Map<string, bool> parameters = DeclarationRegistry.genericParameterNames(program);
+		for declaration in program.declarations() {
+			if (declaration.kind != NK_STRUCT_DECL || declaration.name == "" || analyzed.isNativeDeclaration(declaration)) { continue; }
+			Map<string, string> records = parameters.has(declaration.name) ? self.shadowedRecords : self.unshadowedRecords;
+			if (!records.has(declaration.name)) { records.put(declaration.name, SemanticTypeSystem.recordKeyword(declaration)); }
+			self.hasRecords = true;
+		}
+		self.declarations = program.declarations();
+		Map<Node, Node> owners = {};
+		if (runner != null) {
+			self.declarations = DeclarationRanges.typeViews(self.declarations, runner.capacity(), owners);
+		}
+		Vector<string> replies = [];
+		if (runner == null || !self.inspectRanges(runner, replies)) {
+			self.declarations = program.declarations();
+			replies.clear();
+			replies.push(self.inspect(0, self.declarations.length));
+		}
+		Vector<Node> selectedDeclarations = [];
+		int first = 0;
+		for row in replies {
+			for (int j = 0; j < row.length; j++) {
+				char flag = row.charAt(j);
+				if (flag == '-') { continue; }
+				Node declaration = self.declarations.get(first + j);
+				selectedDeclarations.push(declaration);
+				if (flag == 'p') {
+					Node owner = owners.has(declaration) ? owners.get(declaration) : declaration;
+					if (pointerOwners.length == 0 || pointerOwners.get(pointerOwners.length - 1) != owner) {
+						pointerOwners.push(owner);
+					}
+				}
+			}
+			first += row.length;
+		}
+		return selectedDeclarations;
+	}
+
+	public void normalize(Vector<Node> selectedDeclarations) {
+		Map<string, bool> emptyParams = {};
+		for declaration in selectedDeclarations { self.visit(declaration, emptyParams); }
+		for i in range(self.retag.length) {
+			Node typeExpr = self.retag.get(i);
+			typeExpr.base = self.spellings.get(i);
+		}
+	}
+
+	/* No AST mutations until every read-only range has returned a complete
+	 * mask. A missing or malformed reply leaves the serial walk intact. */
+	private bool inspectRanges(IParallelBodyRunner runner, Vector<string> replies) {
+		self.bounds = DeclarationRanges.plan(self.declarations, runner.capacity(), true);
+		int ranges = self.bounds.length - 1;
+		if (ranges < 2) { return false; }
+		if (!runner.runChecks(ranges, self, "declaration-types", replies) || replies.length != ranges) { return false; }
+		for (int i = 0; i < ranges; i++) {
+			string row = replies.get(i);
+			if (row.length != self.bounds.get(i + 1) - self.bounds.get(i)) { return false; }
+			for (int j = 0; j < row.length; j++) {
+				char flag = row.charAt(j);
+				if (flag != '+' && flag != '-' && flag != 'p') { return false; }
+			}
+		}
+		return true;
+	}
+
+	public string runCheck(int index) {
+		return self.inspect(self.bounds.get(index), self.bounds.get(index + 1));
+	}
+
+	/* A possible C function pointer declarator ('p') also needs type
+	 * normalization after lexical lookup. A type-only rewrite ('+') never
+	 * requires us to rebuild the local value scopes for that declaration. */
+	private string inspect(int start, int end) {
+		DeclarationTypeNormalizer probe = DeclarationTypeNormalizer(self.typedefs);
+		probe.unshadowedRecords = self.unshadowedRecords;
+		probe.shadowedRecords = self.shadowedRecords;
+		probe.hasRecords = self.hasRecords;
+		probe.inspecting = true;
+		Map<string, bool> emptyParams = {};
+		StringBuilder mask = StringBuilder();
+		for (int i = start; i < end; i++) {
+			probe.selected = false;
+			probe.ambiguous = false;
+			probe.visit(self.declarations.get(i), emptyParams);
+			mask.appendChar(probe.ambiguous ? 'p' : (probe.selected ? '+' : '-'));
+		}
+		return mask.toString();
+	}
+
+	private void recordTag(Node typeExpr, Map<string, bool> shadowed) {
+		string name = SemanticTypeSystem.recordTagName(typeExpr.base);
+		if (name != typeExpr.base) {
+			if (!self.unshadowedRecords.has(name) || self.unshadowedRecords.get(name) + " " + name != typeExpr.base) { return; }
+			if (self.inspecting) { self.selected = true; return; }
+			self.spellings.push(name);
+		} else {
+			if (!self.shadowedRecords.has(name) || shadowed.has(name)) { return; }
+			if (self.inspecting) { self.selected = true; return; }
+			self.spellings.push(self.shadowedRecords.get(name) + " " + name);
+		}
+		self.retag.push(typeExpr);
+	}
+
+	/* Reduce lone unqualified `typedef void` parameter lists to `()` (C11 6.7.6.3p10). */
+	private void normalizeCallableVoidParams(Node callable, Map<string, bool> activeTypeParams) {
+		Vector<Node> params = callable.params();
+		if (params.length != 1) { return; }
+		Node param = params.get(0);
+		if (!param.name.isEmpty() || param.keep_ || param.default_ != null || param.specialize || param.vertexInput != "") { return; }
+		if (self.inspecting) { self.selected = true; return; }
+		if (DeclarationRegistry.classifyVoidTypedef(param.type, self.typedefs, activeTypeParams) == 2) {
+			callable.paramsMut().clear();
+		}
+	}
+
+	private void visitList(Vector<Node>? nodes, Map<string, bool> shadowed) {
+		if (nodes == null) { return; }
+		for (int index = 0; index < nodes.length && !self.ambiguous; index++) {
+			self.visit(nodes.get(index), shadowed);
+		}
+	}
+
+	private void visit(Node? node, Map<string, bool> shadowed) {
+		if (node == null || self.ambiguous) { return; }
+		int k = node.kind;
+		if (self.inspecting && (k == NK_EXPR_STMT || k == NK_FOR_INIT_EXPR)) {
+			Node? expr = k == NK_EXPR_STMT ? node.expr : node.expression;
+			if (expr != null && DeclarationRegistry.extractFnPtrRetIdent(expr) != null) {
+				self.ambiguous = true;
+				return;
+			}
+		}
+		if (k == NK_IDENTIFIER || k == NK_INT_LITERAL || k == NK_FLOAT_LITERAL || k == NK_STRING_LITERAL || k == NK_STRING_CONCAT || k == NK_CHAR_LITERAL || k == NK_BOOL_LITERAL || k == NK_NULL_LITERAL || k == NK_SELF_EXPR || k == NK_SUPER_EXPR || k == NK_BREAK_STMT || k == NK_CONTINUE_STMT || k == NK_F_STRING_TEXT || k == NK_DOC_COMMENT || k == NK_GOTO_STMT || k == NK_LABEL_STMT) {
+			return;
+		}
+		if (k == NK_TYPE_EXPR) {
+			if (self.hasRecords && !self.selected) { self.recordTag(node, shadowed); }
+			if (!self.tagsOnly && (node.base == "__fn_ptr" || node.base == "__realtime_fn_ptr") && node.genericArgs().length == 2) {
+				if (self.inspecting) { self.selected = true; }
+				else if (DeclarationRegistry.classifyVoidTypedef(node.genericArgs().get(1), self.typedefs, shadowed) == 2) {
+					node.genericArgsMut().pop();
+				}
+			}
+			self.visitList(node.genericArgsStorage, shadowed);
+			/* Bounds and value expressions carry tags, but aren't parameter
+			 * lists within the containing type. */
+			if ((self.hasRecords || self.inspecting) && (node.arraySize != null || node.elementsStorage != null || node.genericValue != null)) {
+				bool previous = self.tagsOnly;
+				self.tagsOnly = true;
+				self.visit(node.arraySize, shadowed);
+				self.visitList(node.elementsStorage, shadowed);
+				self.visit(node.genericValue, shadowed);
+				self.tagsOnly = previous;
+			}
+			return;
+		}
+		if (k == NK_BINARY_EXPR) {
+			if (node.left != null) { self.visit(node.left, shadowed); }
+			if (node.right != null) { self.visit(node.right, shadowed); }
+			return;
+		}
+		if (k == NK_FIELD_ACCESS_EXPR) {
+			if (node.obj != null) { self.visit(node.obj, shadowed); }
+			return;
+		}
+		if (k == NK_CALL_EXPR) {
+			self.visitList(node.argsStorage, shadowed);
+			self.visitList(node.genericArgsStorage, shadowed);
+			if (node.callee != null) { self.visit(node.callee, shadowed); }
+			return;
+		}
+		if (k == NK_UNARY_EXPR) {
+			if (node.operand != null) { self.visit(node.operand, shadowed); }
+			return;
+		}
+		if (k == NK_ASSIGN_EXPR) {
+			if (node.valueNode != null) { self.visit(node.valueNode, shadowed); }
+			if (node.target != null) { self.visit(node.target, shadowed); }
+			return;
+		}
+		if (k == NK_VAR_DECL_STMT) {
+			if (node.type != null) { self.visit(node.type, shadowed); }
+			if (node.initializer != null) { self.visit(node.initializer, shadowed); }
+			return;
+		}
+		if (k == NK_PARAM) {
+			if (node.type != null) { self.visit(node.type, shadowed); }
+			if (node.default_ != null) { self.visit(node.default_, shadowed); }
+			return;
+		}
+		if (k == NK_EXPR_STMT || k == NK_THROW_STMT || k == NK_DELETE_STMT || k == NK_KEEP_STMT || k == NK_RELEASE_STMT) {
+			if (node.expr != null) { self.visit(node.expr, shadowed); }
+			return;
+		}
+		if (k == NK_RETURN_STMT) {
+			if (node.valueNode != null) { self.visit(node.valueNode, shadowed); }
+			return;
+		}
+		if (k == NK_BLOCK) {
+			self.visitList(node.statementsStorage, shadowed);
+			return;
+		}
+		if (k == NK_IF_STMT) {
+			if (node.condition != null) { self.visit(node.condition, shadowed); }
+			if (node.thenBlock != null) { self.visit(node.thenBlock, shadowed); }
+			if (node.elseBlock != null) { self.visit(node.elseBlock, shadowed); }
+			return;
+		}
+		if (k == NK_INDEX_EXPR) {
+			if (node.obj != null) { self.visit(node.obj, shadowed); }
+			if (node.index != null) { self.visit(node.index, shadowed); }
+			return;
+		}
+		if (k == NK_CAST_EXPR) {
+			if (node.expr != null) { self.visit(node.expr, shadowed); }
+			if (node.targetType != null) { self.visit(node.targetType, shadowed); }
+			return;
+		}
+		if (k == NK_NEW_EXPR) {
+			self.visitList(node.argsStorage, shadowed);
+			if (node.type != null) { self.visit(node.type, shadowed); }
+			return;
+		}
+		if (k == NK_TERNARY_EXPR) {
+			if (node.condition != null) { self.visit(node.condition, shadowed); }
+			if (node.trueExpr != null) { self.visit(node.trueExpr, shadowed); }
+			if (node.falseExpr != null) { self.visit(node.falseExpr, shadowed); }
+			return;
+		}
+		if (k == NK_F_STRING_LITERAL) {
+			self.visitList(node.partsStorage, shadowed);
+			return;
+		}
+		if (k == NK_F_STRING_EXPR || k == NK_FOR_INIT_EXPR) {
+			if (node.expression != null) { self.visit(node.expression, shadowed); }
+			return;
+		}
+		if (k == NK_LIST_LITERAL || k == NK_TUPLE_LITERAL || k == NK_COMMA_EXPR) {
+			self.visitList(node.elementsStorage, shadowed);
+			return;
+		}
+		if (k == NK_ELSE_BLOCK) {
+			if (node.bodyNode != null) { self.visit(node.bodyNode, shadowed); }
+			return;
+		}
+		if (k == NK_ELSE_IF) {
+			if (node.ifStmt != null) { self.visit(node.ifStmt, shadowed); }
+			return;
+		}
+		if (k == NK_WHILE_STMT || k == NK_DO_WHILE_STMT) {
+			if (node.bodyNode != null) { self.visit(node.bodyNode, shadowed); }
+			if (node.condition != null) { self.visit(node.condition, shadowed); }
+			return;
+		}
+		if (k == NK_FOR_IN_STMT || k == NK_PARALLEL_FOR_STMT) {
+			if (node.bodyNode != null) { self.visit(node.bodyNode, shadowed); }
+			if (node.iterable != null) { self.visit(node.iterable, shadowed); }
+			return;
+		}
+		if (k == NK_C_FOR_STMT) {
+			if (node.bodyNode != null) { self.visit(node.bodyNode, shadowed); }
+			if (node.condition != null) { self.visit(node.condition, shadowed); }
+			if (node.init != null) { self.visit(node.init, shadowed); }
+			if (node.update != null) { self.visit(node.update, shadowed); }
+			return;
+		}
+		if (k == NK_TYPEDEF_DECL && (DeclarationRegistry.namesItsOwnTag(node) || (node.original != null && node.original.base == node.alias))) {
+			if (node.original != null) {
+				self.visitList(node.original.genericArgsStorage, shadowed);
+			}
+			return;
+		}
+		Map<string, bool> nextShadowed = shadowed;
+		if (!self.selected && (k == NK_CLASS_DECL || k == NK_INTERFACE_DECL || k == NK_FUNCTION_DECL || k == NK_METHOD_DECL)) {
+			Vector<string>? gp = node.genericParamsStorage;
+			if (gp != null && gp.length > 0) {
+				Map<string, bool> inner = {};
+				inner.merge(shadowed);
+				for name in gp { inner.put(name, true); }
+				nextShadowed = inner;
+			}
+		}
+		if (!self.tagsOnly && !self.selected) {
+			if (k == NK_FUNCTION_DECL || k == NK_METHOD_DECL || k == NK_LAMBDA_EXPR) {
+				self.normalizeCallableVoidParams(node, nextShadowed);
+			} else if (k == NK_INTERFACE_DECL) {
+				for method in node.methods() { self.normalizeCallableVoidParams(method, nextShadowed); }
+			} else if (k == NK_RICH_ENUM_DECL) {
+				for variant in node.variants() { self.normalizeCallableVoidParams(variant, nextShadowed); }
+			}
+		}
+		Vector<Node> children = [];
+		AstStructure.children(node, children);
+		self.visitList(children, nextShadowed);
+	}
+}
+
 class DeclarationRegistry {
+	/* Bootstrap definitions own their ABI names instead of coexisting with
+	 * a hosted implementation under a compiler-generated local symbol. */
+	public bool bootstrapRuntime = false;
 	private Analyzed analyzed;
 	private HostedAbiRepository hostedAbi;
 
@@ -43,7 +480,7 @@ class DeclarationRegistry {
 
 	/* Register source declarations and freeze their member indexes. Generic
      * normalization and expression inference are deliberately separate passes. */
-	public void registerProgram(Node program) {
+	public void registerProgram(Node program, IParallelBodyRunner? runner = null) {
 		int i = 0;
 		while (i < program.declarations().length) {
 			Node d = program.declarations().get(i);
@@ -123,9 +560,11 @@ class DeclarationRegistry {
 		if (self.analyzed.aspectTable.length > 0 && !self.analyzed.classTable.has("CallSite")) {
 			self.registerBuiltinCallSite();
 		}
-		self.disambiguateFunctionPointerStatements(program);
-		self.normalizeVoidParameters(program);
-		self.normalizeRecordTags(program);
+		DeclarationTypeNormalizer normalizer = DeclarationTypeNormalizer(self.analyzed.typedefTable);
+		Vector<Node> pointerOwners = [];
+		Vector<Node> selected = normalizer.prepare(program, self.analyzed, runner, pointerOwners);
+		if (pointerOwners.length > 0) { self.disambiguateFunctionPointerStatements(program, pointerOwners); }
+		normalizer.normalize(selected);
 		self.indexAnalyzedMembers(self.analyzed);
 	}
 
@@ -170,7 +609,7 @@ class DeclarationRegistry {
 		return false;
 	}
 
-	private Node? extractFnPtrRetIdent(Node expr) {
+	class Node? extractFnPtrRetIdent(Node expr) {
 		if (expr.kind == NK_CALL_EXPR) {
 			if (DeclarationRegistry.hasNamedCallArgs(expr) || expr.callee == null || expr.callee.kind != NK_CALL_EXPR) { return null; }
 			Node inner = expr.callee;
@@ -268,7 +707,7 @@ class DeclarationRegistry {
 			}
 			return null;
 		}
-		Node? nestedRet = self.extractFnPtrRetIdent(arg);
+		Node? nestedRet = DeclarationRegistry.extractFnPtrRetIdent(arg);
 		Node? nestedCall = self.extractFnPtrCall(arg);
 		Node? nestedDecl = self.extractFnPtrDeclarator(arg);
 		if (nestedRet == null || nestedCall == null || nestedDecl == null) { return null; }
@@ -304,7 +743,7 @@ class DeclarationRegistry {
 
 	private Node? tryDisambiguateFnPtrExpr(Node? expr, int line, int col, Vector<Map<string, bool>> scopes, Map<string, bool> topLevelValues, Map<string, bool> activeTypeParams) {
 		if (expr == null) { return null; }
-		Node? retIdent = self.extractFnPtrRetIdent(expr);
+		Node? retIdent = DeclarationRegistry.extractFnPtrRetIdent(expr);
 		Node? callNode = self.extractFnPtrCall(expr);
 		Node? declarator = self.extractFnPtrDeclarator(expr);
 		if (retIdent == null || callNode == null || declarator == null) { return null; }
@@ -344,7 +783,7 @@ class DeclarationRegistry {
 	}
 
 	/* Rewrite bare-type-name `T (*name)(list);` statements parsed as expressions. */
-	private void disambiguateFunctionPointerStatements(Node program) {
+	private void disambiguateFunctionPointerStatements(Node program, Vector<Node> pointerOwners) {
 		Map<string, bool> topLevelValues = {};
 		for declaration in program.declarations() {
 			if ((declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_VAR_DECL_STMT) && !declaration.name.isEmpty()) {
@@ -355,7 +794,9 @@ class DeclarationRegistry {
 				}
 			}
 		}
-		for declaration in program.declarations() {
+		/* Top-level names shadow across declarations. Rebuild lexical
+		 * scopes only in bodies containing possible declarators. */
+		for declaration in pointerOwners {
 			if (declaration.kind == NK_FUNCTION_DECL && declaration.bodyNode != null) {
 				Map<string, bool> params = {};
 				for p in declaration.params() { if (!p.name.isEmpty()) { params.put(p.name, true); } }
@@ -574,377 +1015,6 @@ class DeclarationRegistry {
 		return 0;
 	}
 
-	/* Reduce lone unqualified `typedef void` parameter lists to `()` (C11 6.7.6.3p10). */
-	private void normalizeVoidParameters(Node program) {
-		Map<string, bool> emptyParams = {};
-		for declaration in program.declarations() {
-			self.normalizeVoidParamNode(declaration, emptyParams);
-		}
-	}
-
-	private void normalizeCallableVoidParams(Node callable, Map<string, bool> activeTypeParams) {
-		Vector<Node> params = callable.params();
-		if (params.length != 1) { return; }
-		Node param = params.get(0);
-		if (!param.name.isEmpty() || param.keep_ || param.default_ != null || param.specialize || param.vertexInput != "") { return; }
-		if (DeclarationRegistry.classifyVoidTypedef(param.type, self.analyzed.typedefTable, activeTypeParams) == 2) {
-			callable.paramsMut().clear();
-		}
-	}
-
-	private void normalizeVoidParamList(Vector<Node>? nodes, Map<string, bool> activeTypeParams) {
-		if (nodes == null) { return; }
-		for child in nodes { self.normalizeVoidParamNode(child, activeTypeParams); }
-	}
-
-	private void normalizeVoidParamNode(Node? node, Map<string, bool> activeTypeParams) {
-		if (node == null) { return; }
-		int k = node.kind;
-		if (k == NK_IDENTIFIER || k == NK_INT_LITERAL || k == NK_FLOAT_LITERAL || k == NK_STRING_LITERAL || k == NK_STRING_CONCAT || k == NK_CHAR_LITERAL || k == NK_BOOL_LITERAL || k == NK_NULL_LITERAL || k == NK_SELF_EXPR || k == NK_SUPER_EXPR || k == NK_BREAK_STMT || k == NK_CONTINUE_STMT || k == NK_F_STRING_TEXT || k == NK_DOC_COMMENT || k == NK_GOTO_STMT || k == NK_LABEL_STMT) { return; }
-		if (k == NK_TYPE_EXPR) {
-			if ((node.base == "__fn_ptr" || node.base == "__realtime_fn_ptr") && node.genericArgs().length == 2) {
-				if (DeclarationRegistry.classifyVoidTypedef(node.genericArgs().get(1), self.analyzed.typedefTable, activeTypeParams) == 2) {
-					node.genericArgsMut().pop();
-				}
-			}
-			self.normalizeVoidParamList(node.genericArgsStorage, activeTypeParams);
-			return;
-		}
-		if (k == NK_BINARY_EXPR) {
-			self.normalizeVoidParamNode(node.left, activeTypeParams);
-			self.normalizeVoidParamNode(node.right, activeTypeParams);
-			return;
-		}
-		if (k == NK_FIELD_ACCESS_EXPR) {
-			self.normalizeVoidParamNode(node.obj, activeTypeParams);
-			return;
-		}
-		if (k == NK_CALL_EXPR) {
-			self.normalizeVoidParamList(node.argsStorage, activeTypeParams);
-			self.normalizeVoidParamList(node.genericArgsStorage, activeTypeParams);
-			self.normalizeVoidParamNode(node.callee, activeTypeParams);
-			return;
-		}
-		if (k == NK_UNARY_EXPR) {
-			self.normalizeVoidParamNode(node.operand, activeTypeParams);
-			return;
-		}
-		if (k == NK_ASSIGN_EXPR) {
-			self.normalizeVoidParamNode(node.valueNode, activeTypeParams);
-			self.normalizeVoidParamNode(node.target, activeTypeParams);
-			return;
-		}
-		if (k == NK_VAR_DECL_STMT) {
-			self.normalizeVoidParamNode(node.type, activeTypeParams);
-			self.normalizeVoidParamNode(node.initializer, activeTypeParams);
-			return;
-		}
-		if (k == NK_PARAM) {
-			self.normalizeVoidParamNode(node.type, activeTypeParams);
-			self.normalizeVoidParamNode(node.default_, activeTypeParams);
-			return;
-		}
-		if (k == NK_EXPR_STMT || k == NK_THROW_STMT || k == NK_DELETE_STMT || k == NK_KEEP_STMT || k == NK_RELEASE_STMT) {
-			self.normalizeVoidParamNode(node.expr, activeTypeParams);
-			return;
-		}
-		if (k == NK_RETURN_STMT) {
-			self.normalizeVoidParamNode(node.valueNode, activeTypeParams);
-			return;
-		}
-		if (k == NK_BLOCK) {
-			self.normalizeVoidParamList(node.statementsStorage, activeTypeParams);
-			return;
-		}
-		if (k == NK_IF_STMT) {
-			self.normalizeVoidParamNode(node.condition, activeTypeParams);
-			self.normalizeVoidParamNode(node.thenBlock, activeTypeParams);
-			self.normalizeVoidParamNode(node.elseBlock, activeTypeParams);
-			return;
-		}
-		if (k == NK_INDEX_EXPR) {
-			self.normalizeVoidParamNode(node.obj, activeTypeParams);
-			self.normalizeVoidParamNode(node.index, activeTypeParams);
-			return;
-		}
-		if (k == NK_CAST_EXPR) {
-			self.normalizeVoidParamNode(node.expr, activeTypeParams);
-			self.normalizeVoidParamNode(node.targetType, activeTypeParams);
-			return;
-		}
-		if (k == NK_NEW_EXPR) {
-			self.normalizeVoidParamList(node.argsStorage, activeTypeParams);
-			self.normalizeVoidParamNode(node.type, activeTypeParams);
-			return;
-		}
-		if (k == NK_TERNARY_EXPR) {
-			self.normalizeVoidParamNode(node.condition, activeTypeParams);
-			self.normalizeVoidParamNode(node.trueExpr, activeTypeParams);
-			self.normalizeVoidParamNode(node.falseExpr, activeTypeParams);
-			return;
-		}
-		if (k == NK_F_STRING_LITERAL) {
-			self.normalizeVoidParamList(node.partsStorage, activeTypeParams);
-			return;
-		}
-		if (k == NK_F_STRING_EXPR || k == NK_FOR_INIT_EXPR) {
-			self.normalizeVoidParamNode(node.expression, activeTypeParams);
-			return;
-		}
-		if (k == NK_LIST_LITERAL || k == NK_TUPLE_LITERAL || k == NK_COMMA_EXPR) {
-			self.normalizeVoidParamList(node.elementsStorage, activeTypeParams);
-			return;
-		}
-		if (k == NK_ELSE_BLOCK) {
-			self.normalizeVoidParamNode(node.bodyNode, activeTypeParams);
-			return;
-		}
-		if (k == NK_ELSE_IF) {
-			self.normalizeVoidParamNode(node.ifStmt, activeTypeParams);
-			return;
-		}
-		if (k == NK_WHILE_STMT || k == NK_DO_WHILE_STMT) {
-			self.normalizeVoidParamNode(node.bodyNode, activeTypeParams);
-			self.normalizeVoidParamNode(node.condition, activeTypeParams);
-			return;
-		}
-		if (k == NK_FOR_IN_STMT || k == NK_PARALLEL_FOR_STMT) {
-			self.normalizeVoidParamNode(node.bodyNode, activeTypeParams);
-			self.normalizeVoidParamNode(node.iterable, activeTypeParams);
-			return;
-		}
-		if (k == NK_C_FOR_STMT) {
-			self.normalizeVoidParamNode(node.bodyNode, activeTypeParams);
-			self.normalizeVoidParamNode(node.condition, activeTypeParams);
-			self.normalizeVoidParamNode(node.init, activeTypeParams);
-			self.normalizeVoidParamNode(node.update, activeTypeParams);
-			return;
-		}
-		if (k == NK_FIELD_DECL) {
-			self.normalizeVoidParamList(node.decoratorsStorage, activeTypeParams);
-			self.normalizeVoidParamNode(node.type, activeTypeParams);
-			self.normalizeVoidParamNode(node.initializer, activeTypeParams);
-			return;
-		}
-		Map<string, bool> nextParams = activeTypeParams;
-		if ((k == NK_CLASS_DECL || k == NK_INTERFACE_DECL || k == NK_FUNCTION_DECL || k == NK_METHOD_DECL) && node.genericParams().length > 0) {
-			nextParams = {};
-			for existing in activeTypeParams.keys() { nextParams.put(existing, true); }
-			for gp in node.genericParams() { nextParams.put(gp, true); }
-		}
-		if (k == NK_FUNCTION_DECL || k == NK_METHOD_DECL || k == NK_LAMBDA_EXPR) {
-			self.normalizeCallableVoidParams(node, nextParams);
-		} else if (k == NK_INTERFACE_DECL) {
-			for method in node.methods() { self.normalizeCallableVoidParams(method, nextParams); }
-		} else if (k == NK_RICH_ENUM_DECL) {
-			for variant in node.variants() { self.normalizeCallableVoidParams(variant, nextParams); }
-		}
-		if (k == NK_METHOD_DECL) {
-			for child in node.genericValueParams() { self.normalizeVoidParamNode(child, nextParams); }
-			self.normalizeVoidParamList(node.decoratorsStorage, nextParams);
-			self.normalizeVoidParamNode(node.returnType, nextParams);
-			self.normalizeVoidParamList(node.paramsStorage, nextParams);
-			self.normalizeVoidParamNode(node.bodyNode, nextParams);
-			self.normalizeVoidParamNode(node.gpu, nextParams);
-			self.normalizeVoidParamList(node.requiresClausesStorage, nextParams);
-			self.normalizeVoidParamList(node.ensuresClausesStorage, nextParams);
-			return;
-		}
-		Vector<Node> children = [];
-		AstStructure.children(node, children);
-		for child in children { self.normalizeVoidParamNode(child, nextParams); }
-	}
-
-	/* Spell every source record's C tag as the record's name (C row 9).
-	 * btrc emits `typedef struct P P;` for every source record, so `struct
-	 * P` and `P` are one C type. Rewriting the written tag, in every type
-	 * position (generic and tuple arguments and CFunction signatures
-	 * included), makes them one btrc type too: one generic instance, one
-	 * assignability rule and one lowering. A tag of another kind stays for
-	 * the wrong-keyword refusal, an SDK record keeps its written spelling,
-	 * and a typedef named for its own tag (`typedef struct P P;`) keeps its
-	 * original for identity-typedef classification.
-	 *
-	 * A record named like any generic parameter in the program (`T`, `K`,
-	 * `V`, `Buffer`, the stdlib's included) keeps its written tag everywhere
-	 * and normalizes bare occurrences outside scopes where that name is an
-	 * active type parameter to its tagged spelling (`struct T`, `union V`).
-	 * Inside a generic scope whose type parameter has that name, bare `T`
-	 * stays the type parameter while `struct T` and any outer declaration's
-	 * type stay the concrete record so specialization never captures them. */
-	public void normalizeRecordTags(Node program) {
-		Map<string, bool> parameters = DeclarationRegistry.genericParameterNames(program);
-		Map<string, string> unshadowedRecords = {};
-		Map<string, string> shadowedRecords = {};
-		for declaration in program.declarations() {
-			if (declaration.kind == NK_STRUCT_DECL && declaration.name != "" && !self.analyzed.isNativeDeclaration(declaration)) {
-				string keyword = SemanticTypeSystem.recordKeyword(declaration);
-				if (parameters.has(declaration.name)) {
-					if (!shadowedRecords.has(declaration.name)) { shadowedRecords.put(declaration.name, keyword); }
-				} else {
-					if (!unshadowedRecords.has(declaration.name)) { unshadowedRecords.put(declaration.name, keyword); }
-				}
-			}
-		}
-		if (unshadowedRecords.length == 0 && shadowedRecords.length == 0) { return; }
-		Map<string, bool> unshadowed = {};
-		for declaration in program.declarations() {
-			self.normalizeRecordTagsNode(declaration, unshadowedRecords, shadowedRecords, unshadowed);
-		}
-	}
-
-	private void normalizeRecordTagsList(Vector<Node>? nodes, Map<string, string> unshadowedRecords, Map<string, string> shadowedRecords, Map<string, bool> shadowed) {
-		if (nodes == null) { return; }
-		for (int index = 0; index < nodes.length; index++) {
-			self.normalizeRecordTagsNode(nodes.get(index), unshadowedRecords, shadowedRecords, shadowed);
-		}
-	}
-
-	private void normalizeRecordTagsNode(Node? node, Map<string, string> unshadowedRecords, Map<string, string> shadowedRecords, Map<string, bool> shadowed) {
-		if (node == null) { return; }
-		int k = node.kind;
-		if (k == NK_IDENTIFIER || k == NK_INT_LITERAL || k == NK_FLOAT_LITERAL || k == NK_STRING_LITERAL || k == NK_STRING_CONCAT || k == NK_CHAR_LITERAL || k == NK_BOOL_LITERAL || k == NK_NULL_LITERAL || k == NK_SELF_EXPR || k == NK_SUPER_EXPR || k == NK_BREAK_STMT || k == NK_CONTINUE_STMT || k == NK_F_STRING_TEXT || k == NK_DOC_COMMENT || k == NK_GOTO_STMT || k == NK_LABEL_STMT) {
-			return;
-		}
-		if (k == NK_TYPE_EXPR) {
-			self.normalizeRecordTag(node, unshadowedRecords, shadowedRecords, shadowed);
-			self.normalizeRecordTagsList(node.genericArgsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			if (node.arraySize != null) { self.normalizeRecordTagsNode(node.arraySize, unshadowedRecords, shadowedRecords, shadowed); }
-			self.normalizeRecordTagsList(node.elementsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			if (node.genericValue != null) { self.normalizeRecordTagsNode(node.genericValue, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_BINARY_EXPR) {
-			if (node.left != null) { self.normalizeRecordTagsNode(node.left, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.right != null) { self.normalizeRecordTagsNode(node.right, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_FIELD_ACCESS_EXPR) {
-			if (node.obj != null) { self.normalizeRecordTagsNode(node.obj, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_CALL_EXPR) {
-			self.normalizeRecordTagsList(node.argsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			self.normalizeRecordTagsList(node.genericArgsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			if (node.callee != null) { self.normalizeRecordTagsNode(node.callee, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_UNARY_EXPR) {
-			if (node.operand != null) { self.normalizeRecordTagsNode(node.operand, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_ASSIGN_EXPR) {
-			if (node.valueNode != null) { self.normalizeRecordTagsNode(node.valueNode, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.target != null) { self.normalizeRecordTagsNode(node.target, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_VAR_DECL_STMT) {
-			if (node.type != null) { self.normalizeRecordTagsNode(node.type, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.initializer != null) { self.normalizeRecordTagsNode(node.initializer, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_PARAM) {
-			if (node.type != null) { self.normalizeRecordTagsNode(node.type, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.default_ != null) { self.normalizeRecordTagsNode(node.default_, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_EXPR_STMT || k == NK_THROW_STMT || k == NK_DELETE_STMT || k == NK_KEEP_STMT || k == NK_RELEASE_STMT) {
-			if (node.expr != null) { self.normalizeRecordTagsNode(node.expr, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_RETURN_STMT) {
-			if (node.valueNode != null) { self.normalizeRecordTagsNode(node.valueNode, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_BLOCK) {
-			self.normalizeRecordTagsList(node.statementsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			return;
-		}
-		if (k == NK_IF_STMT) {
-			if (node.condition != null) { self.normalizeRecordTagsNode(node.condition, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.thenBlock != null) { self.normalizeRecordTagsNode(node.thenBlock, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.elseBlock != null) { self.normalizeRecordTagsNode(node.elseBlock, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_INDEX_EXPR) {
-			if (node.obj != null) { self.normalizeRecordTagsNode(node.obj, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.index != null) { self.normalizeRecordTagsNode(node.index, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_CAST_EXPR) {
-			if (node.expr != null) { self.normalizeRecordTagsNode(node.expr, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.targetType != null) { self.normalizeRecordTagsNode(node.targetType, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_NEW_EXPR) {
-			self.normalizeRecordTagsList(node.argsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			if (node.type != null) { self.normalizeRecordTagsNode(node.type, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_TERNARY_EXPR) {
-			if (node.condition != null) { self.normalizeRecordTagsNode(node.condition, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.trueExpr != null) { self.normalizeRecordTagsNode(node.trueExpr, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.falseExpr != null) { self.normalizeRecordTagsNode(node.falseExpr, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_F_STRING_LITERAL) {
-			self.normalizeRecordTagsList(node.partsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			return;
-		}
-		if (k == NK_F_STRING_EXPR || k == NK_FOR_INIT_EXPR) {
-			if (node.expression != null) { self.normalizeRecordTagsNode(node.expression, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_LIST_LITERAL || k == NK_TUPLE_LITERAL || k == NK_COMMA_EXPR) {
-			self.normalizeRecordTagsList(node.elementsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			return;
-		}
-		if (k == NK_ELSE_BLOCK) {
-			if (node.bodyNode != null) { self.normalizeRecordTagsNode(node.bodyNode, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_ELSE_IF) {
-			if (node.ifStmt != null) { self.normalizeRecordTagsNode(node.ifStmt, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_WHILE_STMT || k == NK_DO_WHILE_STMT) {
-			if (node.bodyNode != null) { self.normalizeRecordTagsNode(node.bodyNode, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.condition != null) { self.normalizeRecordTagsNode(node.condition, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_FOR_IN_STMT || k == NK_PARALLEL_FOR_STMT) {
-			if (node.bodyNode != null) { self.normalizeRecordTagsNode(node.bodyNode, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.iterable != null) { self.normalizeRecordTagsNode(node.iterable, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_C_FOR_STMT) {
-			if (node.bodyNode != null) { self.normalizeRecordTagsNode(node.bodyNode, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.condition != null) { self.normalizeRecordTagsNode(node.condition, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.init != null) { self.normalizeRecordTagsNode(node.init, unshadowedRecords, shadowedRecords, shadowed); }
-			if (node.update != null) { self.normalizeRecordTagsNode(node.update, unshadowedRecords, shadowedRecords, shadowed); }
-			return;
-		}
-		if (k == NK_TYPEDEF_DECL && (DeclarationRegistry.namesItsOwnTag(node) || (node.original != null && node.original.base == node.alias))) {
-			if (node.original != null) {
-				self.normalizeRecordTagsList(node.original.genericArgsStorage, unshadowedRecords, shadowedRecords, shadowed);
-			}
-			return;
-		}
-		Map<string, bool> nextShadowed = shadowed;
-		if (shadowedRecords.length > 0 && (k == NK_CLASS_DECL || k == NK_INTERFACE_DECL || k == NK_FUNCTION_DECL || k == NK_METHOD_DECL)) {
-			Vector<string>? gp = node.genericParamsStorage;
-			if (gp != null && gp.length > 0) {
-				Map<string, bool> inner = {};
-				for name in shadowed.keys() { inner.put(name, true); }
-				for name in gp { inner.put(name, true); }
-				nextShadowed = inner;
-			}
-		}
-		Vector<Node> children = [];
-		AstStructure.children(node, children);
-		self.normalizeRecordTagsList(children, unshadowedRecords, shadowedRecords, nextShadowed);
-	}
-
 	/* Every generic parameter a class, interface, function or method declares. */
 	class Map<string, bool> genericParameterNames(Node program) {
 		Map<string, bool> names = {};
@@ -957,17 +1027,6 @@ class DeclarationRegistry {
 			}
 		}
 		return names;
-	}
-
-	private void normalizeRecordTag(Node typeExpr, Map<string, string> unshadowedRecords, Map<string, string> shadowedRecords, Map<string, bool> shadowed) {
-		string name = SemanticTypeSystem.recordTagName(typeExpr.base);
-		if (name != typeExpr.base) {
-			if (unshadowedRecords.has(name) && unshadowedRecords.get(name) + " " + name == typeExpr.base) { typeExpr.base = name; }
-			return;
-		}
-		if (shadowedRecords.has(typeExpr.base) && !shadowed.has(typeExpr.base)) {
-			typeExpr.base = shadowedRecords.get(typeExpr.base) + " " + typeExpr.base;
-		}
 	}
 
 	/* `typedef struct P P;` or `typedef struct P* P;`: the alias reuses the
@@ -1203,7 +1262,7 @@ class DeclarationRegistry {
 		}
 		string exported = ExportSymbols.symbol(declaration);
 		if (!exported.isEmpty()) { return exported; }
-		return self.hostedAbi.sourceFunctionSymbol(name);
+		return self.bootstrapRuntime ? name : self.hostedAbi.sourceFunctionSymbol(name);
 	}
 
 	public string sourceCallSymbol(string name, Node call) {
@@ -1392,7 +1451,7 @@ class AspectWeaver {
 		for dec in decorators {
 			if (dec.name == "export") {
 				/* ExportValidator checks the symbol and signature once types resolve. */
-				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions", dec.line, dec.col); }
+				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions or immutable data", dec.line, dec.col); }
 				continue;
 			}
 			if (dec.name == "packed" || dec.name == "align") {

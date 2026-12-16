@@ -117,6 +117,10 @@ def test_router_contract_is_product_neutral_and_exposes_explicit_generation_barr
     assert "RealtimeAudioRouteActivateResult activate(RealtimeAudioRouteAttachment? attachment)" in source
     assert "RealtimeAudioRouteStatus deactivate(RealtimeAudioRouteActivation? activation)" in source
     assert "RealtimeAudioRouteStatus detach(RealtimeAudioRouteAttachment? attachment)" in source
+    assert "RealtimeAudioRouteStatus tryRetire(RealtimeAudioRouteAttachment? attachment)" in source
+    assert "RealtimeAudioRouteStatus tryDetach(RealtimeAudioRouteAttachment? attachment)" in source
+    assert "RealtimeAudioRouteStatus retireAsync(RealtimeAudioRouteAttachment? attachment, CallbackScope scope, IRealtimeAudioRouteOwner owner, bool finishFade = true)" in source
+    assert "void routeRetired(RealtimeAudioRouteAttachment attachment)" in source
     assert "RealtimeAudioRouteStatus closeAfterProviderDrain()" in source
     assert "callbackGateCloseAdmission(gate);" in source
     assert "callbackGateDrain(gate);" in source
@@ -172,6 +176,14 @@ def test_detach_barrier_is_address_undefined_and_thread_sanitizer_clean(
                 assert run.stdout == "PASS RealtimeAudioRouterBarrier\n"
                 assert run.stderr == ""
         except AssertionError as error:
-            if "ThreadSanitizer" in str(error) or "-ltsan" in str(error):
+            # A data race also contains the word ThreadSanitizer. Only skip
+            # a missing runtime or an unsupported host configuration.
+            if sanitizer == "thread" and any(message in str(error) for message in (
+                "cannot find -ltsan",
+                "unsupported option '-fsanitize=thread'",
+                "unexpected memory mapping",
+                "failed to mmap",
+                "Library not loaded: @rpath/libclang_rt.tsan",
+            )):
                 pytest.skip(f"ThreadSanitizer unavailable: {error}")
             raise

@@ -1,0 +1,85 @@
+//! Candidate queues for thread-affine ARC. Only nonempty owners are
+//! linked. The host protects this directory with the suspect lock or
+//! the snapshot gate and supplies stable, zero-initialized owner records.
+//! Links are one-based so zero denotes an empty queue. They refer to
+//! rows, never to storage addresses that can change during growth.
+
+struct BtrcCycleOwner {
+	void* context;
+	struct BtrcCycleOwner* previous;
+	struct BtrcCycleOwner* next;
+	int first;
+	int last;
+};
+
+struct BtrcCycleLink {
+	struct BtrcCycleOwner* owner;
+	int previous;
+	int next;
+};
+
+struct BtrcCycleOwners {
+	struct BtrcCycleOwner* first;
+	struct BtrcCycleOwner* last;
+	struct BtrcCycleLink* links;
+};
+
+@noThrow
+void cycle_owner_push(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* owner, int row) {
+	struct BtrcCycleLink* link = &owners->links[row];
+	link->owner = owner;
+	link->previous = owner->last;
+	link->next = 0;
+	if (owner->last != 0) {
+		owners->links[owner->last - 1].next = row + 1;
+	} else {
+		owner->first = row + 1;
+		owner->previous = owners->last;
+		owner->next = (struct BtrcCycleOwner*)0;
+		if (owners->last != (struct BtrcCycleOwner*)0) { owners->last->next = owner; }
+		else { owners->first = owner; }
+		owners->last = owner;
+	}
+	owner->last = row + 1;
+}
+
+@noThrow
+void cycle_owner_unlink(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* owner) {
+	if (owner->previous != (struct BtrcCycleOwner*)0) { owner->previous->next = owner->next; }
+	else { owners->first = owner->next; }
+	if (owner->next != (struct BtrcCycleOwner*)0) { owner->next->previous = owner->previous; }
+	else { owners->last = owner->previous; }
+	owner->previous = (struct BtrcCycleOwner*)0;
+	owner->next = (struct BtrcCycleOwner*)0;
+	owner->first = 0;
+	owner->last = 0;
+}
+
+// Mirror the dense swap performed by cycle_forget. Unlink before reading
+// the old tail since it might be the removed row's immediate neighbor.
+@noThrow
+void cycle_owner_remove(struct BtrcCycleOwners* owners, int row, int last) {
+	struct BtrcCycleLink* link = &owners->links[row];
+	struct BtrcCycleOwner* owner = link->owner;
+	if (link->previous != 0) { owners->links[link->previous - 1].next = link->next; }
+	else { owner->first = link->next; }
+	if (link->next != 0) { owners->links[link->next - 1].previous = link->previous; }
+	else { owner->last = link->previous; }
+	if (owner->first == 0) { cycle_owner_unlink(owners, owner); }
+	if (row != last) {
+		*link = owners->links[last];
+		if (link->previous != 0) { owners->links[link->previous - 1].next = row + 1; }
+		else { link->owner->first = row + 1; }
+		if (link->next != 0) { owners->links[link->next - 1].previous = row + 1; }
+		else { link->owner->last = row + 1; }
+	}
+	owners->links[last].owner = (struct BtrcCycleOwner*)0;
+}
+
+// A full drain drops whole queues. No need to visit their individual links.
+@noThrow
+void cycle_owner_reset(struct BtrcCycleOwners* owners) {
+	while (owners->first != (struct BtrcCycleOwner*)0) {
+		cycle_owner_unlink(owners, owners->first);
+	}
+}

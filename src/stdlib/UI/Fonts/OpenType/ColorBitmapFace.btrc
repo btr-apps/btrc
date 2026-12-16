@@ -22,7 +22,7 @@ class ColorBitmapFace implements IFontFace {
 		self.gate.init(0u);
 		if (pixels < 1 || pixels > 255) { throw "Invalid bitmap strike pixel size"; }
 		var data = OpenTypeData(bytes);
-		int offset = faceOffset == 0 ? SFNTDirectory.firstFaceOffset(data) : faceOffset;
+		int offset = faceOffset == 0 ? SFNTDirectory.faceOffset(data) : faceOffset;
 		var directory = SFNTDirectory(data, offset, true);
 		var head = directory.required(0x68656164LL, 54);
 		int units = data.u16(head.offset + 18);

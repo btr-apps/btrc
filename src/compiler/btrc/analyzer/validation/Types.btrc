@@ -1142,6 +1142,11 @@ class TypeValidator implements IGpuArgumentRules {
 
 	public bool scalarConditionType(Node? typeExpr) { return typeExpr != null && (NumericSemantics.isType(typeExpr, self.state.analyzed) || self.operators.isReferenceType(typeExpr)); }
 
+	public void bindRealtimeContext(Node callback, Node signature) {
+		self.state.analyzed.recordRealtimeContext(callback, signature);
+		self.expressionTypes.forgetMemoizedType(callback);
+	}
+
 	public void validateRealtimeFunctionValue(Node? expected, Node? value, Map<string, Node> variables) {
 		Node? canonical = self.resolveAliases(expected);
 		if (canonical == null || canonical.base != "__realtime_fn_ptr" || canonical.pointerDepth != 0 || canonical.isArray || value == null) { return; }
@@ -1827,7 +1832,7 @@ class TypeValidator implements IGpuArgumentRules {
 			}
 		}
 		if (canonical != null && canonical.base == "AtomicBuffer" && canonical.genericArgs().length > 0 && !self.state.typeParams.has(canonical.genericArgs().get(0).base) && !self.atomicPayload(canonical.genericArgs().get(0))) {
-			TypeValidator.fail("AtomicBuffer<T> payload must be bool, int, uint, or a raw pointer", site);
+			TypeValidator.fail("AtomicBuffer<T> payload " + SemanticTypeSystem.atomicPayloadRequirement(), site);
 		}
 		if (canonical != null && canonical.base == "Span") {
 			bool directSpan = canonical.pointerDepth == 0 && !canonical.isArray;
@@ -1859,7 +1864,7 @@ class TypeValidator implements IGpuArgumentRules {
 				TypeValidator.fail(subject + " cannot embed an Atomic<T> owner in shallow copyable " + "storage; keep Atomic<T> as a direct class field or " + "local owner", typeExpr);
 			}
 			if (canonical.genericArgs().length > 0 && !self.state.typeParams.has(canonical.genericArgs().get(0).base) && !self.atomicPayload(canonical.genericArgs().get(0))) {
-				TypeValidator.fail("Atomic<T> payload must be bool, int, uint, or a raw pointer", site);
+				TypeValidator.fail("Atomic<T> payload " + SemanticTypeSystem.atomicPayloadRequirement(), site);
 			}
 		}
 		if (canonical != null && canonical.base != "Span" && self.containsSpanStorage(canonical)) {

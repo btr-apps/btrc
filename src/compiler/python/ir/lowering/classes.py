@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import fields, is_dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -64,6 +64,7 @@ from src.compiler.python.syntax.ast.generated import (
 from .calls import CallableProvenance, CallableSignatureLowerer
 from .generics import SpecializedDeclarationView, TypeSubstitution
 from .ownership import CycleReturnBoundaryLowerer
+from .session import MethodShardPlan
 from .types import CTypeLowerer
 
 if TYPE_CHECKING:
@@ -117,11 +118,13 @@ class ClassLowerer:
         self._calls = calls
         self._callable_boundaries = callable_boundaries
         self._exceptions = exceptions
-        self._pack_alignments: dict[int, int | None] = {}
+        self._pack_alignments: Mapping[int, int] = {}
         self._class_shard_loads: list[int] = []
+        self._method_shards: dict[int, MethodShardPlan] = {}
 
-    def reset_shard_loads(self) -> None:
+    def reset_shard_loads(self, method_shards: dict[int, MethodShardPlan] | None = None) -> None:
         self._class_shard_loads = []
+        self._method_shards = {} if method_shards is None else method_shards
 
     @staticmethod
     def method_shard_weight(body) -> int:
@@ -168,9 +171,9 @@ class ClassLowerer:
                 self.selected_callables(view.declaration, class_info, view.selected_callables),
             )
 
-    def configure_pack_alignments(self, alignments: dict[int, int]) -> None:
+    def configure_pack_alignments(self, alignments: Mapping[int, int]) -> None:
         """Install the translation unit's resolved pragma-pack layout."""
-        self._pack_alignments = dict(alignments)
+        self._pack_alignments = alignments
 
     def emit_interface_table(self, name: str) -> None:
         """Emit an interface's method-table struct and method fnptr typedefs (header-owned)."""
@@ -244,12 +247,19 @@ class ClassLowerer:
 
     def emit_interface_bindings(self, emitted_name: str, info: ClassInfo) -> int:
         """One sparse, sorted dispatch directory per concrete class, not per value."""
-        if info.is_abstract:
+        interfaces = self._analyzed.interface_table
+        if info.is_abstract or not interfaces:
+            return 0
+        implemented = {
+            name
+            for name in self._types.ancestor_names(info.name)
+            if name in interfaces and not interfaces[name].generic_params
+        }
+        if not implemented:
             return 0
         entries = []
-        for name, interface in sorted(self._analyzed.interface_table.items()):
-            if interface.generic_params or not self._types.is_subclass(info.name, name):
-                continue
+        for name in sorted(implemented):
+            interface = interfaces[name]
             methods = []
             for method in interface.methods.values():
                 result = CType(text=self._types.render(method.return_type))
@@ -1872,7 +1882,6 @@ class ClassLowerer:
         own_methods = set()
         own_properties = set()
         sharded_methods: list[MethodDecl] = []
-        sharded_weights: list[int] = []
         for member in decl.members:
             if isinstance(member, MethodDecl) and (not member.is_constructor) and (member.name != "__del__"):
                 own_methods.add(member.name)
@@ -1891,7 +1900,6 @@ class ClassLowerer:
                         )
                     else:
                         sharded_methods.append(member)
-                        sharded_weights.append(ClassLowerer.method_shard_weight(member.body))
             elif isinstance(member, PropertyDecl):
                 if primary_shard:
                     self.emit_property(
@@ -1903,30 +1911,13 @@ class ClassLowerer:
         if sharded:
             if len(self._class_shard_loads) != self._session.shard_count:
                 self._class_shard_loads = [0] * self._session.shard_count
-            self._class_shard_loads[0] += 25
-        if sharded and sharded_methods:
-            count = len(sharded_methods)
-            order = list(range(count))
-            for outer in range(1, count):
-                key_idx = order[outer]
-                key_weight = sharded_weights[key_idx]
-                inner = outer - 1
-                while inner >= 0 and sharded_weights[order[inner]] < key_weight:
-                    order[inner + 1] = order[inner]
-                    inner -= 1
-                order[inner + 1] = key_idx
-            assigned = [0] * count
-            for idx in order:
-                best_bin = 0
-                best_load = self._class_shard_loads[0]
-                for b in range(1, self._session.shard_count):
-                    if self._class_shard_loads[b] < best_load:
-                        best_load = self._class_shard_loads[b]
-                        best_bin = b
-                assigned[idx] = best_bin
-                self._class_shard_loads[best_bin] = best_load + sharded_weights[idx]
+            plan = self._method_shards.get(id(decl))
+            if plan is None or not plan.matches(sharded_methods, self._class_shard_loads):
+                weights = [self.method_shard_weight(method.body) for method in sharded_methods]
+                plan = MethodShardPlan.place(sharded_methods, weights, self._class_shard_loads)
+            self._class_shard_loads = plan.after
             for idx, member in enumerate(sharded_methods):
-                if assigned[idx] == self._session.shard_index:
+                if plan.assigned[idx] == self._session.shard_index:
                     self.emit_method(decl, member)
         if primary_shard:
             if cls_info.parent and cls_info.parent in self._analyzed.class_table:

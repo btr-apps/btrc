@@ -2,21 +2,19 @@ import Library.UI.Native.MacOS.MacOSViewState;
 import Library.Core.Math;
 import Library.Interop.Callback;
 import Library.UI.Native.IButton;
+import Library.UI.Native.MacOS.AppKitControlSize;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSActionQueue;
 
-interface IMacOSToolbarAction {
-	void useToolbarStyle();
-}
-
-class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSButtonFeedback {
+class MacOSButton implements IButton, IMacOSView, IToolbarButton, IMacOSButtonFeedback {
 	private NSButton? _button;
 	private MacOSView _view;
 	private MacOSActionQueue? _actions;
 	private MacOSAction? _action;
 	private bool _closing = false;
 	private bool _selectable = false;
+	private bool _publishedSelection = false;
 	private bool _toolbar = false;
 	private bool _bordered = true;
 	private bool _transparent = false;
@@ -46,7 +44,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 			button.setButtonType(NSButtonTypeMomentaryPushIn);
 			/* AppKit chooses the bezel from the content and placement until a toolbar takes over. */
 			button.setContinuous(false);
-			button.btrcConfigureTruncation();
+			button.setLineBreakMode(NSLineBreakByTruncatingTail);
 			if (binding != null) {
 				var action = binding.action();
 				action.attachState(self._view.stateNode());
@@ -157,9 +155,9 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		if (bordered && self._fontSize > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
 		if (bordered == self._bordered) { return; }
 		self._fittingValid = false;
-		button.setBordered(bordered);
 		self._bordered = bordered;
-		if (self._role != BUTTON_ROLE_DEFAULT || self._toolbar) { self.updateSelectionAppearance(); }
+		if (self._role == BUTTON_ROLE_DEFAULT && !self._toolbar) { button.setBordered(bordered); }
+		else { self.updateSelectionAppearance(); }
 	}
 
 	public void setCentered(bool centered) {
@@ -185,8 +183,7 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		var button = self.control();
 		if (self._bordered && size > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
 		if (self._fontApplied && size == self._fontSize) { return; }
-		/* The control size sets native metrics independently of the assigned frame. */
-		button.setControlSize(size > 13.0 ? NSControlSizeLarge : NSControlSizeRegular);
+		button.setControlSize(AppKitControlSize.forFont(size));
 		button.setFont(NSFont.systemFontOfSize(size));
 		self._fontSize = size;
 		self._fontApplied = true;
@@ -198,7 +195,12 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 	public void setSelected(bool selected) {
 		var button = self.control();
 		bool first = !self._selectable;
-		if (first) { button.setButtonType(NSButtonTypePushOnPushOff); self._selectable = true; }
+		if (first) {
+			button.setButtonType(NSButtonTypePushOnPushOff);
+			self._selectable = true;
+			self._fittingValid = false;
+		}
+		self._publishedSelection = selected;
 		var state = selected ? NSControlStateValueOn : NSControlStateValueOff;
 		if (button.state() != state) { button.setState(state); }
 		else if (!first) { return; }
@@ -241,22 +243,30 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		return MacOSButton.symbolSupported(name);
 	}
 
-	/* AppKit centers a primary action's image and title as one unit.
-	 * Ordinary titled actions lead unless the caller chose an alignment. */
+	/* A toolbar or primary action centers the image and title as one
+	 * unit. Inline titled actions lead unless explicitly aligned. */
 	private void placeSymbol() {
 		var button = self.control();
 		if (!self._symbol) { return; }
-		bool titled = !self.title().isEmpty();
+		bool titled = !self._title.isEmpty();
 		button.setImagePosition(titled ? NSImageLeading : NSImageOnly);
 		button.setImageHugsTitle(titled);
-		bool centered = self._explicitAlignment ? self._centered : !titled || self._role == BUTTON_ROLE_PRIMARY;
+		bool centered = self._explicitAlignment ? self._centered : self._toolbar || !titled || self._role == BUTTON_ROLE_PRIMARY;
 		button.setAlignment(centered ? NSTextAlignmentCenter : NSTextAlignmentLeft);
+	}
+
+	public bool hasToolbarFocus() { return MacOSView.hasFocus(self); }
+
+	public void requestToolbarFocus() {
+		if (self.isOpen() && self.isEnabled()) { MacOSView.requestFocus(self); }
 	}
 
 	public void useToolbarStyle() {
 		self.stateNode().requireMutation();
+		if (self._toolbar) { return; }
 		self._toolbar = true;
 		self.updateSelectionAppearance();
+		if (self._symbol && !self._explicitAlignment) { self.placeSymbol(); }
 	}
 
 	/* A momentary NSButton can still advance its cell state on performClick.
@@ -271,10 +281,31 @@ class MacOSButton implements IButton, IMacOSView, IMacOSToolbarAction, IMacOSBut
 		if (self._toolbar || self._role == BUTTON_ROLE_RECORD) { self.updateSelectionAppearance(); }
 	}
 
+	// A rejected click never reaches the model. Restore its last published
+	// selection without another action or an application callback.
+	public void buttonDiscarded() {
+		if (self._selectable && self.isOpen()) { self.setSelected(self._publishedSelection); }
+	}
+
 	private void updateSelectionAppearance() {
 		var button = self.control();
-		if (self._toolbar) { button.setBezelStyle(NSBezelStyleToolbar); }
-		button.btrcSetButtonRole((int)self._role, self._bordered);
+		bool primary = self._role == BUTTON_ROLE_PRIMARY;
+		bool destructive = self._role == BUTTON_ROLE_DESTRUCTIVE;
+		bool record = self._role == BUTTON_ROLE_RECORD;
+		bool selected = self._selectable && button.state() == NSControlStateValueOn;
+		bool filled = selected && (record || (self._toolbar && !destructive));
+
+		// The group supplies the background. Plain actions reveal their
+		// bezel on hover. A selection keeps its native fill.
+		if (self._toolbar) { button.setBezelStyle(filled ? NSBezelStyleFlexiblePush : NSBezelStyleToolbar); }
+		button.setHasDestructiveAction(destructive);
+		button.setBordered(record ? selected : (self._bordered || primary || destructive || filled));
+		bool hover = self._role == BUTTON_ROLE_SUBTLE || (self._toolbar && self._role == BUTTON_ROLE_DEFAULT);
+		button.setShowsBorderOnlyWhileMouseInside(!filled && hover);
+		if (destructive || (record && selected)) { button.setBezelColor(NSColor.systemRedColor()); }
+		else if (primary || filled) { button.setBezelColor(NSColor.controlAccentColor()); }
+		else { button.setBezelColor(null); }
+		button.setContentTintColor(record && !selected ? NSColor.systemRedColor() : null);
 		self._fittingValid = false;
 	}
 

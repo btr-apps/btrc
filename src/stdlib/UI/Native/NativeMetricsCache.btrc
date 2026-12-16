@@ -15,6 +15,7 @@
 //!     if (cache.lookup(NATIVE_CONTROL_BUTTON, 0.0, 7) != entry || cache.misses != 1) { return 1; }
 //!     if (cache.width(entry) != estimate.fit(NATIVE_CONTROL_BUTTON, 0.0, "Play").width) { return 1; }
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Collections.Vector;
 import Library.UI.Native;
 
@@ -247,10 +248,10 @@ class NativeMetricsCache {
 
 	@alloc(none)
 	private int home(NativeControlKind kind, double fontSize, int textId) {
-		uint64_t hash = 14695981039346656037ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)(int)kind) * 1099511628211ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)(int)(fontSize * 64.0)) * 1099511628211ULL;
-		hash = (hash ^ (uint64_t)(uint32_t)textId) * 1099511628211ULL;
+		uint64_t hash = Fnv1a64.basis();
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)(int)kind);
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)(int)(fontSize * 64.0));
+		hash = Fnv1a64.mix(hash, (uint64_t)(uint32_t)textId);
 		return (int)(hash & (uint64_t)(self._slots - 1));
 	}
 

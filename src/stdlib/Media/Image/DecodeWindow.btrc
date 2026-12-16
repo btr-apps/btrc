@@ -1,0 +1,40 @@
+//! A native-resolution decode maps the requested display bounds into
+//! stored coordinates before allocating the output or any DCT planes.
+import Library.System.Concurrency.Cancellation;
+
+class DecodeWindow {
+	public int x;
+	public int y;
+	public int width;
+	public int height;
+	private int _orientation;
+	private ICancellationToken? _cancel;
+
+	public DecodeWindow(int x, int y, int width, int height, int orientation, ICancellationToken? cancel) {
+		if (x < 0 || y < 0 || width <= 0 || height <= 0 || orientation < 1 || orientation > 8) {
+			throw "Invalid image decode region";
+		}
+		self._orientation = orientation;
+		self._cancel = cancel;
+		self.x = orientation >= 5 ? y : x;
+		self.y = orientation >= 5 ? x : y;
+		self.width = orientation >= 5 ? height : width;
+		self.height = orientation >= 5 ? width : height;
+		self.check();
+	}
+
+	public ICancellationToken? cancellation { get { return self._cancel; } }
+
+	/// Resolve once, after parsing the stored frame dimensions.
+	public void resolve(int width, int height) {
+		if (self.x > width - self.width || self.y > height - self.height) { throw "Image region exceeds frame"; }
+		int o = self._orientation;
+		if (o == 2 || o == 3 || o == 7 || o == 8) { self.x = width - self.width - self.x; }
+		if (o == 3 || o == 4 || o == 6 || o == 7) { self.y = height - self.height - self.y; }
+	}
+
+	public void check() {
+		var cancel = self._cancel;
+		if (cancel != null && cancel.requested()) { throw "Image region decode cancelled"; }
+	}
+}

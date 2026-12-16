@@ -31,7 +31,16 @@
 //!     }
 //!     if (stretch.position() != 40.0 * 256.0 * 0.75) { return 1; }
 
+import Library.Media.DSP.DspHelpers;
 import Library.Media.DSP.RealFft;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
+
+const double BTRC_TIME_STRETCH_MIN_SPEED = 0.05;
+const int BTRC_TIME_STRETCH_MAX_SPEED = 8;
+const int BTRC_TIME_STRETCH_MAX_CHANNELS = 64;
+const int BTRC_TIME_STRETCH_MAX_BLOCK = 65536;
+const int TIME_STRETCH_STEPS = 4;
 
 /// The fixed settings of a `TimeStretcher`. Set the fields, then make the
 /// stretcher; changing them later does not affect it.
@@ -59,13 +68,58 @@ class TimeStretchOptions {
 	}
 }
 
+// The resolver has four deadlines per hop. Its two planes hold samples,
+// then spectra, then the correlation. The audio ring is never compacted.
+struct TimeStretchState {
+	int channels;
+	int maximumBlock;
+	double maximumSpeed;
+	float channelScale;
+	int window;
+	int hop;
+	int radius;
+	double inverseRadius;
+	int capacity;
+	int fftSize;
+	struct RealFftView fft;
+	float* hann;
+	float* input;
+	float* output;
+	float* tail;
+	float* scratch;
+	float* reference;
+	float* search;
+	double* energy;
+
+	// One circular run per channel. Index first represents source frame base.
+	long long base;
+	int first;
+	int buffered;
+	int outIndex;
+	bool primed;
+	// Anchor only on speed changes to make rounding independent of splits.
+	double anchor;
+	double speed;
+	long long elapsed;
+	long long grain;
+	long long center;
+	int step;
+	int lag;
+	bool firstChannel;
+
+	long long grains;
+	long long lateSteps;
+	long long dropped;
+	int mostSteps;
+};
+
 /// A stretcher as realtime code holds it: plain data, copied by value.
 ///
 /// Take it with `TimeStretcher.view` and pass it to `TimeStretchers`. It
 /// stays valid until the stretcher is closed.
 struct TimeStretcherView {
-	/// The native stretcher; opaque, and null for a closed stretcher.
-	void* storage;
+	/// Borrowed until the last callback leaves. Null after close.
+	struct TimeStretchState* storage;
 };
 
 /// Plays an interleaved stream faster or slower without changing its pitch.
@@ -82,22 +136,65 @@ struct TimeStretcherView {
 ///     if (stretch.windowFrames() != 2016 || stretch.hopFrames() != 1008 || stretch.searchFrames() != 504) { return 1; }
 ///     if (TimeStretcher(TimeStretchOptions(44100, 2, 512)).windowFrames() != 1848) { return 1; }
 class TimeStretcher {
-	private BtrcTimeStretcher _stretcher;
+	private RealFft _fft;
+	private RealtimeVoice<struct TimeStretchState> _owner;
+	private OwnedBuffer<double> _energy;
+	private struct TimeStretcherView _view;
 
 	/// Checks the options and allocates the window, the input buffer and the
 	/// search's FFT.
 	///
 	/// @param options the settings; they are copied
+	/// @param isa optional specific kernel implementation
 	/// @throws "TimeStretcher: ..." naming the option that is out of range,
 	/// or when memory runs out
-	public TimeStretcher(TimeStretchOptions options) {
+	public TimeStretcher(TimeStretchOptions options, DspInstructionSet isa = DSP_INSTRUCTION_SET_BEST) {
 		if (options == null) { throw "TimeStretcher: options are null"; }
 		if (options.sampleRate <= 0 || options.sampleRate > 1000000) { throw f"TimeStretcher: sample rate {options.sampleRate} is out of range"; }
 		if (options.channels < 1 || options.channels > BTRC_TIME_STRETCH_MAX_CHANNELS) { throw f"TimeStretcher: {options.channels} channels is out of range"; }
 		if (options.maximumBlockFrames < 1 || options.maximumBlockFrames > BTRC_TIME_STRETCH_MAX_BLOCK) { throw f"TimeStretcher: a block of {options.maximumBlockFrames} frames is out of range"; }
 		if (!(options.maximumSpeed >= 1.0 && options.maximumSpeed <= (double)BTRC_TIME_STRETCH_MAX_SPEED)) { throw f"TimeStretcher: maximum speed {options.maximumSpeed} is not from 1 to 8"; }
-		self._stretcher = btrcTimeStretcherOpen(options.sampleRate, options.channels, options.maximumBlockFrames, options.maximumSpeed, BTRC_DSP_ISA_BEST);
-		if (self._stretcher == null) { throw "TimeStretcher: out of memory"; }
+		int window = (options.sampleRate * 42 / 1000) & ~7;
+		if (window < 64) { window = 64; }
+		if (window > 2048) { window = 2048; }
+		int hop = window / 2;
+		int radius = window / 4;
+		int fftSize = DspHelpers.nextPowerOfTwo(window);
+		self._fft = RealFft(fftSize, isa);
+		int capacity = (int)ceil((double)(options.maximumBlockFrames + 3 * hop) * options.maximumSpeed) + 2 * radius + window + 64;
+		// At most 64 channels, 65536 frames per block and 8x speed. Even
+		// the widest layout fits a signed sample offset on 32-bit targets.
+		int samples = options.channels * (capacity + 2 * hop) + 2 * window + 2 * (fftSize + 2);
+		self._owner = new RealtimeVoice<struct TimeStretchState>(1, samples, 1);
+		self._energy = new OwnedBuffer<double>((size_t)window + (size_t)1);
+		if (!self._energy.opened()) { throw "TimeStretcher: out of memory"; }
+		self._energy.prefault();
+		var s = self._owner.state();
+		s->channels = options.channels;
+		s->maximumBlock = options.maximumBlockFrames;
+		s->maximumSpeed = options.maximumSpeed;
+		s->channelScale = 1.0f / (float)options.channels;
+		s->window = window;
+		s->hop = hop;
+		s->radius = radius;
+		s->inverseRadius = 1.0 / (double)radius;
+		s->capacity = capacity;
+		s->fftSize = fftSize;
+		s->fft = self._fft.view();
+		s->hann = self._owner.plane();
+		s->input = s->hann + window;
+		s->output = s->input + options.channels * capacity;
+		s->tail = s->output + options.channels * hop;
+		s->scratch = s->tail + options.channels * hop;
+		s->reference = s->scratch + window;
+		s->search = s->reference + (fftSize + 2);
+		s->energy = self._energy.borrow();
+		// Periodic Hann weights a half-window apart sum to one.
+		for (int i = 0; i < window; i++) {
+			s->hann[i] = (float)(0.5 * (1.0 - cos(6.28318530717958647692 * (double)i / (double)window)));
+		}
+		self._view.storage = s;
+		TimeStretchers.reset(self._view);
 	}
 
 	/// How many more source frames `process` needs to write `outputFrames`
@@ -112,7 +209,7 @@ class TimeStretcher {
 	/// @param speed the speed the block plays at
 	/// @returns the frames to pass to `process` with that block
 	@realtime
-	public int inputFramesNeeded(int outputFrames, double speed) { return btrcTimeStretcherInputNeeded(self._stretcher, outputFrames, speed); }
+	public int inputFramesNeeded(int outputFrames, double speed) { return TimeStretchers.inputFramesNeeded(self._view, outputFrames, speed); }
 
 	/// Takes source frames, then writes up to `outputFrames` stretched frames.
 	///
@@ -130,70 +227,71 @@ class TimeStretcher {
 	/// @param speed source frames per output frame
 	/// @returns how many frames it wrote
 	@realtime
-	public int process(const float* input, int inputFrames, float* output, int outputFrames, double speed) { return btrcTimeStretcherProcess(self._stretcher, input, inputFrames, output, outputFrames, speed); }
+	public int process(const float* input, int inputFrames, float* output, int outputFrames, double speed) {
+		return TimeStretchers.process(self._view, input, inputFrames, output, outputFrames, speed);
+	}
 
 	/// Forgets all input and output, for a seek or a new stream.
 	///
 	/// The next output frame plays the next input frame pushed. No
 	/// allocation, lock or I/O.
 	@realtime
-	public void reset() { btrcTimeStretcherReset(self._stretcher); }
+	public void reset() { TimeStretchers.reset(self._view); }
 
 	/// The source frame, counted from the last `reset`, that the next output
 	/// frame plays; fractional between frames.
 	@realtime
-	public double position() { return btrcTimeStretcherPosition(self._stretcher); }
+	public double position() { return TimeStretchers.position(self._view); }
 
 	/// Samples per frame, or 0 after `close`.
-	public int channels() { return btrcTimeStretcherChannels(self._stretcher); }
+	public int channels() { return self._view.storage == null ? 0 : self._view.storage->channels; }
 
 	/// The grain length, in frames, or 0 after `close`.
-	public int windowFrames() { return btrcTimeStretcherWindowFrames(self._stretcher); }
+	public int windowFrames() { return self._view.storage == null ? 0 : self._view.storage->window; }
 
 	/// The distance between grains in the output: half a window.
-	public int hopFrames() { return btrcTimeStretcherHopFrames(self._stretcher); }
+	public int hopFrames() { return self._view.storage == null ? 0 : self._view.storage->hop; }
 
 	/// How far either way of its nominal place a grain may start: a quarter
 	/// window.
-	public int searchFrames() { return btrcTimeStretcherSearchFrames(self._stretcher); }
+	public int searchFrames() { return self._view.storage == null ? 0 : self._view.storage->radius; }
 
 	/// How many source frames the input buffer holds.
-	public int capacityFrames() { return btrcTimeStretcherCapacityFrames(self._stretcher); }
+	public int capacityFrames() { return self._view.storage == null ? 0 : self._view.storage->capacity; }
 
 	/// The instruction set the FFT, windowing and overlap-add loops run on.
-	public DspInstructionSet instructionSet() { return (DspInstructionSet)btrcTimeStretcherIsa(self._stretcher); }
+	public DspInstructionSet instructionSet() { return self._fft.instructionSet(); }
 
 	/// Grains placed since the stretcher was made.
-	public long long grains() { return btrcTimeStretcherGrains(self._stretcher); }
+	public long long grains() { return self._view.storage == null ? 0LL : self._view.storage->grains; }
 
 	/// Search steps that ran when their grain was already due instead of in
 	/// the callbacks before it: none when every block is shorter than a
 	/// quarter hop and the input asked for is given.
-	public long long lateSearchSteps() { return btrcTimeStretcherLateSteps(self._stretcher); }
+	public long long lateSearchSteps() { return self._view.storage == null ? 0LL : self._view.storage->lateSteps; }
 
 	/// The most search steps one `process` call has run, out of the four
 	/// each grain needs.
-	public int mostSearchStepsPerCall() { return btrcTimeStretcherMostStepsPerCall(self._stretcher); }
+	public int mostSearchStepsPerCall() { return self._view.storage == null ? 0 : self._view.storage->mostSteps; }
 
 	/// Input frames dropped because the buffer had no room.
-	public long long droppedInputFrames() { return btrcTimeStretcherDroppedFrames(self._stretcher); }
+	public long long droppedInputFrames() { return self._view.storage == null ? 0LL : self._view.storage->dropped; }
 
 	/// The stretcher as realtime code holds it.
 	///
 	/// @returns a view that stays valid until `close`
-	public struct TimeStretcherView view() {
-		struct TimeStretcherView view = {(void*)self._stretcher};
-		return view;
-	}
+	public struct TimeStretcherView view() { return self._view; }
 
 	/// Frees the stretcher; later calls do nothing.
 	///
 	/// Call it only after every thread has stopped using the stretcher and
 	/// its view.
 	public void close() {
-		BtrcTimeStretcher stretcher = self._stretcher;
-		self._stretcher = null;
-		btrcTimeStretcherClose(stretcher);
+		if (self._view.storage == null) { return; }
+		self._view.storage = null;
+		self._owner.close();
+		self._energy.close();
+		self._fft.close();
 	}
 
 	public void __del__() { self.close(); }
@@ -233,6 +331,203 @@ class TimeStretcher {
 ///     	return TimeStretchers.position(player.stretch) == 960.0 ? 0 : 1;
 ///     }
 class TimeStretchers {
+	@realtime
+	private class double speedFor(struct TimeStretchState* s, double speed) {
+		if (!(speed >= BTRC_TIME_STRETCH_MIN_SPEED)) { return BTRC_TIME_STRETCH_MIN_SPEED; }
+		return speed > s->maximumSpeed ? s->maximumSpeed : speed;
+	}
+
+	// Keep a whole output frame count between speed changes. Projection
+	// and placement round the same way even when the host splits a hop.
+	@realtime
+	private class double project(struct TimeStretchState* s, int frames, double speed) {
+		if (speed == s->speed) { return s->anchor + (double)(s->elapsed + (long long)frames) * speed; }
+		return s->anchor + (double)s->elapsed * s->speed + (double)frames * speed;
+	}
+
+	@realtime
+	private class int discardable(struct TimeStretchState* s) {
+		if (!s->primed) { return 0; }
+		long long keep = s->grain + (long long)s->hop;
+		long long earliest = s->center - (long long)s->radius;
+		if (earliest < keep) { keep = earliest; }
+		// A slower command during this hop can put the following center
+		// behind the one already scheduled. Protect its earliest sample.
+		long long cursor = (long long)TimeStretchers.project(s, 0, s->speed) - (long long)s->radius;
+		if (cursor < keep) { keep = cursor; }
+		long long count = keep - s->base;
+		if (count <= 0LL) { return 0; }
+		return count < (long long)s->buffered ? (int)count : s->buffered;
+	}
+
+	@realtime
+	private class int physical(struct TimeStretchState* s, int offset) {
+		int index = s->first + offset;
+		return index >= s->capacity ? index - s->capacity : index;
+	}
+
+	@realtime
+	private class void append(struct TimeStretchState* s, const float* input, int frames) {
+		if (frames > s->capacity - s->buffered) {
+			int discard = TimeStretchers.discardable(s);
+			s->first = TimeStretchers.physical(s, discard);
+			s->base += (long long)discard;
+			s->buffered -= discard;
+		}
+		int room = s->capacity - s->buffered;
+		int taken = frames < room ? frames : room;
+		s->dropped += (long long)(frames - taken);
+		int start = TimeStretchers.physical(s, s->buffered);
+		int head = taken < s->capacity - start ? taken : s->capacity - start;
+		int rest = taken - head;
+		int channels = s->channels;
+		for (int channel = 0; channel < channels; channel++) {
+			float* plane = s->input + channel * s->capacity;
+			for (int i = 0; i < head; i++) { plane[start + i] = input[i * channels + channel]; }
+			for (int i = 0; i < rest; i++) { plane[i] = input[(head + i) * channels + channel]; }
+		}
+		s->buffered += taken;
+	}
+
+	@realtime
+	private class void mono(struct TimeStretchState* s, long long start, int count, float* destination) {
+		int channels = s->firstChannel ? 1 : s->channels;
+		float scale = s->firstChannel ? 1.0f : s->channelScale;
+		long long offset = start - s->base;
+		for (int i = 0; i < count; i++) {
+			long long relative = offset + (long long)i;
+			float sum = 0.0f;
+			if (relative >= 0LL && relative < (long long)s->buffered) {
+				int index = TimeStretchers.physical(s, (int)relative);
+				for (int channel = 0; channel < channels; channel++) {
+					sum += s->input[channel * s->capacity + index];
+				}
+			}
+			destination[i] = sum * scale;
+		}
+	}
+
+	// A placement is admitted only once its entire window is resident.
+	// Consume the plane directly except on a ring seam.
+	@realtime
+	private class float* samples(struct TimeStretchState* s, int channel, long long start) {
+		float* plane = s->input + channel * s->capacity;
+		int index = TimeStretchers.physical(s, (int)(start - s->base));
+		int head = s->capacity - index;
+		if (head >= s->window) { return plane + index; }
+		int rest = s->window - head;
+		for (int i = 0; i < head; i++) { s->scratch[i] = plane[index + i]; }
+		for (int i = 0; i < rest; i++) { s->scratch[head + i] = plane[i]; }
+		return s->scratch;
+	}
+
+	@realtime
+	private class void place(struct TimeStretchState* s, long long start) {
+		int hop = s->hop;
+		int channels = s->channels;
+		for (int channel = 0; channel < channels; channel++) {
+			float* grain = TimeStretchers.samples(s, channel, start);
+			float* output = s->output + channel * hop;
+			float* tail = s->tail + channel * hop;
+			if (s->primed) {
+				RealFfts.window(s->fft, grain, s->hann, output, hop, tail);
+			} else {
+				for (int i = 0; i < hop; i++) { output[i] = grain[i]; }
+			}
+			RealFfts.window(s->fft, grain + hop, s->hann + hop, tail, hop);
+		}
+		s->grain = start;
+		s->outIndex = 0;
+		s->primed = true;
+		s->grains++;
+		s->center = (long long)floor(TimeStretchers.project(s, hop, s->speed) + 0.5);
+		s->lag = 0;
+		s->firstChannel = false;
+		s->step = s->center == start + (long long)hop ? TIME_STRETCH_STEPS : 0;
+	}
+
+	@realtime
+	private class void transform(struct TimeStretchState* s, float* plane, int count) {
+		int pad = s->fftSize - count;
+		for (int i = 0; i < pad; i++) { plane[count + i] = 0.0f; }
+		RealFfts.forward(s->fft, plane, plane);
+	}
+
+	// Prefer the strongest normalized correlation. Penalize distance
+	// from the nominal grain without dividing by near-silent energy.
+	@realtime
+	private class int bestLag(struct TimeStretchState* s) {
+		int minimum = s->center < (long long)s->radius ? -(int)s->center : -s->radius;
+		int count = s->radius - minimum + 1;
+		int best = 0;
+		double bestNumerator = 0.0;
+		double bestDenominator = 1.0;
+		for (int i = 0; i < count; i++) {
+			int lag = minimum + i;
+			int tau = lag + s->radius;
+			double dot = (double)s->reference[tau];
+			double energy = s->energy[tau + s->hop] - s->energy[tau];
+			double penalty = 0.02 * (double)(lag < 0 ? -lag : lag) * s->inverseRadius;
+			double numerator = -penalty;
+			double denominator = 1.0;
+			if (energy > 1e-12) {
+				numerator = dot >= 0.0 ? dot * dot * (1.0 - penalty) : -dot * dot * (1.0 + penalty);
+				denominator = energy;
+			}
+			if (i == 0 || numerator * bestDenominator > bestNumerator * denominator) {
+				best = lag;
+				bestNumerator = numerator;
+				bestDenominator = denominator;
+			}
+		}
+		return best;
+	}
+
+	// One stage per quarter hop. With partial input the second FFT waits
+	// for the search interval while already synthesized audio plays.
+	@realtime
+	private class int advance(struct TimeStretchState* s, int due) {
+		int done = 0;
+		int hop = s->hop;
+		for (int step = 0; step < 4; step++) {
+			if (s->step >= due) { break; }
+			if (s->step == 0) {
+				long long start = s->grain + (long long)hop;
+				TimeStretchers.mono(s, start, hop, s->reference);
+				float energy = RealFfts.energy(s->fft, s->reference, hop);
+				// Inverted stereo channels can cancel completely on downmix.
+				if (energy <= 1e-12f && s->channels > 1) {
+					s->firstChannel = true;
+					TimeStretchers.mono(s, start, hop, s->reference);
+					energy = RealFfts.energy(s->fft, s->reference, hop);
+				}
+				if (energy <= 1e-12f) {
+					s->step = TIME_STRETCH_STEPS;
+					return done + 1;
+				}
+				TimeStretchers.transform(s, s->reference, hop);
+			} else if (s->step == 1) {
+				long long start = s->center - (long long)s->radius;
+				int count = s->window;
+				if (start + (long long)count > s->base + (long long)s->buffered) { break; }
+				TimeStretchers.mono(s, start, count, s->search);
+				s->energy[0] = 0.0;
+				for (int i = 0; i < count; i++) {
+					double sample = (double)s->search[i];
+					s->energy[i + 1] = s->energy[i] + sample * sample;
+				}
+				TimeStretchers.transform(s, s->search, count);
+			} else if (s->step == 2) {
+				RealFfts.correlate(s->fft, s->reference, s->search, s->reference);
+			} else {
+				s->lag = TimeStretchers.bestLag(s);
+			}
+			s->step++;
+			done++;
+		}
+		return done;
+	}
+
 	/// `TimeStretcher.inputFramesNeeded` through a view.
 	///
 	/// @param stretcher the stretcher's view
@@ -240,7 +535,29 @@ class TimeStretchers {
 	/// @param speed the speed the block plays at
 	/// @returns the frames to pass to `process` with that block
 	@realtime
-	class int inputFramesNeeded(struct TimeStretcherView stretcher, int outputFrames, double speed) { return btrcTimeStretcherInputNeeded((BtrcTimeStretcher)stretcher.storage, outputFrames, speed); }
+	class int inputFramesNeeded(struct TimeStretcherView stretcher, int outputFrames, double speed) {
+		struct TimeStretchState* s = stretcher.storage;
+		if (s == null || outputFrames <= 0) { return 0; }
+		int hop = s->hop;
+		if (hop <= 0) { return 0; }
+		int frames = outputFrames < s->maximumBlock ? outputFrames : s->maximumBlock;
+		long long reach = (long long)(s->radius + s->window);
+		long long required = s->primed ? s->center + reach : (long long)s->window;
+		int offset = s->primed ? hop - s->outIndex : 0;
+		if (offset < frames) {
+			// The scheduled center above can predate a speed change.
+			// Among new searches only the last reaches furthest ahead.
+			int through = offset + ((frames - 1 - offset) / hop + 1) * hop;
+			double next = TimeStretchers.project(s, through, TimeStretchers.speedFor(s, speed));
+			long long latest = (long long)floor(next + 0.5) + reach;
+			if (latest > required) { required = latest; }
+		}
+		long long need = required - (s->base + (long long)s->buffered);
+		if (need <= 0LL) { return 0; }
+		int room = s->capacity - s->buffered;
+		if (need > (long long)room) { room += TimeStretchers.discardable(s); }
+		return need < (long long)room ? (int)need : room;
+	}
 
 	/// `TimeStretcher.process` through a view.
 	///
@@ -252,18 +569,85 @@ class TimeStretchers {
 	/// @param speed source frames per output frame
 	/// @returns how many frames it wrote
 	@realtime
-	class int process(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) { return btrcTimeStretcherProcess((BtrcTimeStretcher)stretcher.storage, input, inputFrames, output, outputFrames, speed); }
+	class int process(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) {
+		struct TimeStretchState* s = stretcher.storage;
+		if (s == null) { return 0; }
+		if (input != null && inputFrames > 0) { TimeStretchers.append(s, input, inputFrames); }
+		if (output == null || outputFrames <= 0) { return 0; }
+		int hop = s->hop;
+		if (hop <= 0) { return 0; }
+		int limit = outputFrames < s->maximumBlock ? outputFrames : s->maximumBlock;
+		double rate = TimeStretchers.speedFor(s, speed);
+		if (rate != s->speed) {
+			s->anchor = TimeStretchers.position(stretcher);
+			s->elapsed = 0LL;
+			s->speed = rate;
+		}
+		int channels = s->channels;
+		long long end = s->base + (long long)s->buffered;
+		int written = 0;
+		int steps = 0;
+		int runs = limit / hop + 2;
+		for (int run = 0; run < runs; run++) {
+			if (written >= limit) { break; }
+			if (!s->primed) {
+				if (end < (long long)s->window) { break; }
+				TimeStretchers.place(s, 0LL);
+			} else if (s->outIndex == hop) {
+				if (end < s->center + (long long)(s->radius + s->window)) { break; }
+				int late = TimeStretchers.advance(s, TIME_STRETCH_STEPS);
+				s->lateSteps += (long long)late;
+				steps += late;
+				TimeStretchers.place(s, s->center + (long long)s->lag);
+			}
+			int frames = hop - s->outIndex;
+			if (frames > limit - written) { frames = limit - written; }
+			for (int frame = 0; frame < frames; frame++) {
+				for (int channel = 0; channel < channels; channel++) {
+					output[(written + frame) * channels + channel] = s->output[channel * hop + s->outIndex + frame];
+				}
+			}
+			written += frames;
+			s->outIndex += frames;
+			s->elapsed += (long long)frames;
+			int due = (TIME_STRETCH_STEPS * s->outIndex + hop - 1) / hop;
+			steps += TimeStretchers.advance(s, due);
+		}
+		if (steps > s->mostSteps) { s->mostSteps = steps; }
+		return written;
+	}
 
 	/// `TimeStretcher.reset` through a view.
 	///
 	/// @param stretcher the stretcher's view
 	@realtime
-	class void reset(struct TimeStretcherView stretcher) { btrcTimeStretcherReset((BtrcTimeStretcher)stretcher.storage); }
+	class void reset(struct TimeStretcherView stretcher) {
+		struct TimeStretchState* s = stretcher.storage;
+		if (s == null) { return; }
+		// Priming overwrites both halves before use. Leave lifetime
+		// diagnostics intact and invalidate the ring without clearing it.
+		s->base = 0LL;
+		s->first = 0;
+		s->buffered = 0;
+		s->outIndex = 0;
+		s->primed = false;
+		s->anchor = 0.0;
+		s->speed = 1.0;
+		s->elapsed = 0LL;
+		s->grain = 0LL;
+		s->center = 0LL;
+		s->step = TIME_STRETCH_STEPS;
+		s->lag = 0;
+		s->firstChannel = false;
+	}
 
 	/// `TimeStretcher.position` through a view.
 	///
 	/// @param stretcher the stretcher's view
 	/// @returns the source frame the next output frame plays
 	@realtime
-	class double position(struct TimeStretcherView stretcher) { return btrcTimeStretcherPosition((BtrcTimeStretcher)stretcher.storage); }
+	class double position(struct TimeStretcherView stretcher) {
+		struct TimeStretchState* s = stretcher.storage;
+		return s == null ? 0.0 : TimeStretchers.project(s, 0, s->speed);
+	}
 }

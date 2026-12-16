@@ -120,6 +120,23 @@ class WakeSignal {
 		return woken;
 	}
 
+	/// Reserve one notification before a nonblocking publisher makes work
+	/// visible. On contention leave the work queued for the next turn.
+	/// Pair each successful reservation with finishPublish on this thread.
+	public bool tryBeginPublish() {
+		return self._mutex != null && btrcSyncMutexTryLock(self._mutex) == 0;
+	}
+
+	/// End a successful reservation. A worker that checked its inbox before
+	/// publication either wakes here or sees the new generation when it parks.
+	public void finishPublish(bool published) {
+		if (published) {
+			self._generation.fetchAdd(1, MemoryOrder.SEQ_CST);
+			if (self._parked.load(MemoryOrder.SEQ_CST) > 0) { btrcSyncCondBroadcast(self._cond); }
+		}
+		btrcSyncMutexUnlock(self._mutex);
+	}
+
 	/// Moves the generation on and wakes every parked thread. Call it after
 	/// publishing work. Takes the lock only when a thread is parked.
 	public void notify() {

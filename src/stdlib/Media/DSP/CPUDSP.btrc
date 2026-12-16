@@ -507,6 +507,11 @@ class CPUDSP implements IDSP {
 		return out;
 	}
 
+	public void processStudioBatch(SignalBuffer input, SignalBuffer output, IStudioBatch voices, SignalBuffer? sidechain = null, int bank = 0, int first = 0, int frames = -1) {
+		voices.renderHost(input, output, sidechain, bank, first, frames, self._workerThreads);
+		self.recordDispatch();
+	}
+
 	/// Applies per-sample linearly smoothed stereo gain/pan ramps in place across all tracks.
 	public void applyGainPanRamp(SignalBuffer signal, Vector<float> startGainL, Vector<float> endGainL, Vector<float> startGainR, Vector<float> endGainR) {
 		self.recordDispatch();
@@ -532,10 +537,10 @@ class CPUDSP implements IDSP {
 		self.requireSameSpec(a.spec, output.spec, "crossfade");
 		a.ensureCpuResident();
 		b.ensureCpuResident();
-		Array<float> srcA = a == output ? a.toArray() : a.data;
-		Array<float> srcB = b == output ? b.toArray() : b.data;
+		// Each plane is disjoint and the blend reads both inputs before
+		// writing that sample. Either source can be used for output.
 		int planes = a.spec.tracks * a.spec.channels;
-		DspCpuPool.run(planes, self._workerThreads, a.spec.totalSamples(), CpuCrossfadeWork(srcA, srcB, output.data, a.spec.frames, startFrame, fadeFrames, equalPower));
+		DspCpuPool.run(planes, self._workerThreads, a.spec.totalSamples(), CpuCrossfadeWork(a.data, b.data, output.data, a.spec.frames, startFrame, fadeFrames, equalPower));
 		output.markCpuModified();
 	}
 

@@ -3,9 +3,9 @@
 //! `RealFft` builds its twiddle and bit-reversal tables at construction.
 //! `forward`, `inverse` and `powerSpectrum` then touch only the FFT and the
 //! caller's arrays, so they are `@realtime`: no allocation, lock or I/O. The
-//! butterflies run in C with NEON on ARM64, SSE2 or AVX2 on x86-64 (chosen
-//! when the FFT is made), WebAssembly SIMD on the web, and portable C
-//! elsewhere; every path gives the same results within float rounding.
+//! first two complex stages form a radix-4 pass. Later stages can use a
+//! vector table selected at setup for NEON, SSE2, AVX2 or WebAssembly SIMD.
+//! Portable code handles the scalar path and every partial vector.
 //!
 //! A realtime callback cannot hold a managed object, so it takes the FFT's
 //! plain-data `view()` and calls `RealFfts`.
@@ -21,9 +21,16 @@
 //!     fft.inverse(spectrum, back);
 //!     if (spectrum[0] != 5.5f || fabsf(back[3] + 1.0f) > 1e-6f) { return 1; }
 
+import Library.Media.DSP.DspSimd;
+import Library.Media.Realtime.OwnedBuffer;
+
+const int BTRC_REAL_FFT_MAX_SIZE = 16777216;
+
 /// The instruction set a DSP kernel's inner loops use.
 enum DspInstructionSet {
-	/// Portable C.
+	/// Choose the fastest available implementation when preparing a kernel.
+	DSP_INSTRUCTION_SET_BEST = -1,
+	/// Portable scalar operations.
 	DSP_INSTRUCTION_SET_SCALAR = 0,
 	/// SSE2, on x86-64 processors without AVX2.
 	DSP_INSTRUCTION_SET_SSE2 = 1,
@@ -35,13 +42,31 @@ enum DspInstructionSet {
 	DSP_INSTRUCTION_SET_WASM_SIMD = 4
 };
 
+// One prefaulted block holds the plan, tables and split complex workspace.
+// A transform of n real samples runs a complex transform of n/2 pairs.
+struct RealFftState {
+	DspInstructionSet isa;
+	struct DspVectorPlan vectors;
+	int half;
+	int stages;
+	float inverseScale;
+	int* reverse;
+	float* twiddleRe;
+	float* twiddleIm;
+	float* postRe;
+	float* postIm;
+	float* re;
+	float* im;
+};
+
 /// An FFT as realtime code holds it: plain data, copied by value.
 ///
 /// Take it with `RealFft.view` and pass it to `RealFfts`. It stays valid
 /// until the FFT is closed.
 struct RealFftView {
-	/// The native FFT; opaque, and null for a closed FFT.
-	void* storage;
+	/// Borrowed workspace, null for a closed FFT.
+	struct RealFftState* storage;
+	int bins;
 };
 
 /// A real FFT of a fixed power-of-two size.
@@ -60,29 +85,136 @@ struct RealFftView {
 ///     fft.powerSpectrum(wave, power);
 ///     if (fabsf(power[2] - 64.0f) > 1e-3f || power[3] > 1e-6f || fft.bins() != 9) { return 1; }
 class RealFft {
-	private BtrcRealFft _fft;
-	private int _size;
+	private OwnedBuffer<uint8_t> _owner;
+	private struct RealFftView _view;
+
+	private class size_t alignedBytes(size_t bytes) {
+		return (bytes + (size_t)63) & ~(size_t)63;
+	}
+
+	private class void prepare(struct RealFftState* plan, int size) {
+		int half = size / 2;
+		plan->half = half;
+		plan->inverseScale = 1.0f / (float)half;
+		plan->reverse[0] = 0;
+		// Reuse the shorter reversed prefix to fill the table in one pass.
+		for (int k = 1; k < half; k++) {
+			plan->reverse[k] = (plan->reverse[k >> 1] >> 1) | ((k & 1) * (half >> 1));
+		}
+		// The first two stages use only 1 and -i. Each subsequent stage
+		// starts at h - 1 and applies exp(-i pi k/h) for 0 <= k < h.
+		plan->stages = 0;
+		for (int h = 4; h < half; h = h * 2) {
+			for (int k = 0; k < h; k++) {
+				double angle = 3.14159265358979323846 * (double)k / (double)h;
+				plan->twiddleRe[h - 1 + k] = (float)cos(angle);
+				plan->twiddleIm[h - 1 + k] = (float)-sin(angle);
+			}
+			plan->stages++;
+		}
+		// Recover the even and odd transforms from conjugate bin pairs.
+		for (int k = 0; k <= half / 2; k++) {
+			double angle = 6.28318530717958647692 * (double)k / (double)size;
+			plan->postRe[k] = (float)cos(angle);
+			plan->postIm[k] = (float)-sin(angle);
+		}
+	}
+
+	// Query the target once at setup. An explicit scalar or SSE2 request
+	// remains reproducible on a host that also offers wider operations.
+	private class DspInstructionSet resolve(DspInstructionSet requested) {
+		if (requested == DSP_INSTRUCTION_SET_SCALAR) { return DSP_INSTRUCTION_SET_SCALAR; }
+		int width = simdFloatWidth();
+		if (width < 4) { return DSP_INSTRUCTION_SET_SCALAR; }
+		int architecture = simdArchitecture();
+		if (architecture == 1) {
+			if (requested != DSP_INSTRUCTION_SET_SSE2 && width >= 8 && simdFusedWidth() >= 8) { return DSP_INSTRUCTION_SET_AVX2; }
+			return DSP_INSTRUCTION_SET_SSE2;
+		}
+		if (architecture == 2 && simdFusedWidth() >= 4) { return DSP_INSTRUCTION_SET_NEON; }
+		if (architecture == 3) { return DSP_INSTRUCTION_SET_WASM_SIMD; }
+		return DSP_INSTRUCTION_SET_SCALAR;
+	}
+
+	// A scalar plan has no full-vector prefix. Keep the stage callable so
+	// the transform loop is independent of the selected architecture.
+	private class struct DspVectorPlan vectors(DspInstructionSet isa) {
+		if (isa == DSP_INSTRUCTION_SET_AVX2) {
+			struct DspVectorPlan avx = {8, 16, dspVectorStage8, dspVectorMultiply8, dspVectorMix8, dspVectorConjugate8, dspVectorDot8};
+			return avx;
+		}
+		if (isa == DSP_INSTRUCTION_SET_NEON) {
+			struct DspVectorPlan neon = {4, 8, dspVectorStageNeon, dspVectorMultiply4, dspVectorMixNeon, dspVectorConjugateNeon, dspVectorDotNeon};
+			return neon;
+		}
+		if (isa == DSP_INSTRUCTION_SET_SSE2) {
+			struct DspVectorPlan sse = {4, 8, dspVectorStage4, dspVectorMultiply4, dspVectorMix4, dspVectorConjugate4, dspVectorDotSse2};
+			return sse;
+		}
+		if (isa == DSP_INSTRUCTION_SET_WASM_SIMD) {
+			struct DspVectorPlan wasm = {4, 4, dspVectorStage4, dspVectorMultiply4, dspVectorMix4, dspVectorConjugate4, dspVectorDotWasm};
+			return wasm;
+		}
+		struct DspVectorPlan scalar = {};
+		scalar.stage = dspScalarStage;
+		return scalar;
+	}
+
+	/// Resolve instruction support on the control thread, before preparation.
+	class bool supports(DspInstructionSet isa) {
+		return isa == DSP_INSTRUCTION_SET_BEST || isa == RealFft.resolve(isa);
+	}
 
 	/// Builds the tables and work space for transforms of `size` reals.
 	///
 	/// @param size a power of two from 2 to 16,777,216
+	/// @param isa optional specific implementation for reproducible processing
 	/// @throws "RealFft: ..." when the size is out of range or memory runs out
-	public RealFft(int size) {
+	public RealFft(int size, DspInstructionSet isa = DSP_INSTRUCTION_SET_BEST) {
 		if (size < 2 || size > BTRC_REAL_FFT_MAX_SIZE || (size & (size - 1)) != 0) { throw f"RealFft: size {size} is not a power of two from 2 to 16777216"; }
-		self._fft = btrcRealFftOpen(size, BTRC_DSP_ISA_BEST);
-		if (self._fft == null) { throw "RealFft: out of memory"; }
-		self._size = size;
+		DspInstructionSet selected = RealFft.resolve(isa);
+		if (isa != DSP_INSTRUCTION_SET_BEST && isa != selected) { throw "RealFft: unavailable instruction set"; }
+		int half = size / 2;
+		int twiddles = half > 1 ? half - 1 : 1;
+		// Even the largest plan fits in a 32-bit size_t. Every table
+		// and each work plane begins at a 64-byte boundary.
+		size_t header = RealFft.alignedBytes(sizeof(struct RealFftState));
+		size_t indices = RealFft.alignedBytes((size_t)half * sizeof(int));
+		size_t stages = RealFft.alignedBytes((size_t)twiddles * sizeof(float));
+		size_t post = RealFft.alignedBytes((size_t)(half / 2 + 1) * sizeof(float));
+		size_t work = RealFft.alignedBytes((size_t)half * sizeof(float));
+		size_t bytes = header + indices + (size_t)2 * (stages + post + work);
+		self._owner = new OwnedBuffer<uint8_t>(bytes, (size_t)64);
+		if (!self._owner.opened()) { throw "RealFft: out of memory"; }
+		self._owner.prefault();
+		uint8_t* block = self._owner.borrow();
+		struct RealFftState* plan = (struct RealFftState*)block;
+		plan->isa = selected;
+		plan->vectors = RealFft.vectors(selected);
+		plan->reverse = (int*)(block + header);
+		uint8_t* plane = block + header + indices;
+		plan->twiddleRe = (float*)plane;
+		plan->twiddleIm = (float*)(plane + stages);
+		plane = plane + (size_t)2 * stages;
+		plan->postRe = (float*)plane;
+		plan->postIm = (float*)(plane + post);
+		plane = plane + (size_t)2 * post;
+		plan->re = (float*)plane;
+		plan->im = (float*)(plane + work);
+		RealFft.prepare(plan, size);
+		self._view.storage = plan;
+		self._view.bins = half + 1;
 	}
 
 	/// The number of reals a transform takes, or 0 after `close`.
-	public int size() { return btrcRealFftSize(self._fft); }
+	public int size() { return self._view.storage == null ? 0 : self._view.storage->half * 2; }
 
 	/// The number of complex bins a transform gives: `size() / 2 + 1`, or 0
 	/// after `close`.
-	public int bins() { return self._fft == null ? 0 : self._size / 2 + 1; }
+	public int bins() { return self._view.bins; }
 
 	/// The instruction set the butterflies run on.
-	public DspInstructionSet instructionSet() { return (DspInstructionSet)btrcRealFftIsa(self._fft); }
+	public DspInstructionSet instructionSet() { return self._view.storage == null ? DSP_INSTRUCTION_SET_SCALAR : self._view.storage->isa; }
 
 	/// Transforms `size()` reals into `bins()` complex bins.
 	///
@@ -94,7 +226,7 @@ class RealFft {
 	/// its imaginary part; it may be the same memory as `input` when that has
 	/// the room
 	@realtime
-	public void forward(const float* input, float* spectrum) { btrcRealFftForward(self._fft, input, spectrum); }
+	public void forward(const float* input, float* spectrum) { RealFfts.forward(self._view, input, spectrum); }
 
 	/// Transforms `bins()` complex bins back into `size()` reals, scaled by
 	/// `1 / size()`.
@@ -103,34 +235,32 @@ class RealFft {
 	/// nothing after `close`.
 	///
 	/// @param spectrum `2 * bins()` floats, interleaved as `forward` writes them
-	/// @param output room for `size()` samples
+	/// @param output room for `size()` samples, which may start at `spectrum`
 	@realtime
-	public void inverse(const float* spectrum, float* output) { btrcRealFftInverse(self._fft, spectrum, output); }
+	public void inverse(const float* spectrum, float* output) { RealFfts.inverse(self._view, spectrum, output); }
 
 	/// The squared magnitude of each of the `bins()` bins of `size()` reals.
 	///
 	/// Writes nothing after `close`.
 	///
 	/// @param input `size()` samples
-	/// @param power room for `bins()` floats
+	/// @param power room for `bins()` floats, which may start at `input`
 	@realtime
-	public void powerSpectrum(const float* input, float* power) { btrcRealFftPowerSpectrum(self._fft, input, power); }
+	public void powerSpectrum(const float* input, float* power) { RealFfts.powerSpectrum(self._view, input, power); }
 
 	/// The FFT as realtime code holds it.
 	///
 	/// @returns a view that stays valid until `close`
-	public struct RealFftView view() {
-		struct RealFftView view = {(void*)self._fft};
-		return view;
-	}
+	public struct RealFftView view() { return self._view; }
 
 	/// Frees the tables and work space; later calls do nothing.
 	///
 	/// Call it only after every thread has stopped using the FFT and its view.
 	public void close() {
-		BtrcRealFft fft = self._fft;
-		self._fft = null;
-		btrcRealFftClose(fft);
+		if (self._view.storage == null) { return; }
+		self._view.storage = null;
+		self._view.bins = 0;
+		self._owner.close();
 	}
 
 	public void __del__() { self.close(); }
@@ -155,13 +285,173 @@ class RealFft {
 ///     	return lowestBin(fft.view(), block, spectrum) == 4.0f ? 0 : 1;
 ///     }
 class RealFfts {
+	// The input is already in bit-reversed order. Combine the two
+	// trivial stages (1 and -i) before dispatching larger butterflies.
+	@realtime
+	private class void butterflies(struct RealFftView fft) {
+		var plan = fft.storage;
+		int half = plan->half;
+		float* re = plan->re;
+		float* im = plan->im;
+		if (half == 2) {
+			float r = re[1];
+			float i = im[1];
+			re[1] = re[0] - r;
+			im[1] = im[0] - i;
+			re[0] += r;
+			im[0] += i;
+			return;
+		}
+		int groups = half / 4;
+		for (int group = 0; group < groups; group++) {
+			int g = 4 * group;
+			float r0 = re[g] + re[g + 1];
+			float i0 = im[g] + im[g + 1];
+			float r1 = re[g] - re[g + 1];
+			float i1 = im[g] - im[g + 1];
+			float r2 = re[g + 2] + re[g + 3];
+			float i2 = im[g + 2] + im[g + 3];
+			float r3 = re[g + 2] - re[g + 3];
+			float i3 = im[g + 2] - im[g + 3];
+			re[g] = r0 + r2;
+			im[g] = i0 + i2;
+			re[g + 2] = r0 - r2;
+			im[g + 2] = i0 - i2;
+			re[g + 1] = r1 + i3;
+			im[g + 1] = i1 - r3;
+			re[g + 3] = r1 - i3;
+			im[g + 3] = i1 + r3;
+		}
+		int h = 4;
+		int stages = plan->stages;
+		struct DspVectorPlan* vectors = &plan->vectors;
+		for (int pass = 0; pass < stages; pass++) {
+			const float* wr = plan->twiddleRe + (h - 1);
+			const float* wi = plan->twiddleIm + (h - 1);
+			groups = groups >> 1;
+			vectors->stage(re, im, wr, wi, h, groups);
+			h *= 2;
+		}
+	}
+
+	// Pack even and odd samples into one complex transform. No output
+	// is touched until all input has been consumed, so callers can reuse
+	// the input plane for either the complex spectrum or its magnitudes.
+	@realtime
+	private class void transform(struct RealFftView fft, const float* input, float* output, bool power) {
+		var plan = fft.storage;
+		if (plan == null || input == null || output == null) { return; }
+		int half = plan->half;
+		float* re = plan->re;
+		float* im = plan->im;
+		for (int k = 0; k < half; k++) {
+			int j = plan->reverse[k];
+			re[k] = input[2 * j];
+			im[k] = input[2 * j + 1];
+		}
+		RealFfts.butterflies(fft);
+		int pairs = half / 2;
+		for (int pair = 0; pair < pairs; pair++) {
+			int k = pair + 1;
+			int j = half - k;
+			// E and O are the even and odd transforms. The two bins
+			// are E + W O and conj(E - W O), with W = exp(-2 pi i k/n).
+			float ar = re[k];
+			float ai = im[k];
+			float br = re[j];
+			float bi = -im[j];
+			float er = 0.5f * (ar + br);
+			float ei = 0.5f * (ai + bi);
+			float oddRe = 0.5f * (ai - bi);
+			float oddIm = -0.5f * (ar - br);
+			float wr = plan->postRe[k];
+			float wi = plan->postIm[k];
+			float tr = wr * oddRe - wi * oddIm;
+			float ti = wr * oddIm + wi * oddRe;
+			float xr = er + tr;
+			float xi = ei + ti;
+			float yr = er - tr;
+			float yi = ti - ei;
+			if (power) {
+				output[k] = xr * xr + xi * xi;
+				output[j] = yr * yr + yi * yi;
+			} else {
+				output[2 * k] = xr;
+				output[2 * k + 1] = xi;
+				output[2 * j] = yr;
+				output[2 * j + 1] = yi;
+			}
+		}
+		float dc = re[0] + im[0];
+		float nyquist = re[0] - im[0];
+		if (power) {
+			output[0] = dc * dc;
+			output[half] = nyquist * nyquist;
+		} else {
+			output[0] = dc;
+			output[1] = 0.0f;
+			output[2 * half] = nyquist;
+			output[2 * half + 1] = 0.0f;
+		}
+	}
+
+	/// Correlate two transformed, zero-padded windows. Overwrite the
+	/// reference spectrum with conj(reference) * signal and invert into
+	/// output. Either input may alias output, including for autocorrelation.
+	@realtime
+	class void correlate(struct RealFftView fft, float* reference, const float* signal, float* output) {
+		if (fft.storage == null || reference == null || signal == null || output == null) { return; }
+		int bins = fft.bins;
+		// All four vector paths accept groups of four interleaved bins.
+		// Loading both inputs first also permits in-place autocorrelation.
+		struct DspVectorPlan* vectors = &fft.storage->vectors;
+		int packed = vectors->width == 0 ? 0 : bins & ~3;
+		if (packed > 0) { vectors->conjugateMultiply(reference, signal, reference, packed); }
+		for (int k = packed; k < bins; k++) {
+			float ar = reference[2 * k];
+			float ai = reference[2 * k + 1];
+			float br = signal[2 * k];
+			float bi = signal[2 * k + 1];
+			reference[2 * k] = ar * br + ai * bi;
+			reference[2 * k + 1] = ar * bi - ai * br;
+		}
+		RealFfts.inverse(fft, reference, output);
+	}
+
+	/// Sum squared samples using the prepared instruction set.
+	@realtime
+	class float energy(struct RealFftView fft, const float* samples, int count) {
+		if (fft.storage == null || samples == null || count <= 0) { return 0.0f; }
+		struct DspVectorPlan* vectors = &fft.storage->vectors;
+		int packed = count & ~(vectors->dotWidth - 1);
+		float sum = packed > 0 ? vectors->dot(samples, samples, packed) : 0.0f;
+		for (int i = packed; i < count; i++) { sum += samples[i] * samples[i]; }
+		return sum;
+	}
+
+	/// Apply one window to a sample block, optionally adding the previous
+	/// window's tail. The tail and output may refer to the same storage.
+	@realtime
+	class void window(struct RealFftView fft, const float* samples, const float* weights, float* output, int count, const float* tail = null) {
+		if (fft.storage == null || samples == null || weights == null || output == null || count <= 0) { return; }
+		struct DspVectorPlan* vectors = &fft.storage->vectors;
+		int packed = count & ~(vectors->width - 1);
+		if (tail == null) {
+			if (packed > 0) { vectors->multiply(samples, weights, output, packed); }
+			for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i]; }
+		} else {
+			if (packed > 0) { vectors->multiplyAdd(samples, weights, tail, output, packed); }
+			for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i] + tail[i]; }
+		}
+	}
+
 	/// `RealFft.forward` through a view.
 	///
 	/// @param fft the FFT's view
 	/// @param input `size()` samples
 	/// @param spectrum room for `2 * bins()` floats
 	@realtime
-	class void forward(struct RealFftView fft, const float* input, float* spectrum) { btrcRealFftForward((BtrcRealFft)fft.storage, input, spectrum); }
+	class void forward(struct RealFftView fft, const float* input, float* spectrum) { RealFfts.transform(fft, input, spectrum, false); }
 
 	/// `RealFft.inverse` through a view.
 	///
@@ -169,7 +459,44 @@ class RealFfts {
 	/// @param spectrum `2 * bins()` floats
 	/// @param output room for `size()` samples
 	@realtime
-	class void inverse(struct RealFftView fft, const float* spectrum, float* output) { btrcRealFftInverse((BtrcRealFft)fft.storage, spectrum, output); }
+	class void inverse(struct RealFftView fft, const float* spectrum, float* output) {
+		var plan = fft.storage;
+		if (plan == null || spectrum == null || output == null) { return; }
+		int half = plan->half;
+		float* re = plan->re;
+		float* im = plan->im;
+		// Reconstruct the conjugate of the packed transform directly
+		// in bit-reversed order. Ignore imaginary DC and Nyquist.
+		re[0] = 0.5f * (spectrum[0] + spectrum[2 * half]);
+		im[0] = -(0.5f * (spectrum[0] - spectrum[2 * half]));
+		int pairs = half / 2;
+		for (int pair = 0; pair < pairs; pair++) {
+			int k = pair + 1;
+			int j = half - k;
+			float ar = spectrum[2 * k];
+			float ai = spectrum[2 * k + 1];
+			float br = spectrum[2 * j];
+			float bi = -spectrum[2 * j + 1];
+			float er = 0.5f * (ar + br);
+			float ei = 0.5f * (ai + bi);
+			float dr = ar - br;
+			float di = ai - bi;
+			float wr = plan->postRe[k];
+			float wi = plan->postIm[k];
+			float oddRe = 0.5f * (dr * wr + di * wi);
+			float oddIm = 0.5f * (di * wr - dr * wi);
+			re[plan->reverse[k]] = er - oddIm;
+			im[plan->reverse[k]] = -(ei + oddRe);
+			re[plan->reverse[j]] = er + oddIm;
+			im[plan->reverse[j]] = -(oddRe - ei);
+		}
+		RealFfts.butterflies(fft);
+		float scale = plan->inverseScale;
+		for (int k = 0; k < half; k++) {
+			output[2 * k] = re[k] * scale;
+			output[2 * k + 1] = -im[k] * scale;
+		}
+	}
 
 	/// `RealFft.powerSpectrum` through a view.
 	///
@@ -177,5 +504,5 @@ class RealFfts {
 	/// @param input `size()` samples
 	/// @param power room for `bins()` floats
 	@realtime
-	class void powerSpectrum(struct RealFftView fft, const float* input, float* power) { btrcRealFftPowerSpectrum((BtrcRealFft)fft.storage, input, power); }
+	class void powerSpectrum(struct RealFftView fft, const float* input, float* power) { RealFfts.transform(fft, input, power, true); }
 }

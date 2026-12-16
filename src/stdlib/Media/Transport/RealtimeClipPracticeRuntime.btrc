@@ -7,6 +7,7 @@
 
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.AudioRing;
+import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.SPSC;
 import Library.Media.Transport.PracticeInputProjection;
 import Library.Media.Transport.RealtimeClipPractice;
@@ -16,6 +17,8 @@ struct BtrcRealtimeClipPracticeConfigurationValue {
 	int transportRate;
 	long long beatInterval;
 	int countInBeats;
+	// One-shot device-frame intervals indexed by remaining beats minus one.
+	long long beatLead[16];
 	int metronomeEnabled;
 	float metronomeGain;
 	int clickFrames;
@@ -40,10 +43,12 @@ struct BtrcRealtimeClipPracticeTelemetryValue {
 	long long mappedTransportFrame;
 	int phase;
 	int monitorState;
+	bool inputAvailable;
 	unsigned long long callbacks;
 	unsigned long long capturedInputFrames;
 	unsigned long long monitoredInputFrames;
 	unsigned long long droppedInputFrames;
+	struct PracticeInputGaps inputGaps;
 	unsigned long long droppedTelemetrySnapshots;
 	unsigned long long countInClicks;
 	unsigned long long metronomeClicks;
@@ -55,6 +60,17 @@ struct BtrcRealtimeClipPracticeTelemetryValue {
 	unsigned long long callbackViolations;
 };
 
+// Each ended run keeps its original projections until the last input
+// generated during that run has reached the capture side. Holds have
+// zero rate. A single latency window can cross several short loops.
+struct BtrcPracticeMapping {
+	long long end;
+	long long anchorDeviceFrame;
+	long long anchorTransportFrame;
+	double rate;
+	unsigned long long generation;
+};
+
 struct BtrcRealtimeClipPracticeContext {
 	int sampleRate;
 	int maximumBlockFrames;
@@ -63,6 +79,7 @@ struct BtrcRealtimeClipPracticeContext {
 	struct AudioRingStorage* inputSamples;
 	float capture[8192];
 	struct PracticeInputBlockHeader writing;
+	long long writingEndDeviceFrame;
 	struct PracticeInputBlockHeader reading;
 	struct SPSCQueueStorage* telemetryQueue;
 	struct BtrcRealtimeClipPracticeConfigurationValue configuration;
@@ -72,15 +89,34 @@ struct BtrcRealtimeClipPracticeContext {
 	 * before frame zero when a stream restarts its frame count. */
 	long long anchorDeviceFrame;
 	long long anchorTransportFrame;
+	bool held;
+	long long holdStart;
+	bool started;
+	bool recordingRun;
+	bool inputMissing;
+	long long skipInputFrames;
+	long long pendingInputFrames;
+	int historyHead;
+	int historyCount;
+	int historyCapacity;
+	struct OwnedBufferStorage* historyOwner;
+	struct BtrcPracticeMapping* history;
 	long long playbackTargetFrame;
 	long long nextBeat;
 	double transportFramesPerDeviceFrame;
 	int clickRemaining;
+	int leadBeats;
+	long long leadFrames;
+	bool leading;
+	long long leadUntilClick;
+	float leadGain;
+	int leadClickFrames;
 	long long lastMappedTransportFrame;
 	unsigned long long callbacks;
 	unsigned long long capturedInputFrames;
 	unsigned long long monitoredInputFrames;
 	unsigned long long droppedInputFrames;
+	struct PracticeInputGaps inputGaps;
 	unsigned long long droppedTelemetrySnapshots;
 	unsigned long long countInClicks;
 	unsigned long long metronomeClicks;
@@ -109,11 +145,13 @@ static void btrcRealtimeClipPracticeContextClose(struct BtrcRealtimeClipPractice
 	SPSCQueues.close(&context->inputQueue);
 	AudioRings.close(&context->inputSamples);
 	SPSCQueues.close(&context->telemetryQueue);
+	OwnedBuffers.close(&context->historyOwner);
+	context->history = null;
 	context->configuration.configured = 0;
 	context->phase = (int)REALTIME_CLIP_PRACTICE_IDLE;
 }
 
-static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int maximumBlockFrames, int outputChannels, uint inputCapacity, uint telemetryCapacity, struct BtrcRealtimeClipPracticeContext* context) {
+static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int maximumBlockFrames, int outputChannels, uint inputCapacity, uint telemetryCapacity, int commandCapacity, struct BtrcRealtimeClipPracticeContext* context) {
 	if (context == null || sampleRate <= 0 || sampleRate > 768000 || maximumBlockFrames <= 0 || maximumBlockFrames > 8192 || outputChannels <= 0 || outputChannels > 256 || inputCapacity == 0u || telemetryCapacity == 0u) { return SPSC_QUEUE_INVALID_ARGUMENT; }
 	context->sampleRate = sampleRate;
 	context->maximumBlockFrames = maximumBlockFrames;
@@ -123,6 +161,10 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->writing.frames = 0u;
 	context->reading.frames = 0u;
 	context->telemetryQueue = null;
+	context->historyOwner = null;
+	// One transition per frame covers a loop as short as one sample.
+	// Also retain the command allowance for hold and release boundaries.
+	context->historyCapacity = (int)inputCapacity + commandCapacity;
 	/* Even a one-frame loop can fill the advertised capture capacity. */
 	SPSCQueueOpenKind inputOpened = SPSCQueues.tryOpen(inputCapacity, sizeof(struct PracticeInputBlockHeader), &context->inputQueue);
 	if (inputOpened != SPSC_QUEUE_OPENED) { return inputOpened; }
@@ -136,6 +178,20 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 		btrcRealtimeClipPracticeContextClose(context);
 		return telemetryOpened;
 	}
+	if (OwnedBuffers.tryOpen((size_t)context->historyCapacity, sizeof(struct BtrcPracticeMapping), &context->historyOwner) != OWNED_BUFFER_OPENED) {
+		btrcRealtimeClipPracticeContextClose(context);
+		return SPSC_QUEUE_OUT_OF_MEMORY;
+	}
+	OwnedBuffers.prefault(context->historyOwner, sizeof(struct BtrcPracticeMapping));
+	context->history = (struct BtrcPracticeMapping*)OwnedBuffers.borrow(context->historyOwner, sizeof(struct BtrcPracticeMapping));
+	context->held = false;
+	context->started = false;
+	context->recordingRun = false;
+	context->inputMissing = false;
+	context->skipInputFrames = 0LL;
+	context->pendingInputFrames = 0LL;
+	context->historyCount = 0;
+	context->historyHead = 0;
 	context->configuration.configured = 0;
 	context->configuration.transportRate = sampleRate;
 	context->configuration.beatInterval = 1LL;
@@ -157,11 +213,15 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->nextBeat = 0LL;
 	context->transportFramesPerDeviceFrame = 1.0;
 	context->clickRemaining = 0;
+	context->leading = false;
 	context->lastMappedTransportFrame = 0LL;
 	context->callbacks = 0ULL;
 	context->capturedInputFrames = 0ULL;
 	context->monitoredInputFrames = 0ULL;
 	context->droppedInputFrames = 0ULL;
+	context->writingEndDeviceFrame = 0LL;
+	struct PracticeInputGaps emptyGaps = {0};
+	context->inputGaps = emptyGaps;
 	context->droppedTelemetrySnapshots = 0ULL;
 	context->countInClicks = 0ULL;
 	context->metronomeClicks = 0ULL;
@@ -173,9 +233,18 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	return SPSC_QUEUE_OPENED;
 }
 
+@realtime static void btrcRealtimeClipPracticeForgetInput(struct BtrcRealtimeClipPracticeContext* context) {
+	context->recordingRun = false;
+	context->historyCount = 0;
+	context->pendingInputFrames = 0LL;
+	context->skipInputFrames = context->configuration.inputLatencyFrames;
+}
+
 @realtime static void btrcRealtimeClipPracticeApplyConfiguration(struct BtrcRealtimeClipPracticeContext* context, struct BtrcRealtimeClipPracticeConfigurationValue* configuration) {
 	if (context == null || configuration == null) { return; }
 	context->configuration = *configuration;
+	context->held = false;
+	btrcRealtimeClipPracticeForgetInput(context);
 	context->phase = (int)REALTIME_CLIP_PRACTICE_IDLE;
 	context->mappingGeneration = 0ULL;
 	context->anchorDeviceFrame = 0LL;
@@ -184,6 +253,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->nextBeat = 0LL;
 	context->transportFramesPerDeviceFrame = configuration->baseTransportFramesPerDeviceFrame;
 	context->clickRemaining = 0;
+	context->leading = false;
 	context->lastMappedTransportFrame = 0LL;
 	context->monitorState = configuration->monitorEnabled != 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_INPUT_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
 }
@@ -203,10 +273,26 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 
 @realtime static long long btrcRealtimeClipPracticeDeviceFrame(unsigned long long deviceFrame) { return deviceFrame > 9223372036854775807ULL ? 9223372036854775807LL : (long long)deviceFrame; }
 
-@realtime static void btrcRealtimeClipPracticeBeginPlayback(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, long double clipFrame, double speed, unsigned long long mappingGeneration) {
-	if (context == null || context->configuration.configured == 0) { return; }
+// Invert the same rounded projection used by the input clock. Compute
+// once when starting the configured beat grid, never in the frame loop.
+@realtime static long long btrcRealtimeClipPracticeLeadDuration(long long frames, double rate) {
+	if (frames <= 0LL || !(rate > 0.0)) { return 0LL; }
+	double estimate = (double)frames / rate;
+	if (estimate >= 9223372036854775807.0) { return 9223372036854775807LL; }
+	long long target = (long long)estimate;
+	if ((double)target * rate < (double)frames) { target++; }
+	return target;
+}
+
+@realtime static void btrcRealtimeClipPracticeBeginPlayback(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, long double clipFrame, double speed, unsigned long long mappingGeneration, struct BtrcRealtimeClipPracticeConfigurationValue* start, bool startHeld) {
+	if (context == null || (!startHeld && context->configuration.configured == 0 && start->countInBeats == 0)) { return; }
+	btrcRealtimeClipPracticeForgetInput(context);
+	// A fresh start at zero has no prior performance to confuse with
+	// this one. Preserve the aligned, zero-clamped lead-in there.
+	if (!context->started && clipFrame == (long double)0.0) { context->skipInputFrames = 0LL; }
+	context->started = true;
 	long long transportFrame = btrcRealtimeClipPracticeTransportFrame(context, clipFrame);
-	long long countInFrames = (long long)context->configuration.countInBeats * context->configuration.beatInterval;
+	long long countInFrames = startHeld ? 0LL : (long long)context->configuration.countInBeats * context->configuration.beatInterval;
 	context->mappingGeneration = mappingGeneration;
 	context->anchorDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
 	context->anchorTransportFrame = transportFrame - countInFrames;
@@ -214,18 +300,141 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->nextBeat = context->anchorTransportFrame;
 	context->transportFramesPerDeviceFrame = context->configuration.baseTransportFramesPerDeviceFrame * speed;
 	context->clickRemaining = 0;
+	context->leading = false;
 	context->lastMappedTransportFrame = context->anchorTransportFrame;
+	if (startHeld) {
+		// No preceding interval exists on the replacement device. Open
+		// the frozen interval directly so the old attack is never replayed.
+		context->held = true;
+		context->holdStart = context->anchorDeviceFrame;
+		context->phase = (int)REALTIME_CLIP_PRACTICE_PLAYING;
+		return;
+	}
+	if (start->countInBeats > 0) {
+		context->leadBeats = start->countInBeats;
+		context->leadFrames = 0LL;
+		context->leading = true;
+		for (int i = 0; i < start->countInBeats; i++) {
+			context->configuration.beatLead[i] = start->beatLead[i];
+			context->leadFrames += start->beatLead[i];
+		}
+		context->leadUntilClick = 0LL;
+		context->leadGain = start->metronomeGain;
+		context->leadClickFrames = start->clickFrames;
+		context->phase = (int)REALTIME_CLIP_PRACTICE_COUNT_IN;
+		return;
+	}
+	context->leadFrames = btrcRealtimeClipPracticeLeadDuration(countInFrames, context->transportFramesPerDeviceFrame);
 	context->phase = context->configuration.countInBeats > 0 ? (int)REALTIME_CLIP_PRACTICE_COUNT_IN : (int)REALTIME_CLIP_PRACTICE_PLAYING;
 }
 
 @realtime static void btrcRealtimeClipPracticePause(struct BtrcRealtimeClipPracticeContext* context) {
 	if (context == null) { return; }
+	context->held = false;
+	btrcRealtimeClipPracticeForgetInput(context);
 	context->phase = (int)REALTIME_CLIP_PRACTICE_IDLE;
 	context->clickRemaining = 0;
+	context->leading = false;
 }
 
-@realtime static void btrcRealtimeClipPracticeDiscontinuity(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, long double clipFrame, double speed, unsigned long long mappingGeneration, bool restartBeatGrid) {
-	if (context == null || context->configuration.configured == 0) { return; }
+@realtime static void btrcRealtimeClipPracticeEnd(struct BtrcRealtimeClipPracticeContext* context) {
+	context->phase = (int)REALTIME_CLIP_PRACTICE_IDLE;
+	context->clickRemaining = 0;
+	context->leading = false;
+	if (context->recordingRun) { context->pendingInputFrames = context->configuration.inputLatencyFrames; }
+}
+
+// Keep the delayed mappings moving while disconnected. The scorer must
+// never wait for the device to reconnect to finish an interrupted pass.
+@realtime static unsigned long long btrcRealtimeClipPracticePendingFrames(struct BtrcRealtimeClipPracticeContext* context) {
+	return context->inputMissing ? 0ULL : (unsigned long long)context->pendingInputFrames;
+}
+
+@realtime static unsigned long long btrcRealtimeClipPracticePendingGeneration(struct BtrcRealtimeClipPracticeContext* context) {
+	if (btrcRealtimeClipPracticePendingFrames(context) == 0ULL) { return 0ULL; }
+	if (context->historyCount > 0) { return context->history[context->historyHead].generation; }
+	return context->mappingGeneration;
+}
+
+@realtime static void btrcRealtimeClipPracticePopMapping(struct BtrcRealtimeClipPracticeContext* context) {
+	context->historyHead++;
+	if (context->historyHead == context->historyCapacity) { context->historyHead = 0; }
+	context->historyCount--;
+}
+
+// A delayed run belongs to the mapping it captured. Keep the boundary
+// through later successful callbacks, even if the telemetry ring is full.
+@realtime static void btrcRealtimeClipPracticeGap(struct PracticeInputGaps* gaps, long long generation, long long end) {
+	if (generation > gaps->generation) {
+		gaps->previousGeneration = gaps->generation;
+		gaps->previousEndDeviceFrame = gaps->endDeviceFrame;
+		gaps->generation = generation;
+		gaps->endDeviceFrame = end;
+	} else if (generation == gaps->generation) {
+		if (end > gaps->endDeviceFrame) { gaps->endDeviceFrame = end; }
+	} else if (generation > gaps->previousGeneration ||
+		(generation == gaps->previousGeneration && end > gaps->previousEndDeviceFrame)) {
+		gaps->previousGeneration = generation;
+		gaps->previousEndDeviceFrame = end;
+	}
+}
+
+@realtime static void btrcRealtimeClipPracticeDrop(struct BtrcRealtimeClipPracticeContext* context, long long generation, long long end, long long count) {
+	btrcRealtimeAdd(&context->droppedInputFrames, (unsigned long long)count);
+	btrcRealtimeClipPracticeGap(&context->inputGaps, generation, end);
+}
+
+// At natural end there will be no more backing frames. If input goes
+// away during the drain, close the final scoring window immediately.
+@realtime static void btrcRealtimeClipPracticeAbandonTail(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame) {
+	if (context->phase != (int)REALTIME_CLIP_PRACTICE_IDLE || context->pendingInputFrames == 0LL) { return; }
+	long long next = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+	long long count = context->pendingInputFrames;
+	long long end = next > 9223372036854775807LL - count ? 9223372036854775807LL : next + count;
+	btrcRealtimeClipPracticeGap(&context->inputGaps, btrcRealtimeClipPracticeDeviceFrame(context->mappingGeneration), end);
+	btrcRealtimeClipPracticeForgetInput(context);
+}
+
+// Only runs with backed samples consume storage, even when several
+// commands apply in one callback. The reader retires at most one run
+// per frame because consecutive ends are strictly increasing.
+@realtime static void btrcRealtimeClipPracticeRemember(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, bool wrap) {
+	if (!context->recordingRun) { return; }
+	context->recordingRun = false;
+	long long latency = context->configuration.inputLatencyFrames;
+	if (latency == 0LL) { return; }
+	long long end = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+	if (context->historyCount == context->historyCapacity) {
+		// The lag spans more transitions than the capture budget. Drop
+		// only the unmappable prefix instead of crediting another pass.
+		long long elapsed = end - context->history[context->historyHead].end;
+		long long missing = latency - elapsed;
+		if (missing > context->skipInputFrames) {
+			long long lostEnd = end > 9223372036854775807LL - missing ? 9223372036854775807LL : end + missing;
+			long long generation = btrcRealtimeClipPracticeDeviceFrame(context->history[context->historyHead].generation);
+			btrcRealtimeClipPracticeDrop(context, generation, lostEnd, missing - context->skipInputFrames);
+			context->skipInputFrames = missing;
+		}
+		btrcRealtimeClipPracticePopMapping(context);
+	}
+	int index = context->historyHead + context->historyCount;
+	if (index >= context->historyCapacity) { index -= context->historyCapacity; }
+	struct BtrcPracticeMapping* previous = &context->history[index];
+	previous->end = end;
+	previous->anchorDeviceFrame = context->held ? context->holdStart : context->anchorDeviceFrame;
+	previous->anchorTransportFrame = context->held ? context->lastMappedTransportFrame : context->anchorTransportFrame;
+	previous->rate = context->held ? 0.0 : context->transportFramesPerDeviceFrame;
+	previous->generation = context->mappingGeneration;
+	context->historyCount++;
+	if (wrap) { context->pendingInputFrames = latency; }
+}
+
+@realtime static void btrcRealtimeClipPracticeDiscontinuity(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, long double clipFrame, double speed, unsigned long long mappingGeneration, bool restartBeatGrid, bool wrap = false) {
+	if (context == null) { return; }
+	if (wrap) { btrcRealtimeClipPracticeRemember(context, deviceFrame, true); }
+	else { btrcRealtimeClipPracticeForgetInput(context); }
+	context->held = false;
+	if (context->configuration.configured == 0) { btrcRealtimeClipPracticePause(context); return; }
 	long long transportFrame = btrcRealtimeClipPracticeTransportFrame(context, clipFrame);
 	context->mappingGeneration = mappingGeneration;
 	context->anchorDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
@@ -235,6 +444,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->lastMappedTransportFrame = transportFrame;
 	context->phase = (int)REALTIME_CLIP_PRACTICE_PLAYING;
 	context->clickRemaining = 0;
+	context->leading = false;
 	if (restartBeatGrid || context->nextBeat < transportFrame) { context->nextBeat = transportFrame; }
 }
 
@@ -264,6 +474,27 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	btrcRealtimeIncrement(&context->callbackViolations);
 	context->anchorDeviceFrame = next;
 	context->anchorTransportFrame = context->lastMappedTransportFrame;
+}
+
+@realtime static bool btrcRealtimeClipPracticeHold(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame) {
+	if (context->held || context->phase == (int)REALTIME_CLIP_PRACTICE_COUNT_IN) { return false; }
+	long long start = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+	long long frozen = 0LL;
+	if (context->configuration.configured != 0 && !btrcRealtimeClipPracticeTryMap(context, start, &frozen)) { return false; }
+	btrcRealtimeClipPracticeRemember(context, deviceFrame, false);
+	context->holdStart = start;
+	context->held = true;
+	context->lastMappedTransportFrame = frozen;
+	context->clickRemaining = 0;
+	return true;
+}
+
+// Moving the anchor by the exact elapsed time preserves sub-frame phase,
+// including when the speed or the practice rate is fractional.
+@realtime static void btrcRealtimeClipPracticeReleaseHold(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame) {
+	btrcRealtimeClipPracticeRemember(context, deviceFrame, false);
+	context->anchorDeviceFrame += btrcRealtimeClipPracticeDeviceFrame(deviceFrame) - context->holdStart;
+	context->held = false;
 }
 
 @realtime static float btrcRealtimeClipPracticeClamp(float sample) {
@@ -304,13 +535,39 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 @realtime static bool btrcRealtimeClipPracticePrepareFrame(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, unsigned long long mappingGeneration, long long* mappedTransportFrame) {
 	if (mappedTransportFrame == null) { return true; }
 	*mappedTransportFrame = 0LL;
-	if (context == null || context->configuration.configured == 0 || context->phase == (int)REALTIME_CLIP_PRACTICE_IDLE) { return true; }
+	if (context == null) { return true; }
+	/* Device time advances while the source stays at the requested frame.
+	 * Reanchor capture and the regular beat grid on the first backed sample. */
+	if (context->leading) {
+		if (context->leadBeats > 0) {
+			if (context->leadUntilClick == 0LL) {
+				context->clickRemaining = context->leadClickFrames;
+				context->leadUntilClick = context->configuration.beatLead[context->leadBeats - 1];
+				btrcRealtimeIncrement(&context->countInClicks);
+			}
+			context->leadUntilClick--;
+			context->leadFrames--;
+			if (context->leadUntilClick == 0LL) { context->leadBeats--; }
+			*mappedTransportFrame = -1LL;
+			context->lastMappedTransportFrame = -1LL;
+			return false;
+		}
+		context->leading = false;
+		context->clickRemaining = 0;
+		context->anchorDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+		context->anchorTransportFrame = context->playbackTargetFrame;
+		context->nextBeat = context->playbackTargetFrame;
+		context->mappingGeneration = mappingGeneration;
+		context->phase = context->configuration.configured != 0 ? (int)REALTIME_CLIP_PRACTICE_PLAYING : (int)REALTIME_CLIP_PRACTICE_IDLE;
+	}
+	if (context->configuration.configured == 0 || context->phase == (int)REALTIME_CLIP_PRACTICE_IDLE) { return true; }
 	if (context->mappingGeneration != mappingGeneration || deviceFrame > 9223372036854775807ULL || !btrcRealtimeClipPracticeTryMap(context, (long long)deviceFrame, mappedTransportFrame)) {
 		btrcRealtimeIncrement(&context->callbackViolations);
 		return false;
 	}
 	context->lastMappedTransportFrame = *mappedTransportFrame;
 	btrcRealtimeClipPracticeScheduleClick(context, *mappedTransportFrame);
+	if (context->phase == (int)REALTIME_CLIP_PRACTICE_COUNT_IN && context->leadFrames > 0LL) { context->leadFrames--; }
 	return context->phase != (int)REALTIME_CLIP_PRACTICE_COUNT_IN;
 }
 
@@ -321,7 +578,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	uint frames = context->writing.frames;
 	if (frames == 0u) { return; }
 	if (AudioRings.writableFrames(context->inputSamples) < frames) {
-		btrcRealtimeAdd(&context->droppedInputFrames, (unsigned long long)frames);
+		btrcRealtimeClipPracticeDrop(context, context->writing.mappingGeneration, context->writingEndDeviceFrame, (long long)frames);
 	} else {
 		AudioRings.write(context->inputSamples, context->capture, frames);
 		SPSCQueues.tryPushBorrowed(context->inputQueue, &context->writing);
@@ -330,52 +587,65 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->writing.frames = 0u;
 }
 
-/* `deviceFrame` is the frame's output device frame, which the mapping and the
- * latency compensation run on; `inputDeviceFrame` is the hardware input frame
- * the captured sample reports. */
-@realtime static float btrcRealtimeClipPracticeInput(struct BtrcRealtimeClipPracticeContext* context, Span<const float> inputs, int inputChannels, int frame, unsigned long long inputDeviceFrame, unsigned long long deviceFrame, unsigned long long mappingGeneration, long long mappedTransportFrame) {
-	if (!inputs.isValid() || inputChannels <= 0 || inputs.isEmpty()) {
-		context->monitorState = context->configuration.monitorEnabled != 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_INPUT_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
-		return 0.0f;
-	}
-	int channel = context->configuration.monitorInputChannel;
-	if (channel >= inputChannels) {
-		context->monitorState = context->configuration.monitorEnabled != 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_CHANNEL_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
-		return 0.0f;
-	}
-	float inputSample = 0.0f;
-	size_t sampleIndex = (size_t)frame * (size_t)inputChannels + (size_t)channel;
-	if (!inputs.tryGet(sampleIndex, &inputSample)) {
-		context->monitorState = context->configuration.monitorEnabled != 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_INPUT_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
-		return 0.0f;
-	}
-	float sample = btrcRealtimeClipPracticeClamp(inputSample);
-	if (context->phase == (int)REALTIME_CLIP_PRACTICE_PLAYING && mappedTransportFrame >= 0LL) {
+// Project a whole captured run from the original anchors. The input's
+// hardware timestamp remains untouched, even across loop boundaries.
+@realtime static void btrcRealtimeClipPracticeCapture(struct BtrcRealtimeClipPracticeContext* context, unsigned long long inputDeviceFrame, unsigned long long deviceFrame, float sample, bool available) {
+	long long outputFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+	long long observed = outputFrame - context->configuration.inputLatencyFrames;
+	struct BtrcPracticeMapping* previous = context->historyCount > 0 ? &context->history[context->historyHead] : null;
+	long long generation = btrcRealtimeClipPracticeDeviceFrame(previous != null ? previous->generation : context->mappingGeneration);
+	if (context->skipInputFrames > 0LL) {
+		context->skipInputFrames--;
+	} else if (!available) {
+		// Use the same mapping as a real sample at this instant. A callback
+		// can cross several loops, including some that ended before it began.
+		long long end = outputFrame == 9223372036854775807LL ? outputFrame : outputFrame + 1LL;
+		btrcRealtimeClipPracticeGap(&context->inputGaps, generation, end);
+	} else {
+		double rate = previous != null ? previous->rate : (context->held ? 0.0 : context->transportFramesPerDeviceFrame);
 		struct PracticeInputBlockHeader* run = &context->writing;
-		long long generation = btrcRealtimeClipPracticeDeviceFrame(mappingGeneration);
-		if (run->frames != 0u && run->mappingGeneration != generation) { btrcRealtimeClipPracticeFlush(context); }
+		if (run->frames != 0u && (context->writingEndDeviceFrame != outputFrame || run->mappingGeneration != generation || run->transportFramesPerDeviceFrame != rate)) { btrcRealtimeClipPracticeFlush(context); }
 		if (run->frames == 0u) {
 			run->deviceFrame = btrcRealtimeClipPracticeDeviceFrame(inputDeviceFrame);
 			run->mappingGeneration = generation;
 			run->offset = 0u;
-			run->transportFrame = mappedTransportFrame;
 			run->deviceSampleRate = context->sampleRate;
-			run->anchorDeviceFrame = context->anchorDeviceFrame;
-			run->anchorTransportFrame = context->anchorTransportFrame;
-			run->transportFramesPerDeviceFrame = context->transportFramesPerDeviceFrame;
-			run->observedDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
-			if (context->configuration.inputLatencyKnown != 0) {
-				run->observedDeviceFrame -= context->configuration.inputLatencyFrames;
-				if (!btrcRealtimeClipPracticeTryMap(context, run->observedDeviceFrame, &run->transportFrame) || run->transportFrame < 0LL) { run->transportFrame = 0LL; }
-			}
+			run->anchorDeviceFrame = previous != null ? previous->anchorDeviceFrame : (context->held ? context->holdStart : context->anchorDeviceFrame);
+			run->anchorTransportFrame = previous != null ? previous->anchorTransportFrame : (context->held ? context->lastMappedTransportFrame : context->anchorTransportFrame);
+			run->transportFramesPerDeviceFrame = rate;
+			run->observedDeviceFrame = observed;
+			run->transportFrame = run->anchorTransportFrame;
+			if (rate != 0.0 && (!btrcRealtimeClipPracticeProject(context->sampleRate, run->anchorDeviceFrame, run->anchorTransportFrame, rate, observed, &run->transportFrame) || run->transportFrame < 0LL)) { run->transportFrame = 0LL; }
 		}
+		context->writingEndDeviceFrame = outputFrame == 9223372036854775807LL ? outputFrame : outputFrame + 1LL;
 		context->capture[run->frames] = sample;
 		run->frames++;
+	}
+	if (previous != null && observed >= previous->end - 1LL) { btrcRealtimeClipPracticePopMapping(context); }
+	if (context->pendingInputFrames > 0LL) { context->pendingInputFrames--; }
+}
+
+@realtime static float btrcRealtimeClipPracticeInput(struct BtrcRealtimeClipPracticeContext* context, Span<const float> inputs, int inputChannels, int frame, unsigned long long inputDeviceFrame, unsigned long long deviceFrame, long long mappedTransportFrame) {
+	int channel = context->configuration.monitorInputChannel;
+	float inputSample = 0.0f;
+	size_t sampleIndex = (size_t)frame * (size_t)inputChannels + (size_t)channel;
+	bool available = channel < inputChannels && inputs.tryGet(sampleIndex, &inputSample);
+	float sample = btrcRealtimeClipPracticeClamp(inputSample);
+	bool playing = context->phase == (int)REALTIME_CLIP_PRACTICE_PLAYING && mappedTransportFrame >= 0LL;
+	bool draining = context->phase == (int)REALTIME_CLIP_PRACTICE_IDLE && context->pendingInputFrames > 0LL;
+	if (playing) { context->recordingRun = true; }
+	if (playing || draining) {
+		btrcRealtimeClipPracticeCapture(context, inputDeviceFrame, deviceFrame, sample, available);
+	}
+	if (!available) {
+		context->monitorState = context->configuration.monitorEnabled == 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED :
+			(inputChannels > 0 && channel >= inputChannels ? (int)REALTIME_CLIP_INPUT_MONITOR_CHANNEL_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_INPUT_UNAVAILABLE);
+		return 0.0f;
 	}
 	float magnitude = sample < 0.0f ? -sample : sample;
 	int peak = (int)(magnitude * 1000.0f);
 	if (peak > context->inputPeakPermille) { context->inputPeakPermille = peak > 1000 ? 1000 : peak; }
-	if (context->configuration.monitorEnabled == 0) {
+	if (context->configuration.monitorEnabled == 0 || context->phase == (int)REALTIME_CLIP_PRACTICE_IDLE) {
 		context->monitorState = (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
 		return 0.0f;
 	}
@@ -384,12 +654,13 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	return sample * context->configuration.monitorGain;
 }
 
-@realtime static void btrcRealtimeClipPracticeMixFrame(struct BtrcRealtimeClipPracticeContext* context, Span<const float> inputs, int inputChannels, Span<float> outputs, int outputChannels, int frame, unsigned long long inputDeviceFrame, unsigned long long deviceFrame, unsigned long long mappingGeneration, long long mappedTransportFrame) {
-	if (context == null || context->configuration.configured == 0) { return; }
-	float monitor = btrcRealtimeClipPracticeInput(context, inputs, inputChannels, frame, inputDeviceFrame, deviceFrame, mappingGeneration, mappedTransportFrame);
+@realtime static void btrcRealtimeClipPracticeMixFrame(struct BtrcRealtimeClipPracticeContext* context, Span<const float> inputs, int inputChannels, Span<float> outputs, int outputChannels, int frame, unsigned long long inputDeviceFrame, unsigned long long deviceFrame, long long mappedTransportFrame) {
+	if (context == null || (context->configuration.configured == 0 && !context->leading)) { return; }
+	float monitor = context->configuration.configured == 0 ? 0.0f : btrcRealtimeClipPracticeInput(context, inputs, inputChannels, frame, inputDeviceFrame, deviceFrame, mappedTransportFrame);
 	float click = 0.0f;
 	if (context->clickRemaining > 0) {
-		click = (context->clickRemaining & 1) == 0 ? context->configuration.metronomeGain : -context->configuration.metronomeGain;
+		float gain = context->leading ? context->leadGain : context->configuration.metronomeGain;
+		click = (context->clickRemaining & 1) == 0 ? gain : -gain;
 		context->clickRemaining--;
 	}
 	for (int channel = 0; channel < outputChannels; channel++) {
@@ -406,7 +677,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	if (xrunOccurred) { btrcRealtimeIncrement(&context->xruns); }
 }
 
-@realtime static void btrcRealtimeClipPracticePublish(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, unsigned long long mappingGeneration) {
+@realtime static void btrcRealtimeClipPracticePublish(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, unsigned long long mappingGeneration, int inputChannels) {
 	if (context == null) { return; }
 	btrcRealtimeClipPracticeFlush(context);
 	btrcRealtimeIncrement(&context->callbacks);
@@ -416,10 +687,13 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	telemetry.mappedTransportFrame = context->lastMappedTransportFrame;
 	telemetry.phase = context->phase;
 	telemetry.monitorState = context->monitorState;
+	// The transport validated the interleaved span before rendering.
+	telemetry.inputAvailable = context->configuration.configured != 0 && context->configuration.monitorInputChannel < inputChannels;
 	telemetry.callbacks = context->callbacks;
 	telemetry.capturedInputFrames = context->capturedInputFrames;
 	telemetry.monitoredInputFrames = context->monitoredInputFrames;
 	telemetry.droppedInputFrames = context->droppedInputFrames;
+	telemetry.inputGaps = context->inputGaps;
 	telemetry.droppedTelemetrySnapshots = context->droppedTelemetrySnapshots;
 	telemetry.countInClicks = context->countInClicks;
 	telemetry.metronomeClicks = context->metronomeClicks;

@@ -1,0 +1,110 @@
+import Library.Core.Time.Timer;
+import Library.Game.Render.SceneLayer;
+import Library.Game.Scene.Camera;
+import Library.Game.Scene.Scene;
+import Library.Game.UI.SceneView;
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IWindow;
+
+class EmbeddedSceneJourney implements IWindowDisplayFrameHandler, IApplicationWork {
+	private IWindow _window;
+	private SceneView _first;
+	private SceneView _second;
+	private SceneCapture? _copy;
+	private Timer _deadline = Timer();
+	private int _updates = 0;
+	private int _phase = 0;
+
+	private SceneView make(IWindow window, RGBA color) {
+		var scene = Scene();
+		var eye = scene.create("Eye");
+		eye.transform.setPosition(0.0f, 0.0f, -1.0f);
+		var camera = eye.addComponent(Camera(eye.transform));
+		var layer = scene.create("Backdrop").addComponent(SceneLayer(1));
+		Expect.isTrue(layer.fill(0.0, 0.0, 120.0, 90.0, color));
+		return SceneView(window, scene, camera);
+	}
+
+	public EmbeddedSceneJourney(IWindow window) {
+		self._window = window;
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+		self._first = self.make(window, RGBA(0, 255, 0));
+		self._second = self.make(window, RGBA(255, 0, 0));
+		root.attach(self._first.view());
+		root.attach(self._second.view());
+		self._first.view().arrange(12.0, 12.0, 120.0, 90.0);
+		self._second.view().arrange(144.0, 12.0, 120.0, 90.0);
+		window.onDisplayFrame(self, window.scope());
+		self._deadline.start();
+	}
+
+	// The app clock is deliberately registered after the two views.
+	public void displayFrame(DisplayFrameEvent event) {
+		self._updates++;
+		self._first.requestRedraw(1LL);
+		self._first.requestRedraw(2LL);
+		self._second.requestRedraw(3LL);
+		self._window.setDisplayFrameActive(false);
+	}
+
+	private bool submitted(SceneView view, long long revision) {
+		// A background window may not receive native presentation ticks.
+		if (view.presentedRevision() != revision && !self._window.state().presentable) { view.flush(); }
+		return view.presentedRevision() == revision;
+	}
+
+	public void run() {
+		Expect.isTrue(self._deadline.elapsed() < 15.0f, "scene presentation did not finish");
+		Expect.isTrue(self._first.error().isEmpty(), self._first.error());
+		Expect.isTrue(self._second.error().isEmpty(), self._second.error());
+		if (self._phase == 0 && self._updates > 0 && self.submitted(self._first, 2LL) && self.submitted(self._second, 3LL)) {
+			self._first.view().setVisible(false);
+			self._first.requestRedraw(4LL);
+			self._second.view().arrange(144.0, 12.0, 80.0, 50.0);
+			self._second.requestRedraw(5LL);
+			self._phase = 1;
+		}
+		if (self._phase == 1 && self.submitted(self._second, 5LL)) {
+			Expect.isTrue(self._second.pixelWidth() == (int)(80.0 * self._second.backingScale()));
+			if (self._copy == null) { self._copy = self._first.capture(64, 40, 1.0); }
+			var copy = self._copy;
+			if (copy != null) {
+				Expect.isTrue(self._first.capture() == null, "only one readback may be outstanding");
+				if (copy.poll()) {
+					var pixels = copy.image();
+					Expect.isTrue(pixels.width == 64 && pixels.height == 40 && pixels.pixel(32, 20) == RGBA(0, 255, 0));
+					Expect.isTrue(self._first.captureLayer(pixels).pixels == pixels);
+					Expect.isTrue(self._first.presentedRevision() == 2LL, "offscreen work cannot publish a hidden revision");
+					self._first.view().setVisible(true);
+					self._phase = 2;
+				} else { Expect.isTrue(copy.error().isEmpty(), copy.error()); }
+			}
+		}
+		if (self._phase == 2 && self.submitted(self._first, 4LL)) {
+			Expect.isTrue(self._updates == 1 && !self._window.isDisplayFrameActive(), "view demand must leave the app clock paused");
+			GUI.requestQuit();
+			return;
+		}
+		GUI.postAfter(0.01, self);
+	}
+}
+
+int main() {
+	GUI.initialize();
+	try {
+		var window = GUI.createWindow("Two scenes", 280.0, 120.0);
+		var journey = EmbeddedSceneJourney(window);
+		window.setDisplayFramePacing(DISPLAY_FRAME_PACING_UNCAPPED);
+		window.show();
+		window.setDisplayFrameActive(true);
+		GUI.postAfter(0.01, journey);
+		GUI.run();
+	} finally { GUI.close(); }
+	print("PASS: embedded scene views");
+	return 0;
+}

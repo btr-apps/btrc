@@ -23,6 +23,7 @@ from .results import (
     CompilerFailure,
     CompilerFailureKind,
     CompilerOptions,
+    CompilerOutput,
     CompilerResult,
     FrontendResult,
 )
@@ -329,6 +330,29 @@ class Compiler:
         """Compile source through the requested terminal pipeline stage."""
 
         options = options or CompilerOptions()
+        invalid = ""
+        if options.runtime_imports and not options.bootstrap_runtime:
+            invalid = "--runtime-import requires --bootstrap-runtime"
+        elif (options.abi_atomics or options.abi_aliases) and not options.abi_header:
+            invalid = "--abi-atomic and --abi-alias require --emit-abi-header"
+        elif options.abi_header and options.bootstrap_runtime:
+            invalid = "--emit-abi-header cannot be combined with --bootstrap-runtime"
+        elif options.isolated_profile and (
+            options.output is not CompilerOutput.C
+            or options.units_prefix is not None
+            or options.module_units
+            or options.stdlib_archive is not None
+            or options.package_archives
+            or options.batch_runtime
+            or not options.strict_imports
+        ):
+            invalid = f"{options.isolated_profile} requires strict single-unit C output without archives or --batch-runtime"
+        if invalid:
+            return CompilerResult(
+                options=options,
+                source_bundle=None,
+                failure=CompilerFailure(CompilerFailureKind.CODEGEN, invalid),
+            )
         profile: dict[str, float] | None = {} if options.profile else None
         # Every spelling of one target compiles, and keys its caches, as its
         # canonical label; an unknown host fails here rather than in resolution.

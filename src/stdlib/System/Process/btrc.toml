@@ -39,6 +39,14 @@ module = "Process"
 implementation = "Windows.ProcessHostProvider"
 os = ["windows"]
 
+[[native.bindings]]
+module = "Windows.ProcessHostProvider"
+sdk-header = "windows.h"
+language = "c"
+standard = "c11"
+symbols = ["DWORD", "UINT", "WCHAR", "CP_UTF8", "WC_ERR_INVALID_CHARS", "GetModuleFileNameW", "WideCharToMultiByte", "HANDLE", "BOOL", "GetStdHandle", "STD_INPUT_HANDLE", "INVALID_HANDLE_VALUE", "PeekNamedPipe", "ReadFile", "GetLastError", "ERROR_BROKEN_PIPE", "Sleep"]
+os = ["windows"]
+
 # Detached start: a double fork on POSIX, DETACHED_PROCESS on Windows.
 [[native.bindings]]
 module = "DetachedProcess"

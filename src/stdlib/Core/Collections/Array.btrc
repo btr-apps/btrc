@@ -238,6 +238,51 @@ class Array<T> implements Iterable {
 		}
 	}
 
+	/// Copy packed scalar representations directly into unmanaged slots.
+	/// The compiler checks Span<T> when specializing this method. Arrays
+	/// that own references cannot be populated by copying arbitrary bits.
+	/// The input can start at any byte alignment. No pointers escape.
+	public void copyPackedScalars<U>(int offset, Span<const U> source, bool bigEndian = false) {
+		if (self.decodingWords || !source.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
+		Span<const unsigned char> bytes = source.asBytes();
+		size_t width = sizeof(T);
+		if (bytes.length % width != 0 || bytes.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
+		if (bytes.length == 0) { return; }
+		Span<T> slots = Span(self.data + offset, bytes.length / width);
+		Span<unsigned char> target = slots.asBytes();
+		target.copyFrom(bytes);
+		self.orderPackedScalars(target, bigEndian);
+	}
+
+	/// Write whole unmanaged elements into a caller-owned packed buffer.
+	/// Offsets are in array elements. The byte count comes from the span.
+	public void copyPackedScalarsTo(int offset, Span<unsigned char> target, bool bigEndian = false) {
+		if (self.decodingWords || !target.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
+		size_t width = sizeof(T);
+		if (target.length % width != 0 || target.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
+		if (target.length == 0) { return; }
+		Span<const T> source = Span(self.data + offset, target.length / width);
+		target.copyFrom(source.asBytes());
+		self.orderPackedScalars(target, bigEndian);
+	}
+
+	private void orderPackedScalars(Span<unsigned char> target, bool bigEndian) {
+		size_t width = sizeof(T);
+		uint order = 1u;
+		Span<uint> probe = Span(&order, (size_t)1);
+		var representation = probe.asBytes();
+		bool nativeBig = representation[0] == 0;
+		if (width == 1 || nativeBig == bigEndian) { return; }
+		for (size_t word = 0; word < target.length; word += width) {
+			for (size_t i = 0; i < width / 2; i++) {
+				size_t last = word + width - 1 - i;
+				unsigned char first = target[word + i];
+				target[word + i] = target[last];
+				target[last] = first;
+			}
+		}
+	}
+
 	/// Fills a range from packed 16- or 32-bit words. Each word is passed to convert.
 	/// The byte span must remain valid throughout the call. Offset is in output elements.
 	public void copyPackedWords(int offset, Span<const unsigned char> bytes, int width, bool bigEndian, CFunction<T, uint> convert) {

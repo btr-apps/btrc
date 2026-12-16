@@ -1,0 +1,298 @@
+//! Speaker voicings for a pedal chain. Compute the five filters once per
+//! preset. Both channels share the coefficients and keep separate histories.
+
+import Library.Core.Math;
+import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
+import Library.Media.DSP.RealtimeEffectMath;
+
+/// Persistent speaker codes used by the pedal model and preset editors.
+const int CABINET_GENERIC = 0;
+const int CABINET_SMALL = 1;
+const int CABINET_2X12 = 2;
+const int CABINET_4X12 = 3;
+const int CABINET_BASS = 4;
+const int CABINET_FULL_RANGE = 5;
+
+/// Initial settings before snapping to the render controls.
+struct CabinetVoicing {
+	float cutoffHz;
+	int resonancePermille;
+	int lowCutHz;
+};
+
+struct PedalCabinetParams {
+	struct DspBiquadCoeffs filters[5];
+};
+
+struct PedalCabinetChannel {
+	float first[5];
+	float second[5];
+};
+
+struct PedalCabinetPath {
+	struct PedalCabinetParams params;
+	struct PedalCabinetChannel left;
+	struct PedalCabinetChannel right;
+};
+
+/// A voicing change shares the unchanged leading filters, then fades
+/// between two independent paths. The latest third voicing waits in place.
+struct PedalCabinetState {
+	struct PedalCabinetPath current;
+	struct PedalCabinetPath incoming;
+	int sharedFilters;
+	struct PedalCabinetParams pending;
+	int pendingFrames;
+	struct EffectRamp blend;
+};
+
+class PedalCabinet {
+	/// Starting point for a new speaker selection or a tone import. Tone
+	/// runs from 0 to 1000, and 1000 is the neutral microphone multiplier.
+	/// The generic tone sweep is independent of microphone placement.
+	/// Recall and automation use the saved controls without revoicing.
+	class struct CabinetVoicing voicing(int model, float tonePermille = 500.0f, int micPermille = 1000) {
+		if (model < CABINET_GENERIC || model > CABINET_FULL_RANGE) { throw "Unknown speaker voicing"; }
+		if (!Math.isFiniteFloat(tonePermille) || tonePermille < 0.0f || tonePermille > 1000.0f || micPermille <= 0) { throw "Invalid cabinet tone or microphone"; }
+		if (model == CABINET_GENERIC) {
+			struct CabinetVoicing sweep = {1500.0f + tonePermille * 13500.0f / 1000.0f, 100, 80};
+			return sweep;
+		}
+		int high[6] = {0, 6200, 5200, 4300, 3600, 14000};
+		int resonance[6] = {0, 150, 250, 350, 200, 0};
+		int low[6] = {0, 95, 80, 70, 35, 30};
+		float hz = (float)((long long)high[model] * (long long)micPermille) / 1000.0f * (750.0f + tonePermille / 2.0f) / 1000.0f;
+		if (hz > 192000.0f) { throw "Cabinet microphone exceeds the cutoff range"; }
+		struct CabinetVoicing speaker = {hz < 1200.0f ? 1200.0f : hz, resonance[model], low[model]};
+		return speaker;
+	}
+
+	class EffectPreset preset() {
+		// The original generic preset starts at the neutral 2x12 settings.
+		var initial = PedalCabinet.voicing(CABINET_2X12);
+		return EffectPreset(EffectModels.pedalCabinet(), [
+			EffectControl("model", "Cabinet", "0:Generic 1:Small 2:2x12 3:4x12 4:Bass 5:Full range", 0.0f, 5.0f, 0.0f, 0.0f, false, 1.0f),
+			EffectControl("cutoff_hz", "High Cut", "Hz", 20.0f, 192000.0f, initial.cutoffHz, 0.0f, true, 1.0f),
+			EffectControl("resonance_permille", "Resonance", "‰", 0.0f, 1000.0f, (float)initial.resonancePermille, 0.0f, false, 1.0f),
+			EffectControl("low_cut_hz", "Low Cut", "Hz", 10.0f, 2000.0f, (float)initial.lowCutHz, 0.0f, true, 1.0f)
+		]);
+	}
+
+	@realtime
+	private class struct DspBiquadCoeffs cutoff(int rate, double hz, double q, bool highPass) {
+		double w = Math.TAUDouble() * Math.clampDouble(hz, highPass ? 15.0 : 20.0, (double)rate * 0.45) / (double)rate;
+		double cosine = cos(w);
+		double alpha = sin(w) / (2.0 * q);
+		double a0 = 1.0 + alpha;
+		double numerator = highPass ? 1.0 + cosine : 1.0 - cosine;
+		struct DspBiquadCoeffs c;
+		c.b0 = (float)((numerator * 0.5) / a0);
+		c.b1 = (float)((highPass ? -numerator : numerator) / a0);
+		c.b2 = c.b0;
+		c.a1 = (float)((-2.0 * cosine) / a0);
+		c.a2 = (float)((1.0 - alpha) / a0);
+		return c;
+	}
+
+	@realtime
+	private class struct DspBiquadCoeffs peak(int rate, double hz, double q, double gainDb) {
+		double w = Math.TAUDouble() * Math.clampDouble(hz, 20.0, (double)rate * 0.45) / (double)rate;
+		double alpha = sin(w) / (2.0 * q);
+		double amp = (double)powf(10.0f, (float)(gainDb / 40.0));
+		double a0 = 1.0 + alpha / amp;
+		struct DspBiquadCoeffs c;
+		c.b0 = (float)((1.0 + alpha * amp) / a0);
+		c.b1 = (float)((-2.0 * cos(w)) / a0);
+		c.b2 = (float)((1.0 - alpha * amp) / a0);
+		c.a1 = c.b1;
+		c.a2 = (float)((1.0 - alpha / amp) / a0);
+		return c;
+	}
+
+	class struct PedalCabinetParams fromPreset(int sampleRate, EffectPreset preset) {
+		preset.requireModel(EffectModels.pedalCabinet());
+		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid cabinet sample rate"; }
+		int model = preset.integer("model");
+		if (model < CABINET_GENERIC || model > CABINET_FULL_RANGE) { throw "Unknown speaker voicing"; }
+		return PedalCabinet.pedalRealtime(sampleRate, model, preset.integer("cutoff_hz"), preset.integer("resonance_permille"), preset.integer("low_cut_hz"));
+	}
+
+	/// Convert already bounded pedal values at an automation boundary.
+	@realtime
+	class struct PedalCabinetParams pedalRealtime(int sampleRate, int model, int cutoffHz, int resonancePermille, int lowCutHz) {
+		double low = (double)lowCutHz;
+		double high = (double)cutoffHz;
+		double resonance = (double)((float)resonancePermille / 1000.0f);
+		struct PedalCabinetParams p;
+		if (model < CABINET_GENERIC || model >= CABINET_FULL_RANGE) {
+			struct DspBiquadCoeffs unity = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+			p.filters[0] = PedalCabinet.cutoff(sampleRate, low, 0.7071, true);
+			p.filters[1] = unity;
+			p.filters[2] = unity;
+			p.filters[3] = PedalCabinet.cutoff(sampleRate, high, 0.7071, false);
+			p.filters[4] = unity;
+			return p;
+		}
+		// Generic and 2x12 share the same scoop and presence frequencies.
+		double scoop[5] = {420.0, 500.0, 420.0, 400.0, 320.0};
+		double cut[5] = {-3.5, -2.2, -3.5, -4.5, -3.5};
+		double presence[5] = {2800.0, 3200.0, 2800.0, 2600.0, 1600.0};
+		double boost[5] = {3.0, 2.6, 3.0, 4.0, 2.2};
+		p.filters[0] = PedalCabinet.cutoff(sampleRate, low, 0.85 + resonance * 0.75, true);
+		p.filters[1] = PedalCabinet.peak(sampleRate, scoop[model], 1.35, cut[model]);
+		p.filters[2] = PedalCabinet.peak(sampleRate, presence[model], 1.5, boost[model]);
+		p.filters[3] = PedalCabinet.cutoff(sampleRate, high, 0.5412, false);
+		p.filters[4] = PedalCabinet.cutoff(sampleRate, high, 1.3066, false);
+		return p;
+	}
+
+	// Once a section changes, even an identical downstream filter has a
+	// different input. Only the common prefix can share a single history.
+	@realtime
+	private class int commonPrefix(struct PedalCabinetParams* a, struct PedalCabinetParams* b) {
+		for (int i = 0; i < 5; i++) {
+			struct DspBiquadCoeffs* x = &a->filters[i];
+			struct DspBiquadCoeffs* y = &b->filters[i];
+			if (x->a1 != y->a1 || x->a2 != y->a2 || x->b0 != y->b0 || x->b1 != y->b1 || x->b2 != y->b2) { return i; }
+		}
+		return 5;
+	}
+
+	/// A repeated voicing leaves the current speaker histories intact.
+	@realtime
+	class bool same(struct PedalCabinetParams* a, struct PedalCabinetParams* b) {
+		return PedalCabinet.commonPrefix(a, b) == 5;
+	}
+
+	@realtime
+	private class void clear(struct PedalCabinetPath* path) {
+		struct PedalCabinetChannel empty = {};
+		path->left = empty;
+		path->right = empty;
+	}
+
+	/// Clear histories while retaining an in-progress tone change.
+	@realtime
+	class void resetDry(struct PedalCabinetState* s) {
+		PedalCabinet.clear(&s->current);
+		if (s->blend.remaining > 0) { PedalCabinet.clear(&s->incoming); }
+	}
+
+	/// Seek to the newest requested voicing with both channels at rest.
+	@realtime
+	class void reset(struct PedalCabinetState* s) {
+		if (s->pendingFrames > 0) { s->current.params = s->pending; }
+		else if (s->blend.target == 1.0f) { s->current.params = s->incoming.params; }
+		s->pendingFrames = 0;
+		EffectControls.reset(&s->blend, 0.0f);
+		PedalCabinet.clear(&s->current);
+	}
+
+	@realtime
+	private class void begin(struct PedalCabinetState* s, struct PedalCabinetParams* params, int frames, int common) {
+		s->incoming.params = *params;
+		s->sharedFilters = common;
+		PedalCabinet.clear(&s->incoming);
+		EffectControls.reset(&s->blend, 0.0f);
+		EffectControls.setTarget(&s->blend, 1.0f, frames);
+	}
+
+	// The current path owns the shared history throughout the fade. A high
+	// cut sweep must never restart the low cut on a biased guitar signal.
+	@realtime
+	private class void accept(struct PedalCabinetState* s) {
+		s->current.params = s->incoming.params;
+		for (int i = s->sharedFilters; i < 5; i++) {
+			s->current.left.first[i] = s->incoming.left.first[i];
+			s->current.left.second[i] = s->incoming.left.second[i];
+			s->current.right.first[i] = s->incoming.right.first[i];
+			s->current.right.second[i] = s->incoming.right.second[i];
+		}
+	}
+
+	/// Never interpolate recursive coefficients. Reversing a fade keeps
+	/// both histories. Repeated requests leave the original deadline intact.
+	@realtime
+	class void setParams(struct PedalCabinetState* s, struct PedalCabinetParams* params, int frames) {
+		int common = PedalCabinet.commonPrefix(&s->current.params, params);
+		bool current = common == 5;
+		bool moving = s->blend.remaining > 0;
+		bool incoming = moving && PedalCabinet.same(&s->incoming.params, params);
+		s->pendingFrames = 0;
+		if (frames <= 0) {
+			if (!current) {
+				if (!incoming) { PedalCabinet.begin(s, params, 0, common); }
+				PedalCabinet.accept(s);
+			}
+			EffectControls.reset(&s->blend, 0.0f);
+		} else if (!moving) {
+			if (!current) { PedalCabinet.begin(s, params, frames, common); }
+		} else if (current || incoming) {
+			EffectControls.setTarget(&s->blend, incoming ? 1.0f : 0.0f, frames);
+		} else if (s->blend.value == 0.0f) {
+			// Several events at one frame can replace an inaudible target.
+			PedalCabinet.begin(s, params, frames, common);
+		} else {
+			s->pending = *params;
+			s->pendingFrames = frames;
+		}
+	}
+
+	@realtime
+	private class float filters(struct PedalCabinetChannel* s, struct PedalCabinetParams* p, float sample, int first, int end) {
+		for (int i = first; i < end; i++) {
+			struct DspBiquadCoeffs* c = &p->filters[i];
+			float y = c->b0 * sample + s->first[i];
+			s->first[i] = c->b1 * sample - c->a1 * y + s->second[i];
+			s->second[i] = c->b2 * sample - c->a2 * y;
+			sample = y;
+		}
+		return sample;
+	}
+
+	@realtime
+	private class float finishChannel(struct PedalCabinetChannel* s, struct PedalCabinetParams* p, float sample, int first) {
+		return RealtimeEffectMath.pedalSample(PedalCabinet.filters(s, p, sample, first, 5));
+	}
+
+	/// Zero-initialize each channel before its first frame or after a seek.
+	@realtime
+	class float processChannel(struct PedalCabinetChannel* s, struct PedalCabinetParams* p, float sample) {
+		return PedalCabinet.finishChannel(s, p, sample, 0);
+	}
+
+	@realtime
+	private class struct EffectStereoFrame render(struct PedalCabinetPath* path, float left, float right, bool stereo, int first = 0) {
+		struct EffectStereoFrame out = {};
+		out.left = PedalCabinet.finishChannel(&path->left, &path->params, left, first);
+		out.right = stereo ? PedalCabinet.finishChannel(&path->right, &path->params, right, first) : out.left;
+		return out;
+	}
+
+	@realtime
+	class struct EffectStereoFrame processFrame(struct PedalCabinetState* s, float left, float right, bool stereo) {
+		if (s->blend.remaining == 0) { return PedalCabinet.render(&s->current, left, right, stereo); }
+		float t = EffectControls.next(&s->blend);
+		if (s->blend.remaining == 0) {
+			if (s->blend.target == 1.0f) { PedalCabinet.accept(s); }
+			EffectControls.reset(&s->blend, 0.0f);
+			if (s->pendingFrames > 0) {
+				int common = PedalCabinet.commonPrefix(&s->current.params, &s->pending);
+				PedalCabinet.begin(s, &s->pending, s->pendingFrames, common);
+				s->pendingFrames = 0;
+			}
+			return PedalCabinet.render(&s->current, left, right, stereo);
+		}
+		int prefix = s->sharedFilters;
+		if (prefix > 0) {
+			left = PedalCabinet.filters(&s->current.left, &s->current.params, left, 0, prefix);
+			if (stereo) { right = PedalCabinet.filters(&s->current.right, &s->current.params, right, 0, prefix); }
+		}
+		var a = PedalCabinet.render(&s->current, left, right, stereo, prefix);
+		var b = PedalCabinet.render(&s->incoming, left, right, stereo, prefix);
+		a.left += (b.left - a.left) * t;
+		a.right += (b.right - a.right) * t;
+		return a;
+	}
+}

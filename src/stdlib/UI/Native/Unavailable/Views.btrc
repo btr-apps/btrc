@@ -57,11 +57,20 @@ class UnavailableToolbar implements IToolbar {
 	/// Throws the limitation.
 	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) { throw self._limitation; }
 
+	/// No native menu is available to refresh.
+	public bool setItemMenu(string id, Menu menu) { return false; }
+
 	/// Throws the limitation.
 	public void addSearch(string id, string placeholder) { throw self._limitation; }
 
 	/// Throws the limitation.
 	public void setSearchText(string id, string text) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void focusSearch(string id) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setItemNavigation(string id, bool navigation) { throw self._limitation; }
 
 	/// Throws the limitation.
 	public void setItemPriority(string id, ToolbarItemPriority priority) { throw self._limitation; }

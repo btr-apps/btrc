@@ -196,6 +196,85 @@ def test_realtime_function_rejects_every_unproven_construction_path(
     assert expected in selfhost.stderr
 
 
+def test_typed_callback_forwards_through_an_exact_provider_signature(semantic_btrcc, tmp_path):
+    source = tmp_path / "TypedCallback.btrc"
+    source.write_text(
+        """
+        struct Context { int value; };
+        typedef RealtimeFunction<int, void*, int> Task;
+        @realtime int add(struct Context* state, int n) {
+            if (state == null) { return n; }
+            state->value += n;
+            return state->value;
+        }
+        @realtime int erased(void* context, int n) { return context == null ? n : 0; }
+        class Pool {
+            @realtime
+            class int run(Task callback, void* context, int n) { return callback(context, n); }
+        }
+        struct Context* view(struct Context* state) { return state; }
+        int main() {
+            struct Context state = {};
+            if (Pool.run(add, view(&state), 2) != 2) { return 1; }
+            if (Pool.run(add, &state, 3) != 5) { return 2; }
+            if (Pool.run(add, null, 7) != 7) { return 3; }
+            if (Pool.run(erased, null, 1) != 1) { return 4; }
+            return add(&state, 1) == 6 ? 0 : 5;
+        }
+        """
+    )
+    output = tmp_path / "reference.c"
+    reference = _reference(source, output, tmp_path / "reference-cache")
+    selfhost = _selfhost(semantic_btrcc, source, tmp_path / "selfhost.c")
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    text = output.read_text()
+    assert text == selfhost.stdout
+    assert "__btrc_realtime_context_add" in text
+    assert "__btrc_realtime_context_erased" not in text
+    for compiler in HOST_C_COMPILERS:
+        binary = tmp_path / Path(compiler).name
+        subprocess.run(
+            [compiler, "-std=c11", "-pedantic-errors", "-Werror", "-Wall", "-Wextra", str(output), "-o", str(binary)],
+            timeout=90, check=True,
+        )
+        subprocess.run([str(binary)], timeout=30, check=True)
+
+
+@pytest.mark.parametrize(
+    ("statement", "message"),
+    [
+        ("run(update, &wrong);", "requires a matching 'struct Context*' context or null"),
+        ("run(update, (void*)&state);", "requires a matching 'struct Context*' context or null"),
+        ("run(ordinary, &state);", "RealtimeFunction value must be a direct named @realtime function"),
+        ("run(otherShape, &state);", "RealtimeFunction value must be a direct named @realtime function"),
+        ("Task copy = update;", "RealtimeFunction value must be a direct named @realtime function"),
+        ("Typed copy = update; run(copy, &state);", "RealtimeFunction value must be a direct named @realtime function"),
+        (
+            "Typed update = alternative; run(update, &state);",
+            "RealtimeFunction value must be a direct named @realtime function",
+        ),
+    ],
+)
+def test_context_erasure_is_confined_to_a_checked_argument_pair(semantic_btrcc, tmp_path, statement, message):
+    source = tmp_path / "WrongContext.btrc"
+    source.write_text(
+        "struct Context { int value; }; struct Other { int value; };\n"
+        "typedef RealtimeFunction<void, void*, int> Task;\n"
+        "typedef RealtimeFunction<void, struct Context*, int> Typed;\n"
+        "void run(Task task, void* context) { task(context, 1); }\n"
+        "@realtime void update(struct Context* state, int n) { state->value = n; }\n"
+        "@realtime void alternative(struct Context* state, int n) { state->value = n; }\n"
+        "@realtime void otherShape(struct Context* state, float n) { state->value = (int)n; }\n"
+        "void ordinary(struct Context* state, int n) { state->value = n; }\n"
+        "int main() { struct Context state = {}; struct Other wrong = {}; " + statement + " return 0; }\n"
+    )
+    reference = _reference(source, tmp_path / "reference.c", tmp_path / "reference-cache")
+    selfhost = _selfhost(semantic_btrcc, source, tmp_path / "selfhost.c")
+    assert reference.returncode == selfhost.returncode == 1
+    assert message in reference.stderr and message in selfhost.stderr
+
+
 def test_realtime_function_allows_only_inert_zero_initialization(
     semantic_btrcc: Path,
     tmp_path: Path,

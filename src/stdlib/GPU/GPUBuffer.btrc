@@ -75,6 +75,16 @@ class GPUBufferRanges {
 		return resolved;
 	}
 
+	/// Returns the first element beyond the last row, excluding trailing padding.
+	/// Element offsets are valid only for arrays addressable by an int.
+	class long long rowEnd(int offset, int stride, long long width, long long rows) {
+		if (offset < 0 || rows < 0LL || rows > 2147483647LL || width < 0LL || (long long)stride < width) {
+			throw "Invalid GPU row offset, dimensions or stride";
+		}
+		if (width == 0LL || rows == 0LL) { return (long long)offset; }
+		return (long long)offset + (rows - 1LL) * (long long)stride + width;
+	}
+
 	/// Checks a destination element range before copying. Throws when the range extends outside the buffer.
 	class void requireRoom(string operation, int destinationLength, int start, int count) {
 		if (start < 0 || start > destinationLength || count > destinationLength - start) {
@@ -237,13 +247,94 @@ class GPUBuffer<T> implements IGPUBuffer {
 		self.requireOpen();
 		int resolved = GPUBufferRanges.resolve("write", source.length, sourceIndex, count);
 		GPUBufferRanges.requireRoom("write", self._length, destinationIndex, resolved);
-		if (resolved == 0) { return; }
+		self.uploadRows(source, sourceIndex, resolved, destinationIndex, resolved, 1);
+	}
+
+	/// Uploads a rectangle as consecutive rows with no destination padding.
+	/// Offsets, source stride and width count elements. The last source row
+	/// needs only the requested width, even when preceding rows have padding.
+	public void writeRows(Array<T> source, int sourceOffset, int sourceStride, int destinationOffset, int rowWidth, int rows) {
+		self.requireOpen();
+		if (GPUBufferRanges.rowEnd(sourceOffset, sourceStride, rowWidth, rows) > (long long)source.length) {
+			throw "GPU row upload exceeds the source";
+		}
+		// The packed count cannot exceed the validated source extent.
+		GPUBufferRanges.requireRoom("writeRows", self._length, destinationOffset, rowWidth * rows);
+		self.uploadRows(source, sourceOffset, sourceStride, destinationOffset, rowWidth, rows);
+	}
+
+	private void uploadRows(Array<T> source, int sourceIndex, int stride, int destinationIndex, int width, int rows) {
+		if (width == 0 || rows == 0) { return; }
 		unsigned long long offset = self.elementBytes(destinationIndex);
-		unsigned long long byteCount = self.elementBytes(resolved);
+		unsigned long long byteCount = self.elementBytes(width * rows);
+		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "GPU upload exceeds host address space"; }
 		BtrcGpuUploadSpan span;
-		T* elements = (T*)self.startWrite(offset, byteCount, &span);
-		for (int index = 0; index < resolved; index++) { elements[index] = source.iterGet(sourceIndex + index); }
+		unsigned char* bytes = self.startWrite(offset, byteCount, &span);
+		try {
+			if (stride == width || rows == 1) {
+				Span<unsigned char> target = Span(bytes, (size_t)byteCount);
+				source.copyPackedScalarsTo(sourceIndex, target);
+			} else {
+				size_t rowBytes = (size_t)self.elementBytes(width);
+				for (int y = 0; y < rows; y++) {
+					Span<unsigned char> row = Span(bytes + (size_t)y * rowBytes, rowBytes);
+					source.copyPackedScalarsTo(sourceIndex + y * stride, row);
+				}
+			}
+		} catch (string error) {
+			self.cancelWrite(&span);
+			throw error;
+		}
 		self.finishWrite(offset, byteCount, &span);
+	}
+
+	/// Upload a 16-bit raster to a 32-bit word buffer. The
+	/// first sample occupies the low half. An odd final sample has a zero
+	/// high half, so the next row always starts at a word boundary.
+	/// Source stride and offset count samples. The destination offset counts
+	/// packed words so independent windows can share a buffer.
+	public void writePacked16(Array<unsigned short> source, int width, int height, int sourceStride = 0, int sourceOffset = 0, int destinationOffset = 0) {
+		self.requireOpen();
+		bool whole = sourceStride == 0 && sourceOffset == 0;
+		if (sourceStride == 0) { sourceStride = width; }
+		long long end = GPUBufferRanges.rowEnd(sourceOffset, sourceStride, width, height);
+		if (sizeof(T) != (size_t)4 || width <= 0 || height <= 0 || end > (long long)source.length || (whole && end != (long long)source.length)) {
+			throw "Packed 16-bit upload requires a complete raster and a 32-bit destination";
+		}
+		int rowWords = width / 2 + width % 2;
+		int words = rowWords * height;
+		GPUBufferRanges.requireRoom("writePacked16", self._length, destinationOffset, words);
+		unsigned long long offset = self.elementBytes(destinationOffset);
+		unsigned long long byteCount = self.elementBytes(words);
+		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "Packed raster exceeds host address space"; }
+		BtrcGpuUploadSpan span;
+		unsigned char* bytes = self.startWrite(offset, byteCount, &span);
+		try {
+			if (width % 2 == 0 && width == sourceStride) {
+				Span<unsigned char> raster = Span(bytes, (size_t)byteCount);
+				source.copyPackedScalarsTo(sourceOffset, raster);
+			} else {
+				size_t rowBytes = (size_t)width * (size_t)2;
+				size_t pitch = (size_t)rowWords * (size_t)4;
+				for (int y = 0; y < height; y++) {
+					unsigned char* row = bytes + (size_t)y * pitch;
+					Span<unsigned char> samples = Span(row, rowBytes);
+					source.copyPackedScalarsTo(sourceOffset + y * sourceStride, samples);
+					if (pitch != rowBytes) {
+						row[rowBytes] = 0;
+						row[rowBytes + (size_t)1] = 0;
+					}
+				}
+			}
+		} catch (string error) {
+			self.cancelWrite(&span);
+			throw error;
+		}
+		self.finishWrite(offset, byteCount, &span);
+	}
+
+	private void cancelWrite(BtrcGpuUploadSpan* span) {
+		if (self._storage == GPU_BUFFER_DEVICE) { btrc_gpu_upload_cancel(self._device.driverDevice(), span); }
 	}
 
 	/* Where a host write of `byteCount` bytes at `offset` lands: the buffer's
@@ -296,9 +387,10 @@ class GPUBuffer<T> implements IGPUBuffer {
 		GPUBufferRanges.requireRoom("read", destination.length, destinationIndex, resolved);
 		if (resolved == 0) { return; }
 		var transfer = GPUBufferTransfer.read(self._device, self._buffer, self._storage, self.elementBytes(sourceIndex), self.elementBytes(resolved), timeoutMilliseconds);
-		T* elements = (T*)transfer.bytes();
-		for (int index = 0; index < resolved; index++) { destination.set(destinationIndex + index, elements[index]); }
-		transfer.close();
+		try {
+			Span<const unsigned char> bytes = Span((const unsigned char*)transfer.bytes(), (size_t)self.elementBytes(resolved));
+			destination.copyPackedScalars(destinationIndex, bytes);
+		} finally { transfer.close(); }
 	}
 
 	/// Reads the requested range into a new host array. A negative count reads to the end.
